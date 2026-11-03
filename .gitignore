@@ -77,7 +77,6 @@ cf-gemini-git-bridge/
 # Agent & IDE State
 .kilo/
 .gemini/
-.cursor/
 
 # Repomix & Context Bundles
 repomix-output/

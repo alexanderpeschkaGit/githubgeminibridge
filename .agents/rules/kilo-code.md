@@ -1,3 +1,8 @@
+---
+trigger: model_decision
+description: "Apply this rule when running in Kilo Code (Mode E) to enforce context discipline, plan/ask policies, and subagent mappings."
+---
+
 # Kilo Code - Regeln & Kontext-Disziplin
 
 > **Zweck:** Kilo-spezifische Betriebsregeln für Plan/Ask-Modi, um Context-Bloat durch Permissions/Tool-Allowlists zu minimieren.
