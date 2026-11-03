@@ -347,7 +347,7 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
     if (allErrors.length > 0) {
       // Only a real apply may replace the queue via self-healing; a dry-run keeps it.
       if (!deps.dryRun) {
-        deps.onMarkQueueSuperseded?.(queue.map((p) => p.id));
+        deps.onMarkQueueSuperseded?.(queue.filter((p) => p.reviewStatus !== 'revision-pending').map((p) => p.id));
       }
 
       if (deps.dryRun) {
@@ -406,7 +406,7 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         recordFromConfig(deps.config);
         refreshRepoHistorySelectNow();
       } catch {}
-      deps.state.harvestedPatches = [];
+      deps.state.harvestedPatches = deps.state.harvestedPatches.filter((p) => p.reviewStatus === 'revision-pending');
       applyPatchResponseOids(deps.config, deps.state, workerRes);
       const branchLabel = workerRes.targetBranch || deps.config.targetBranch?.trim() || deps.config.branch;
       const prMsg = workerRes.pullRequestUrl ? ` | 🔗 PR: ${workerRes.pullRequestUrl}` : '';

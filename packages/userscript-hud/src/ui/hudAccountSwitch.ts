@@ -1,5 +1,5 @@
 import type { HudConfig, HudState } from '../types';
-import { getActiveProfileId } from '../services/storage';
+import { formatFullRepoName, getActiveProfileId } from '../services/storage';
 import type { AccountProfileId } from '../services/storage';
 import {
   ACCOUNT_PROFILES,
@@ -103,6 +103,15 @@ function applySwitched(next: HudConfig, target: AccountProfileId): void {
   dom.repoInput.value = next.repo;
   dom.branchInput.value = next.branch;
   dom.targetBranchInput.value = next.targetBranch || '';
+
+  const full = formatFullRepoName(next.repo, next.owner);
+  const tip = full ? `Repository: ${full}` : 'GitHub Repository (owner/repo)';
+  dom.repoInput.title = tip;
+  dom.inputCombo.title = tip;
+  dom.trigger.title = full
+    ? `Gemini Edge HUD (${full}${next.branch ? ` @ ${next.branch}` : ''})`
+    : 'Gemini Edge HUD';
+
   state.harvestedPatches = [];
 
   if (!isProfileConfigured(next)) {

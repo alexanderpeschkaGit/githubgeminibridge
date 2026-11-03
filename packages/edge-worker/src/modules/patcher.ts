@@ -13,7 +13,6 @@ import {
   parseRepoOwner,
   BranchNotFoundError,
   getBranchHeadOid,
-  createBranchRef,
   fetchMultipleFilesViaGraphQL,
   createCommitOnBranch
 } from '../utils/github';
@@ -278,46 +277,22 @@ export async function handlePatchRequest(
           targetBranch: normalizeBranch(effectiveTargetBranch),
           errorMessage: `Target branch "${effectiveTargetBranch}" no longer exists at expected HEAD "${req.expectedTargetHeadOid}".`
         };
-      } else if (req.dryRun) {
-        targetInfo = {
-          headOid: req.expectedHeadOid,
-          resolvedBranch: normalizeBranch(effectiveTargetBranch),
-          repositoryId: sourceInfo.repositoryId
-        };
-      } else if (req.createBranchIfNeeded === false) {
+      }
+      if (req.createBranchIfNeeded === false) {
         return {
           status: 'ERROR',
           errorCode: 'BRANCH_NOT_FOUND',
           retryable: false,
           errorMessage: `Target branch "${effectiveTargetBranch}" does not exist and createBranchIfNeeded is false.`
         };
-      } else {
-        try {
-          const createdRef = await createBranchRef(owner, repo, effectiveTargetBranch, req.expectedHeadOid, githubToken, sourceInfo.repositoryId);
-          createdBranch = true;
-          // The new ref points at the validated source OID, so its initial tree
-          // is exactly that commit — no second resolution roundtrip is needed.
-          targetInfo = {
-            headOid: createdRef.oid || req.expectedHeadOid,
-            resolvedBranch: normalizeBranch(effectiveTargetBranch),
-            repositoryId: sourceInfo.repositoryId
-          };
-        } catch (createErr: any) {
-          // A concurrent creator may win after the initial not-found lookup. Only
-          // continue if a fresh lookup confirms that the branch now exists.
-          try {
-            targetInfo = await getBranchHeadOid(owner, repo, effectiveTargetBranch, githubToken);
-          } catch (resolveErr: any) {
-            const classified = classifyGitHubError(createErr, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
-            return {
-              status: 'ERROR',
-              errorCode: classified.code,
-              retryable: classified.retryable,
-              errorMessage: `Failed to create target branch "${effectiveTargetBranch}": ${classified.message}; verification failed: ${resolveErr.message}`
-            };
-          }
-        }
       }
+      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
+      return {
+        status: 'ERROR',
+        errorCode: classified.code,
+        retryable: classified.retryable,
+        errorMessage: `Target branch "${effectiveTargetBranch}" does not exist and could not be created: ${classified.message}`
+      };
     }
 
     if (req.expectedTargetHeadOid && targetInfo.headOid !== req.expectedTargetHeadOid) {

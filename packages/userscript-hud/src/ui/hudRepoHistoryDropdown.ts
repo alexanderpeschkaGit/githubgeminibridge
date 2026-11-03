@@ -1,7 +1,7 @@
 import type { HudConfig, HudState } from '../types';
 import { createHudElement, type HudDomElements } from './hudStylesAndDom';
 import { loadRepoHistory, recordFromConfig, type RepoHistoryEntry } from '../services/repoHistory';
-import { sanitizeRepo, saveHudConfig } from '../services/storage';
+import { formatFullRepoName, sanitizeRepo, saveHudConfig } from '../services/storage';
 
 export interface RepoHistoryDropdownDeps {
   dom: HudDomElements;
@@ -63,6 +63,14 @@ export function bindRepoHistoryDropdown(deps: RepoHistoryDropdownDeps): RepoHist
     dom.repoInput.value = config.repo;
     dom.branchInput.value = config.branch;
     dom.targetBranchInput.value = config.targetBranch || '';
+
+    const full = formatFullRepoName(config.repo, config.owner);
+    const tip = full ? `Repository: ${full}` : 'GitHub Repository (owner/repo)';
+    dom.repoInput.title = tip;
+    dom.inputCombo.title = tip;
+    dom.trigger.title = full
+      ? `Gemini Edge HUD (${full}${config.branch ? ` @ ${config.branch}` : ''})`
+      : 'Gemini Edge HUD';
 
     saveHudConfig({
       owner: config.owner,

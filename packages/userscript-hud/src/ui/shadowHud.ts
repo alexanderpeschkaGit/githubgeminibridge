@@ -16,6 +16,7 @@ import {
   findDuplicatePatchId,
   coalescePatchesIntoBatch,
   runPatchQueue,
+  activeQueue,
 } from '../services/patchQueue';
 import { HUD_STYLES, HUD_SHADOW_STYLES, createHudElement, type HudDomElements } from './hudStylesAndDom';
 import { buildHudDomTree } from './hudDomTree';
@@ -242,7 +243,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     if (state.harvestedPatches.length > 1 && !onApplyPatchCustom) {
       const batch = coalescePatchesIntoBatch(state.harvestedPatches);
       if (batch) {
-        const total = state.harvestedPatches.length;
+        const total = activeQueue(state.harvestedPatches).length;
         const fileCount = new Set(batch.payload.patches.map((entry) => entry.path)).size;
         updateState({
           status: 'PATCHING',
@@ -251,7 +252,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
 
         const committed = await handleApplyPatch(batch);
         if (committed) {
-          state.harvestedPatches = [];
+          state.harvestedPatches = state.harvestedPatches.filter((p) => p.reviewStatus === 'revision-pending');
           updateState({
             status: 'COMMITTED',
             statusMessage: `🎉 Atomic batch (${total} patches across ${fileCount} files) committed in 1 commit!`,
@@ -313,7 +314,11 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
         state.harvestedPatches = state.harvestedPatches.filter((p) => !supersededPatchIds.has(p.id));
         supersededPatchIds.clear();
       }
-      // Check for overlap replacement across every pending entry for this scope.
+      // Never self-unlock or re-enqueue if this patch is marked revision-pending
+      if (isRevisionPending(patch.id, currentReviewScope())) {
+        return;
+      }
+      // Check for overlap replacement across other pending entries for this scope.
       try {
         const pendingList = getPendingForScope(currentReviewScopeKey());
         const thisPaths = (patch.payload?.patches || [])
@@ -321,17 +326,14 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
           .filter((path): path is string => Boolean(path));
         for (const pending of pendingList) {
           if (!pathsOverlap(thisPaths, pending.paths)) continue;
+          if (pending.patchId === patch.id) continue;
           // remove predecessor if present
-          if (pending.patchId && pending.patchId !== patch.id) {
+          if (pending.patchId) {
             state.harvestedPatches = state.harvestedPatches.filter((p) => p.id !== pending.patchId);
           }
           restoreRevisionPending(pending.patchId, currentReviewScope());
         }
       } catch {}
-      // filter out pending patches for this scope
-      if (isRevisionPending(patch.id, currentReviewScope())) {
-        return;
-      }
       const next = enqueueHarvestedPatch(state.harvestedPatches, patch);
       if (next === state.harvestedPatches) return;
       state.harvestedPatches = next;

@@ -1,13 +1,12 @@
 @echo off
 pushd "%~dp0packages\userscript-hud"
-if "%~1"==``` ( node scripts/build-userscript.mjs --bump=patch ) else ( node scripts/build-userscript.mjs --bump=%~1 )
+if "%~1"=="" ( node scripts/build-userscript.mjs --bump=patch ) else ( node scripts/build-userscript.mjs --bump=%~1 )
 popd
 
 pushd "%~dp0"
-git add -A
+git add packages/userscript-hud/package.json packages/userscript-hud/dist/gemini-bridge.user.js gemini-bridge.user.js packages/edge-worker/package.json packages/edge-worker/src/index.ts
 git commit -m "chore: bump userscript" 2>nul
-git push origin main
 popd
 
-echo Userscript bumped, committed and pushed.
+echo Userscript bumped and staged.
 pause

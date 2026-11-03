@@ -1399,3 +1399,35 @@ DONE 1793632005087 wave 1
 - Batch_01 (FLASH_LITE): Repo history deduplication by repoKey and pure repo slug normalization in normalizeEntry
 - Batch_02 (FLASH): Track last_executed_version in updateChecker; persistent 'Hit reload to use the updated interface' update banner with reload action and safe mount in shadowHud; banner styles in hudStylesAndDom
 - Release bumped to v0.80.23, bundles rebuilt and synced.
+
+### [2026-11-03T11:55:00+01:00] | PLAN_START - plan-20261103115500-info (#plan)
+- **Status:** `PLANNED`
+- **Artifact:** `.tmp/plans/plan-20261103115500-info.md`
+- **Cause:** User asked what else should be inside `Gemini-to-GitHub-Bridge.info` to make it a comprehensive technical specification.
+
+### [2026-11-03T11:55:00+01:00] | PLAN_DONE - plan-20261103115500-info (#plan)
+- **Status:** `QUEUED`
+- **Artifact:** `.tmp/plans/plan-20261103115500-info.md`
+- **Next:** `#exec plan-20261103115500-info all` (expand `Gemini-to-GitHub-Bridge.info` with sections 6-12 and sync `howto.info`).
+
+START plan-20261103115500-info step all
+DONE plan-20261103115500-info step all
+- Expanded Gemini-to-GitHub-Bridge.info with all 12 core architectural sections (Security, Preflight Linter, Self-Healing, Tarball RAM Protection, HUD Queue & Atomic Batch, Multi-Account, Hybrid Routing).
+- Translated both Gemini-to-GitHub-Bridge.info and howto.info entirely into English.
+- Updated bidirectional cross-links and anchors between howto.info and Gemini-to-GitHub-Bridge.info.
+
+START 1793701843711 wave 1
+DONE 1793701843711 wave 1
+- Batch 1 (HUD Core State & DOM Fixes):
+  - Fixed self-unlocking of parked revision-pending patches on reload in `shadowHud.ts` (check `isRevisionPending` before pending overlap check; ignore own patchId in overlap check).
+  - Preserved revision-pending patches on `⚡ Apply All` in `shadowHud.ts` and `hudApplyPatch.ts` (`harvestedPatches` filtered instead of hard-resetting to `[]`, `total` computed from `activeQueue`, superseded IDs exclude pending patches).
+  - Corrected DOM hierarchy in `hudRender.ts` (removed duplicate `appendChild` of `itemTitle`/`itemSub` that moved them after `pendingNote`).
+  - Added `characterData: true` and RAF debouncing to MutationObserver in `harvester.ts` to capture streaming token completion in existing code nodes without CPU churn (< 500 lines maintained).
+- Batch 2 (Edge Worker & Scripts Cleanups):
+  - Removed duplicate, unreachable `BranchNotFoundError` / `createBranchRef` fallback logic from `patcher.ts` and `commitLegacy.ts` (centralized in `branchResolver.ts`).
+  - Corrected TAR byte accounting in `mixerTarScan.ts` during retroactive `.repomixignore.cf` file removal by storing exact file byte sizes.
+  - Fixed batch script syntax error (`if "%~1"==""`) and removed unprompted `git push`/`git add -A` from `release-userscript.bat` and `release-all.bat`.
+- Batch 3 (Documentation & Rulebook Synchronization):
+  - Sanitized corrupted non-UTF-8 bytes (0xFC) and control characters in `.agents/rules/userscript-shadow-hud.md`.
+  - Updated versions (`0.80.23`), endpoints, error codes, and SkippedFile reasons in `.agents/rules/edge-worker-architecture.md`.
+  - Updated `plans/STATE.md` and rebuilt userscript bundle (`gemini-bridge.user.js`).

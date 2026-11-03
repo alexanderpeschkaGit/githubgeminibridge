@@ -1,4 +1,5 @@
 import type { HudConfig, HudState } from '../types';
+import { formatFullRepoName } from '../services/storage';
 import { HUD_STYLES, createHudElement, type HudDomElements } from './hudStylesAndDom';
 
 export function buildHudDomTree(config: HudConfig, state: HudState): HudDomElements {
@@ -20,6 +21,10 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
 
   // Trigger button
   const trigger = createHudElement('div', 'hud-trigger');
+  const initialFullRepo = formatFullRepoName(config.repo, config.owner);
+  trigger.title = initialFullRepo
+    ? `Gemini Edge HUD (${initialFullRepo}${config.branch ? ` @ ${config.branch}` : ''})`
+    : 'Gemini Edge HUD';
   const triggerIcon = createHudElement('span', undefined, '⚡');
   const triggerLabel = createHudElement('span', undefined, 'Gemini Edge HUD');
   const triggerBadge = createHudElement('span', 'hud-trigger-badge idle', 'IDLE');
@@ -63,6 +68,9 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
   const inputCombo = createHudElement('div', 'hud-input-combo');
   const repoInput = createHudElement('input', 'hud-input');
   repoInput.value = config.repo;
+  const repoTooltip = initialFullRepo ? `Repository: ${initialFullRepo}` : 'GitHub Repository (owner/repo)';
+  repoInput.title = repoTooltip;
+  inputCombo.title = repoTooltip;
 
   const repoHistoryBtn = createHudElement('button', 'hud-combo-arrow', '▾');
   repoHistoryBtn.type = 'button';
@@ -298,6 +306,7 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     updateBannerText,
     updateBannerBtn,
     closeBtn,
+    inputCombo,
     repoInput,
     repoHistoryBtn,
     repoHistoryMenu,

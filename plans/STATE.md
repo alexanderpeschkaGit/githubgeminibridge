@@ -5,9 +5,9 @@
 > **Crash- & Quota-Recovery:** Bei Neustart eines Chats oder Subagenten zuerst diese Datei und die letzten 25 Zeilen von `plans/EXECUTION_LOG.md` sowie `plans/TEST_LOG.md` lesen!
 
 ## Aktuelle Phase
-- **Aktive Stufe:** Version 0.80.23 erfolgreich gebündelt und validiert. Plan `1793632005087` (#exec wave) vollständig abgeschlossen (`PASS`). Repo-History-Deduplikation per `repoKey`, Slug-Normalisierung und persistenter "Hit reload to use the updated interface"-Banner mit Reload-Button aktiv.
+- **Aktive Stufe:** Version 0.80.23 gehärtet. Plan `1793701843711` (#exec) vollständig abgeschlossen (`PASS`). Geparkte `revision-pending` Patches bleiben nach Reload und `Apply All` persistent erhalten; DOM-Rendering-Reihenfolge korrigiert; Harvester mit `characterData` & RAF-Debouncing; toter `BranchNotFoundError`-Fallback in Patcher/CommitLegacy entfernt; TAR Byte-Accounting exakt; Windows-Batch-Skripte bereinigt; Regelwerk-Doku-Drift behoben.
 - **Modell-Politik:** 3-Tier-Modellmatrix: Vorab-Gesamtplanung auf **Argon High / Medium (`pro`/`inherit`)**; Ausführung mit Flash-First: Tier 1 (`flash_lite` [1–3]), Tier 2 (`flash` [4–6]), Tier 3 (`pro` [7–10]).
-- **Letztes Update:** 2026-11-03T11:27:00+01:00 — Plan `1793632005087` abgeschlossen, Version 0.80.23 gebündelt.
+- **Letztes Update:** 2026-11-03T12:12:00+01:00 — Plan `1793701843711` abgeschlossen, Version 0.80.23 validiert.
 
 ## Stufen-Fortschritt
 - [x] **Stufe 0: Architektur, Schnittstellen (`shared/types.ts`) & Orchestrator-Design**

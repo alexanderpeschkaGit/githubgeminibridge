@@ -84,6 +84,13 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     cleaned = cleaned.replace(/\/+$/, "");
     return cleaned.trim();
   }
+  function formatFullRepoName(repo, owner) {
+    const cleanRepo = sanitizeRepo(repo || "");
+    const cleanOwner = (owner || "").trim();
+    if (!cleanRepo) return "";
+    if (cleanRepo.includes("/")) return cleanRepo;
+    return cleanOwner ? `${cleanOwner}/${cleanRepo}` : cleanRepo;
+  }
   function setStoredValue(key, value) {
     const safeVal = sanitizeNoGithubPat(value, key);
     try {
@@ -865,6 +872,8 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     styleEl.textContent = HUD_STYLES;
     shadowRoot.appendChild(styleEl);
     const trigger = createHudElement("div", "hud-trigger");
+    const initialFullRepo = formatFullRepoName(config.repo, config.owner);
+    trigger.title = initialFullRepo ? `Gemini Edge HUD (${initialFullRepo}${config.branch ? ` @ ${config.branch}` : ""})` : "Gemini Edge HUD";
     const triggerIcon = createHudElement("span", void 0, "\u26A1");
     const triggerLabel = createHudElement("span", void 0, "Gemini Edge HUD");
     const triggerBadge = createHudElement("span", "hud-trigger-badge idle", "IDLE");
@@ -897,6 +906,9 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const inputCombo = createHudElement("div", "hud-input-combo");
     const repoInput = createHudElement("input", "hud-input");
     repoInput.value = config.repo;
+    const repoTooltip = initialFullRepo ? `Repository: ${initialFullRepo}` : "GitHub Repository (owner/repo)";
+    repoInput.title = repoTooltip;
+    inputCombo.title = repoTooltip;
     const repoHistoryBtn = createHudElement("button", "hud-combo-arrow", "\u25BE");
     repoHistoryBtn.type = "button";
     repoHistoryBtn.title = "Recent Repositories";
@@ -1082,6 +1094,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       updateBannerText,
       updateBannerBtn,
       closeBtn,
+      inputCombo,
       repoInput,
       repoHistoryBtn,
       repoHistoryMenu,
@@ -1391,36 +1404,53 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const recordCurrentHistory = () => {
       refreshRepoHistorySelect?.();
     };
+    const updateRepoTooltips = () => {
+      const full = formatFullRepoName(dom.repoInput.value || config.repo, dom.ownerInput.value || config.owner);
+      const tip = full ? `Repository: ${full}` : "GitHub Repository (owner/repo)";
+      dom.repoInput.title = tip;
+      dom.inputCombo.title = tip;
+      const branchVal = dom.branchInput.value || config.branch;
+      dom.trigger.title = full ? `Gemini Edge HUD (${full}${branchVal ? ` @ ${branchVal}` : ""})` : "Gemini Edge HUD";
+    };
     dom.repoInput.onchange = () => {
       try {
         const sanitized = sanitizeRepo(sanitizeNoGithubPat(dom.repoInput.value.trim(), "repo"));
         const previousRepo = config.repo;
         config.repo = sanitized;
         dom.repoInput.value = sanitized;
+        updateRepoTooltips();
         saveHudConfig({ repo: sanitized });
         if (sanitized !== previousRepo) resetPatchOidState(`Repository changed to "${sanitized}".`);
         recordCurrentHistory();
       } catch (e) {
         alert(e.message);
         dom.repoInput.value = config.repo;
+        updateRepoTooltips();
       }
     };
+    dom.repoInput.addEventListener("input", updateRepoTooltips);
+    dom.repoInput.addEventListener("mouseenter", updateRepoTooltips);
+    dom.inputCombo.addEventListener("mouseenter", updateRepoTooltips);
     dom.ownerInput.onchange = () => {
       try {
         const sanitized = sanitizeNoGithubPat(dom.ownerInput.value.trim(), "owner");
         config.owner = sanitized;
+        updateRepoTooltips();
         saveHudConfig({ owner: sanitized });
         recordCurrentHistory();
       } catch (e) {
         alert(e.message);
         dom.ownerInput.value = config.owner;
+        updateRepoTooltips();
       }
     };
+    dom.ownerInput.addEventListener("input", updateRepoTooltips);
     dom.branchInput.onchange = () => {
       try {
         const sanitized = sanitizeNoGithubPat(dom.branchInput.value.trim(), "branch");
         const previousBranch = config.branch;
         config.branch = sanitized;
+        updateRepoTooltips();
         saveHudConfig({ branch: sanitized });
         if (sanitized !== previousBranch) resetPatchOidState(`Branch changed to "${sanitized}".`);
         recordCurrentHistory();
@@ -1610,6 +1640,11 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       dom.repoInput.value = config.repo;
       dom.branchInput.value = config.branch;
       dom.targetBranchInput.value = config.targetBranch || "";
+      const full = formatFullRepoName(config.repo, config.owner);
+      const tip = full ? `Repository: ${full}` : "GitHub Repository (owner/repo)";
+      dom.repoInput.title = tip;
+      dom.inputCombo.title = tip;
+      dom.trigger.title = full ? `Gemini Edge HUD (${full}${config.branch ? ` @ ${config.branch}` : ""})` : "Gemini Edge HUD";
       saveHudConfig({
         owner: config.owner,
         repo: config.repo,
@@ -1810,6 +1845,11 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     dom.repoInput.value = next.repo;
     dom.branchInput.value = next.branch;
     dom.targetBranchInput.value = next.targetBranch || "";
+    const full = formatFullRepoName(next.repo, next.owner);
+    const tip = full ? `Repository: ${full}` : "GitHub Repository (owner/repo)";
+    dom.repoInput.title = tip;
+    dom.inputCombo.title = tip;
+    dom.trigger.title = full ? `Gemini Edge HUD (${full}${next.branch ? ` @ ${next.branch}` : ""})` : "Gemini Edge HUD";
     state.harvestedPatches = [];
     if (!isProfileConfigured(next)) {
       resetPatchOidState(
@@ -2209,6 +2249,15 @@ Fix Instructions:
   }) {
     dom.triggerBadge.className = `hud-trigger-badge ${state.status.toLowerCase()}`;
     dom.triggerBadge.textContent = state.status;
+    const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+    const repoTip = fullRepo ? `Repository: ${fullRepo}` : "GitHub Repository (owner/repo)";
+    if (dom.repoInput) {
+      dom.repoInput.title = repoTip;
+    }
+    if (dom.inputCombo) {
+      dom.inputCombo.title = repoTip;
+    }
+    dom.trigger.title = fullRepo ? `Gemini Edge HUD (${fullRepo}${config.branch ? ` @ ${config.branch}` : ""})` : "Gemini Edge HUD";
     if (state.headOid) {
       dom.oidBadge.textContent = state.headOid;
       dom.oidBadge.style.color = "#6ee7b7";
@@ -2377,8 +2426,6 @@ Fix Instructions:
           actions.appendChild(applyBtn);
           actions.appendChild(reviseBtn);
         }
-        meta.appendChild(itemTitle);
-        meta.appendChild(itemSub);
         item.appendChild(meta);
         item.appendChild(actions);
         dom.patchQueueEl.appendChild(item);
@@ -2950,7 +2997,7 @@ Fix Instructions:
       ];
       if (allErrors.length > 0) {
         if (!deps.dryRun) {
-          deps.onMarkQueueSuperseded?.(queue.map((p) => p.id));
+          deps.onMarkQueueSuperseded?.(queue.filter((p) => p.reviewStatus !== "revision-pending").map((p) => p.id));
         }
         if (deps.dryRun) {
           if (focusedPatch) {
@@ -3000,7 +3047,7 @@ Fix Instructions:
           refreshRepoHistorySelectNow();
         } catch {
         }
-        deps.state.harvestedPatches = [];
+        deps.state.harvestedPatches = deps.state.harvestedPatches.filter((p) => p.reviewStatus === "revision-pending");
         applyPatchResponseOids(deps.config, deps.state, workerRes);
         const branchLabel = workerRes.targetBranch || deps.config.targetBranch?.trim() || deps.config.branch;
         const prMsg = workerRes.pullRequestUrl ? ` | \u{1F517} PR: ${workerRes.pullRequestUrl}` : "";
@@ -3186,7 +3233,7 @@ Fix Instructions:
       if (state.harvestedPatches.length > 1 && !onApplyPatchCustom) {
         const batch = coalescePatchesIntoBatch(state.harvestedPatches);
         if (batch) {
-          const total = state.harvestedPatches.length;
+          const total = activeQueue(state.harvestedPatches).length;
           const fileCount = new Set(batch.payload.patches.map((entry) => entry.path)).size;
           updateState({
             status: "PATCHING",
@@ -3194,7 +3241,7 @@ Fix Instructions:
           });
           const committed = await handleApplyPatch(batch);
           if (committed) {
-            state.harvestedPatches = [];
+            state.harvestedPatches = state.harvestedPatches.filter((p) => p.reviewStatus === "revision-pending");
             updateState({
               status: "COMMITTED",
               statusMessage: `\u{1F389} Atomic batch (${total} patches across ${fileCount} files) committed in 1 commit!`
@@ -3253,20 +3300,21 @@ Fix Instructions:
           state.harvestedPatches = state.harvestedPatches.filter((p) => !supersededPatchIds.has(p.id));
           supersededPatchIds.clear();
         }
+        if (isRevisionPending(patch.id, currentReviewScope2())) {
+          return;
+        }
         try {
           const pendingList = getPendingForScope(currentReviewScopeKey());
           const thisPaths = (patch.payload?.patches || []).map((op) => op.path).filter((path) => Boolean(path));
           for (const pending of pendingList) {
             if (!pathsOverlap(thisPaths, pending.paths)) continue;
-            if (pending.patchId && pending.patchId !== patch.id) {
+            if (pending.patchId === patch.id) continue;
+            if (pending.patchId) {
               state.harvestedPatches = state.harvestedPatches.filter((p) => p.id !== pending.patchId);
             }
             restoreRevisionPending(pending.patchId, currentReviewScope2());
           }
         } catch {
-        }
-        if (isRevisionPending(patch.id, currentReviewScope2())) {
-          return;
         }
         const next = enqueueHarvestedPatch(state.harvestedPatches, patch);
         if (next === state.harvestedPatches) return;
@@ -3957,16 +4005,27 @@ Fix Instructions:
       });
       processCanvasCards();
     }
+    let scanScheduled = false;
+    function scheduleScan() {
+      if (scanScheduled) return;
+      scanScheduled = true;
+      const schedule = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (fn) => setTimeout(fn, 50);
+      schedule(() => {
+        scanScheduled = false;
+        scanDOM();
+      });
+    }
     const observer = new MutationObserver(() => {
-      scanDOM();
+      scheduleScan();
     });
     if (typeof document !== "undefined") {
+      const obsOptions = { childList: true, subtree: true, characterData: true };
       if (document.body) {
-        observer.observe(document.body, { childList: true, subtree: true });
+        observer.observe(document.body, obsOptions);
       } else {
         document.addEventListener("DOMContentLoaded", () => {
           if (document.body) {
-            observer.observe(document.body, { childList: true, subtree: true });
+            observer.observe(document.body, obsOptions);
           }
         });
       }

@@ -149,7 +149,7 @@ export async function scanTarGzipStream(
   let nextPaxPath: string | null = null;
 
   const fileTreeEntries: string[] = [];
-  const files: { path: string; content: string }[] = [];
+  const files: { path: string; content: string; bytes?: number }[] = [];
   const dynamicIgnorePatterns: string[] = [];
   const textDecoder = new TextDecoder();
   const skippedFiles: Array<{ path: string; reason: 'too_large' | 'stream_cap'; bytes?: number; chars?: number }> = [];
@@ -339,7 +339,7 @@ export async function scanTarGzipStream(
           dynamicIgnorePatterns.push(...newPatterns);
           for (let i = files.length - 1; i >= 0; i--) {
             if (matchesIgnorePattern(files[i].path, dynamicIgnorePatterns)) {
-              totalCollectedBytes = Math.max(0, totalCollectedBytes - files[i].content.length);
+              totalCollectedBytes = Math.max(0, totalCollectedBytes - (files[i].bytes ?? new TextEncoder().encode(files[i].content).length));
               files.splice(i, 1);
             }
           }
@@ -358,7 +358,7 @@ export async function scanTarGzipStream(
 
       totalCollectedBytes += size;
       fileTreeEntries.push(relPath);
-      files.push({ path: relPath, content });
+      files.push({ path: relPath, content, bytes: size });
     }
   } catch (err: any) {
     throw new TarScanError(`Error processing tarball stream: ${err.message}`, headOid);

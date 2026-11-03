@@ -1,53 +1,144 @@
 # Gemini-to-GitHub Bridge (.info)
 
-Universelle Edge-Brücke und Browser-Integration für atomare 1-Click-Git-Commits und Search/Replace-Patches direkt aus **Google Gemini** (`gemini.google.com`) und **Google AI Studio** (`aistudio.google.com`) in beliebige GitHub-Repositories.
+Universal Edge Bridge and browser integration for atomic 1-click Git commits and search/replace patches directly from **Google Gemini** (`gemini.google.com`) and **Google AI Studio** (`aistudio.google.com`) into GitHub repositories.
+
+> **Daily Workflow Guide:** See [`howto.info`](file:///Y:/projekte2026/website/gitTrans/githubgeminibridge/howto.info) for the step-by-step practical usage manual.
 
 ---
 
-## 1. Installation im Browser
+## 1. Browser Installation & Client Setup
 
-Um die 1-Click-Commit-Buttons in Google Gemini und Google AI Studio zu nutzen:
+To use the 1-click commit buttons and HUD drawer in Google Gemini and Google AI Studio:
 
-1. **Tampermonkey** oder **Violentmonkey** im Browser öffnen.
-2. **Neues Skript erstellen**.
-3. **Inhalt von `gemini-bridge.user.js` hineinkopieren und speichern.**
+1. Open **Tampermonkey** or **Violentmonkey** in your browser.
+2. Create a new userscript.
+3. Paste the contents of [`gemini-bridge.user.js`](file:///Y:/projekte2026/website/gitTrans/githubgeminibridge/gemini-bridge.user.js) and save.
 
-### Konfiguration im Browser:
-- Nach der Installation erscheint auf `gemini.google.com` und `aistudio.google.com` ein Einstellungs-Icon bzw. Bridge-Badge.
-- Hier können die **Worker-URL** (Standard: `https://gemini-git-bridge.sikanda.workers.dev`), das **Bridge-Secret**, das **Standard-Repository** (`owner/repo`) und der **Standard-Branch** (z. B. `preview` oder `main`) hinterlegt werden.
+### Browser Configuration (Shadow-DOM HUD):
+- The floating trigger icon (`⚡ Gemini Edge HUD`) appears at the bottom-right of `gemini.google.com` and `aistudio.google.com`.
+- Configure the **Worker URL** (e.g. `https://gemini-git-bridge.sikanda.workers.dev`), **Bridge Secret**, **GitHub Repository** (`owner/repo`), and **Source Branch** (e.g. `main` or `preview`).
+- Hovering over the repository field reveals its full canonical name (`owner/repo`) even when the recent repositories dropdown is collapsed.
 
 ---
 
 ## 2. Cloudflare Worker Setup & Deployment
 
-Der Worker-Code liegt im Unterverzeichnis `cf-gemini-git-bridge/`.
+Worker source code resides in `packages/edge-worker/` (legacy deployment folder `cf-gemini-git-bridge/`).
 
-### Schnellbefehle (Wrangler CLI)
-Vor der Ausführung immer in das Verzeichnis wechseln:
+### Wrangler CLI Quick Commands
 ```bash
-cd cf-gemini-git-bridge
+cd packages/edge-worker
+npm install
+npx wrangler dev          # Local simulation
+npx wrangler deploy       # Production edge deployment
+npx wrangler secret put GITHUB_TOKEN   # Encrypted GitHub Personal Access Token
+npx wrangler secret put BRIDGE_SECRET  # Shared secret for browser-to-worker auth
 ```
 
-- **Abhängigkeiten installieren:** `npm install`
-- **Lokaler Test:** `npx wrangler dev`
-- **Live Deployment:** `npx wrangler deploy`
-- **GitHub Token hinterlegen:** `npx wrangler secret put GITHUB_TOKEN`
-- **Bridge Secret hinterlegen:** `npx wrangler secret put BRIDGE_SECRET`
-
-### Credentials (Cloudflare Secrets)
-- `GITHUB_TOKEN`: Fine-Grained Personal Access Token (Permissions: `Contents: Read and write`)
-- `BRIDGE_SECRET`: Shared Secret zur Authentifizierung der API-Calls (`Authorization: Bearer <token>` oder `x-bridge-secret: <token>`)
+### Credentials & Cloudflare Secrets
+- `GITHUB_TOKEN`: Fine-Grained Personal Access Token (Repository permissions: `Contents: Read and write`). Stored encrypted in Cloudflare, never sent to the browser.
+- `BRIDGE_SECRET`: Shared secret used to authenticate incoming API requests (`Authorization: Bearer <token>` or `x-bridge-secret: <token>`).
 
 ---
 
-## 3. Endpunkte & Nutzung
+## 3. Endpoints & API Contract
 
-- `GET /health` (oder `GET /`): Öffentlicher Status-Check (prüft, ob Worker läuft und Secrets gesetzt sind).
-- `POST /push` (oder `/commit`): Führt atomare Commits und Search/Replace-Patches aus.
-- `POST /graphql`: Authentifizierter Proxy für freie GitHub GraphQL Abfragen.
+- `GET /health` (or `GET /`): Public status check (verifies worker operational status and secret configuration).
+- `POST /api/mix`: V2 Tarball streaming (1 subrequest), RAM-filtered code extraction, atomic Repomix chunking, and 40-character `headOid` retrieval.
+- `POST /api/patch`: V2 multi-file search/replace, preflight linter, dry-run simulation, and atomic commit against `expectedHeadOid`.
+- `POST /push` (or `/commit`): V1 legacy unified endpoint (100% backward compatible with identical validation semantics).
+- `POST /graphql`: Authenticated proxy for raw GitHub GraphQL API operations.
+- `POST /api/webhook/github`: HMAC-SHA256 validated webhook bridge (`202 Accepted` with asynchronous processing via `ctx.waitUntil`).
 
 ---
 
-## 4. Schutz vor Code-Kürzungen (Hard Guardrail)
+## 4. Anti-Placeholder Hard Guardrail
 
-Der Worker lehnt Commits automatisch ab (`400 Bad Request`), falls die Patches oder Dateiinhalte Platzhalter wie `// ... existing code ...` oder `/* ... rest of code ... */` enthalten. Damit wird verhindert, dass unvollständiger KI-Code bestehende Dateien zerstört.
+The Edge Worker immediately rejects incoming patches with **`400 Bad Request`** if any replacement content contains AI truncation placeholders such as:
+- `// ... existing code ...`
+- `/* ... rest of code ... */`
+- `# ... remaining code ...`
+
+*Rationale:* Prevents incomplete code snippets generated by LLMs from accidentally deleting existing functions or stripping critical source logic.
+
+---
+
+## 5. HEAD OID & Optimistic Concurrency Control (OCC)
+
+To prevent *mid-air collisions* (accidentally overwriting commits pushed by others while Gemini is generating code) without locking the repository, the bridge uses **Optimistic Concurrency Control (OCC)**:
+
+- **HEAD OID (Snapshot Anchor):** The exact 40-character SHA commit hash of the target branch at the time context was read.
+- **Mix Phase (`/api/mix`):** Extracted directly from the PAX Global Extended Header (`typeflag === 'g'`, `comment=<sha>`) of GitHub's tarball stream. Stored in the HUD scoped to `repo#branch`.
+- **Patch Phase (`/api/patch`):**
+  1. The HUD sends `expectedHeadOid` (and optionally `expectedTargetHeadOid`) in the patch payload.
+  2. The worker resolves the remote branch HEAD via GitHub GraphQL.
+  3. **Match (`remoteHead === expectedHeadOid`):** Patch applies in memory and commits atomically via GraphQL `createCommitOnBranch(expectedHeadOid)`.
+  4. **Mismatch:** Immediate abort with `status: "GIT_CONFLICT"` — protects against dirty overwrites.
+- **Live HEAD Recovery:** If the snapshot OID is missing in the browser (e.g. fresh session or cleared storage), the HUD automatically resolves the current remote HEAD in 1 GraphQL call without forcing a full "Mix Repo" reload.
+
+---
+
+## 6. Zero-PAT Security & Dual-Secret Trust Boundary
+
+The bridge adheres to a strict Zero-Trust security model:
+
+- **Zero-PAT Guarantee:** A GitHub Personal Access Token (`GITHUB_TOKEN` / `GITHUB_PAT`) is **never stored, transmitted, or accessible in browser storage**.
+- **Dual-Secret Validation:** Only the Cloudflare Edge Worker holds the GitHub credential in encrypted runtime secrets. The browser userscript holds only the user-defined `BRIDGE_SECRET`.
+- **Safe CSP / CORS Bypass:** The browser userscript relies on Tampermonkey's privileged `GM_xmlhttpRequest` API to communicate with the Cloudflare Worker domain, completely avoiding cross-origin script injection into host Google domains.
+
+---
+
+## 7. In-Memory Preflight Linter & Non-Fail-Fast AST Validator
+
+Before any change is committed to GitHub, the worker runs an in-memory validation pipeline on modified files:
+
+- **OXC AST Parser:** Fast in-memory AST and lexical syntax analysis for TypeScript (`.ts`), TSX (`.tsx`), JavaScript (`.js`), JSX (`.jsx`), and JSON (`.json`). The lexer accounts for JSX self-closing tags and TypeScript union type expressions.
+- **Non-Fail-Fast Error Aggregation:** The linter does not halt on the first syntax error. It scans **all** changed files and aggregates all syntactic and semantic issues into a complete `errors: LinterError[]` list.
+- **Custom Rule Enforcement:** Evaluates `forbidPatterns` (e.g. banning `debugger`, `eval`), `requireExports` (ensuring required public interfaces are not deleted), and placeholder checks before triggering git mutations.
+
+---
+
+## 8. Self-Healing Closed Loop & Auto-Pilot Engine
+
+When preflight validation fails, the bridge enters a self-healing error recovery cycle:
+
+- **Failure Packaging:** If linter errors exist, `/api/patch` responds with `status: "PREFLIGHT_FAILED"` along with file paths, line numbers, and error descriptions.
+- **Synthesized Prompt Injection:** The HUD parses the errors, constructs a targeted `#solve` correction prompt, and automatically injects it into the Gemini / AI Studio chat input.
+- **Auto-Pilot Mode:** If `Auto-Pilot` is checked, the HUD submits the prompt automatically up to a maximum safety threshold of `retryCount < 3`. A manual fallback button (`🔧 Send Self-Healing Prompt to Chat`) is available if Auto-Pilot is disabled.
+- **Queue Replacement:** When Gemini provides a corrected patch, the HUD deduplicates and automatically replaces the superseded faulty queue items with the new consolidated patch.
+
+---
+
+## 9. Tarball Streaming, 128 MB RAM Protection & Repomix Atomic Chunking
+
+- **1-Subrequest Tarball Streaming:** The worker fetches the repository archive via GitHub's tarball API in a single HTTP subrequest and decompresses it on the fly using `DecompressionStream('gzip')`.
+- **512-Byte Header-Level Filtering:** To stay within Cloudflare Worker's strict 128 MB RAM ceiling, entries matching ignore patterns (`node_modules`, `.git`, binary assets) or exceeding `512 KB` are discarded at the 512-byte TAR header level **before** file contents are read into memory.
+- **Atomic File Chunking:** Repomix chunks partition code cleanly at file boundaries (a file is never cut across two chunks). Chunks conform to an 85k-character target budget, a 100k hard limit, and a maximum of 10 attachment parts chips for Gemini input fields.
+
+---
+
+## 10. HUD Queue Mechanics, Deduplication & Atomic Batch Commits
+
+- **Real-Time Harvesting:** A `MutationObserver` continuously watches the chat stream and Gemini Canvas cards, automatically harvesting V2 JSON patches or V1 Search/Replace blocks.
+- **Content-Signature Deduplication:** Every harvested snippet receives a stable content-derived hash ID (`computePatchSignature`). Identical re-renders or redundant AI responses are discarded to prevent queue pollution.
+- **Holistic Check (`🔍 Check All`):** Preflights all queued files in dry-run mode (`dryRun: true`) without creating branches or touching remote git history.
+- **Atomic Batch Commit (`⚡ Apply All`):** Coalesces all valid patches across multiple files into **one single atomic batch commit** via GitHub GraphQL `createCommitOnBranch`. If unresolvable paths exist, a sequential FIFO fail-fast fallback applies.
+- **Batch Formula (`🧩 Batch Formula`):** Injects a pre-formatted V2 multi-file prompt template with repository scope and anchor rules directly into the chat prompt.
+
+---
+
+## 11. Multi-Account Profiles & Foreign-Owner Protection
+
+- **Dual-Account Switching (`👤 Account 1 / 2`):** Enables instant 1-click toggling between two separate GitHub accounts (e.g. personal vs. organization) with fully isolated local configuration keys (`account1_*`, `account2_*`). Switching automatically clears the queue and resets snapshot OIDs.
+- **Foreign Owner Classification:** The HUD verifies whether the selected repository matches the active profile owner:
+  - If a foreign owner is detected, an amber warning banner is displayed.
+  - Mix operations remain allowed (read-only), but patch commits are blocked in the UI to prevent accidental pushes to third-party repositories.
+
+---
+
+## 12. Hybrid Routing & Webhook Architecture
+
+The bridge supports two execution topologies:
+
+- **Path A (Local CLI):** Located in `packages/local-cli/`. Runs locally via Node.js using `@google/genai` or direct API keys, executing in-memory preflight lints (`applyPatchesInMemory` + `runPreflightLinter`) and direct git filesystem commits.
+- **Path B (Edge Webhook):** Located in `packages/edge-worker/` (`POST /api/webhook/github`). Validates incoming GitHub push webhook payloads using Web Crypto HMAC-SHA256 signatures, returns an immediate `202 Accepted`, and dispatches asynchronous bridge workflows in the background via `ctx.waitUntil`.

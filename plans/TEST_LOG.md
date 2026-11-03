@@ -632,3 +632,17 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-1793632005087] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [plan-1793632005087] verified: repoHistory dedup by repoKey & pure repo slug extraction in normalizeEntry
 [plan-1793632005087] verified: updateChecker last_executed_version tracking & persistent 'Hit reload to use the updated interface' update banner with reload action
+
+[plan-1793701843711] npm --prefix packages/userscript-hud run typecheck: PASS (0 errors)
+[plan-1793701843711] npm --prefix packages/edge-worker run typecheck: PASS (0 errors)
+[plan-1793701843711] npm --prefix packages/local-cli run typecheck: PASS (0 errors)
+[plan-1793701843711] npm --prefix packages/userscript-hud run build: PASS (bundle rebuilt and synced to root gemini-bridge.user.js)
+[plan-1793701843711] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-1793701843711] file length audit: all 26 TS files < 500 lines (max: patcher.ts @ 406 lines, harvester.ts @ 443 lines)
+[plan-1793701843711] verified: parked revision-pending patches preserved on reload & applyAll
+[plan-1793701843711] verified: DOM node order in hudRender correctly places itemTitle/itemSub before pendingNote
+[plan-1793701843711] verified: harvester MutationObserver characterData + RAF debouncing
+[plan-1793701843711] verified: branchResolver single source of truth, dead code eliminated in worker
+[plan-1793701843711] verified: exact UTF-8 byte tracking in mixerTarScan
+[plan-1793701843711] verified: release batch scripts syntax and git staging safety
+[plan-1793701843711] verified: UTF-8 encoding sanitized in userscript-shadow-hud.md

@@ -453,17 +453,29 @@ export function startDomHarvester(
     processCanvasCards();
   }
 
+  let scanScheduled = false;
+  function scheduleScan() {
+    if (scanScheduled) return;
+    scanScheduled = true;
+    const schedule = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn: () => void) => setTimeout(fn, 50);
+    schedule(() => {
+      scanScheduled = false;
+      scanDOM();
+    });
+  }
+
   const observer = new MutationObserver(() => {
-    scanDOM();
+    scheduleScan();
   });
 
   if (typeof document !== 'undefined') {
+    const obsOptions: MutationObserverInit = { childList: true, subtree: true, characterData: true };
     if (document.body) {
-      observer.observe(document.body, { childList: true, subtree: true });
+      observer.observe(document.body, obsOptions);
     } else {
       document.addEventListener('DOMContentLoaded', () => {
         if (document.body) {
-          observer.observe(document.body, { childList: true, subtree: true });
+          observer.observe(document.body, obsOptions);
         }
       });
     }

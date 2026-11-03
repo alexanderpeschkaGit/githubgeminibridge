@@ -1,5 +1,5 @@
 import type { HudConfig, HudState } from '../types';
-import { saveHudConfig, sanitizeNoGithubPat, sanitizeRepo } from '../services/storage';
+import { formatFullRepoName, saveHudConfig, sanitizeNoGithubPat, sanitizeRepo } from '../services/storage';
 
 import type { HudDomElements } from './hudStylesAndDom';
 
@@ -32,38 +32,60 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     refreshRepoHistorySelect?.();
   };
 
+  const updateRepoTooltips = () => {
+    const full = formatFullRepoName(dom.repoInput.value || config.repo, dom.ownerInput.value || config.owner);
+    const tip = full ? `Repository: ${full}` : 'GitHub Repository (owner/repo)';
+    dom.repoInput.title = tip;
+    dom.inputCombo.title = tip;
+    const branchVal = dom.branchInput.value || config.branch;
+    dom.trigger.title = full
+      ? `Gemini Edge HUD (${full}${branchVal ? ` @ ${branchVal}` : ''})`
+      : 'Gemini Edge HUD';
+  };
+
   dom.repoInput.onchange = () => {
     try {
       const sanitized = sanitizeRepo(sanitizeNoGithubPat(dom.repoInput.value.trim(), 'repo'));
       const previousRepo = config.repo;
       config.repo = sanitized;
       dom.repoInput.value = sanitized;
+      updateRepoTooltips();
       saveHudConfig({ repo: sanitized });
       if (sanitized !== previousRepo) resetPatchOidState(`Repository changed to "${sanitized}".`);
       recordCurrentHistory();
     } catch (e: any) {
       alert(e.message);
       dom.repoInput.value = config.repo;
+      updateRepoTooltips();
     }
   };
+
+  dom.repoInput.addEventListener('input', updateRepoTooltips);
+  dom.repoInput.addEventListener('mouseenter', updateRepoTooltips);
+  dom.inputCombo.addEventListener('mouseenter', updateRepoTooltips);
 
   dom.ownerInput.onchange = () => {
     try {
       const sanitized = sanitizeNoGithubPat(dom.ownerInput.value.trim(), 'owner');
       config.owner = sanitized;
+      updateRepoTooltips();
       saveHudConfig({ owner: sanitized });
       recordCurrentHistory();
     } catch (e: any) {
       alert(e.message);
       dom.ownerInput.value = config.owner;
+      updateRepoTooltips();
     }
   };
+
+  dom.ownerInput.addEventListener('input', updateRepoTooltips);
 
   dom.branchInput.onchange = () => {
     try {
       const sanitized = sanitizeNoGithubPat(dom.branchInput.value.trim(), 'branch');
       const previousBranch = config.branch;
       config.branch = sanitized;
+      updateRepoTooltips();
       saveHudConfig({ branch: sanitized });
       if (sanitized !== previousBranch) resetPatchOidState(`Branch changed to "${sanitized}".`);
       recordCurrentHistory();

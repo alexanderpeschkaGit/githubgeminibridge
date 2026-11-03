@@ -1,5 +1,6 @@
 import type { HarvestedPatch, HudConfig, HudState } from '../types';
 import { injectPromptText } from '../dom/injector';
+import { formatFullRepoName } from '../services/storage';
 import { buildSelfHealingPrompt, MAX_SELF_HEALING_RETRIES } from '../services/selfHealing';
 import { createHudElement, type HudDomElements } from './hudStylesAndDom';
 import {
@@ -46,6 +47,18 @@ export function renderHudState({
 }: HudRenderDeps): void {
   dom.triggerBadge.className = `hud-trigger-badge ${state.status.toLowerCase()}`;
   dom.triggerBadge.textContent = state.status;
+
+  const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+  const repoTip = fullRepo ? `Repository: ${fullRepo}` : 'GitHub Repository (owner/repo)';
+  if (dom.repoInput) {
+    dom.repoInput.title = repoTip;
+  }
+  if (dom.inputCombo) {
+    dom.inputCombo.title = repoTip;
+  }
+  dom.trigger.title = fullRepo
+    ? `Gemini Edge HUD (${fullRepo}${config.branch ? ` @ ${config.branch}` : ''})`
+    : 'Gemini Edge HUD';
 
   if (state.headOid) {
     dom.oidBadge.textContent = state.headOid;
@@ -179,9 +192,10 @@ export function renderHudState({
       itemTitle.title = pathLabel;
       const itemSub = createHudElement('div', 'hud-patch-item-sub', patch.commitMessage);
       itemSub.title = patch.commitMessage;
-
       meta.appendChild(itemTitle);
       meta.appendChild(itemSub);
+
+
       if (patch.reviewStatus === 'revision-pending') {
         const pendingNote = createHudElement('div', 'hud-patch-item-pending-note', '⏸️ Revision pending — ignored after reload until restored or replaced');
         pendingNote.style.cssText = 'color: #fbbf24; font-size: 10px; margin-top: 2px;';
@@ -234,8 +248,7 @@ export function renderHudState({
         actions.appendChild(reviseBtn);
       }
 
-      meta.appendChild(itemTitle);
-      meta.appendChild(itemSub);
+
       item.appendChild(meta);
       item.appendChild(actions);
       dom.patchQueueEl.appendChild(item);

@@ -204,6 +204,7 @@ export interface HudDomElements {
   updateBanner: HTMLDivElement;
   updateBannerText: HTMLSpanElement;
   updateBannerBtn: HTMLButtonElement;
+  inputCombo: HTMLDivElement;
   repoInput: HTMLInputElement;
   repoHistoryBtn: HTMLButtonElement;
   repoHistoryMenu: HTMLDivElement;

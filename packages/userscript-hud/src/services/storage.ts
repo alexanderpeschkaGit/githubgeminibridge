@@ -52,6 +52,17 @@ export function sanitizeRepo(repoStr: string): string {
   return cleaned.trim();
 }
 
+/**
+ * Formats a repository name into owner/repo format if owner is known.
+ */
+export function formatFullRepoName(repo: string, owner?: string): string {
+  const cleanRepo = sanitizeRepo(repo || '');
+  const cleanOwner = (owner || '').trim();
+  if (!cleanRepo) return '';
+  if (cleanRepo.includes('/')) return cleanRepo;
+  return cleanOwner ? `${cleanOwner}/${cleanRepo}` : cleanRepo;
+}
+
 export function setStoredValue(key: string, value: string): void {
   const safeVal = sanitizeNoGithubPat(value, key);
   try {

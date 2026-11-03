@@ -5,7 +5,6 @@ import {
   parseRepoOwner,
   BranchNotFoundError,
   getBranchHeadOid,
-  createBranchRef,
   fetchMultipleFilesViaGraphQL,
   createCommitOnBranch
 } from '../utils/github';
@@ -226,30 +225,8 @@ export async function handleCommitRequest(
           `Target branch "${effectiveTargetBranch}" does not exist and createBranchIfNeeded is false.`
         );
       }
-      const baseOidForCreate = body.expectedHeadOid || sourceInfo.headOid;
-      try {
-        const createdRef = await createBranchRef(
-          owner,
-          repo,
-          effectiveTargetBranch,
-          baseOidForCreate,
-          githubToken,
-          sourceInfo.repositoryId
-        );
-        createdBranch = true;
-        targetInfo = {
-          headOid: createdRef.oid || baseOidForCreate,
-          resolvedBranch: normalizeBranch(effectiveTargetBranch),
-          repositoryId: sourceInfo.repositoryId
-        };
-      } catch (createErr: any) {
-        try {
-          targetInfo = await getBranchHeadOid(owner, repo, effectiveTargetBranch, githubToken);
-        } catch {
-          const classified = classifyGitHubError(createErr, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
-          throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
-        }
-      }
+      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
+      throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
     }
 
     if (body.expectedTargetHeadOid && targetInfo.headOid !== body.expectedTargetHeadOid) {
