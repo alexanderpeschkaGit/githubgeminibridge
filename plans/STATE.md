@@ -2,7 +2,7 @@
 
 > **Verwendungszweck:** Single Source of Truth für den aktuellen Projektfortschritt.
 
-> **Crash- & Quota-Recovery:** Bei Neustart eines Chats oder Subagenten zuerst diese Datei und die letzten 25 Zeilen von `plans/EXECUTION_LOG.md` sowie `plans/TEST_LOG.md` lesen!
+> **Crash- & Quota-Recovery:** Bei Neustart eines Chats oder Subagenten zuerst diese Datei und `plans/TEST_LOG.md` lesen!
 
 ## Aktuelle Phase
 - **Aktive Stufe:** Version 0.80.23 gehärtet. Plan `1793701843711` (#exec) vollständig abgeschlossen (`PASS`). Geparkte `revision-pending` Patches bleiben nach Reload und `Apply All` persistent erhalten; DOM-Rendering-Reihenfolge korrigiert; Harvester mit `characterData` & RAF-Debouncing; toter `BranchNotFoundError`-Fallback in Patcher/CommitLegacy entfernt; TAR Byte-Accounting exakt; Windows-Batch-Skripte bereinigt; Regelwerk-Doku-Drift behoben.

@@ -20,7 +20,7 @@ Read-only: inspect context, never modify project files or run state-changing act
 1. `node scripts/plan-registry.mjs generate-id` → `planId`.
 2. Write the plan to `.tmp/plans/<planId>.md` (SSOT).
 3. `plan-registry.mjs register <planId> .tmp/plans/<planId>.md <exec|exec-wave> <tier> <baseSha> <description>` with `baseSha = git rev-parse HEAD`.
-4. Append `PLAN_START <planId>` / `PLAN_DONE <planId>` to `plans/EXECUTION_LOG.md`.
+4. (Mode E only): Append `PLAN_START <planId>` / `PLAN_DONE <planId>` to `plans/EXECUTION_LOG.md` if session logging is active.
 5. **Auto-Grill:** unresolved architecture choices, high-risk trade-offs, or open dependencies ⇒ run `#grillme` before finalizing.
 
 ## 2. Execution Metadata Header (mandatory, top of plan)

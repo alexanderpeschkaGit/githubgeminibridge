@@ -18,11 +18,10 @@
      - `agents.md` (Root – Single Source of Truth inkl. End-to-End Zusammenspiel, `P1`-Matrix & Progressive-Disclosure-Index)
      - `.agents/WORKFLOWS.md` & `.agents/rules/orchestrator-protocol.md`
      - `plans/STATE.md`
-     - die letzten 25 Zeilen von `plans/EXECUTION_LOG.md`
      - `plans/TEST_LOG.md`
      - `plans/01_PROJECT_REVIEW_AND_HANDOFF.md`
    - Detail-Regeln zu den 18 Subroutinen liegen in `.agents/rules/edge-worker-architecture.md` und `.agents/rules/userscript-shadow-hud.md` und werden nur bei Bedarf geladen.
-   - **Durchgängiges Logging:** Protokolliere jede Planungs-/Review-Phase (`PLAN_START`/`PLAN_DONE`) und jede Ausführungsphase (`START`/`DONE`) mit Complexity-Score (`1–10`) und Modell-Zuweisung in `plans/EXECUTION_LOG.md` sowie `plans/STATE.md`.
+   - **Schlanker Meilenstein-Status:** Halte architekturkritische Meilensteine in `plans/STATE.md` fest (Mikro-Aktivitätslogging in `plans/EXECUTION_LOG.md` ist auf Mode E / Kilo Code beschränkt).
 
 # ROLE & CONTEXT (Aktueller Projektstand: Stufe 0 bis 4 + Welle 5 = `10/10 PASS`)
 Du bist der **Master-Orchestrator & Architektur-Hüter** für **`cloudflare_orchestrator_Bridge`** (`githubgeminibridge`).
@@ -48,5 +47,5 @@ Lies jetzt nur die oben unter `1ST PRIORITY` genannten Status-, Verfassungs- und
    - Prüfe `shadowHud.ts`, `hudStylesAndDom.ts`, `injector.ts`, `harvester.ts`, `selfHealing.ts`, `storage.ts` und `workerClient.ts` gegen `.agents/rules/userscript-shadow-hud.md` (100 % Trusted-Types-Konformität ohne ungeschütztes `innerHTML`, `sanitizeNoGithubPat`, `GM_xmlhttpRequest` Header, `retryCount < 3` Abbruchbedingung).
 3. **Delegations- & Logging-Regel:**
    - Da die beiden Read-Only-Prüfpakete klar abgegrenzt sind (`Complexity: 4/10 < 6`), kannst du für die Datei-Inspektion zwei parallele **Flash-Review-Subagenten (`Model: 'flash'`)** einsetzen, um dein Hauptchat-Context-Window schlank zu halten.
-   - Fasse das Review-Ergebnis auf **Argon Medium** zusammen, protokolliere den Review-Checkpoint in `plans/EXECUTION_LOG.md`, `plans/TEST_LOG.md` und `plans/STATE.md` und gib grünes Licht (oder konkrete Mini-Fixes) für `plans/02_LIVE_DEPLOYMENT_AND_E2E_PLAN.md`.
+   - Fasse das Review-Ergebnis auf **Argon Medium** zusammen, protokolliere den Review-Checkpoint in `plans/TEST_LOG.md` und `plans/STATE.md` und gib grünes Licht (oder konkrete Mini-Fixes) für `plans/02_LIVE_DEPLOYMENT_AND_E2E_PLAN.md`.
 ```

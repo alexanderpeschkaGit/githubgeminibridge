@@ -20,7 +20,7 @@ Execute multi-batch plans (`plans/Batch_*.md` or `.tmp/plans/<planId>.md`) in se
 
 1. Bind to exactly one `planId`; never mix batches from different plans. Verify `baseSha` against `git rev-parse HEAD` (mismatch ⇒ warn + confirm).
 2. Check that each wave's File Inventories are disjoint and do not collide with other `RUNNING` plans; then `plan-registry.mjs lock <planId> <files...>` and `start <planId>`.
-3. Append `START <planId> wave <X>` to `plans/EXECUTION_LOG.md` per phase/wave.
+3. (Mode E only): Append `START <planId> wave <X>` to `plans/EXECUTION_LOG.md` per phase/wave.
 
 ## 2. 3-Tier Per-Batch Routing (lockstep)
 
@@ -63,7 +63,7 @@ Triggering `#exec-wave` authorizes per-batch `Model` overrides in Mode A (Kilo/C
    - One targeted Coordinator fix; still failing ⇒ re-delegate that batch's files to `pro` (`Role: 'Batch Executor'`, same prompt) and emit `[🚨 Watch Escalation Stream (PRO)](conversation://<id>)`.
    - **Budget mode** (`--no-pro`, `--no-pro-escalation`, `#dflash`, user instruction) or **Pro quota exhausted** (after 2 Flash attempts) ⇒ **Graceful Pause (Dirty Inspection):** keep files on disk (no `git checkout`/`reset`), show scoped diff + failing lines, log `BLOCKED_NEEDS_USER_INPUT`, alert `[Graceful Pause (Dirty Inspection): Wave halted without PRO escalation. Modified files preserved on disk for manual inspection.]`
 5. **Red-Team (any batch Score ≥ 8):** `TypeName: 'research'`, `Model: 'pro'`, `Role: 'Red-Team Auditor'` on that batch's files; emit `[🛡️ Watch Red-Team Audit](conversation://<id>)`; require `1. Verdict: [PASS | BLOCKING_ISSUES]` `2. Findings: [file:line bullets or "None"]`.
-6. **Checkpoint:** stage audited files explicitly (`git add <paths>`, never `.`/`-A`), one Conventional Commit per batch/wave on `main`. Append `DONE <planId> wave <X>` to `plans/EXECUTION_LOG.md`.
+6. **Checkpoint:** stage audited files explicitly (`git add <paths>`, never `.`/`-A`), one Conventional Commit per batch/wave on `main` (Mode E only: append `DONE <planId> wave <X>` to `plans/EXECUTION_LOG.md`).
 
 ## 6. Final Verification (after last phase)
 

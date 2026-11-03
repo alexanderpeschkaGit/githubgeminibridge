@@ -21,7 +21,7 @@ Global contract (`AGENTS.md` preflight, scope, `< 500` lines, Decision Gate, Sin
 
 1. Resolve `<planId>`: if omitted, use the single `RUNNING` plan (`plan-registry.mjs running`); otherwise list `queued` plans and ask the user to pick one. Never guess "most recent".
 2. Load `.tmp/plans/<planId>.md`. If `git rev-parse HEAD` ≠ `baseSha`, warn and require confirmation.
-3. `node scripts/plan-registry.mjs lock <planId> <scope.files...>`, then `start <planId>`. Append `START <planId> step <N|all>` to `plans/EXECUTION_LOG.md`.
+3. `node scripts/plan-registry.mjs lock <planId> <scope.files...>`, then `start <planId>`. (Mode E only: append `START <planId> step <N|all>` to `plans/EXECUTION_LOG.md`).
 4. `N = all` ⇒ run all remaining steps in order without routine confirmations.
 
 ## 2. 3-Tier Routing (lockstep)
@@ -71,7 +71,7 @@ Then verify the plan's **Acceptance & Invariant Checklist** point by point.
 4. Stage planned files explicitly (`git add <paths>`); never `git add .` / `-A`.
 5. Conventional Commit `type(scope): subject` + short rationale body.
 6. Never `git push` (Hard Stop).
-7. `plan-registry.mjs complete <planId>` + `release <planId>` (on abort: `abort` + `release`). Append `DONE <planId>` to `plans/EXECUTION_LOG.md` and the gate results to `plans/TEST_LOG.md`.
+7. `plan-registry.mjs complete <planId>` + `release <planId>` (on abort: `abort` + `release`). Record gate results to `plans/TEST_LOG.md` (Mode E only: append `DONE <planId>` to `plans/EXECUTION_LOG.md`).
 
 ## 8. Multi-IDE
 

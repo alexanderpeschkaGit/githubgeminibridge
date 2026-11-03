@@ -22,7 +22,7 @@
 **Nur das Nötigste laden:**
 - `AGENTS.md` (Orientierung)
 - `plans/STATE.md` 
-- Letzten 25 Zeilen von `plans/EXECUTION_LOG.md` und `plans/TEST_LOG.md`
+- `plans/TEST_LOG.md` (sowie optional `plans/EXECUTION_LOG.md`, falls Mode-E-Session-Logging aktiv ist)
 - Nur gezielt benötigte Dateien für die konkrete Frage/Planung
 
 **Vermeiden:**

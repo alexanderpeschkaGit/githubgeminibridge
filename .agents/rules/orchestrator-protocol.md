@@ -20,19 +20,18 @@ description: "Apply this rule when orchestrating multi-stage tasks, delegating t
 
 ---
 
-## 2. Minimal-Context Hub-and-Spoke & Durchgängiges Logging (Planung + Ausführung)
+## 2. Minimal-Context Hub-and-Spoke & Schlanker Meilenstein-Status (STATE.md)
 
 1. **Striktes Context-Window-Minimum im Hauptchat:**
-   - Der Master-Orchestrator liest zur Orientierung ausschließlich `agents.md`, `plans/STATE.md`, die **letzten 25 Zeilen** von `plans/EXECUTION_LOG.md` sowie `plans/TEST_LOG.md`.
-2. **Verpflichtendes Logging AUCH während Planung & Strukturierung (`EXECUTION_LOG.md` & `STATE.md`):**
-   - Nicht nur Code-Ausführungen, sondern **auch jede Planungs- und Strukturierungsphase** muss in `plans/EXECUTION_LOG.md` und `plans/STATE.md` protokolliert werden:
-     - Vor/bei einer Planungs- oder Strukturierungsphase: Eintrag `PLAN_START` / `PLAN_DONE` mit Zusammenfassung der Architektur-Entscheidung, dem ermittelten Complexity-Score (`X/10`), der Modell-Tier-Zuweisung (`FLASH_LITE`, `FLASH` oder `PRO`) und den vorbereiteten Blaupausen/Artefakten.
-     - Bei jeder Code-Ausführung durch Subagenten: Eintrag `START` und `DONE` (oder `BLOCKED_NEEDS_USER_INPUT`) in `plans/EXECUTION_LOG.md` sowie strukturierter Prüfbericht in `plans/TEST_LOG.md`.
+   - Der Master-Orchestrator liest zur Orientierung ausschließlich `agents.md`, `plans/STATE.md` sowie `plans/TEST_LOG.md`.
+2. **Schlanker Meilenstein-Status (`STATE.md`) vs. Mode E Mikro-Logging:**
+   - **Genereller Modus (Mode A / Antigravity / Standard):** Kein Turn-für-Turn-Mikro-Logging (`PLAN_START`/`START`/`DONE`) in Textdateien. Antigravity führt native Transkripte und Subagent-Meldungen; künstliches Notieren in Textdateien erzeugt Context-Bloat und Dateigrößen-Probleme. `plans/STATE.md` wird schlank ausschließlich bei echten Meilensteinen oder Versions-Abschlüssen gepflegt.
+   - **Mode E (Kilo Code / volatile Umgebungen):** Nur in Umgebungen mit aggressiver Kontext-Amnesie oder flüchtigen `task`-Subagenten führt Kilo Code bei Bedarf ein lokales Session-Log zur Crash-Wiederaufnahme.
 3. **Laufende Pflege von `agents.md`:**
    - Werden in einer Planungs- oder Strukturierungsphase neue Komponenten-Verträge, Routen oder `P1`-Prioritäten präzisiert, aktualisiert der Orchestrator `agents.md` (und die betroffene Datei in `.agents/rules/*.md`) direkt im selben Schritt.
 4. **Crash- & Quota-Recovery:**
    - Bei einem Verbindungsabbruch oder `Quota Exceeded`-Event genügt in einem neuen Chat folgender Startbefehl:
-     > *„Lies `agents.md`, `plans/STATE.md`, die letzten 25 Zeilen von `plans/EXECUTION_LOG.md` und `plans/TEST_LOG.md`. Setze die Orchestrierung am letzten Checkpoint gemäß unserer 3-Tier Modellpolitik fort.“*
+     > *„Lies `agents.md`, `plans/STATE.md` und `plans/TEST_LOG.md`. Setze die Orchestrierung am letzten Checkpoint gemäß unserer 3-Tier Modellpolitik fort.“*
 
 ---
 
@@ -53,7 +52,7 @@ description: "Apply this rule when orchestrating multi-stage tasks, delegating t
 ## 4. Das `#solve` 4-Phasen Meta-Protokoll
 
 1. **Phase 1 – Problem-Analyse & Impact-Mapping (Argon High):** Identifiziere alle direkt und indirekt betroffenen Dateien, `P1`-Prioritäten, Typ-Abhängigkeiten (`shared/types.ts`) und Edge-Cases.
-2. **Phase 2 – Strukturierter Exekutions-Plan & Complexity-Check (Argon High):** Lege die Reihenfolge der Datei-Modifikationen und den Complexity-Score (`1–10`) fest; protokolliere `PLAN_DONE` in `plans/EXECUTION_LOG.md`.
+2. **Phase 2 – Strukturierter Exekutions-Plan & Complexity-Check (Argon High):** Lege die Reihenfolge der Datei-Modifikationen und den Complexity-Score (`1–10`) fest; halte den Plan in einem Artefakt fest (bzw. in Mode E im lokalen Task-Log).
 3. **Phase 3 – Virtuelles Multi-Agenten-Review:**
    - *Architect:* Prüft Konformität gegen `agents.md` (`P1` aller Komponenten) und `.agents/rules/*.md`.
    - *Code Modifier:* Konstruiert minimale, eindeutige `search`/`replace`-Blöcke (ohne Platzhalter-Kommentare!).
