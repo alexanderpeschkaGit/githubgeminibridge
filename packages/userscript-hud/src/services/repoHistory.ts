@@ -24,9 +24,10 @@ function normalizeEntry(entry: RepoHistoryEntry): RepoHistoryEntry {
   const cleanedRepo = sanitizeRepo(entry.repo || '');
   const slashIdx = cleanedRepo.indexOf('/');
   const derivedOwner = slashIdx > 0 ? cleanedRepo.slice(0, slashIdx).trim() : '';
+  const pureRepo = slashIdx > 0 ? cleanedRepo.slice(slashIdx + 1).trim() : cleanedRepo;
   return {
     owner: (entry.owner || '').trim() || derivedOwner,
-    repo: cleanedRepo,
+    repo: pureRepo,
     branch: (entry.branch || '').trim(),
     targetBranch: (entry.targetBranch || '').trim() || undefined,
   };
@@ -54,7 +55,7 @@ export function loadRepoHistory(): RepoHistoryEntry[] {
       if (!p) continue;
       const n = normalizeEntry(p);
       if (!n.repo) continue;
-      const key = entryKey(n);
+      const key = repoKey(n);
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(n);

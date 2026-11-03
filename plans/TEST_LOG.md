@@ -624,3 +624,11 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261102222235-hx9t] release:patch: OK (0.80.20 -> 0.80.21); bundles written (dist/ and root)
 [plan-20261102222235-hx9t] bundle checks: buildSelfHealingPrompt/injectPromptText/buildReviewScopeKey/buildConvoKey/markRevisionPending/restoreRevisionPending present as bound calls; createHudElement present; createHudElement2 count 0
 
+
+[plan-1793632005087] npm --prefix packages/userscript-hud run typecheck: PASS (0 errors)
+[plan-1793632005087] npm --prefix packages/edge-worker run typecheck: PASS (0 errors)
+[plan-1793632005087] npm --prefix packages/local-cli run typecheck: PASS (0 errors)
+[plan-1793632005087] release:patch: OK (0.80.22 -> 0.80.23); bundles written (dist/ and root)
+[plan-1793632005087] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-1793632005087] verified: repoHistory dedup by repoKey & pure repo slug extraction in normalizeEntry
+[plan-1793632005087] verified: updateChecker last_executed_version tracking & persistent 'Hit reload to use the updated interface' update banner with reload action

@@ -65,6 +65,17 @@ export const HUD_STYLES = `
   .hud-update-banner.ok { background: #064e3b; color: #6ee7b7; border-color: #059669; }
   .hud-update-banner.error { background: #7f1d1d; color: #fca5a5; border-color: #dc2626; }
   .hud-update-banner .hud-btn { flex: 0 0 auto; padding: 4px 10px; font-size: 11px; }
+  .hud-update-banner .hud-btn-reload {
+    background: #0284c7; color: #ffffff; border-color: #38bdf8;
+  }
+  .hud-update-banner .hud-btn-reload:hover {
+    background: #0369a1; box-shadow: 0 2px 8px rgba(56, 189, 248, 0.4);
+  }
+  .hud-banner-dismiss-btn {
+    background: transparent; border: none; color: #cbd5e1; font-size: 14px;
+    line-height: 1; cursor: pointer; padding: 2px 4px; border-radius: 4px; flex: 0 0 auto;
+  }
+  .hud-banner-dismiss-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.15); }
   .hud-body {
     padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
   }

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.22
+// @version      0.80.23
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -718,6 +718,17 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   .hud-update-banner.ok { background: #064e3b; color: #6ee7b7; border-color: #059669; }
   .hud-update-banner.error { background: #7f1d1d; color: #fca5a5; border-color: #dc2626; }
   .hud-update-banner .hud-btn { flex: 0 0 auto; padding: 4px 10px; font-size: 11px; }
+  .hud-update-banner .hud-btn-reload {
+    background: #0284c7; color: #ffffff; border-color: #38bdf8;
+  }
+  .hud-update-banner .hud-btn-reload:hover {
+    background: #0369a1; box-shadow: 0 2px 8px rgba(56, 189, 248, 0.4);
+  }
+  .hud-banner-dismiss-btn {
+    background: transparent; border: none; color: #cbd5e1; font-size: 14px;
+    line-height: 1; cursor: pointer; padding: 2px 4px; border-radius: 4px; flex: 0 0 auto;
+  }
+  .hud-banner-dismiss-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.15); }
   .hud-body {
     padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
   }
@@ -1102,9 +1113,16 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
 
   // src/services/updateChecker.ts
   var SCRIPT_SOURCE_URL = "https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js";
+  var LAST_EXECUTED_VERSION_KEY = "last_executed_version";
   var LAST_CHECK_KEY = "script_update_last_check";
   var CHECK_INTERVAL_MS = 6 * 60 * 60 * 1e3;
   var CHECK_TIMEOUT_MS = 15e3;
+  function getLastExecutedVersion() {
+    return getStoredValue(LAST_EXECUTED_VERSION_KEY, "");
+  }
+  function setLastExecutedVersion(version) {
+    setStoredValue(LAST_EXECUTED_VERSION_KEY, (version || "").trim());
+  }
   function parseUserscriptVersion(source) {
     const block = (source || "").match(/\/\/\s*==UserScript==\r?\n([\s\S]*?)\/\/\s*==\/UserScript==/);
     if (!block) return "";
@@ -1203,14 +1221,37 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   var TRANSIENT_MESSAGE_MS = 6e3;
   function initHudUpdateBanner(dom, deps = {}) {
     const check = deps.check ?? checkForScriptUpdate;
+    const getLastVersion = deps.getLastVersion ?? getLastExecutedVersion;
+    const setLastVersion = deps.setLastVersion ?? setLastExecutedVersion;
+    const getRunningVersion = deps.getRunningVersion ?? getRunningScriptVersion;
+    const reload = deps.reload ?? (() => {
+      if (typeof window !== "undefined" && window.location && typeof window.location.reload === "function") {
+        window.location.reload();
+      }
+    });
     let hideTimer = null;
+    let currentAction = null;
     let installUrl = "";
     let installVersion = "";
-    const runningVersion = getRunningScriptVersion();
+    const runningVersion = getRunningVersion();
     if (runningVersion) {
       dom.updateCheckBtn.title = `Check published userscript version (running v${runningVersion})`;
     }
     dom.updateBanner.style.display = "none";
+    let dismissBtn = null;
+    if (typeof document !== "undefined" && typeof dom.updateBanner?.appendChild === "function") {
+      dismissBtn = document.createElement("button");
+      dismissBtn.className = "hud-banner-dismiss-btn";
+      dismissBtn.textContent = "\xD7";
+      dismissBtn.title = "Dismiss";
+      dismissBtn.type = "button";
+      dismissBtn.style.display = "none";
+      dismissBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        hide();
+      });
+      dom.updateBanner.appendChild(dismissBtn);
+    }
     const hide = () => {
       if (hideTimer) {
         clearTimeout(hideTimer);
@@ -1218,6 +1259,10 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       }
       installUrl = "";
       installVersion = "";
+      currentAction = null;
+      if (dismissBtn) {
+        dismissBtn.style.display = "none";
+      }
       dom.updateBanner.style.display = "none";
     };
     const show = (message, tone, action, persistent = false) => {
@@ -1225,18 +1270,27 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
         clearTimeout(hideTimer);
         hideTimer = null;
       }
-      installUrl = action ? action.url : "";
-      installVersion = action ? action.version : "";
+      currentAction = action ?? null;
+      installUrl = action?.url || "";
+      installVersion = action?.version || "";
       dom.updateBanner.className = `hud-update-banner ${tone}`;
       dom.updateBannerText.textContent = message;
       dom.updateBannerBtn.textContent = action ? action.label : "\xD7";
-      dom.updateBannerBtn.title = action ? "Open the Tampermonkey update page" : "Dismiss";
+      dom.updateBannerBtn.className = action?.className ? `hud-btn ${action.className}` : "hud-btn hud-btn-primary";
+      dom.updateBannerBtn.title = action ? action.onClick ? action.label : "Open the Tampermonkey update page" : "Dismiss";
+      if (dismissBtn) {
+        dismissBtn.style.display = action ? "inline-flex" : "none";
+      }
       dom.updateBanner.style.display = "flex";
       if (!persistent) {
         hideTimer = setTimeout(hide, TRANSIENT_MESSAGE_MS);
       }
     };
     dom.updateBannerBtn.addEventListener("click", () => {
+      if (currentAction?.onClick) {
+        currentAction.onClick();
+        return;
+      }
       if (!installUrl) {
         hide();
         return;
@@ -1248,8 +1302,17 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
         window.open(targetUrl, "_blank", "noopener");
       }
       show(
-        targetVersion ? `\u2139\uFE0F Reload this page after installing v${targetVersion} to activate it.` : "\u2139\uFE0F Reload this page after installing the update to activate it.",
-        "ok"
+        targetVersion ? `\u2139\uFE0F Reload this page after installing v${targetVersion} to activate it. Hit reload to use the updated interface.` : "\u2139\uFE0F Hit reload to use the updated interface.",
+        "ok",
+        {
+          label: "\u{1F504} Reload",
+          className: "hud-btn-primary hud-btn-reload",
+          onClick: () => {
+            hide();
+            reload();
+          }
+        },
+        true
       );
     });
     const runCheck = async (force) => {
@@ -1291,6 +1354,27 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     dom.updateCheckBtn.addEventListener("click", () => {
       void runCheck(true);
     });
+    if (runningVersion) {
+      const lastExecuted = getLastVersion();
+      if (!lastExecuted) {
+        setLastVersion(runningVersion);
+      } else if (lastExecuted !== runningVersion) {
+        setLastVersion(runningVersion);
+        show(
+          `Updated to v${runningVersion} \u2014 Hit reload to use the updated interface.`,
+          "ok",
+          {
+            label: "\u{1F504} Reload",
+            className: "hud-btn-primary hud-btn-reload",
+            onClick: () => {
+              hide();
+              reload();
+            }
+          },
+          true
+        );
+      }
+    }
     void runCheck(false);
   }
 
@@ -1428,9 +1512,10 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const cleanedRepo = sanitizeRepo(entry.repo || "");
     const slashIdx = cleanedRepo.indexOf("/");
     const derivedOwner = slashIdx > 0 ? cleanedRepo.slice(0, slashIdx).trim() : "";
+    const pureRepo = slashIdx > 0 ? cleanedRepo.slice(slashIdx + 1).trim() : cleanedRepo;
     return {
       owner: (entry.owner || "").trim() || derivedOwner,
-      repo: cleanedRepo,
+      repo: pureRepo,
       branch: (entry.branch || "").trim(),
       targetBranch: (entry.targetBranch || "").trim() || void 0
     };
@@ -1438,10 +1523,6 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   function repoKey(e) {
     const n = normalizeEntry(e);
     return `${n.owner.toLowerCase()}|||${n.repo.toLowerCase()}`;
-  }
-  function entryKey(e) {
-    const n = normalizeEntry(e);
-    return `${repoKey(n)}|||${n.branch.toLowerCase()}|||${(n.targetBranch || "").toLowerCase()}`;
   }
   function loadRepoHistory() {
     try {
@@ -1455,7 +1536,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
         if (!p) continue;
         const n = normalizeEntry(p);
         if (!n.repo) continue;
-        const key = entryKey(n);
+        const key = repoKey(n);
         if (seen.has(key)) continue;
         seen.add(key);
         out.push(n);
@@ -2967,7 +3048,11 @@ Fix Instructions:
     if (runningVersion && dom.title) {
       dom.title.textContent = `\u26A1 Cloudflare Edge HUD v${runningVersion}`;
     }
-    initHudUpdateBanner(dom);
+    try {
+      initHudUpdateBanner(dom);
+    } catch (bannerErr) {
+      console.warn("[Gemini Edge HUD] Failed to initialize update banner:", bannerErr);
+    }
     function updateState(partial) {
       Object.assign(state, partial);
       renderState();

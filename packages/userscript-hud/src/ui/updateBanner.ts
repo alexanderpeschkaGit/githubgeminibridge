@@ -1,5 +1,10 @@
 import type { HudDomElements } from './hudStylesAndDom';
-import { buildUpdateUrl, checkForScriptUpdate } from '../services/updateChecker';
+import {
+  buildUpdateUrl,
+  checkForScriptUpdate,
+  getLastExecutedVersion,
+  setLastExecutedVersion,
+} from '../services/updateChecker';
 import { getRunningScriptVersion } from '../services/runtimeInfo';
 
 const TRANSIENT_MESSAGE_MS = 6_000;
@@ -8,13 +13,19 @@ type BannerTone = 'update' | 'ok' | 'error';
 
 interface BannerAction {
   label: string;
-  url: string;
-  version: string;
+  url?: string;
+  version?: string;
+  className?: string;
+  onClick?: () => void;
 }
 
 export interface HudUpdateBannerDeps {
   /** Injectable for the Node regression harness; defaults to the real checker. */
   check?: typeof checkForScriptUpdate;
+  getLastVersion?: typeof getLastExecutedVersion;
+  setLastVersion?: typeof setLastExecutedVersion;
+  getRunningVersion?: typeof getRunningScriptVersion;
+  reload?: () => void;
 }
 
 /**
@@ -23,16 +34,44 @@ export interface HudUpdateBannerDeps {
  */
 export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDeps = {}): void {
   const check = deps.check ?? checkForScriptUpdate;
+  const getLastVersion = deps.getLastVersion ?? getLastExecutedVersion;
+  const setLastVersion = deps.setLastVersion ?? setLastExecutedVersion;
+  const getRunningVersion = deps.getRunningVersion ?? getRunningScriptVersion;
+  const reload =
+    deps.reload ??
+    (() => {
+      if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+        window.location.reload();
+      }
+    });
+
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
+  let currentAction: BannerAction | null = null;
   let installUrl = '';
   let installVersion = '';
-  const runningVersion = getRunningScriptVersion();
+
+  const runningVersion = getRunningVersion();
   if (runningVersion) {
     dom.updateCheckBtn.title = `Check published userscript version (running v${runningVersion})`;
   }
   // The panel stylesheet starts the banner hidden; keep that state explicit so a
   // silent background check never leaves a visible empty banner behind.
   dom.updateBanner.style.display = 'none';
+
+  let dismissBtn: HTMLButtonElement | null = null;
+  if (typeof document !== 'undefined' && typeof dom.updateBanner?.appendChild === 'function') {
+    dismissBtn = document.createElement('button');
+    dismissBtn.className = 'hud-banner-dismiss-btn';
+    dismissBtn.textContent = '×';
+    dismissBtn.title = 'Dismiss';
+    dismissBtn.type = 'button';
+    dismissBtn.style.display = 'none';
+    dismissBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      hide();
+    });
+    dom.updateBanner.appendChild(dismissBtn);
+  }
 
   const hide = () => {
     if (hideTimer) {
@@ -41,6 +80,10 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     }
     installUrl = '';
     installVersion = '';
+    currentAction = null;
+    if (dismissBtn) {
+      dismissBtn.style.display = 'none';
+    }
     dom.updateBanner.style.display = 'none';
   };
 
@@ -54,12 +97,21 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
       clearTimeout(hideTimer);
       hideTimer = null;
     }
-    installUrl = action ? action.url : '';
-    installVersion = action ? action.version : '';
+    currentAction = action ?? null;
+    installUrl = action?.url || '';
+    installVersion = action?.version || '';
     dom.updateBanner.className = `hud-update-banner ${tone}`;
     dom.updateBannerText.textContent = message;
     dom.updateBannerBtn.textContent = action ? action.label : '×';
-    dom.updateBannerBtn.title = action ? 'Open the Tampermonkey update page' : 'Dismiss';
+    dom.updateBannerBtn.className = action?.className
+      ? `hud-btn ${action.className}`
+      : 'hud-btn hud-btn-primary';
+    dom.updateBannerBtn.title = action
+      ? (action.onClick ? action.label : 'Open the Tampermonkey update page')
+      : 'Dismiss';
+    if (dismissBtn) {
+      dismissBtn.style.display = action ? 'inline-flex' : 'none';
+    }
     dom.updateBanner.style.display = 'flex';
     if (!persistent) {
       hideTimer = setTimeout(hide, TRANSIENT_MESSAGE_MS);
@@ -67,6 +119,10 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   };
 
   dom.updateBannerBtn.addEventListener('click', () => {
+    if (currentAction?.onClick) {
+      currentAction.onClick();
+      return;
+    }
     if (!installUrl) {
       hide();
       return;
@@ -81,9 +137,18 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     }
     show(
       targetVersion
-        ? `ℹ️ Reload this page after installing v${targetVersion} to activate it.`
-        : 'ℹ️ Reload this page after installing the update to activate it.',
-      'ok'
+        ? `ℹ️ Reload this page after installing v${targetVersion} to activate it. Hit reload to use the updated interface.`
+        : 'ℹ️ Hit reload to use the updated interface.',
+      'ok',
+      {
+        label: '🔄 Reload',
+        className: 'hud-btn-primary hud-btn-reload',
+        onClick: () => {
+          hide();
+          reload();
+        },
+      },
+      true
     );
   });
 
@@ -133,6 +198,31 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   dom.updateCheckBtn.addEventListener('click', () => {
     void runCheck(true);
   });
+
+  // Version tracking: detect if userscript version changed compared to last execution
+  if (runningVersion) {
+    const lastExecuted = getLastVersion();
+    if (!lastExecuted) {
+      // First installation: record the running version so subsequent updates are detected
+      setLastVersion(runningVersion);
+    } else if (lastExecuted !== runningVersion) {
+      // Script updated: update stored version so banner doesn't repeat after reload or dismiss
+      setLastVersion(runningVersion);
+      show(
+        `Updated to v${runningVersion} — Hit reload to use the updated interface.`,
+        'ok',
+        {
+          label: '🔄 Reload',
+          className: 'hud-btn-primary hud-btn-reload',
+          onClick: () => {
+            hide();
+            reload();
+          },
+        },
+        true
+      );
+    }
+  }
 
   // Throttled background check (once per 6h); manual checks always bypass it.
   void runCheck(false);

@@ -1392,3 +1392,10 @@ PLAN_START plan-20261102222235-hx9t
 - Added pre-bundle typecheck gate in packages/userscript-hud/scripts/build-userscript.mjs
 - Built release: npm --prefix packages/userscript-hud run release:patch (0.80.20 -> 0.80.21), synced edge-worker packages
 
+
+
+START 1793632005087 wave 1
+DONE 1793632005087 wave 1
+- Batch_01 (FLASH_LITE): Repo history deduplication by repoKey and pure repo slug normalization in normalizeEntry
+- Batch_02 (FLASH): Track last_executed_version in updateChecker; persistent 'Hit reload to use the updated interface' update banner with reload action and safe mount in shadowHud; banner styles in hudStylesAndDom
+- Release bumped to v0.80.23, bundles rebuilt and synced.

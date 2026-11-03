@@ -12,9 +12,20 @@ import { getStoredValue, setStoredValue } from './storage';
 export const SCRIPT_SOURCE_URL =
   'https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js';
 
+export const LAST_EXECUTED_VERSION_KEY = 'last_executed_version';
 const LAST_CHECK_KEY = 'script_update_last_check';
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const CHECK_TIMEOUT_MS = 15_000;
+
+/** Reads the last executed userscript version from persistent storage. */
+export function getLastExecutedVersion(): string {
+  return getStoredValue(LAST_EXECUTED_VERSION_KEY, '');
+}
+
+/** Persists the currently running userscript version. */
+export function setLastExecutedVersion(version: string): void {
+  setStoredValue(LAST_EXECUTED_VERSION_KEY, (version || '').trim());
+}
 
 export interface ScriptUpdateInfo {
   currentVersion: string;

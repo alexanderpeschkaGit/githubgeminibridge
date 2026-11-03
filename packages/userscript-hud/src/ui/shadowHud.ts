@@ -82,7 +82,11 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   if (runningVersion && dom.title) {
     dom.title.textContent = `⚡ Cloudflare Edge HUD v${runningVersion}`;
   }
-  initHudUpdateBanner(dom);
+  try {
+    initHudUpdateBanner(dom);
+  } catch (bannerErr) {
+    console.warn('[Gemini Edge HUD] Failed to initialize update banner:', bannerErr);
+  }
 
   function updateState(partial: Partial<HudState>) {
     Object.assign(state, partial);
