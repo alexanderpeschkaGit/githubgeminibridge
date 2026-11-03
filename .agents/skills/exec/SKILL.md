@@ -81,4 +81,4 @@ Follow `.agents/rules/multi-ide-setup.md` (Mode A–E). Deltas for this skill: M
 
 Bullets: what changed and why, validation actually run with results, remaining risks, required user action (refresh/deploy). Edit files directly; no code blocks or source in chat unless requested.
 
-> [!NOTE] **Lockstep Dependency Group:** This file belongs to the execution lockstep group (`multi-ide-setup`, `plan`, `exec`, `exec-wave`, `delegate`, `solve`). The 3-tier routing table, the Combo Anti-Phantom Diff Audit, and the handoff link labels must stay identical across the group; see `.agents/rules/multi-ide-setup.md`.
+> [!NOTE] **Lockstep Dependency Group:** This file belongs to the execution lockstep group (`multi-ide-setup`, `plan`, `exec`, `exec-wave`, `delegate`, `solve`). The authoritative 3-tier routing table is anchored in `.agents/rules/orchestrator-protocol.md#L40`; `.agents/rules/multi-ide-setup.md` defines Multi-IDE modes A–E. The 3-tier routing table, the Combo Anti-Phantom Diff Audit, and the handoff link labels must stay identical across the group.

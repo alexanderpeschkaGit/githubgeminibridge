@@ -11,7 +11,8 @@ description: >-
 - Treat all applicable local project instructions (like `AGENTS.md`) as the authoritative review contract. Check the reviewed code against its protected behaviors, architecture boundaries, performance requirements, and implementation safeguards rather than limiting the review to generic code quality.
 - Prioritize findings by severity: security, correctness, data loss, deployment, performance, maintainability, then style.
 - For every finding, identify the affected file and location, explain the impact, and give a concise remediation direction.
-- Check cross-system, browser, and device compatibility where relevant, including OS styling, browser behavior, responsive layouts, touch/mouse/hybrid input, dynamic viewport behavior, and capability-gated fallbacks.
+- Check Userscript HUD and Edge-Worker runtime compatibility: Shadow-DOM encapsulation (`#gemini-edge-hud-root`), Trusted-Types compliance, CSP-bypass via `GM_xmlhttpRequest`, Z-index stability (`2147483647`), MutationObserver hygiene / debouncing, and Cloudflare Worker memory/execution limits.
+- **Reference & Path Integrity Audit:** Verify that all file paths, scripts, modules, and config references mentioned in skills, documentation, and execution plans physically exist in the repository.
 - **Checklist-Driven Audit Mode (`#review #flash`):**
   When a review is triggered with an `Acceptance & Invariant Checklist` (from a plan or prompt), systematically audit each target file against every specified invariant (Point-by-Point Evaluation). Structure the audit report into:
   1. **Invariant Evaluation Table / Findings:** For each criterion, state `[PASS | FAIL | WARNING]` with file:line citations and root-cause analysis.

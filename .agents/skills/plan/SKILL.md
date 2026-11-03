@@ -36,7 +36,7 @@ Read-only: inspect context, never modify project files or run state-changing act
 - **Complexity Assessment:** [short rationale]
 ```
 
-- **`#exec`:** linear/tightly coupled steps or ≤ 3–4 files. **`#exec-wave`:** multi-batch roadmaps (`plans/00_MASTER_ROADMAP.md`, `plans/Batch_*.md`) with disjoint parallel waves or when coordinator isolation matters.
+- **`#exec`:** linear/tightly coupled steps or ≤ 3–4 files. **`#exec-wave`:** multi-batch roadmaps (`plans/NN_*.md`, `plans/STATE.md`) with disjoint parallel waves or when coordinator isolation matters.
 
 ## 3. 3-Tier Routing & Flash-First Slicing (lockstep)
 
@@ -63,4 +63,4 @@ Read-only: inspect context, never modify project files or run state-changing act
 
 Do not force a confirmation question when only a plan was requested; suggest the next command (e.g. `#exec <planId> all`).
 
-> [!NOTE] **Lockstep Dependency Group:** This file belongs to the execution lockstep group (`multi-ide-setup`, `plan`, `exec`, `exec-wave`, `delegate`, `solve`). The 3-tier routing table, the Combo Anti-Phantom Diff Audit, and the handoff link labels must stay identical across the group; see `.agents/rules/multi-ide-setup.md`.
+> [!NOTE] **Lockstep Dependency Group:** This file belongs to the execution lockstep group (`multi-ide-setup`, `plan`, `exec`, `exec-wave`, `delegate`, `solve`). The authoritative 3-tier routing table is anchored in `.agents/rules/orchestrator-protocol.md#L40`; `.agents/rules/multi-ide-setup.md` defines Multi-IDE modes A–E. The 3-tier routing table, the Combo Anti-Phantom Diff Audit, and the handoff link labels must stay identical across the group.

@@ -99,6 +99,10 @@
 - [x] **Plan 1793632005087 (#exec wave): Repo-History Dedup & Reload-Banner**
   - Status: *ABGESCHLOSSEN (`PASS`)*.
   - Ziel: `loadRepoHistory()` dedupliziert konsistent nach `repoKey`, `normalizeEntry` extrahiert pure Repo-Slugs, `updateChecker.ts` führt `last_executed_version`-Tracking, `updateBanner.ts` zeigt persistenten "Hit reload to use the updated interface"-Banner mit Reload-Button, `shadowHud.ts` & `hudStylesAndDom.ts` integriert; Release 0.80.23 gebündelt.
+- [x] **Plan 17 (#exec): Local Skills & Workflows Monorepo Harmonization**
+  - Status: *ABGESCHLOSSEN (`PASS`, `COMPLETED` in `plan-registry`)*.
+  - Ziel: Harmonisierung aller 14 Skills und `AGENTS.md`. 3-Tier SSOT auf `orchestrator-protocol.md#L40` & Multi-IDE auf `multi-ide-setup.md` in allen Workflow-Skills (`plan`, `exec`, `exec-wave`, `delegate`, `solve`); Bereinigung von React-Relikten in `deep-refactor` und `refactor`; Userscript/Worker Checks & Pfad-Integritätsaudit in `review`; CLI-Flag-Korrektur (`--non-interactive` entfernt, `--compress` Warnung) in `repomix`; Monorepo-Fallback in `zip-clean.ps1`; Modularisierung von `flash/SKILL.md` nach `references/dflash.md`; Injektions-/Token-Schutz in `fetch-skill`; Klärung illustrativer Snippets in `ask`; Synchronisation von `AGENTS.md`.
+  - Verifikation: Smoke Suite 14/14 PASS, Typechecks aller 3 Pakete PASS, Userscript Build PASS, Dateigrößen-Audit aller Skills < 500 Zeilen PASS (alle Markdown-Dateien <= 144 Zeilen).
 
 - [ ] **Plan 10 / Stufe 7.7 (`plan-20261031115357-loqu`): Destination Branch Staleness Check & Harvester Hardening**
   - Status: *ABGELÖST durch `plan-20261031131400-rv01`* nach Review; den alten Entwurf nicht ausführen.

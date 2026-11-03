@@ -36,4 +36,4 @@ Emit `[📋 View Execution Plan & Report](file:///<absolute-path-forward-slashes
 
 Reconcile the union of `git diff --name-only` + `git status --porcelain` against the File Inventory (use `--stat`, not full diffs). Untouched assigned file ⇒ `INCOMPLETE_TASK` / `PHANTOM_REPORTING` → targeted completion pass. Out-of-scope file ⇒ `SCOPE_VIOLATION` → do not stage, flag to user.
 
-> [!NOTE] **Lockstep Dependency Group:** This file belongs to the execution lockstep group (`multi-ide-setup`, `plan`, `exec`, `exec-wave`, `delegate`, `solve`). The 3-tier routing table, the Combo Anti-Phantom Diff Audit, and the handoff link labels must stay identical across the group; see `.agents/rules/multi-ide-setup.md`.
+> [!NOTE] **Lockstep Dependency Group:** This file belongs to the execution lockstep group (`multi-ide-setup`, `plan`, `exec`, `exec-wave`, `delegate`, `solve`). The authoritative 3-tier routing table is anchored in `.agents/rules/orchestrator-protocol.md#L40`; `.agents/rules/multi-ide-setup.md` defines Multi-IDE modes A–E. The 3-tier routing table, the Combo Anti-Phantom Diff Audit, and the handoff link labels must stay identical across the group.

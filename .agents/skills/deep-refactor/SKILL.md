@@ -1,13 +1,13 @@
 ---
 name: deep-refactor
 description: >-
-  Decompose large components, hooks, or server files (>300-500 lines) into modular subroutines, hooks, and utilities with 100% behavior parity. Supports step-by-step Batch Mode and fast One-Shot Blueprint Mode.
+  Decompose large modules, services, or worker files (>300-500 lines) into modular subroutines, services, and utilities with 100% behavior parity. Supports step-by-step Batch Mode and fast One-Shot Blueprint Mode.
   Triggered by #deep-refactor, /deep-refactor, #refrag, /refrag, #oneshot, or /oneshot.
 ---
 
 # Deep-Refactor Workflow (`#deep-refactor`)
 
-**Purpose:** Safely decompose monolithic files into focused modules (`src/modules/`), pure utilities (`src/utils/` or `*Utils.ts`), types (`*.types.ts`), and leaf components without changing observable runtime behavior.
+**Purpose:** Safely decompose monolithic files into focused modules (`src/modules/`), services (`src/services/`), pure utilities (`src/utils/` or `*Utils.ts`), types (`*.types.ts`), and DOM builders without changing observable runtime behavior.
 
 **Boundary vs. `#refactor`:** `#refactor` owns structure-preserving changes inside the current architecture (extractions, type tightening, duplication removal, files under ~300 lines). `#deep-refactor` is the dedicated path for decomposing monolithic files (>= 300 lines) with 100% behavior parity — never route that work through `#refactor`.
 
@@ -35,7 +35,7 @@ description: >-
 1. **100% Behavior & Export Parity:**
    - Preserve all public props, named/default exports, and re-exported types so parent callers require zero changes unless explicitly in scope.
    - Preserve all DOM querySelector classes and Shadow-DOM selectors (e.g., `#gemini-edge-hud-root`, `[data-hud-*]`), event capture order, and platform keys.
-   - Keep `useEffect`, `useMemo`, and `useCallback` dependency arrays semantically identical.
+   - Preserve event listeners, Web Worker message contracts, async Promise chains, and state mutations.
 2. **Dirty Working Tree Protection:**
    - Run `git status --short` in Preflight (B0).
    - Never stage, revert, format, or overwrite pre-existing modified or untracked user files.
@@ -51,6 +51,6 @@ description: >-
 1. **Phase 0 (Preflight):** Check `git status --short`, inspect target file + all callers, record baseline for `npm run typecheck` and `node scripts/patches_and_tests/worker-smoke.mjs`.
 2. **Phase 1 (Pure Utils & Types):** Extract `*.types.ts` and pure helper functions (`*Utils.ts`) + optional unit test (`*Utils.test.ts`).
 3. **Phase 2 (Extracted Modules):** Extract state, timers, DOM observers, and event handlers into `src/modules/<domain>/` (or `src/services/` for HUD-side logic) and update `index.ts` barrel exports.
-4. **Phase 3 (Leaf Components & Orchestrator):** Extract isolated JSX sub-trees into leaf components and reduce the main component to a clean orchestrator (<200 lines).
+4. **Phase 3 (DOM Builders & Orchestrator):** Extract modular DOM builders, HTML template functions, UI controllers, and helper utilities (`utils/`), reducing the main orchestrator to a clean coordinator (<300 lines).
 5. **Phase 4 (Documentation Sync — Mandatory):** Check whether `AGENTS.md` or any file in `.agents/rules/` (`edge-worker-architecture.md`, `userscript-shadow-hud.md`, `orchestrator-protocol.md`, `multi-ide-setup.md`) references the refactored file and update the architecture notes accordingly.
 6. **Phase 5 (Final Verification & Commit):** Run `npm run typecheck` in every touched package plus `node scripts/patches_and_tests/worker-smoke.mjs`, bump the touched package's patch version once (if its `package.json` is clean), commit on the current branch, and output a concise Completion Report (line-count delta + parity checklist).

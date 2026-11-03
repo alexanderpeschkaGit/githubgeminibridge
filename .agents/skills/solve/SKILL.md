@@ -32,4 +32,4 @@ Run `delegate` §2–§3 unchanged (model routing, Budget Mode, `Artifact Execut
 5. Finalize the report: status `✅ COMPLETED` / `❌ FAILED`, modified files with `file:///` links + 1-sentence summaries, validation exit results, commit hash/message/version bump.
 6. Chat: `[📋 Open Change Report](file:///<workspace-path>/.tmp/solve_report.md)` + 2–3 sentence summary.
 
-> [!NOTE] **Lockstep Dependency Group:** This file belongs to the execution lockstep group (`multi-ide-setup`, `plan`, `exec`, `exec-wave`, `delegate`, `solve`). The 3-tier routing table, the Combo Anti-Phantom Diff Audit, and the handoff link labels must stay identical across the group; see `.agents/rules/multi-ide-setup.md`.
+> [!NOTE] **Lockstep Dependency Group:** This file belongs to the execution lockstep group (`multi-ide-setup`, `plan`, `exec`, `exec-wave`, `delegate`, `solve`). The authoritative 3-tier routing table is anchored in `.agents/rules/orchestrator-protocol.md#L40`; `.agents/rules/multi-ide-setup.md` defines Multi-IDE modes A–E. The 3-tier routing table, the Combo Anti-Phantom Diff Audit, and the handoff link labels must stay identical across the group.

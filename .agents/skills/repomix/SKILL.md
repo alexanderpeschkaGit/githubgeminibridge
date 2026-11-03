@@ -29,8 +29,8 @@ Pack the repository into semantically partitioned chunks with a strict maximum l
 From PowerShell or Terminal:
 
 ```powershell
-# Non-interactive execution (safe for agent automation, no pause prompts)
-npx --yes repomix --non-interactive
+# Standard execution (safe for agent automation)
+npx --yes repomix
 ```
 
 Or run via explicit CLI commands:
@@ -72,6 +72,8 @@ To override target chunk limits on the fly:
 npx --yes repomix --split-output 100kb --output "repomix-output/custom.txt"
 
 # Token-optimized compressed mode with splitting
+# WARNING: Do NOT use --compress or --remove-comments if output is meant for Gemini patch generation!
+# Stripping blank lines and comments invalidates line anchors and search/replace context blocks for V1/V2 patches.
 npx --yes repomix --split-output 120kb --compress --remove-comments --output "repomix-output/bundle-compressed.txt"
 ```
 

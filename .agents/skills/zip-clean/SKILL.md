@@ -34,7 +34,7 @@ The script natively supports paths with Unicode characters, spaces, and umlauts.
 When the user asks to create a zip or triggers `#zip-clean`:
 
 1. **Resolve Destination Path & Naming:**
-   - Default filename: `<RepoName>_<Version>_<Timestamp>.zip` in the repository root or parent directory.
+   - Default filename: `<RepoName>_<Version>_<Timestamp>.zip` in the repository root or parent directory (with version resolved from root `package.json`, `packages/userscript-hud/package.json`, or `git describe`).
    - If user specified a custom path (e.g., `dist/backup.zip` or desktop), resolve the absolute path.
 
 2. **Execute the Bundled Script via PowerShell:**

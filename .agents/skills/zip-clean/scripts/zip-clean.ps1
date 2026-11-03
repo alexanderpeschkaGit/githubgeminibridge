@@ -91,6 +91,12 @@ try {
     $repoName = Split-Path $repoRoot -Leaf
     $version = ""
     $pkgJsonPath = Join-Path $repoRoot "package.json"
+    if (-not (Test-Path $pkgJsonPath)) {
+        $hudPkg = Join-Path $repoRoot "packages" "userscript-hud" "package.json"
+        if (Test-Path $hudPkg) {
+            $pkgJsonPath = $hudPkg
+        }
+    }
     if (Test-Path $pkgJsonPath) {
         try {
             $pkg = Get-Content -Raw -Path $pkgJsonPath | ConvertFrom-Json
@@ -99,6 +105,17 @@ try {
             }
         } catch {
             # ignore parse errors
+        }
+    }
+
+    if (-not $version) {
+        try {
+            $gitDesc = (git -C $repoRoot describe --tags --always 2>$null)
+            if ($gitDesc) {
+                $version = "$($gitDesc.Trim())_"
+            }
+        } catch {
+            # ignore git error
         }
     }
 

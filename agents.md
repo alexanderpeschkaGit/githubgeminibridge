@@ -60,10 +60,10 @@
 ## 3. Globale Invarianten, Host-Umgebung & Ausführungs-Sicherheit
 
 1. **Path Awareness & Monorepo-Struktur:** Aktiver Code liegt ausschließlich in `packages/edge-worker/`, `packages/userscript-hud/`, `packages/local-cli/` und `shared/` (synchronisiert nach Root `gemini-bridge.user.js`). `_v1_backup/` und `cf-gemini-git-bridge/` sind strikt **Read-Only**.
-2. **Dateigrößen-Gesetz (`< 500` Zeilen Pflicht):** **300–499 Zeilen** = Warnzone; **ab 500 Zeilen** = sofortige Pflicht-Dekomposition in Submodule (überprüft durch **Probe 10** in [worker-smoke.mjs](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/scripts/patches_and_tests/worker-smoke.mjs) über alle 24 aktiven TypeScript-Quelldateien).
+2. **Dateigrößen-Gesetz (`< 500` Zeilen Pflicht):** **300–499 Zeilen** = Warnzone; **ab 500 Zeilen** = sofortige Pflicht-Dekomposition in Submodule (überprüft durch **Probe 10** in [worker-smoke.mjs](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/scripts/patches_and_tests/worker-smoke.mjs) über alle aktiven TypeScript-Quelldateien).
 3. **Windows 11 / PowerShell & Single-Action Protocol (`/flash`):**
    - Nutze native Datei-Tools (`view_file`, `replace_file_content`, `write_to_file`); keine Unix-Only CLI-Befehle (`sed`, `awk`, `grep`, `cat`, `rm`, `cp`, `mv`).
    - Führe Shell-Befehle strikt einzeln nacheinander aus (**niemals `&&` oder `;` verketten**).
 4. **Decision Gate (Quiet Zone vs. Hard Stops):**
-   - *Quiet Zone (Direkt ausführen & berichten):* Read-Only-Analysen, geplante Schritte, `tsc --noEmit`, `worker-smoke.mjs` und lokale Git-Checkpoint-Commits.
+   - *Quiet Zone (Direkt ausführen & berichten):* Read-Only-Analysen, geplante Schritte, `tsc --noEmit`, `worker-smoke.mjs`, `run-regressions.mjs` und lokale Git-Checkpoint-Commits.
    - *Hard Stops (Immer vorher User fragen):* `git push`, `npx wrangler deploy` auf den Live-Worker, History-Rewrites oder Datenlöschung.

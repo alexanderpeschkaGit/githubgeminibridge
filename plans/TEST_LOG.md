@@ -646,3 +646,11 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-1793701843711] verified: exact UTF-8 byte tracking in mixerTarScan
 [plan-1793701843711] verified: release batch scripts syntax and git staging safety
 [plan-1793701843711] verified: UTF-8 encoding sanitized in userscript-shadow-hud.md
+
+[plan-17] Smoke-Suite: PASS (14/14 probes passed)
+[plan-17] npm --prefix packages/edge-worker run typecheck: PASS (0 errors)
+[plan-17] npm --prefix packages/userscript-hud run typecheck: PASS (0 errors)
+[plan-17] npm --prefix packages/local-cli run typecheck: PASS (0 errors)
+[plan-17] npm --prefix packages/userscript-hud run build: PASS (gemini-bridge.user.js rebuilt & synced)
+[plan-17] Dateigrößen-Audit: PASS (0 Markdown-Dateien >= 500 Zeilen; alle Skills zwischen 16 und 144 Zeilen)
+[plan-17] GESAMTSTATUS: PASS
