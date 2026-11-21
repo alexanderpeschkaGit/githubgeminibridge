@@ -790,8 +790,8 @@ async function handleCommitRequest(body, githubToken) {
       createdBranch = resolved.createdBranch;
     } catch (err) {
       if (!(err instanceof BranchNotFoundError)) {
-        const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
-        throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
+        const classified2 = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
+        throw new UpstreamRequestError(classified2.message, classified2.httpStatus, classified2.code, classified2.retryable);
       }
       if (body.expectedTargetHeadOid) {
         const errorMessage = `Target branch "${effectiveTargetBranch}" no longer exists at expected HEAD "${body.expectedTargetHeadOid}".`;
@@ -813,30 +813,8 @@ async function handleCommitRequest(body, githubToken) {
           `Target branch "${effectiveTargetBranch}" does not exist and createBranchIfNeeded is false.`
         );
       }
-      const baseOidForCreate = body.expectedHeadOid || sourceInfo.headOid;
-      try {
-        const createdRef = await createBranchRef(
-          owner,
-          repo,
-          effectiveTargetBranch,
-          baseOidForCreate,
-          githubToken,
-          sourceInfo.repositoryId
-        );
-        createdBranch = true;
-        targetInfo = {
-          headOid: createdRef.oid || baseOidForCreate,
-          resolvedBranch: normalizeBranch2(effectiveTargetBranch),
-          repositoryId: sourceInfo.repositoryId
-        };
-      } catch (createErr) {
-        try {
-          targetInfo = await getBranchHeadOid(owner, repo, effectiveTargetBranch, githubToken);
-        } catch {
-          const classified = classifyGitHubError(createErr, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
-          throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
-        }
-      }
+      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
+      throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
     }
     if (body.expectedTargetHeadOid && targetInfo.headOid !== body.expectedTargetHeadOid) {
       const errorMessage = `Expected target HEAD "${body.expectedTargetHeadOid}" but branch "${targetInfo.resolvedBranch}" is at "${targetInfo.headOid}".`;
@@ -1039,6 +1017,7 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
       if (current !== null) {
         workingFiles[op.path] = null;
       }
+      resultingFiles.delete(op.path);
       continue;
     }
     if (op.action === "create") {
@@ -1749,6 +1728,28 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
   if (pathErrors.length > 0) {
     return { status: "PREFLIGHT_FAILED", errors: pathErrors };
   }
+  if (req.localHeadOid && typeof req.localHeadOid === "string") {
+    const local = req.localHeadOid.trim().toLowerCase();
+    const expected = req.expectedHeadOid.trim().toLowerCase();
+    if (/^[0-9a-f]{40}$/.test(local) && local !== expected) {
+      const isDistinctTarget2 = (req.targetBranch || req.branch).trim().replace(/^refs\/heads\//, "") !== req.branch.trim().replace(/^refs\/heads\//, "");
+      return {
+        status: "LOCAL_HEAD_MISMATCH",
+        errorCode: "GIT_CONFLICT",
+        retryable: true,
+        localHeadOid: req.localHeadOid.trim(),
+        expectedHeadOid: req.expectedHeadOid,
+        targetBranch: isDistinctTarget2 ? (req.targetBranch || req.branch).trim() : void 0,
+        errorMessage: `Local HEAD "${req.localHeadOid.trim()}" does not match expected HEAD "${req.expectedHeadOid}" for branch "${req.branch}".`,
+        suggestions: [
+          `Fetch latest: git fetch origin ${req.branch}`,
+          `Reset to remote: git checkout -B ${req.branch} origin/${req.branch}`,
+          `Or stash local changes: git stash push -u -m "wip-before-bridge"`,
+          `Then generate a new RepoMix from the updated branch.`
+        ]
+      };
+    }
+  }
   const allTargetPaths = Array.from(new Set(patches.map((p) => p.path)));
   let sourceInfo;
   let prefetchedFiles;
@@ -1835,12 +1836,12 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
       createdBranch = resolved.createdBranch;
     } catch (err) {
       if (!(err instanceof BranchNotFoundError)) {
-        const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
+        const classified2 = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
         return {
           status: "ERROR",
-          errorCode: classified.code,
-          retryable: classified.retryable,
-          errorMessage: `Failed to resolve target branch "${effectiveTargetBranch}": ${classified.message}`
+          errorCode: classified2.code,
+          retryable: classified2.retryable,
+          errorMessage: `Failed to resolve target branch "${effectiveTargetBranch}": ${classified2.message}`
         };
       }
       if (req.expectedTargetHeadOid) {
@@ -1851,42 +1852,22 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
           targetBranch: normalizeBranch2(effectiveTargetBranch),
           errorMessage: `Target branch "${effectiveTargetBranch}" no longer exists at expected HEAD "${req.expectedTargetHeadOid}".`
         };
-      } else if (req.dryRun) {
-        targetInfo = {
-          headOid: req.expectedHeadOid,
-          resolvedBranch: normalizeBranch2(effectiveTargetBranch),
-          repositoryId: sourceInfo.repositoryId
-        };
-      } else if (req.createBranchIfNeeded === false) {
+      }
+      if (req.createBranchIfNeeded === false) {
         return {
           status: "ERROR",
           errorCode: "BRANCH_NOT_FOUND",
           retryable: false,
           errorMessage: `Target branch "${effectiveTargetBranch}" does not exist and createBranchIfNeeded is false.`
         };
-      } else {
-        try {
-          const createdRef = await createBranchRef(owner, repo, effectiveTargetBranch, req.expectedHeadOid, githubToken, sourceInfo.repositoryId);
-          createdBranch = true;
-          targetInfo = {
-            headOid: createdRef.oid || req.expectedHeadOid,
-            resolvedBranch: normalizeBranch2(effectiveTargetBranch),
-            repositoryId: sourceInfo.repositoryId
-          };
-        } catch (createErr) {
-          try {
-            targetInfo = await getBranchHeadOid(owner, repo, effectiveTargetBranch, githubToken);
-          } catch (resolveErr) {
-            const classified = classifyGitHubError(createErr, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
-            return {
-              status: "ERROR",
-              errorCode: classified.code,
-              retryable: classified.retryable,
-              errorMessage: `Failed to create target branch "${effectiveTargetBranch}": ${classified.message}; verification failed: ${resolveErr.message}`
-            };
-          }
-        }
       }
+      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
+      return {
+        status: "ERROR",
+        errorCode: classified.code,
+        retryable: classified.retryable,
+        errorMessage: `Target branch "${effectiveTargetBranch}" does not exist and could not be created: ${classified.message}`
+      };
     }
     if (req.expectedTargetHeadOid && targetInfo.headOid !== req.expectedTargetHeadOid) {
       return {
@@ -2509,7 +2490,7 @@ async function scanTarGzipStream(stream, includePaths) {
           dynamicIgnorePatterns.push(...newPatterns);
           for (let i = files.length - 1; i >= 0; i--) {
             if (matchesIgnorePattern(files[i].path, dynamicIgnorePatterns)) {
-              totalCollectedBytes = Math.max(0, totalCollectedBytes - files[i].content.length);
+              totalCollectedBytes = Math.max(0, totalCollectedBytes - (files[i].bytes ?? new TextEncoder().encode(files[i].content).length));
               files.splice(i, 1);
             }
           }
@@ -2526,7 +2507,7 @@ async function scanTarGzipStream(stream, includePaths) {
       }
       totalCollectedBytes += size;
       fileTreeEntries.push(relPath);
-      files.push({ path: relPath, content });
+      files.push({ path: relPath, content, bytes: size });
     }
   } catch (err) {
     throw new TarScanError(`Error processing tarball stream: ${err.message}`, headOid);
@@ -3989,7 +3970,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "0.80.13",
+        version: "0.80.25",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))

@@ -47,6 +47,10 @@ export function renderHudState({
 }: HudRenderDeps): void {
   dom.triggerBadge.className = `hud-trigger-badge ${state.status.toLowerCase()}`;
   dom.triggerBadge.textContent = state.status;
+  if (dom.triggerDot) {
+    dom.triggerDot.className = `hud-trigger-dot ${state.status.toLowerCase()}`;
+  }
+  dom.trigger.classList?.toggle('active-state', state.status !== 'IDLE');
 
   const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
   const repoTip = fullRepo ? `Repository: ${fullRepo}` : 'GitHub Repository (owner/repo)';

@@ -21,16 +21,23 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
 
   // Trigger button
   const trigger = createHudElement('div', 'hud-trigger');
+  trigger.tabIndex = 0;
+  trigger.setAttribute('role', 'button');
+  trigger.setAttribute('aria-label', 'Toggle Gemini Edge HUD');
   const initialFullRepo = formatFullRepoName(config.repo, config.owner);
   trigger.title = initialFullRepo
     ? `Gemini Edge HUD (${initialFullRepo}${config.branch ? ` @ ${config.branch}` : ''})`
     : 'Gemini Edge HUD';
   const triggerIcon = createHudElement('span', undefined, '⚡');
+  const triggerDot = createHudElement('span', 'hud-trigger-dot idle');
+  const triggerExpand = createHudElement('span', 'hud-trigger-expand');
   const triggerLabel = createHudElement('span', undefined, 'Gemini Edge HUD');
   const triggerBadge = createHudElement('span', 'hud-trigger-badge idle', 'IDLE');
+  triggerExpand.appendChild(triggerLabel);
+  triggerExpand.appendChild(triggerBadge);
   trigger.appendChild(triggerIcon);
-  trigger.appendChild(triggerLabel);
-  trigger.appendChild(triggerBadge);
+  trigger.appendChild(triggerDot);
+  trigger.appendChild(triggerExpand);
   shadowRoot.appendChild(trigger);
 
   // Drawer Panel
@@ -298,6 +305,7 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     host,
     shadowRoot,
     trigger,
+    triggerDot,
     triggerBadge,
     panel,
     title,

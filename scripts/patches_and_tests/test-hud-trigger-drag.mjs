@@ -1,0 +1,598 @@
+#!/usr/bin/env node
+/**
+ * Regression Suite: Compact Hover-Expanding HUD Trigger, Drag-and-Drop & Smart Panel Anchoring
+ *
+ * Asserts:
+ * 1. Geometry helpers (`clampTriggerPosition`, `computePanelPosition`):
+ *    - Clamps coordinates inside [margin, viewport - size - margin], handles narrow viewports and non-finite inputs.
+ *    - Anchors `.hud-panel` below trigger in upper viewport half and above trigger in lower viewport half,
+ *      with horizontal clamping so the 440px drawer never clips off-screen.
+ * 2. Persistence (`hud_trigger_pos` via `storage.ts`):
+ *    - Round-trip save/load with rounding, malformed JSON fallback to null, and clearing via null.
+ * 3. Pointer-Event drag-vs-click & resize behavior (`bindHudTriggerDrag`):
+ *    - Threshold <= 5px acts as click (`onToggle`), > 5px drags with `.dragging`, persists `hud_trigger_pos`,
+ *      suppresses trailing click, repositions open `.hud-panel`, supports Alt+Click / dblclick reset,
+ *      Enter/Space keyboard toggle, and re-clamps on `window.resize`.
+ * 4. Trusted-Types DOM, CSS & Render invariants (`hudStylesAndDom.ts`, `hudDomTree.ts`, `hudRender.ts`):
+ *    - Default safe dock (`top: 72px; right: 16px;`), `.hud-trigger-dot`, `.hud-trigger-expand`,
+ *      accessibility attributes, `.active-state` toggle, and zero `innerHTML` usage.
+ */
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const require = createRequire(import.meta.url);
+const esbuild = require(path.join(ROOT, 'packages/edge-worker/node_modules/esbuild'));
+
+async function bundleModule(entryRelativePath) {
+  const build = await esbuild.build({
+    entryPoints: [path.join(ROOT, entryRelativePath)],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node',
+  });
+  return `data:text/javascript;base64,${Buffer.from(build.outputFiles[0].text).toString('base64')}`;
+}
+
+// ============================================================================
+// Minimal Trusted-Types-Safe Mock DOM & GM Storage Environment
+// ============================================================================
+
+class FakeClassList {
+  constructor(el) {
+    this.el = el;
+  }
+  _tokens() {
+    return (this.el.className || '').split(/\s+/).filter(Boolean);
+  }
+  _set(tokens) {
+    this.el.className = Array.from(new Set(tokens)).join(' ');
+  }
+  contains(cls) {
+    return this._tokens().includes(cls);
+  }
+  add(...classes) {
+    this._set([...this._tokens(), ...classes]);
+  }
+  remove(...classes) {
+    this._set(this._tokens().filter((t) => !classes.includes(t)));
+  }
+  toggle(cls, force) {
+    const has = this.contains(cls);
+    const shouldAdd = force !== undefined ? Boolean(force) : !has;
+    if (shouldAdd) {
+      this.add(cls);
+    } else {
+      this.remove(cls);
+    }
+    return shouldAdd;
+  }
+}
+
+class FakeElement {
+  constructor(tag = 'div') {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.childNodes = this.children;
+    this.parentNode = null;
+    this.style = {};
+    this.className = '';
+    this.classList = new FakeClassList(this);
+    this._text = '';
+    this.id = '';
+    this.title = '';
+    this.type = '';
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.tabIndex = -1;
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.shadowRoot = null;
+    this.onclick = null;
+    this._mockRect = { left: 1228, top: 72, width: 36, height: 36 };
+    this._capturedPointers = new Set();
+  }
+  get parentElement() {
+    return this.parentNode;
+  }
+  get previousElementSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.children.indexOf(this);
+    return idx > 0 ? this.parentNode.children[idx - 1] : null;
+  }
+  get textContent() {
+    return this._text;
+  }
+  set textContent(v) {
+    this._text = String(v);
+    if (v === '') this.children = [];
+  }
+  appendChild(c) {
+    this.children.push(c);
+    c.parentNode = this;
+    return c;
+  }
+  insertBefore(newNode, refNode) {
+    if (!refNode) return this.appendChild(newNode);
+    const idx = this.children.indexOf(refNode);
+    if (idx === -1) return this.appendChild(newNode);
+    this.children.splice(idx, 0, newNode);
+    newNode.parentNode = this;
+    return newNode;
+  }
+  remove() {
+    if (this.parentNode) {
+      this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      this.parentNode = null;
+    }
+  }
+  setAttribute(k, v) {
+    this.attributes.set(k, String(v));
+  }
+  getAttribute(k) {
+    return this.attributes.get(k) ?? null;
+  }
+  querySelector(selector) {
+    if (selector.startsWith('.')) {
+      const cls = selector.slice(1);
+      const walk = (node) => {
+        for (const child of node.children) {
+          if (child.classList.contains(cls)) return child;
+          const nested = walk(child);
+          if (nested) return nested;
+        }
+        return null;
+      };
+      return walk(this);
+    }
+    return null;
+  }
+  addEventListener(t, f) {
+    const arr = this.listeners.get(t) || [];
+    arr.push(f);
+    this.listeners.set(t, arr);
+  }
+  removeEventListener(t, f) {
+    const arr = this.listeners.get(t) || [];
+    this.listeners.set(t, arr.filter((x) => x !== f));
+  }
+  dispatchEvent(e) {
+    if (!e.target) e.target = this;
+    if (e.type === 'click' && typeof this.onclick === 'function') this.onclick(e);
+    for (const f of this.listeners.get(e.type) || []) f(e);
+    if (this.parentNode && e.bubbles && !e._stopped) this.parentNode.dispatchEvent(e);
+  }
+  attachShadow() {
+    this.shadowRoot = new FakeElement('shadow-root');
+    this.shadowRoot.parentNode = this;
+    return this.shadowRoot;
+  }
+  setPointerCapture(id) {
+    this._capturedPointers.add(id);
+  }
+  releasePointerCapture(id) {
+    this._capturedPointers.delete(id);
+  }
+  getBoundingClientRect() {
+    const left =
+      typeof this.style.left === 'string' && this.style.left.endsWith('px')
+        ? parseFloat(this.style.left)
+        : this._mockRect.left;
+    const top =
+      typeof this.style.top === 'string' && this.style.top.endsWith('px')
+        ? parseFloat(this.style.top)
+        : this._mockRect.top;
+    return {
+      left,
+      top,
+      width: this._mockRect.width,
+      height: this._mockRect.height,
+      right: left + this._mockRect.width,
+      bottom: top + this._mockRect.height,
+    };
+  }
+}
+
+class FakeEvent {
+  constructor(type, init = {}) {
+    this.type = type;
+    this.bubbles = Boolean(init.bubbles);
+    this.target = null;
+    this.defaultPrevented = false;
+    this._stopped = false;
+    this.altKey = Boolean(init.altKey);
+    this.pointerId = init.pointerId ?? 1;
+    this.pointerType = init.pointerType ?? 'mouse';
+    this.button = init.button ?? 0;
+    this.clientX = init.clientX ?? 0;
+    this.clientY = init.clientY ?? 0;
+    this.key = init.key ?? '';
+  }
+  preventDefault() {
+    this.defaultPrevented = true;
+  }
+  stopPropagation() {
+    this._stopped = true;
+  }
+}
+
+const windowListeners = new Map();
+globalThis.window = {
+  innerWidth: 1280,
+  innerHeight: 800,
+  addEventListener(t, f) {
+    const arr = windowListeners.get(t) || [];
+    arr.push(f);
+    windowListeners.set(t, arr);
+  },
+  removeEventListener(t, f) {
+    const arr = windowListeners.get(t) || [];
+    windowListeners.set(t, arr.filter((x) => x !== f));
+  },
+  dispatchEvent(e) {
+    for (const f of windowListeners.get(e.type) || []) f(e);
+  },
+};
+
+globalThis.document = {
+  body: new FakeElement('body'),
+  createElement(tag) {
+    return new FakeElement(tag);
+  },
+  getElementById() {
+    return null;
+  },
+};
+
+const gmStore = new Map();
+globalThis.GM_getValue = (key, def) => (gmStore.has(key) ? gmStore.get(key) : def);
+globalThis.GM_setValue = (key, val) => {
+  gmStore.set(key, val);
+};
+
+// ============================================================================
+// Load Bundled Modules
+// ============================================================================
+
+const dragUrl = await bundleModule('packages/userscript-hud/src/ui/hudTriggerDrag.ts');
+const {
+  DRAG_THRESHOLD_PX,
+  HUD_TRIGGER_POS_KEY,
+  clampTriggerPosition,
+  computePanelPosition,
+  loadTriggerPosition,
+  saveTriggerPosition,
+  applyTriggerPosition,
+  positionPanelRelativeToTrigger,
+  bindHudTriggerDrag,
+} = await import(dragUrl);
+
+const stylesUrl = await bundleModule('packages/userscript-hud/src/ui/hudStylesAndDom.ts');
+const { HUD_STYLES } = await import(stylesUrl);
+
+const domTreeUrl = await bundleModule('packages/userscript-hud/src/ui/hudDomTree.ts');
+const { buildHudDomTree } = await import(domTreeUrl);
+
+const renderUrl = await bundleModule('packages/userscript-hud/src/ui/hudRender.ts');
+const { renderHudState } = await import(renderUrl);
+
+// ============================================================================
+// 1. Geometry Helpers: clampTriggerPosition & computePanelPosition
+// ============================================================================
+
+assert.equal(DRAG_THRESHOLD_PX, 5, 'DRAG_THRESHOLD_PX must be 5');
+assert.equal(HUD_TRIGGER_POS_KEY, 'hud_trigger_pos', 'HUD_TRIGGER_POS_KEY must be hud_trigger_pos');
+
+// 1.1: clampTriggerPosition within bounds, negative clamp, bottom-right clamp, narrow viewport
+assert.deepEqual(clampTriggerPosition(100.4, 200.6, 36, 36, 1280, 800), { left: 100, top: 201 });
+assert.deepEqual(clampTriggerPosition(-50, -20, 36, 36, 1280, 800), { left: 8, top: 8 });
+assert.deepEqual(clampTriggerPosition(5000, 3000, 36, 36, 1280, 800), { left: 1236, top: 756 });
+assert.deepEqual(clampTriggerPosition(200, 200, 100, 100, 90, 90, 8), { left: 8, top: 8 });
+assert.deepEqual(clampTriggerPosition(Number.NaN, Number.POSITIVE_INFINITY, 0, -5, 1280, 800), {
+  left: 8,
+  top: 8,
+});
+console.log('PASS: clampTriggerPosition enforces viewport margins and handles narrow/non-finite inputs');
+
+// 1.2: computePanelPosition (upper-half opens below, lower-half opens above, horizontal clamp)
+{
+  // Upper-right trigger (default dock area): centerY = 90 <= 400 -> opens below; right-aligned & clamped
+  const upperRight = computePanelPosition(
+    { left: 1228, top: 72, width: 36, height: 36 },
+    440,
+    480,
+    1280,
+    800
+  );
+  assert.equal(upperRight.top, 72 + 36 + 8, 'upper-half trigger opens panel below trigger');
+  assert.equal(upperRight.left, 1228 + 36 - 440, 'right-half trigger right-aligns panel with trigger');
+
+  // Lower-right trigger: centerY = 718 > 400 -> opens above
+  const lowerRight = computePanelPosition(
+    { left: 1200, top: 700, width: 36, height: 36 },
+    440,
+    480,
+    1280,
+    800
+  );
+  assert.equal(lowerRight.top, 700 - 480 - 8, 'lower-half trigger opens panel above trigger');
+  assert.equal(lowerRight.left, 1200 + 36 - 440);
+
+  // Upper-left trigger near left edge -> left-aligned, clamped to margin
+  const upperLeft = computePanelPosition(
+    { left: 10, top: 20, width: 36, height: 36 },
+    440,
+    480,
+    1280,
+    800
+  );
+  assert.equal(upperLeft.left, 10);
+  assert.equal(upperLeft.top, 20 + 36 + 8);
+
+  // Narrow viewport (380px wide < 440px panel): horizontal clamp keeps left = margin (8)
+  const narrow = computePanelPosition(
+    { left: 320, top: 60, width: 36, height: 36 },
+    440,
+    300,
+    380,
+    700
+  );
+  assert.equal(narrow.left, 8, 'narrow viewport clamps panel left to margin instead of negative');
+  assert.equal(narrow.top, 60 + 36 + 8);
+  console.log('PASS: computePanelPosition flips upper/lower half and clamps horizontally on narrow viewports');
+}
+
+// ============================================================================
+// 2. Persistence Round-Trip: hud_trigger_pos
+// ============================================================================
+{
+  gmStore.clear();
+  assert.equal(loadTriggerPosition(), null, 'empty storage yields null');
+
+  saveTriggerPosition({ left: 142.7, top: 311.2 });
+  assert.equal(gmStore.get(HUD_TRIGGER_POS_KEY), JSON.stringify({ left: 143, top: 311 }));
+  assert.deepEqual(loadTriggerPosition(), { left: 143, top: 311 });
+
+  gmStore.set(HUD_TRIGGER_POS_KEY, '{broken-json');
+  assert.equal(loadTriggerPosition(), null, 'malformed JSON falls back to null');
+
+  gmStore.set(HUD_TRIGGER_POS_KEY, JSON.stringify({ left: 'bad', top: 10 }));
+  assert.equal(loadTriggerPosition(), null, 'invalid coordinate types fall back to null');
+
+  saveTriggerPosition(null);
+  assert.equal(loadTriggerPosition(), null, 'saving null clears hud_trigger_pos');
+
+  const el = new FakeElement('div');
+  applyTriggerPosition(el, { left: 50, top: 90 });
+  assert.equal(el.style.left, '50px');
+  assert.equal(el.style.top, '90px');
+  assert.equal(el.style.right, 'auto');
+  assert.equal(el.style.bottom, 'auto');
+
+  applyTriggerPosition(el, null);
+  assert.equal(el.style.left, '');
+  assert.equal(el.style.top, '');
+  assert.equal(el.style.right, '');
+  assert.equal(el.style.bottom, '');
+  console.log('PASS: hud_trigger_pos persistence round-trip, malformed fallback, and style reset work');
+}
+
+// ============================================================================
+// 3. bindHudTriggerDrag: Drag Threshold, Click Suppression, Reset & Resize
+// ============================================================================
+{
+  gmStore.clear();
+  globalThis.window.innerWidth = 1280;
+  globalThis.window.innerHeight = 800;
+
+  // Pre-seed out-of-bounds saved position to verify initial load clamping
+  saveTriggerPosition({ left: 5000, top: 5000 });
+
+  const trigger = new FakeElement('div');
+  trigger._mockRect = { left: 1228, top: 72, width: 36, height: 36 };
+  const panel = new FakeElement('div');
+  panel._mockRect = { left: 824, top: 116, width: 440, height: 480 };
+
+  let toggleCount = 0;
+  const unbind = bindHudTriggerDrag({
+    trigger,
+    panel,
+    onToggle: () => {
+      toggleCount++;
+      panel.classList.toggle('open');
+      if (panel.classList.contains('open')) {
+        positionPanelRelativeToTrigger(trigger, panel);
+      }
+    },
+  });
+
+  // Initial out-of-bounds position clamped to 1280x800
+  assert.equal(trigger.style.left, '1236px');
+  assert.equal(trigger.style.top, '756px');
+
+  // 3.1: Movement <= DRAG_THRESHOLD_PX (3,4 => hypot 5 <= 5) acts as click & suppresses trailing click
+  trigger.dispatchEvent(new FakeEvent('pointerdown', { pointerId: 1, clientX: 1240, clientY: 760 }));
+  trigger.dispatchEvent(new FakeEvent('pointermove', { pointerId: 1, clientX: 1243, clientY: 764 }));
+  assert.equal(trigger.classList.contains('dragging'), false, 'movement <= 5px must not enter dragging mode');
+  trigger.dispatchEvent(new FakeEvent('pointerup', { pointerId: 1, clientX: 1243, clientY: 764 }));
+  assert.equal(toggleCount, 1, 'pointerup after <= 5px movement toggles panel');
+  assert.equal(panel.classList.contains('open'), true);
+  // Trailing synthetic click right after pointerup must be suppressed (no double toggle)
+  trigger.dispatchEvent(new FakeEvent('click'));
+  assert.equal(toggleCount, 1, 'trailing click after pointerup is suppressed');
+
+  // 3.2: Movement > DRAG_THRESHOLD_PX drags trigger, repositions open panel, saves pos, suppresses click
+  trigger.dispatchEvent(new FakeEvent('pointerdown', { pointerId: 2, clientX: 1240, clientY: 760 }));
+  trigger.dispatchEvent(new FakeEvent('pointermove', { pointerId: 2, clientX: 200, clientY: 120 }));
+  assert.equal(trigger.classList.contains('dragging'), true, 'movement > 5px adds .dragging class');
+
+  trigger.dispatchEvent(new FakeEvent('pointerup', { pointerId: 2, clientX: 200, clientY: 120 }));
+  assert.equal(trigger.classList.contains('dragging'), false, '.dragging removed on pointerup');
+  assert.equal(toggleCount, 1, 'dragging > 5px must not toggle panel');
+
+  // Origin was (1236, 756); dx = -1040, dy = -640 -> (196, 116)
+  assert.equal(trigger.style.left, '196px');
+  assert.equal(trigger.style.top, '116px');
+  assert.deepEqual(loadTriggerPosition(), { left: 196, top: 116 }, 'drag release persists hud_trigger_pos');
+  // Panel is open and trigger is now in upper-left half (centerY = 134 <= 400) -> opens below
+  assert.equal(panel.style.top, `${116 + 36 + 8}px`, 'open panel follows dragged trigger below');
+  assert.equal(panel.style.left, '196px');
+
+  // Trailing click after drag must be suppressed
+  trigger.dispatchEvent(new FakeEvent('click'));
+  assert.equal(toggleCount, 1, 'click following drag is suppressed');
+
+  // 3.3: Keyboard Enter and Space toggle panel
+  trigger.dispatchEvent(new FakeEvent('keydown', { key: 'Enter' }));
+  assert.equal(toggleCount, 2, 'Enter key toggles panel');
+  assert.equal(panel.classList.contains('open'), false);
+  trigger.dispatchEvent(new FakeEvent('keydown', { key: ' ' }));
+  assert.equal(toggleCount, 3, 'Space key toggles panel');
+  assert.equal(panel.classList.contains('open'), true);
+
+  // 3.4: window.resize re-clamps trigger and repositions open panel
+  // Move trigger near bottom-right of 1280x800 first
+  trigger.dispatchEvent(new FakeEvent('pointerdown', { pointerId: 3, clientX: 200, clientY: 120 }));
+  trigger.dispatchEvent(new FakeEvent('pointermove', { pointerId: 3, clientX: 1100, clientY: 700 }));
+  trigger.dispatchEvent(new FakeEvent('pointerup', { pointerId: 3, clientX: 1100, clientY: 700 }));
+  // Consume the browser's trailing synthetic click after drag pointerup
+  trigger.dispatchEvent(new FakeEvent('click'));
+  assert.deepEqual(loadTriggerPosition(), { left: 1096, top: 696 });
+
+  globalThis.window.innerWidth = 600;
+  globalThis.window.innerHeight = 400;
+  globalThis.window.dispatchEvent(new FakeEvent('resize'));
+  assert.equal(trigger.style.left, `${600 - 36 - 8}px`, 'resize re-clamps trigger left');
+  assert.equal(trigger.style.top, `${400 - 36 - 8}px`, 'resize re-clamps trigger top');
+  assert.deepEqual(loadTriggerPosition(), { left: 556, top: 356 }, 'resize persists clamped position');
+
+  // 3.5: Alt+Click resets to default safe dock and clears hud_trigger_pos
+  trigger.dispatchEvent(new FakeEvent('click', { altKey: true }));
+  assert.equal(trigger.style.left, '', 'Alt+Click clears inline left');
+  assert.equal(trigger.style.top, '', 'Alt+Click clears inline top');
+  assert.equal(trigger.style.right, '', 'Alt+Click clears inline right');
+  assert.equal(trigger.style.bottom, '', 'Alt+Click clears inline bottom');
+  assert.equal(loadTriggerPosition(), null, 'Alt+Click clears saved hud_trigger_pos');
+  assert.equal(toggleCount, 3, 'Alt+Click does not toggle panel');
+
+  // Alt+PointerUp without drag also resets to default dock without toggling
+  saveTriggerPosition({ left: 80, top: 90 });
+  applyTriggerPosition(trigger, { left: 80, top: 90 });
+  trigger.dispatchEvent(new FakeEvent('pointerdown', { pointerId: 4, clientX: 85, clientY: 95 }));
+  trigger.dispatchEvent(new FakeEvent('pointerup', { pointerId: 4, clientX: 85, clientY: 95, altKey: true }));
+  trigger.dispatchEvent(new FakeEvent('click', { altKey: true }));
+  assert.equal(trigger.style.left, '', 'Alt+PointerUp clears inline left');
+  assert.equal(loadTriggerPosition(), null, 'Alt+PointerUp clears saved hud_trigger_pos');
+  assert.equal(toggleCount, 3, 'Alt+PointerUp does not toggle panel');
+
+  // 3.6: dblclick also resets to default dock
+  saveTriggerPosition({ left: 40, top: 50 });
+  applyTriggerPosition(trigger, { left: 40, top: 50 });
+  trigger.dispatchEvent(new FakeEvent('dblclick'));
+  assert.equal(trigger.style.left, '');
+  assert.equal(loadTriggerPosition(), null);
+
+  unbind();
+  console.log('PASS: bindHudTriggerDrag enforces threshold, click suppression, persistence, resize clamp, and reset');
+}
+
+// ============================================================================
+// 4. Trusted-Types DOM, CSS & Render Invariants
+// ============================================================================
+{
+  // 4.1: CSS assertions
+  assert.match(HUD_STYLES, /\.hud-trigger\s*\{[^}]*top:\s*72px;\s*right:\s*16px;/, 'default trigger dock is top: 72px; right: 16px;');
+  assert.match(HUD_STYLES, /\.hud-trigger\.dragging\s*\{[^}]*cursor:\s*grabbing;/, '.hud-trigger.dragging style exists');
+  assert.match(HUD_STYLES, /\.hud-trigger-dot\b/, '.hud-trigger-dot style exists');
+  assert.match(HUD_STYLES, /\.hud-trigger-expand\s*\{[^}]*max-width:\s*0;\s*opacity:\s*0;/, '.hud-trigger-expand collapses by default');
+  assert.match(HUD_STYLES, /\.hud-trigger\.active-state\s+\.hud-trigger-expand/, '.active-state expands trigger label/badge');
+
+  // 4.2: Zero innerHTML across trigger/HUD UI modules
+  const uiFiles = [
+    'packages/userscript-hud/src/ui/hudTriggerDrag.ts',
+    'packages/userscript-hud/src/ui/hudStylesAndDom.ts',
+    'packages/userscript-hud/src/ui/hudDomTree.ts',
+    'packages/userscript-hud/src/ui/hudRender.ts',
+    'packages/userscript-hud/src/ui/shadowHud.ts',
+  ];
+  for (const rel of uiFiles) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const codeOnly = src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    assert.equal(/\binnerHTML\b/.test(codeOnly), false, `Trusted-Types violation: innerHTML found in ${rel}`);
+  }
+
+  // 4.3: buildHudDomTree & renderHudState sync triggerDot, .hud-trigger-expand, and .active-state
+  const config = {
+    owner: 'acme',
+    repo: 'acme/project',
+    branch: 'main',
+    targetBranch: '',
+    workerUrl: 'https://edge.example.com',
+    workerSecret: 'secret',
+    includePaths: [],
+    maxChunkChars: 85000,
+    autoPilot: true,
+    includeRecentCommits: false,
+  };
+  const state = {
+    status: 'IDLE',
+    statusMessage: 'Ready',
+    headOid: '',
+    retryCount: 0,
+    lastErrors: [],
+    harvestedPatches: [],
+    continuationQueue: [],
+  };
+
+  const dom = buildHudDomTree(config, state);
+  assert.equal(dom.trigger.tabIndex, 0, 'trigger must be keyboard focusable (tabIndex = 0)');
+  assert.equal(dom.trigger.getAttribute('role'), 'button');
+  assert.equal(dom.trigger.getAttribute('aria-label'), 'Toggle Gemini Edge HUD');
+  assert.ok(dom.triggerDot, 'dom.triggerDot must be returned');
+  assert.equal(dom.triggerDot.className, 'hud-trigger-dot idle');
+
+  const expandEls = dom.trigger.children.filter((c) => c.classList.contains('hud-trigger-expand'));
+  assert.equal(expandEls.length, 1, '.hud-trigger-expand wrapper must exist inside dom.trigger');
+  assert.ok(expandEls[0].children.includes(dom.triggerBadge), 'triggerBadge must be nested inside .hud-trigger-expand');
+
+  const noopDeps = {
+    dom,
+    state,
+    config,
+    updateState: () => {},
+    onApplyPatch: () => {},
+  };
+
+  renderHudState(noopDeps);
+  assert.equal(dom.trigger.classList.contains('active-state'), false, 'IDLE status must not have active-state');
+  assert.equal(dom.triggerDot.className, 'hud-trigger-dot idle');
+
+  for (const activeStatus of ['MIXING', 'PATCHING', 'COMMITTED', 'ERROR']) {
+    state.status = activeStatus;
+    renderHudState(noopDeps);
+    assert.equal(
+      dom.trigger.classList.contains('active-state'),
+      true,
+      `${activeStatus} must toggle active-state on trigger`
+    );
+    assert.equal(
+      dom.triggerDot.className,
+      `hud-trigger-dot ${activeStatus.toLowerCase()}`,
+      `triggerDot must reflect ${activeStatus}`
+    );
+  }
+
+  state.status = 'IDLE';
+  renderHudState(noopDeps);
+  assert.equal(dom.trigger.classList.contains('active-state'), false);
+  assert.equal(dom.triggerDot.className, 'hud-trigger-dot idle');
+  console.log('PASS: Trusted-Types DOM, CSS, zero innerHTML, and renderHudState triggerDot/active-state invariants hold');
+}
+
+console.log('HUD trigger drag & anchoring suite: PASS');

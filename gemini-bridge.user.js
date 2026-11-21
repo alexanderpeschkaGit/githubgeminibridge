@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.24
+// @version      0.80.25
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -665,16 +665,47 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   }
   * { box-sizing: border-box; }
   .hud-trigger {
-    position: fixed; bottom: 24px; right: 24px; z-index: 2147483647;
+    position: fixed; top: 72px; right: 16px; z-index: 2147483647;
     background: linear-gradient(135deg, #0f172a, #1e293b); color: #38bdf8;
     border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 28px;
-    padding: 10px 18px; font-size: 13px; font-weight: 700; cursor: pointer;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); display: flex; align-items: center; gap: 8px;
-    user-select: none; transition: transform 0.2s, box-shadow 0.2s, background 0.2s;
+    padding: 6px 8px; font-size: 13px; font-weight: 700; cursor: grab;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); display: flex; align-items: center; gap: 6px;
+    user-select: none; touch-action: none; transition: transform 0.2s, box-shadow 0.2s, background 0.2s, padding 0.2s;
+  }
+  .hud-trigger.dragging {
+    cursor: grabbing; transition: none;
+  }
+  .hud-trigger:hover,
+  .hud-trigger:focus-visible,
+  .hud-trigger.expanded,
+  .hud-trigger.active-state {
+    padding: 8px 14px; gap: 8px;
   }
   .hud-trigger:hover {
     transform: translateY(-2px); box-shadow: 0 10px 28px rgba(56, 189, 248, 0.4);
     background: #0284c7; color: #ffffff;
+  }
+  .hud-trigger-dot {
+    width: 8px; height: 8px; border-radius: 999px; flex: 0 0 auto; background: #94a3b8;
+  }
+  .hud-trigger-dot.idle { background: #94a3b8; }
+  .hud-trigger-dot.mixing { background: #38bdf8; }
+  .hud-trigger-dot.patching { background: #f59e0b; }
+  .hud-trigger-dot.committed { background: #10b981; }
+  .hud-trigger-dot.error,
+  .hud-trigger-dot.preflight_failed,
+  .hud-trigger-dot.git_conflict,
+  .hud-trigger-dot.target_branch_stale { background: #ef4444; }
+  .hud-trigger-expand {
+    max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 8px;
+    transition: max-width 0.2s ease, opacity 0.15s ease;
+  }
+  .hud-trigger:hover .hud-trigger-expand,
+  .hud-trigger:focus-visible .hud-trigger-expand,
+  .hud-trigger.expanded .hud-trigger-expand,
+  .hud-trigger.active-state .hud-trigger-expand {
+    max-width: 240px; opacity: 1;
   }
   .hud-trigger-badge {
     padding: 2px 7px; border-radius: 12px; font-size: 10px; font-weight: 800;
@@ -872,14 +903,21 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     styleEl.textContent = HUD_STYLES;
     shadowRoot.appendChild(styleEl);
     const trigger = createHudElement("div", "hud-trigger");
+    trigger.tabIndex = 0;
+    trigger.setAttribute("role", "button");
+    trigger.setAttribute("aria-label", "Toggle Gemini Edge HUD");
     const initialFullRepo = formatFullRepoName(config.repo, config.owner);
     trigger.title = initialFullRepo ? `Gemini Edge HUD (${initialFullRepo}${config.branch ? ` @ ${config.branch}` : ""})` : "Gemini Edge HUD";
     const triggerIcon = createHudElement("span", void 0, "\u26A1");
+    const triggerDot = createHudElement("span", "hud-trigger-dot idle");
+    const triggerExpand = createHudElement("span", "hud-trigger-expand");
     const triggerLabel = createHudElement("span", void 0, "Gemini Edge HUD");
     const triggerBadge = createHudElement("span", "hud-trigger-badge idle", "IDLE");
+    triggerExpand.appendChild(triggerLabel);
+    triggerExpand.appendChild(triggerBadge);
     trigger.appendChild(triggerIcon);
-    trigger.appendChild(triggerLabel);
-    trigger.appendChild(triggerBadge);
+    trigger.appendChild(triggerDot);
+    trigger.appendChild(triggerExpand);
     shadowRoot.appendChild(trigger);
     const panel = createHudElement("div", "hud-panel");
     const header = createHudElement("div", "hud-header");
@@ -1086,6 +1124,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       host,
       shadowRoot,
       trigger,
+      triggerDot,
       triggerBadge,
       panel,
       title,
@@ -2249,6 +2288,10 @@ Fix Instructions:
   }) {
     dom.triggerBadge.className = `hud-trigger-badge ${state.status.toLowerCase()}`;
     dom.triggerBadge.textContent = state.status;
+    if (dom.triggerDot) {
+      dom.triggerDot.className = `hud-trigger-dot ${state.status.toLowerCase()}`;
+    }
+    dom.trigger.classList?.toggle("active-state", state.status !== "IDLE");
     const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
     const repoTip = fullRepo ? `Repository: ${fullRepo}` : "GitHub Repository (owner/repo)";
     if (dom.repoInput) {
@@ -3074,6 +3117,290 @@ Fix Instructions:
     }
   }
 
+  // src/ui/hudTriggerDrag.ts
+  var DRAG_THRESHOLD_PX = 5;
+  var HUD_TRIGGER_POS_KEY = "hud_trigger_pos";
+  var DEFAULT_MARGIN_PX = 8;
+  var FALLBACK_TRIGGER_SIZE = 36;
+  var FALLBACK_PANEL_WIDTH = 440;
+  var FALLBACK_PANEL_HEIGHT = 480;
+  function clampTriggerPosition(x, y, triggerW, triggerH, viewportW, viewportH, margin = DEFAULT_MARGIN_PX) {
+    const safeW = Number.isFinite(triggerW) && triggerW > 0 ? triggerW : FALLBACK_TRIGGER_SIZE;
+    const safeH = Number.isFinite(triggerH) && triggerH > 0 ? triggerH : FALLBACK_TRIGGER_SIZE;
+    const safeVW = Number.isFinite(viewportW) && viewportW > 0 ? viewportW : 1280;
+    const safeVH = Number.isFinite(viewportH) && viewportH > 0 ? viewportH : 800;
+    const maxLeft = Math.max(margin, safeVW - safeW - margin);
+    const maxTop = Math.max(margin, safeVH - safeH - margin);
+    const safeX = Number.isFinite(x) ? x : margin;
+    const safeY = Number.isFinite(y) ? y : margin;
+    return {
+      left: Math.min(Math.max(margin, Math.round(safeX)), maxLeft),
+      top: Math.min(Math.max(margin, Math.round(safeY)), maxTop)
+    };
+  }
+  function computePanelPosition(triggerRect, panelW, panelH, viewportW, viewportH, margin = DEFAULT_MARGIN_PX) {
+    const safeVW = Number.isFinite(viewportW) && viewportW > 0 ? viewportW : 1280;
+    const safeVH = Number.isFinite(viewportH) && viewportH > 0 ? viewportH : 800;
+    const safePanelW = Number.isFinite(panelW) && panelW > 0 ? panelW : FALLBACK_PANEL_WIDTH;
+    const safePanelH = Number.isFinite(panelH) && panelH > 0 ? panelH : FALLBACK_PANEL_HEIGHT;
+    const triggerCenterY = triggerRect.top + triggerRect.height / 2;
+    const isUpperHalf = triggerCenterY <= safeVH / 2;
+    const rawTop = isUpperHalf ? triggerRect.top + triggerRect.height + margin : triggerRect.top - safePanelH - margin;
+    const triggerCenterX = triggerRect.left + triggerRect.width / 2;
+    const isLeftHalf = triggerCenterX < safeVW / 2;
+    const rawLeft = isLeftHalf ? triggerRect.left : triggerRect.left + triggerRect.width - safePanelW;
+    const maxLeft = Math.max(margin, safeVW - safePanelW - margin);
+    const maxTop = Math.max(margin, safeVH - safePanelH - margin);
+    return {
+      left: Math.min(Math.max(margin, Math.round(rawLeft)), maxLeft),
+      top: Math.min(Math.max(margin, Math.round(rawTop)), maxTop)
+    };
+  }
+  function loadTriggerPosition() {
+    const raw = getStoredValue(HUD_TRIGGER_POS_KEY, "");
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && typeof parsed.left === "number" && typeof parsed.top === "number" && Number.isFinite(parsed.left) && Number.isFinite(parsed.top)) {
+        return { left: parsed.left, top: parsed.top };
+      }
+    } catch {
+    }
+    return null;
+  }
+  function saveTriggerPosition(pos) {
+    if (!pos) {
+      setStoredValue(HUD_TRIGGER_POS_KEY, "");
+      return;
+    }
+    setStoredValue(
+      HUD_TRIGGER_POS_KEY,
+      JSON.stringify({ left: Math.round(pos.left), top: Math.round(pos.top) })
+    );
+  }
+  function applyTriggerPosition(trigger, pos) {
+    if (!pos) {
+      trigger.style.left = "";
+      trigger.style.top = "";
+      trigger.style.right = "";
+      trigger.style.bottom = "";
+      return;
+    }
+    trigger.style.left = `${pos.left}px`;
+    trigger.style.top = `${pos.top}px`;
+    trigger.style.right = "auto";
+    trigger.style.bottom = "auto";
+  }
+  function positionPanelRelativeToTrigger(trigger, panel, margin = DEFAULT_MARGIN_PX) {
+    const viewportW = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
+    const viewportH = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
+    const triggerRect = trigger.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+    const panelW = panelRect.width > 0 ? panelRect.width : Math.min(FALLBACK_PANEL_WIDTH, Math.max(200, viewportW - margin * 2));
+    const panelH = panelRect.height > 0 ? panelRect.height : Math.min(FALLBACK_PANEL_HEIGHT, Math.max(160, viewportH - margin * 2));
+    const pos = computePanelPosition(
+      {
+        left: triggerRect.left,
+        top: triggerRect.top,
+        width: triggerRect.width || FALLBACK_TRIGGER_SIZE,
+        height: triggerRect.height || FALLBACK_TRIGGER_SIZE
+      },
+      panelW,
+      panelH,
+      viewportW,
+      viewportH,
+      margin
+    );
+    panel.style.left = `${pos.left}px`;
+    panel.style.top = `${pos.top}px`;
+    panel.style.right = "auto";
+    panel.style.bottom = "auto";
+  }
+  function bindHudTriggerDrag({
+    trigger,
+    panel,
+    onToggle
+  }) {
+    const getViewport = () => ({
+      width: typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280,
+      height: typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800
+    });
+    const getTriggerSize = () => {
+      const rect = trigger.getBoundingClientRect();
+      return {
+        width: rect.width || FALLBACK_TRIGGER_SIZE,
+        height: rect.height || FALLBACK_TRIGGER_SIZE
+      };
+    };
+    const applyClamped = (x, y) => {
+      const vp = getViewport();
+      const size = getTriggerSize();
+      const clamped = clampTriggerPosition(x, y, size.width, size.height, vp.width, vp.height);
+      applyTriggerPosition(trigger, clamped);
+      return clamped;
+    };
+    const resetToDefaultDock = () => {
+      applyTriggerPosition(trigger, null);
+      saveTriggerPosition(null);
+      if (panel.classList.contains("open")) {
+        positionPanelRelativeToTrigger(trigger, panel);
+      }
+    };
+    const savedPos = loadTriggerPosition();
+    if (savedPos) {
+      applyClamped(savedPos.left, savedPos.top);
+    }
+    let activePointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let originLeft = 0;
+    let originTop = 0;
+    let hasDragged = false;
+    let lastPos = null;
+    let suppressNextClick = false;
+    let suppressTimer = null;
+    const scheduleClickSuppression = () => {
+      suppressNextClick = true;
+      if (suppressTimer !== null) {
+        clearTimeout(suppressTimer);
+      }
+      suppressTimer = setTimeout(() => {
+        suppressNextClick = false;
+        suppressTimer = null;
+      }, 50);
+    };
+    const onPointerDown = (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const rect = trigger.getBoundingClientRect();
+      activePointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      originLeft = rect.left;
+      originTop = rect.top;
+      hasDragged = false;
+      lastPos = null;
+      try {
+        trigger.setPointerCapture?.(e.pointerId);
+      } catch {
+      }
+    };
+    const onPointerMove = (e) => {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      if (e.altKey) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!hasDragged && Math.hypot(dx, dy) <= DRAG_THRESHOLD_PX) return;
+      if (!hasDragged) {
+        hasDragged = true;
+        trigger.classList.add("dragging");
+      }
+      lastPos = applyClamped(originLeft + dx, originTop + dy);
+      if (panel.classList.contains("open")) {
+        positionPanelRelativeToTrigger(trigger, panel);
+      }
+    };
+    const finishPointer = (e, isCancel) => {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      activePointerId = null;
+      try {
+        trigger.releasePointerCapture?.(e.pointerId);
+      } catch {
+      }
+      trigger.classList.remove("dragging");
+      if (hasDragged) {
+        hasDragged = false;
+        scheduleClickSuppression();
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        const finalPos = isCancel && lastPos ? lastPos : applyClamped(originLeft + dx, originTop + dy);
+        saveTriggerPosition(finalPos);
+        if (panel.classList.contains("open")) {
+          positionPanelRelativeToTrigger(trigger, panel);
+        }
+        return;
+      }
+      if (!isCancel) {
+        scheduleClickSuppression();
+        if (e.altKey) {
+          resetToDefaultDock();
+        } else {
+          onToggle();
+        }
+      }
+    };
+    const onPointerUp = (e) => finishPointer(e, false);
+    const onPointerCancel = (e) => finishPointer(e, true);
+    const onClick = (e) => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        if (suppressTimer !== null) {
+          clearTimeout(suppressTimer);
+          suppressTimer = null;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (e.altKey) {
+        e.preventDefault();
+        resetToDefaultDock();
+        return;
+      }
+      onToggle();
+    };
+    const onDblClick = (e) => {
+      e.preventDefault();
+      resetToDefaultDock();
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        onToggle();
+      }
+    };
+    const onResize = () => {
+      if (trigger.style.left !== "" && trigger.style.top !== "") {
+        const parsedLeft = parseFloat(trigger.style.left);
+        const parsedTop = parseFloat(trigger.style.top);
+        const rect = trigger.getBoundingClientRect();
+        const pos = applyClamped(
+          Number.isFinite(parsedLeft) ? parsedLeft : rect.left,
+          Number.isFinite(parsedTop) ? parsedTop : rect.top
+        );
+        saveTriggerPosition(pos);
+      }
+      if (panel.classList.contains("open")) {
+        positionPanelRelativeToTrigger(trigger, panel);
+      }
+    };
+    trigger.addEventListener("pointerdown", onPointerDown);
+    trigger.addEventListener("pointermove", onPointerMove);
+    trigger.addEventListener("pointerup", onPointerUp);
+    trigger.addEventListener("pointercancel", onPointerCancel);
+    trigger.addEventListener("click", onClick);
+    trigger.addEventListener("dblclick", onDblClick);
+    trigger.addEventListener("keydown", onKeyDown);
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", onResize);
+    }
+    return () => {
+      if (suppressTimer !== null) {
+        clearTimeout(suppressTimer);
+        suppressTimer = null;
+      }
+      trigger.removeEventListener("pointerdown", onPointerDown);
+      trigger.removeEventListener("pointermove", onPointerMove);
+      trigger.removeEventListener("pointerup", onPointerUp);
+      trigger.removeEventListener("pointercancel", onPointerCancel);
+      trigger.removeEventListener("click", onClick);
+      trigger.removeEventListener("dblclick", onDblClick);
+      trigger.removeEventListener("keydown", onKeyDown);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", onResize);
+      }
+    };
+  }
+
   // src/ui/shadowHud.ts
   function mountShadowHud(onApplyPatchCustom) {
     if (typeof document === "undefined") {
@@ -3148,17 +3475,24 @@ Fix Instructions:
     }
     const openPanel = () => {
       dom.panel.classList.add("open");
+      dom.trigger.classList.add("expanded");
+      positionPanelRelativeToTrigger(dom.trigger, dom.panel);
     };
     const closePanel = () => {
       dom.panel.classList.remove("open");
+      dom.trigger.classList.remove("expanded");
     };
-    dom.trigger.onclick = () => {
-      if (dom.panel.classList.contains("open")) {
-        closePanel();
-      } else {
-        openPanel();
+    bindHudTriggerDrag({
+      trigger: dom.trigger,
+      panel: dom.panel,
+      onToggle: () => {
+        if (dom.panel.classList.contains("open")) {
+          closePanel();
+        } else {
+          openPanel();
+        }
       }
-    };
+    });
     dom.closeBtn.onclick = closePanel;
     const refreshRepoHistoryDropdown = bindRepoHistoryDropdown({
       dom,

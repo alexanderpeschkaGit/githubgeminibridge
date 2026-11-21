@@ -5,16 +5,47 @@ export const HUD_STYLES = `
   }
   * { box-sizing: border-box; }
   .hud-trigger {
-    position: fixed; bottom: 24px; right: 24px; z-index: 2147483647;
+    position: fixed; top: 72px; right: 16px; z-index: 2147483647;
     background: linear-gradient(135deg, #0f172a, #1e293b); color: #38bdf8;
     border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 28px;
-    padding: 10px 18px; font-size: 13px; font-weight: 700; cursor: pointer;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); display: flex; align-items: center; gap: 8px;
-    user-select: none; transition: transform 0.2s, box-shadow 0.2s, background 0.2s;
+    padding: 6px 8px; font-size: 13px; font-weight: 700; cursor: grab;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); display: flex; align-items: center; gap: 6px;
+    user-select: none; touch-action: none; transition: transform 0.2s, box-shadow 0.2s, background 0.2s, padding 0.2s;
+  }
+  .hud-trigger.dragging {
+    cursor: grabbing; transition: none;
+  }
+  .hud-trigger:hover,
+  .hud-trigger:focus-visible,
+  .hud-trigger.expanded,
+  .hud-trigger.active-state {
+    padding: 8px 14px; gap: 8px;
   }
   .hud-trigger:hover {
     transform: translateY(-2px); box-shadow: 0 10px 28px rgba(56, 189, 248, 0.4);
     background: #0284c7; color: #ffffff;
+  }
+  .hud-trigger-dot {
+    width: 8px; height: 8px; border-radius: 999px; flex: 0 0 auto; background: #94a3b8;
+  }
+  .hud-trigger-dot.idle { background: #94a3b8; }
+  .hud-trigger-dot.mixing { background: #38bdf8; }
+  .hud-trigger-dot.patching { background: #f59e0b; }
+  .hud-trigger-dot.committed { background: #10b981; }
+  .hud-trigger-dot.error,
+  .hud-trigger-dot.preflight_failed,
+  .hud-trigger-dot.git_conflict,
+  .hud-trigger-dot.target_branch_stale { background: #ef4444; }
+  .hud-trigger-expand {
+    max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 8px;
+    transition: max-width 0.2s ease, opacity 0.15s ease;
+  }
+  .hud-trigger:hover .hud-trigger-expand,
+  .hud-trigger:focus-visible .hud-trigger-expand,
+  .hud-trigger.expanded .hud-trigger-expand,
+  .hud-trigger.active-state .hud-trigger-expand {
+    max-width: 240px; opacity: 1;
   }
   .hud-trigger-badge {
     padding: 2px 7px; border-radius: 12px; font-size: 10px; font-weight: 800;
@@ -196,6 +227,7 @@ export interface HudDomElements {
   host: HTMLDivElement;
   shadowRoot: ShadowRoot;
   trigger: HTMLDivElement;
+  triggerDot: HTMLSpanElement;
   triggerBadge: HTMLSpanElement;
   panel: HTMLDivElement;
   title: HTMLDivElement;

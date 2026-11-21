@@ -5,9 +5,9 @@
 > **Crash- & Quota-Recovery:** Bei Neustart eines Chats oder Subagenten zuerst diese Datei und `plans/TEST_LOG.md` lesen!
 
 ## Aktuelle Phase
-- **Aktive Stufe:** Version 0.80.23 gehärtet. Plan `1793701843711` (#exec) vollständig abgeschlossen (`PASS`). Geparkte `revision-pending` Patches bleiben nach Reload und `Apply All` persistent erhalten; DOM-Rendering-Reihenfolge korrigiert; Harvester mit `characterData` & RAF-Debouncing; toter `BranchNotFoundError`-Fallback in Patcher/CommitLegacy entfernt; TAR Byte-Accounting exakt; Windows-Batch-Skripte bereinigt; Regelwerk-Doku-Drift behoben.
+- **Aktive Stufe:** Version 0.80.25 live deployed & synchron. Plan `plan-20261121215928-lhlu` (kompakter hover-aufklappbarer & verschiebbarer HUD-Trigger mit Smart Panel Anchoring) und Plan `plan-20261121223228-anma` abgeschlossen (`PASS`); Cloudflare Worker 1 & 2 (`gemini-git-bridge` & `gemini-git-bridge-account2`) live auf `v0.80.25`; Registry-Karteileichen in `.tmp/plan-registry.json` bereinigt.
 - **Modell-Politik:** 3-Tier-Modellmatrix: Vorab-Gesamtplanung auf **Argon High / Medium (`pro`/`inherit`)**; Ausführung mit Flash-First: Tier 1 (`flash_lite` [1–3]), Tier 2 (`flash` [4–6]), Tier 3 (`pro` [7–10]).
-- **Letztes Update:** 2026-11-03T12:12:00+01:00 — Plan `1793701843711` abgeschlossen, Version 0.80.23 validiert.
+- **Letztes Update:** 2026-11-22T00:02:00+01:00 — Release `v0.80.25` (HUD Trigger Drag + Live Worker Deploy + Registry Cleanup) abgeschlossen.
 
 ## Stufen-Fortschritt
 - [x] **Stufe 0: Architektur, Schnittstellen (`shared/types.ts`) & Orchestrator-Design**
@@ -103,6 +103,10 @@
   - Status: *ABGESCHLOSSEN (`PASS`, `COMPLETED` in `plan-registry`)*.
   - Ziel: Harmonisierung aller 14 Skills und `AGENTS.md`. 3-Tier SSOT auf `orchestrator-protocol.md#L40` & Multi-IDE auf `multi-ide-setup.md` in allen Workflow-Skills (`plan`, `exec`, `exec-wave`, `delegate`, `solve`); Bereinigung von React-Relikten in `deep-refactor` und `refactor`; Userscript/Worker Checks & Pfad-Integritätsaudit in `review`; CLI-Flag-Korrektur (`--non-interactive` entfernt, `--compress` Warnung) in `repomix`; Monorepo-Fallback in `zip-clean.ps1`; Modularisierung von `flash/SKILL.md` nach `references/dflash.md`; Injektions-/Token-Schutz in `fetch-skill`; Klärung illustrativer Snippets in `ask`; Synchronisation von `AGENTS.md`.
   - Verifikation: Smoke Suite 14/14 PASS, Typechecks aller 3 Pakete PASS, Userscript Build PASS, Dateigrößen-Audit aller Skills < 500 Zeilen PASS (alle Markdown-Dateien <= 144 Zeilen).
+- [x] **Plan `plan-20261121215928-lhlu` & `plan-20261121223228-anma` (v0.80.25): Draggable Hover-Expanding HUD Trigger, Regression-Alignment & Live-Deploy**
+  - Status: *ABGESCHLOSSEN (`PASS`, `COMPLETED` in `plan-registry`)*.
+  - Ziel: Kompakter, oben rechts (`top: 72px; right: 16px;`) gedockter `.hud-trigger` mit `.hud-trigger-dot` + `.hud-trigger-expand`, Pointer-Event Drag-and-Drop (`hudTriggerDrag.ts`, `hud_trigger_pos`, Viewport-Clamping, `Alt+Click`/Doppelklick-Reset) und dynamischem `.hud-panel` Smart-Anchoring; defensive `classList?.toggle`-Kompatibilität in `hudRender.ts`; Angleichung der 3 gedrifteten HUD-Test-Suites (`406a577`); Live-Deployment beider Cloudflare Worker (`gemini-git-bridge` & `gemini-git-bridge-account2`) auf `v0.80.25` und Bereinigung veralteter Einträge in `.tmp/plan-registry.json`.
+  - Verifikation: Typechecks aller 3 Pakete PASS, `run-regressions.mjs` 17/17 PASS, `worker-smoke.mjs` 14/14 PASS (inkl. Live-`/health` Worker 1 & 2 auf `0.80.25`).
 
 - [ ] **Plan 10 / Stufe 7.7 (`plan-20261031115357-loqu`): Destination Branch Staleness Check & Harvester Hardening**
   - Status: *ABGELÖST durch `plan-20261031131400-rv01`* nach Review; den alten Entwurf nicht ausführen.

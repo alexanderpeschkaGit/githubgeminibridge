@@ -654,3 +654,13 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-17] npm --prefix packages/userscript-hud run build: PASS (gemini-bridge.user.js rebuilt & synced)
 [plan-17] Dateigrößen-Audit: PASS (0 Markdown-Dateien >= 500 Zeilen; alle Skills zwischen 16 und 144 Zeilen)
 [plan-17] GESAMTSTATUS: PASS
+
+[plan-20261121223228-anma] node scripts/patches_and_tests/run-regressions.mjs: PASS (commit 406a577 aligned 3 drifted HUD test suites)
+[plan-20261121215928-lhlu / release v0.80.25] npm --prefix packages/userscript-hud run release:patch & build: PASS (0.80.24 -> 0.80.25; dist/ & root gemini-bridge.user.js synced, 177.0 KB)
+[plan-20261121215928-lhlu / release v0.80.25] npm --prefix packages/edge-worker run build: PASS (dist/worker.mjs rebuilt)
+[plan-20261121215928-lhlu / release v0.80.25] typecheck (userscript-hud, edge-worker, local-cli): PASS (0 errors)
+[plan-20261121215928-lhlu / release v0.80.25] node scripts/patches_and_tests/run-regressions.mjs: PASS (17/17 suites, exit 0)
+[plan-20261121215928-lhlu / release v0.80.25] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes, Probe 10 < 500 lines & bundle identity)
+[plan-20261121215928-lhlu / release v0.80.25] Live deploy Worker 1 (gemini-git-bridge, ec3e209c): PASS -> /health 200 v0.80.25 (hasBridgeSecret: true, hasGithubToken: true)
+[plan-20261121215928-lhlu / release v0.80.25] Live deploy Worker 2 (gemini-git-bridge-account2, a6940f9b): PASS -> /health 200 v0.80.25 (hasBridgeSecret: true, hasGithubToken: true)
+[plan-20261121215928-lhlu / release v0.80.25] GESAMTSTATUS: PASS

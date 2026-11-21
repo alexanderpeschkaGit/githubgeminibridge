@@ -58,6 +58,11 @@ const LOCAL_SUITES = [
     finding: 'Install click retires the update banner; manual check results never stick in the panel',
   },
   {
+    id: 'hud-trigger-drag',
+    script: 'test-hud-trigger-drag.mjs',
+    finding: 'Compact hover-expanding trigger, Pointer-Event drag clamping, hud_trigger_pos persistence, and smart panel anchoring',
+  },
+  {
     id: 'account-profiles',
     script: 'test-account-profiles.mjs',
     finding: 'Profile-scoped storage, migration seeds, foreign-owner classification and typed-wins account switch',

@@ -27,6 +27,7 @@ import { bindAccountSwitch, refreshAccountHint } from './hudAccountSwitch';
 import { renderHudState } from './hudRender';
 import { bindMixAction } from './hudMixAction';
 import { applyHudPatch, runHolisticQueuePatch } from './hudApplyPatch';
+import { bindHudTriggerDrag, positionPanelRelativeToTrigger } from './hudTriggerDrag';
 import {
   buildConvoKey,
   buildReviewScopeKey,
@@ -143,18 +144,25 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   // Toggle Panel
   const openPanel = () => {
     dom.panel.classList.add('open');
+    dom.trigger.classList.add('expanded');
+    positionPanelRelativeToTrigger(dom.trigger, dom.panel);
   };
   const closePanel = () => {
     dom.panel.classList.remove('open');
+    dom.trigger.classList.remove('expanded');
   };
 
-  dom.trigger.onclick = () => {
-    if (dom.panel.classList.contains('open')) {
-      closePanel();
-    } else {
-      openPanel();
-    }
-  };
+  bindHudTriggerDrag({
+    trigger: dom.trigger,
+    panel: dom.panel,
+    onToggle: () => {
+      if (dom.panel.classList.contains('open')) {
+        closePanel();
+      } else {
+        openPanel();
+      }
+    },
+  });
   dom.closeBtn.onclick = closePanel;
 
   const refreshRepoHistoryDropdown = bindRepoHistoryDropdown({
