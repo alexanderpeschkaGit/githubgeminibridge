@@ -108,12 +108,6 @@
   - Ziel: Kompakter, oben rechts (`top: 72px; right: 16px;`) gedockter `.hud-trigger` mit `.hud-trigger-dot` + `.hud-trigger-expand`, Pointer-Event Drag-and-Drop (`hudTriggerDrag.ts`, `hud_trigger_pos`, Viewport-Clamping, `Alt+Click`/Doppelklick-Reset) und dynamischem `.hud-panel` Smart-Anchoring; defensive `classList?.toggle`-Kompatibilität in `hudRender.ts`; Angleichung der 3 gedrifteten HUD-Test-Suites (`406a577`); Live-Deployment beider Cloudflare Worker (`gemini-git-bridge` & `gemini-git-bridge-account2`) auf `v0.80.25` und Bereinigung veralteter Einträge in `.tmp/plan-registry.json`.
   - Verifikation: Typechecks aller 3 Pakete PASS, `run-regressions.mjs` 17/17 PASS, `worker-smoke.mjs` 14/14 PASS (inkl. Live-`/health` Worker 1 & 2 auf `0.80.25`).
 
-- [ ] **Plan 10 / Stufe 7.7 (`plan-20261031115357-loqu`): Destination Branch Staleness Check & Harvester Hardening**
-  - Status: *ABGELÖST durch `plan-20261031131400-rv01`* nach Review; den alten Entwurf nicht ausführen.
-- [ ] **Revised Plan (`plan-20261031131400-rv01`): Snapshot-Safe Target Staleness & Harvester Streaming Hardening**
-  - Status: *GEPLANT (`PLAN_DONE`, `QUEUED` in `.tmp/plan-registry.json`)*.
-  - Ziel: Bestehende Zielbranches anhand der aufgelösten Commit-OIDs vergleichen; `TARGET_BRANCH_STALE` vor Blob-Read/Mutation melden; V2-Envelope-Streaming von gültigen JSON-Dateipatches unterscheiden; CharacterData-Änderungen erneut scannen; HUD und Webhook-Status verständlich darstellen.
-
 ## Offene Entscheidungen / Blocker
 - **Retest-Status (2026-10-21):** E2E-Retest nach dem OID-Scope-Fix ist auf dem **Worker-/GitHub-Pfad abgeschlossen**. Branch `bridge` wurde vom Worker aus `alexanderpeschkaGit/sikanda_projectinart_11-on-main@preview` (`65dbd85…`) erzeugt; Commit `e98e02c003b245a6d713dea7a46f8787d783bb40` enthaelt genau eine Datei (`src/store/portfolioFetchActions.ts`, +7/-0). `preview` (`65dbd85…`), `main` (`7151026…`) und `sikanda_projectinart_11` (`639fb9e…`) sind unveraendert. Mit korrekt gescopeter Snapshot-OID tritt **kein** `GIT_CONFLICT` mehr auf; ein Payload mit veraltetem Anker wird deterministisch als `PREFLIGHT_FAILED`/`SEARCH_REPLACE` abgelehnt.
 - **Offen (HUD-UI):** Tampermonkey-Nachweis, `🔄 Snapshot OID reset` nach Repo-/Branch-Wechsel, Badge `65dbd85…` nach „Load Repo Mix“, Inline-`⚡`-Queue + `⚡ Apply All` und die HUD-seitigen Invarianten 1/5/6 sind noch nicht im echten Browser nachgewiesen (Automations-Browser ohne Extension und ohne Google-Session).
