@@ -113,11 +113,23 @@ export function selectFilesWithinPartLimit<T extends OmissionFile>(
     kept.pop();
   }
 
-  const omitted: MixOmittedFile[] = ranked.slice(kept.length).map((file) => ({
-    path: file.path,
-    reason: 'part_limit_exceeded',
-    chars: file.content.length,
-  }));
+  const omitted: MixOmittedFile[] = [];
+  let smallestFailedChars = Infinity;
+
+  for (const cand of ranked.slice(kept.length)) {
+    if (cand.fileXml.length < smallestFailedChars && countParts([...kept, cand]) <= maxParts) {
+      kept.push(cand);
+    } else {
+      if (cand.fileXml.length < smallestFailedChars) {
+        smallestFailedChars = cand.fileXml.length;
+      }
+      omitted.push({
+        path: cand.path,
+        reason: 'part_limit_exceeded',
+        chars: cand.content.length,
+      });
+    }
+  }
 
   return { kept, omitted, requiredParts };
 }

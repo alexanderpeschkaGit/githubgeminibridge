@@ -8,7 +8,7 @@ import {
 } from './mixSerializer';
 import { selectFilesWithinPartLimit } from './mixSelection';
 
-export const MAX_CONTINUATION_PARTS = 20;
+export const MAX_CONTINUATION_PARTS = 40;
 
 export interface BuildContinuationPartsParams<T extends PackableMixFile = PackableMixFile> {
   owner: string;
@@ -31,7 +31,6 @@ export interface BuildContinuationPartsResult {
 interface ContinuationBucketState<T extends PackableMixFile> {
   entries: T[];
   filesXmlChars: number;
-  pathsChars: number;
 }
 
 function packContinuationBuckets<T extends PackableMixFile>(params: {
@@ -58,7 +57,6 @@ function packContinuationBuckets<T extends PackableMixFile>(params: {
   function getContBaseLen(partNum: number): number {
     const cached = contBaseCache.get(partNum);
     if (cached !== undefined) return cached;
-    const dummy = '__TREE__';
     const xml = buildPartXml({
       owner,
       repo,
@@ -67,10 +65,10 @@ function packContinuationBuckets<T extends PackableMixFile>(params: {
       partNum,
       totalParts: grandMaxParts,
       instructionsText: CONTINUATION_MIX_INSTRUCTIONS(partNum, grandMaxParts),
-      treeText: dummy,
+      treeText: '',
       fileXmlList: [],
     });
-    const len = xml.length - dummy.length;
+    const len = xml.length;
     contBaseCache.set(partNum, len);
     return len;
   }
@@ -83,11 +81,7 @@ function packContinuationBuckets<T extends PackableMixFile>(params: {
     const newCount = current.entries.length + (addedFile ? 1 : 0);
     const newFilesXmlChars = current.filesXmlChars + (addedFile ? addedFile.fileXml.length : 0);
     const partNum = basePartCount + bucketIndex + 1;
-    const newPathsChars = current.pathsChars + (addedFile ? addedFile.path.length : 0);
-    const treeHeaderLen = `# Part ${partNum}/${grandMaxParts} files (${newCount} files):\n`.length;
-    const treeTextLen = treeHeaderLen + newPathsChars + Math.max(0, newCount - 1);
-    const filesListLen = newFilesXmlChars + newCount;
-    return getContBaseLen(partNum) + treeTextLen + filesListLen;
+    return getContBaseLen(partNum) + newFilesXmlChars + newCount;
   }
 
   const packList = [...params.files].sort(
@@ -104,7 +98,6 @@ function packContinuationBuckets<T extends PackableMixFile>(params: {
       if (size <= partBudget) {
         buckets[i].entries.push(file);
         buckets[i].filesXmlChars += file.fileXml.length;
-        buckets[i].pathsChars += file.path.length;
         placed = true;
         break;
       }
@@ -112,7 +105,7 @@ function packContinuationBuckets<T extends PackableMixFile>(params: {
 
     if (!placed) {
       const nextIdx = buckets.length;
-      const emptyState: ContinuationBucketState<T> = { entries: [], filesXmlChars: 0, pathsChars: 0 };
+      const emptyState: ContinuationBucketState<T> = { entries: [], filesXmlChars: 0 };
       const size = candidateBucketSize(nextIdx, emptyState, file);
       if (size > partBudget) {
         allWithinBudget = false;
@@ -120,7 +113,6 @@ function packContinuationBuckets<T extends PackableMixFile>(params: {
       buckets.push({
         entries: [file],
         filesXmlChars: file.fileXml.length,
-        pathsChars: file.path.length,
       });
     }
   }
@@ -227,7 +219,6 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
   for (let i = 0; i < chunkBuckets.length; i++) {
     const bucket = chunkBuckets[i];
     const partIndex = basePartCount + i + 1;
-    const partTreeText = `# Part ${partIndex}/${totalParts} files (${bucket.length} files):\n${bucket.map((b) => b.path).join('\n')}`;
     const partInstructions = CONTINUATION_MIX_INSTRUCTIONS(partIndex, totalParts);
 
     const fitted = fitPartXml({
@@ -238,7 +229,7 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
       partNum: partIndex,
       totalParts,
       instructionsText: partInstructions,
-      treeText: partTreeText,
+      treeText: '',
       fileEntries: bucket,
       hardLimit,
     });

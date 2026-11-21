@@ -42,7 +42,9 @@ export function buildPartXml(params: {
   if (params.recentCommitsText) {
     sections.push(params.recentCommitsText);
   }
-  sections.push('<file_tree>', params.treeText, '</file_tree>');
+  if (params.treeText) {
+    sections.push('<file_tree>', params.treeText, '</file_tree>');
+  }
   if (params.omittedManifestText) {
     sections.push(params.omittedManifestText);
   }
@@ -112,7 +114,6 @@ export function canFileFitContinuationPart(params: {
   file: PackableMixFile;
   maxPartChars: number;
 }): boolean {
-  const treeText = `# Part ${params.maxParts}/${params.maxParts} files (1 files):\n${params.file.path}`;
   const xml = buildPartXml({
     owner: params.owner,
     repo: params.repo,
@@ -121,7 +122,7 @@ export function canFileFitContinuationPart(params: {
     partNum: params.maxParts,
     totalParts: params.maxParts,
     instructionsText: CONTINUATION_MIX_INSTRUCTIONS(params.maxParts, params.maxParts),
-    treeText,
+    treeText: '',
     fileXmlList: [params.file.fileXml],
   });
   return xml.length <= params.maxPartChars;
@@ -130,7 +131,6 @@ export function canFileFitContinuationPart(params: {
 interface BucketState<T extends PackableMixFile> {
   entries: T[];
   filesXmlChars: number;
-  pathsChars: number;
 }
 
 export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
@@ -179,7 +179,6 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
   function getContBaseLen(partNum: number): number {
     const cached = contBaseCache.get(partNum);
     if (cached !== undefined) return cached;
-    const dummy = '__TREE__';
     const xml = buildPartXml({
       owner,
       repo,
@@ -188,10 +187,10 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
       partNum,
       totalParts: maxParts,
       instructionsText: CONTINUATION_MIX_INSTRUCTIONS(partNum, maxParts),
-      treeText: dummy,
+      treeText: '',
       fileXmlList: [],
     });
-    const len = xml.length - dummy.length;
+    const len = xml.length;
     contBaseCache.set(partNum, len);
     return len;
   }
@@ -209,11 +208,7 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
     }
 
     const partNum = bucketIndex + 1;
-    const newPathsChars = current.pathsChars + (addedFile ? addedFile.path.length : 0);
-    const treeHeaderLen = `# Part ${partNum}/${maxParts} files (${newCount} files):\n`.length;
-    const treeTextLen = treeHeaderLen + newPathsChars + Math.max(0, newCount - 1);
-    const filesListLen = newFilesXmlChars + newCount;
-    return getContBaseLen(partNum) + treeTextLen + filesListLen;
+    return getContBaseLen(partNum) + newFilesXmlChars + newCount;
   }
 
   const packList = [...params.files].sort(
@@ -230,7 +225,6 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
       if (size <= partBudget) {
         buckets[i].entries.push(file);
         buckets[i].filesXmlChars += file.fileXml.length;
-        buckets[i].pathsChars += file.path.length;
         placed = true;
         break;
       }
@@ -238,7 +232,7 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
 
     if (!placed) {
       const nextIdx = buckets.length;
-      const emptyState: BucketState<T> = { entries: [], filesXmlChars: 0, pathsChars: 0 };
+      const emptyState: BucketState<T> = { entries: [], filesXmlChars: 0 };
 
       // Part-1 Overflow Guard:
       // If no buckets exist yet (nextIdx === 0) and the single largest file overflows Part 1
@@ -247,11 +241,10 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
       if (nextIdx === 0 && candidateBucketSize(0, emptyState, file) > partBudget) {
         const fitsContinuation = candidateBucketSize(1, emptyState, file) <= partBudget;
         if (fitsContinuation && part1EmptyLen <= partBudget) {
-          buckets.push({ entries: [], filesXmlChars: 0, pathsChars: 0 }); // Part 1 empty for now
+          buckets.push({ entries: [], filesXmlChars: 0 }); // Part 1 empty for now
           buckets.push({
             entries: [file],
             filesXmlChars: file.fileXml.length,
-            pathsChars: file.path.length,
           });
           placed = true;
         }
@@ -265,7 +258,6 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
         buckets.push({
           entries: [file],
           filesXmlChars: file.fileXml.length,
-          pathsChars: file.path.length,
         });
       }
     }

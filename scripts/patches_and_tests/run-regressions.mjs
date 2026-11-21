@@ -90,7 +90,12 @@ const LOCAL_SUITES = [
   {
     id: 'mix-continuation-and-hud-layout',
     script: 'test-mix-continuation-and-hud-layout.mjs',
-    finding: 'Pre-packed RepoMix continuation parts (11..30) obey 100k ceiling and 4-row compact HUD dropdown/toggles work without innerHTML',
+    finding: 'Pre-packed RepoMix continuation parts (11..50) obey 100k ceiling and 4-row compact HUD dropdown/toggles work without innerHTML',
+  },
+  {
+    id: 'mix-capacity',
+    script: 'test-mix-capacity.mjs',
+    finding: 'Negation excludes, noise ignores, CRLF normalization, greedy backfill, compact parts 2..N, and unrecoverable-only manifest',
   },
   {
     id: 'path-normalization',

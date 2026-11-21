@@ -111,17 +111,50 @@ export function matchesIgnorePattern(relPath: string, patterns: string[]): boole
   return false;
 }
 
+/**
+ * Splits `includePaths` into positive whitelist prefixes and `!`-prefixed negative exclude patterns.
+ */
+export function partitionIncludeExcludePaths(
+  includePaths?: string[]
+): { positiveIncludes: string[]; negativeExcludes: string[] } {
+  const positiveIncludes: string[] = [];
+  const negativeExcludes: string[] = [];
+  if (!includePaths || includePaths.length === 0) {
+    return { positiveIncludes, negativeExcludes };
+  }
+
+  for (const raw of includePaths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('!')) {
+      const pattern = trimmed.slice(1).trim().replace(/^\.\//, '');
+      if (pattern) {
+        negativeExcludes.push(pattern);
+      }
+    } else {
+      const normalized = trimmed.replace(/^\.?\/+/, '');
+      if (normalized) {
+        positiveIncludes.push(normalized);
+      }
+    }
+  }
+
+  return { positiveIncludes, negativeExcludes };
+}
+
 export const DEFAULT_IGNORED_DIR_NAMES = new Set([
   '.git', 'node_modules', 'dist', 'build', '.wrangler', '.turbo', '.next',
   'coverage', '_v1_backup', 'backup_unused', '.venv', 'venv', 'env',
   '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.ipynb_checkpoints',
   '.tmp', 'out', '.output', '.nuxt', '.svelte-kit', '.astro', '.vercel', '.netlify',
-  '.cache', '.parcel-cache', 'storybook-static', 'playwright-report', 'test-results'
+  '.cache', '.parcel-cache', 'storybook-static', 'playwright-report', 'test-results',
+  '__snapshots__'
 ]);
 
 export const DEFAULT_IGNORED_FILES = new Set([
   'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lockb',
-  'bun.lock', 'Cargo.lock', 'poetry.lock', 'uv.lock', 'composer.lock', 'Gemfile.lock'
+  'bun.lock', 'Cargo.lock', 'poetry.lock', 'uv.lock', 'composer.lock', 'Gemfile.lock',
+  '.DS_Store', 'Thumbs.db', 'CHANGELOG.md', 'LICENSE', 'LICENSE.md', 'LICENSE.txt'
 ]);
 
 export const DEFAULT_IGNORED_EXTENSIONS = new Set([
@@ -130,5 +163,6 @@ export const DEFAULT_IGNORED_EXTENSIONS = new Set([
   '.woff', '.woff2', '.ttf', '.eot',
   '.pdf', '.zip', '.tar', '.gz', '.7z',
   '.wasm', '.exe', '.dll', '.so', '.dylib', '.pyc',
-  '.map', '.tsbuildinfo'
+  '.map', '.tsbuildinfo',
+  '.snap', '.icns', '.sqlite', '.db', '.log'
 ]);

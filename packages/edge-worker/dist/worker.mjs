@@ -2049,11 +2049,22 @@ function selectFilesWithinPartLimit(files, countParts, maxParts) {
   while (kept.length > 0 && countParts(kept) > maxParts) {
     kept.pop();
   }
-  const omitted = ranked.slice(kept.length).map((file) => ({
-    path: file.path,
-    reason: "part_limit_exceeded",
-    chars: file.content.length
-  }));
+  const omitted = [];
+  let smallestFailedChars = Infinity;
+  for (const cand of ranked.slice(kept.length)) {
+    if (cand.fileXml.length < smallestFailedChars && countParts([...kept, cand]) <= maxParts) {
+      kept.push(cand);
+    } else {
+      if (cand.fileXml.length < smallestFailedChars) {
+        smallestFailedChars = cand.fileXml.length;
+      }
+      omitted.push({
+        path: cand.path,
+        reason: "part_limit_exceeded",
+        chars: cand.content.length
+      });
+    }
+  }
   return { kept, omitted, requiredParts };
 }
 function buildOmittedManifest(omitted, maxChars = 8e3) {
@@ -2200,6 +2211,29 @@ function matchesIgnorePattern(relPath, patterns) {
   }
   return false;
 }
+function partitionIncludeExcludePaths(includePaths) {
+  const positiveIncludes = [];
+  const negativeExcludes = [];
+  if (!includePaths || includePaths.length === 0) {
+    return { positiveIncludes, negativeExcludes };
+  }
+  for (const raw of includePaths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith("!")) {
+      const pattern = trimmed.slice(1).trim().replace(/^\.\//, "");
+      if (pattern) {
+        negativeExcludes.push(pattern);
+      }
+    } else {
+      const normalized = trimmed.replace(/^\.?\/+/, "");
+      if (normalized) {
+        positiveIncludes.push(normalized);
+      }
+    }
+  }
+  return { positiveIncludes, negativeExcludes };
+}
 var DEFAULT_IGNORED_DIR_NAMES = /* @__PURE__ */ new Set([
   ".git",
   "node_modules",
@@ -2231,7 +2265,8 @@ var DEFAULT_IGNORED_DIR_NAMES = /* @__PURE__ */ new Set([
   ".parcel-cache",
   "storybook-static",
   "playwright-report",
-  "test-results"
+  "test-results",
+  "__snapshots__"
 ]);
 var DEFAULT_IGNORED_FILES = /* @__PURE__ */ new Set([
   "package-lock.json",
@@ -2243,7 +2278,13 @@ var DEFAULT_IGNORED_FILES = /* @__PURE__ */ new Set([
   "poetry.lock",
   "uv.lock",
   "composer.lock",
-  "Gemfile.lock"
+  "Gemfile.lock",
+  ".DS_Store",
+  "Thumbs.db",
+  "CHANGELOG.md",
+  "LICENSE",
+  "LICENSE.md",
+  "LICENSE.txt"
 ]);
 var DEFAULT_IGNORED_EXTENSIONS = /* @__PURE__ */ new Set([
   ".png",
@@ -2276,7 +2317,12 @@ var DEFAULT_IGNORED_EXTENSIONS = /* @__PURE__ */ new Set([
   ".dylib",
   ".pyc",
   ".map",
-  ".tsbuildinfo"
+  ".tsbuildinfo",
+  ".snap",
+  ".icns",
+  ".sqlite",
+  ".db",
+  ".log"
 ]);
 
 // src/modules/mixerTarScan.ts
@@ -2291,7 +2337,7 @@ var TarScanError = class extends Error {
 function escapeCdata(content) {
   return content.replace(/\]\]>/g, "]]]]><![CDATA[>");
 }
-var MINIFIED_ASSET_PATTERN = /\.min\.(?:js|mjs|cjs|css)$/i;
+var MINIFIED_ASSET_PATTERN = /\.min\.(?:js|mjs|cjs|css|json)$/i;
 var MAX_TOTAL_TAR_BYTES = 24 * 1024 * 1024;
 function shouldSkipTarEntry(relPath, size, typeflag, includePaths) {
   if (typeflag === "5" || typeflag === "g" || typeflag === "x" || relPath.endsWith("/") || typeflag !== "0" && typeflag !== "" && typeflag !== "\0") {
@@ -2322,10 +2368,15 @@ function shouldSkipTarEntry(relPath, size, typeflag, includePaths) {
   }
   if (includePaths && includePaths.length > 0) {
     if (normalized !== ".repomixignore.cf" && normalized !== ".repomixignore") {
-      const normalizedIncludes = includePaths.map((p) => p.replace(/^\.?\/+/, ""));
-      const isIncluded = normalizedIncludes.some((prefix) => normalized.startsWith(prefix));
-      if (!isIncluded) {
-        return { skip: true, reason: "NOT_INCLUDED" };
+      const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
+      if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
+        return { skip: true, reason: "IGNORED_PATH" };
+      }
+      if (positiveIncludes.length > 0) {
+        const isIncluded = positiveIncludes.some((prefix) => normalized.startsWith(prefix));
+        if (!isIncluded) {
+          return { skip: true, reason: "NOT_INCLUDED" };
+        }
       }
     }
   }
@@ -2480,7 +2531,7 @@ async function scanTarGzipStream(stream, includePaths) {
       await ensureBytes(paddedSize);
       const fileBytes = buffer.subarray(0, size);
       buffer = buffer.subarray(paddedSize);
-      const content = textDecoder.decode(fileBytes);
+      const content = textDecoder.decode(fileBytes).replace(/\r\n/g, "\n");
       if (content.includes("\0")) {
         continue;
       }
@@ -2539,7 +2590,9 @@ function buildPartXml(params) {
   if (params.recentCommitsText) {
     sections.push(params.recentCommitsText);
   }
-  sections.push("<file_tree>", params.treeText, "</file_tree>");
+  if (params.treeText) {
+    sections.push("<file_tree>", params.treeText, "</file_tree>");
+  }
   if (params.omittedManifestText) {
     sections.push(params.omittedManifestText);
   }
@@ -2579,8 +2632,6 @@ function fitPartXml(params) {
   return { xml, entries: params.fileEntries, metadata };
 }
 function canFileFitContinuationPart(params) {
-  const treeText = `# Part ${params.maxParts}/${params.maxParts} files (1 files):
-${params.file.path}`;
   const xml = buildPartXml({
     owner: params.owner,
     repo: params.repo,
@@ -2589,7 +2640,7 @@ ${params.file.path}`;
     partNum: params.maxParts,
     totalParts: params.maxParts,
     instructionsText: CONTINUATION_MIX_INSTRUCTIONS(params.maxParts, params.maxParts),
-    treeText,
+    treeText: "",
     fileXmlList: [params.file.fileXml]
   });
   return xml.length <= params.maxPartChars;
@@ -2620,7 +2671,6 @@ function packFilesIntoBuckets(params) {
   function getContBaseLen(partNum) {
     const cached = contBaseCache.get(partNum);
     if (cached !== void 0) return cached;
-    const dummy = "__TREE__";
     const xml = buildPartXml({
       owner,
       repo,
@@ -2629,10 +2679,10 @@ function packFilesIntoBuckets(params) {
       partNum,
       totalParts: maxParts,
       instructionsText: CONTINUATION_MIX_INSTRUCTIONS(partNum, maxParts),
-      treeText: dummy,
+      treeText: "",
       fileXmlList: []
     });
-    const len = xml.length - dummy.length;
+    const len = xml.length;
     contBaseCache.set(partNum, len);
     return len;
   }
@@ -2643,12 +2693,7 @@ function packFilesIntoBuckets(params) {
       return part1EmptyLen + newFilesXmlChars + newCount;
     }
     const partNum = bucketIndex + 1;
-    const newPathsChars = current.pathsChars + (addedFile ? addedFile.path.length : 0);
-    const treeHeaderLen = `# Part ${partNum}/${maxParts} files (${newCount} files):
-`.length;
-    const treeTextLen = treeHeaderLen + newPathsChars + Math.max(0, newCount - 1);
-    const filesListLen = newFilesXmlChars + newCount;
-    return getContBaseLen(partNum) + treeTextLen + filesListLen;
+    return getContBaseLen(partNum) + newFilesXmlChars + newCount;
   }
   const packList = [...params.files].sort(
     (a, b) => b.fileXml.length - a.fileXml.length || a.path.localeCompare(b.path)
@@ -2662,22 +2707,20 @@ function packFilesIntoBuckets(params) {
       if (size <= partBudget) {
         buckets[i].entries.push(file);
         buckets[i].filesXmlChars += file.fileXml.length;
-        buckets[i].pathsChars += file.path.length;
         placed = true;
         break;
       }
     }
     if (!placed) {
       const nextIdx = buckets.length;
-      const emptyState = { entries: [], filesXmlChars: 0, pathsChars: 0 };
+      const emptyState = { entries: [], filesXmlChars: 0 };
       if (nextIdx === 0 && candidateBucketSize(0, emptyState, file) > partBudget) {
         const fitsContinuation = candidateBucketSize(1, emptyState, file) <= partBudget;
         if (fitsContinuation && part1EmptyLen <= partBudget) {
-          buckets.push({ entries: [], filesXmlChars: 0, pathsChars: 0 });
+          buckets.push({ entries: [], filesXmlChars: 0 });
           buckets.push({
             entries: [file],
-            filesXmlChars: file.fileXml.length,
-            pathsChars: file.path.length
+            filesXmlChars: file.fileXml.length
           });
           placed = true;
         }
@@ -2689,8 +2732,7 @@ function packFilesIntoBuckets(params) {
         }
         buckets.push({
           entries: [file],
-          filesXmlChars: file.fileXml.length,
-          pathsChars: file.path.length
+          filesXmlChars: file.fileXml.length
         });
       }
     }
@@ -2705,7 +2747,7 @@ function packFilesIntoBuckets(params) {
 }
 
 // src/modules/mixContinuation.ts
-var MAX_CONTINUATION_PARTS = 20;
+var MAX_CONTINUATION_PARTS = 40;
 function packContinuationBuckets(params) {
   if (params.partBudget <= 0 || params.files.length === 0) {
     return {
@@ -2719,7 +2761,6 @@ function packContinuationBuckets(params) {
   function getContBaseLen(partNum) {
     const cached = contBaseCache.get(partNum);
     if (cached !== void 0) return cached;
-    const dummy = "__TREE__";
     const xml = buildPartXml({
       owner,
       repo,
@@ -2728,10 +2769,10 @@ function packContinuationBuckets(params) {
       partNum,
       totalParts: grandMaxParts,
       instructionsText: CONTINUATION_MIX_INSTRUCTIONS(partNum, grandMaxParts),
-      treeText: dummy,
+      treeText: "",
       fileXmlList: []
     });
-    const len = xml.length - dummy.length;
+    const len = xml.length;
     contBaseCache.set(partNum, len);
     return len;
   }
@@ -2739,12 +2780,7 @@ function packContinuationBuckets(params) {
     const newCount = current.entries.length + (addedFile ? 1 : 0);
     const newFilesXmlChars = current.filesXmlChars + (addedFile ? addedFile.fileXml.length : 0);
     const partNum = basePartCount + bucketIndex + 1;
-    const newPathsChars = current.pathsChars + (addedFile ? addedFile.path.length : 0);
-    const treeHeaderLen = `# Part ${partNum}/${grandMaxParts} files (${newCount} files):
-`.length;
-    const treeTextLen = treeHeaderLen + newPathsChars + Math.max(0, newCount - 1);
-    const filesListLen = newFilesXmlChars + newCount;
-    return getContBaseLen(partNum) + treeTextLen + filesListLen;
+    return getContBaseLen(partNum) + newFilesXmlChars + newCount;
   }
   const packList = [...params.files].sort(
     (a, b) => b.fileXml.length - a.fileXml.length || a.path.localeCompare(b.path)
@@ -2758,22 +2794,20 @@ function packContinuationBuckets(params) {
       if (size <= partBudget) {
         buckets[i].entries.push(file);
         buckets[i].filesXmlChars += file.fileXml.length;
-        buckets[i].pathsChars += file.path.length;
         placed = true;
         break;
       }
     }
     if (!placed) {
       const nextIdx = buckets.length;
-      const emptyState = { entries: [], filesXmlChars: 0, pathsChars: 0 };
+      const emptyState = { entries: [], filesXmlChars: 0 };
       const size = candidateBucketSize(nextIdx, emptyState, file);
       if (size > partBudget) {
         allWithinBudget = false;
       }
       buckets.push({
         entries: [file],
-        filesXmlChars: file.fileXml.length,
-        pathsChars: file.path.length
+        filesXmlChars: file.fileXml.length
       });
     }
   }
@@ -2861,8 +2895,6 @@ function buildContinuationParts(params) {
   for (let i = 0; i < chunkBuckets.length; i++) {
     const bucket = chunkBuckets[i];
     const partIndex = basePartCount + i + 1;
-    const partTreeText = `# Part ${partIndex}/${totalParts} files (${bucket.length} files):
-${bucket.map((b) => b.path).join("\n")}`;
     const partInstructions = CONTINUATION_MIX_INSTRUCTIONS(partIndex, totalParts);
     const fitted = fitPartXml({
       owner,
@@ -2872,7 +2904,7 @@ ${bucket.map((b) => b.path).join("\n")}`;
       partNum: partIndex,
       totalParts,
       instructionsText: partInstructions,
-      treeText: partTreeText,
+      treeText: "",
       fileEntries: bucket,
       hardLimit
     });
@@ -2922,6 +2954,22 @@ function capRecentCommitsText(text, maxChars = MAX_RECENT_COMMITS_CHARS) {
   const kept = lastNewline > 0 ? head.slice(0, lastNewline) : head;
   return `${kept}
 ${RECENT_COMMITS_TRUNCATION_MARKER}`;
+}
+function extractCoveredPartPaths(parts) {
+  const covered = /* @__PURE__ */ new Set();
+  for (const { xmlContent: xml } of parts) {
+    const markerIdx = xml.indexOf("</instructions>\n<files>\n");
+    let pos = markerIdx !== -1 ? markerIdx + 24 : xml.indexOf("\n<files>\n") + 9;
+    if (markerIdx === -1 && pos < 9) continue;
+    for (let s = xml.indexOf('  <file path="', pos); s !== -1; s = xml.indexOf('  <file path="', pos)) {
+      const pEnd = xml.indexOf('"><![CDATA[', s + 14);
+      const endTag = pEnd !== -1 ? xml.indexOf("]]></file>", pEnd + 11) : -1;
+      if (pEnd === -1 || endTag === -1) break;
+      covered.add(xml.slice(s + 14, pEnd));
+      pos = endTag + 10;
+    }
+  }
+  return covered;
 }
 var DEFAULT_MIX_INSTRUCTIONS = [
   "<instructions>",
@@ -3095,7 +3143,8 @@ function buildChunkedMixXml(input) {
   if (!initialPack.allWithinBudget || requiredParts > MAX_GEMINI_PARTS || omitted.length > 0) {
     const part1WithMetaChars = part1OverheadChars + (cappedRecentCommitsText ? cappedRecentCommitsText.length + 1 : 0);
     manifestMaxChars = Math.max(0, Math.min(8e3, Math.floor((maxPackBudget - part1WithMetaChars - 1500) * 0.5)));
-    part1ReserveChars = manifestMaxChars + 1200;
+    const expectsUnrecoverable = input.enableContinuation !== true || omitted.length > 0 || requiredParts > MAX_GEMINI_PARTS + MAX_CONTINUATION_PARTS;
+    part1ReserveChars = expectsUnrecoverable ? manifestMaxChars + 1200 : 1200;
     const selection = selectFilesWithinPartLimit(
       validFiles,
       (subset) => {
@@ -3147,17 +3196,33 @@ function buildChunkedMixXml(input) {
         continuationPartsCount = continuationParts.length;
       }
     }
+    const coveredPaths = input.enableContinuation === true && continuationParts.length > 0 ? extractCoveredPartPaths(continuationParts) : void 0;
+    const unrecoverableOmitted = coveredPaths ? omitted.filter((entry) => !coveredPaths.has(entry.path)) : omitted;
+    const notice = buildTruncationNotice({
+      includedFiles: keptFiles.length,
+      totalFiles: files.length,
+      omittedFiles: omitted,
+      requiredParts,
+      availableParts: MAX_GEMINI_PARTS,
+      firstContinuationPart: chunkBuckets.length + 1,
+      ...input.enableContinuation === true ? { continuationPartsCount, continuationFilesCount } : {}
+    });
+    let manifestBudget = manifestMaxChars;
+    if (unrecoverableOmitted.length > 0 && part1ReserveChars < manifestMaxChars + 1200) {
+      const baseLen = fitPart({
+        partNum: 1,
+        totalParts: chunkBuckets.length,
+        instructionsText: DEFAULT_MIX_INSTRUCTIONS,
+        truncationNoticeText: notice,
+        metadata: cappedRecentCommitsText,
+        treeText: fullTreeXml,
+        fileEntries: chunkBuckets[0] ?? []
+      }).xml.length;
+      manifestBudget = Math.max(0, Math.min(manifestMaxChars, maxPackBudget - baseLen - 1));
+    }
     part1Extras = {
-      notice: buildTruncationNotice({
-        includedFiles: keptFiles.length,
-        totalFiles: files.length,
-        omittedFiles: omitted,
-        requiredParts,
-        availableParts: MAX_GEMINI_PARTS,
-        firstContinuationPart: chunkBuckets.length + 1,
-        ...input.enableContinuation === true ? { continuationPartsCount, continuationFilesCount } : {}
-      }),
-      manifest: buildOmittedManifest(omitted, manifestMaxChars)
+      notice,
+      manifest: manifestBudget >= 120 || part1ReserveChars >= manifestMaxChars + 1200 ? buildOmittedManifest(unrecoverableOmitted, manifestBudget) : ""
     };
   }
   const totalParts = chunkBuckets.length;
@@ -3167,8 +3232,7 @@ function buildChunkedMixXml(input) {
   for (let i = 0; i < totalParts; i++) {
     const bucket = chunkBuckets[i];
     const partNum = i + 1;
-    const partTreeText = i === 0 ? fullTreeXml : `# Part ${partNum}/${totalParts} files (${bucket.length} files):
-${bucket.map((b) => b.path).join("\n")}`;
+    const partTreeText = i === 0 ? fullTreeXml : "";
     const partInstructions = partNum === 1 ? DEFAULT_MIX_INSTRUCTIONS : CONTINUATION_MIX_INSTRUCTIONS(partNum, totalParts);
     const fitted = fitPart({
       partNum,
@@ -3970,7 +4034,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "0.80.25",
+        version: "0.80.26",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))

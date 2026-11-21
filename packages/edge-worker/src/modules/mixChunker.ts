@@ -1,21 +1,13 @@
 import type { MixOmittedFile, MixPart, MixTruncation } from '../types';
 import {
-  buildMixTruncation,
-  buildOmittedManifest,
-  buildTruncationNotice,
-  capFileTree,
-  rankFilesForOmission,
-  selectFilesWithinPartLimit,
+  buildMixTruncation, buildOmittedManifest, buildTruncationNotice,
+  capFileTree, rankFilesForOmission, selectFilesWithinPartLimit,
 } from './mixSelection';
 import {
-  buildPartXml,
-  canFileFitContinuationPart,
-  CONTINUATION_MIX_INSTRUCTIONS,
-  fitPartXml,
-  formatFileXml,
-  packFilesIntoBuckets,
+  buildPartXml, canFileFitContinuationPart, CONTINUATION_MIX_INSTRUCTIONS,
+  fitPartXml, formatFileXml, packFilesIntoBuckets,
 } from './mixSerializer';
-import { buildContinuationParts } from './mixContinuation';
+import { buildContinuationParts, MAX_CONTINUATION_PARTS } from './mixContinuation';
 
 export { CONTINUATION_MIX_INSTRUCTIONS };
 
@@ -41,6 +33,24 @@ export function capRecentCommitsText(text?: string, maxChars: number = MAX_RECEN
   const lastNewline = head.lastIndexOf('\n');
   const kept = lastNewline > 0 ? head.slice(0, lastNewline) : head;
   return `${kept}\n${RECENT_COMMITS_TRUNCATION_MARKER}`;
+}
+
+/** Extracts file paths emitted in continuation parts without scanning inside CDATA payloads. */
+function extractCoveredPartPaths(parts: MixPart[]): Set<string> {
+  const covered = new Set<string>();
+  for (const { xmlContent: xml } of parts) {
+    const markerIdx = xml.indexOf('</instructions>\n<files>\n');
+    let pos = markerIdx !== -1 ? markerIdx + 24 : xml.indexOf('\n<files>\n') + 9;
+    if (markerIdx === -1 && pos < 9) continue;
+    for (let s = xml.indexOf('  <file path="', pos); s !== -1; s = xml.indexOf('  <file path="', pos)) {
+      const pEnd = xml.indexOf('"><![CDATA[', s + 14);
+      const endTag = pEnd !== -1 ? xml.indexOf(']]></file>', pEnd + 11) : -1;
+      if (pEnd === -1 || endTag === -1) break;
+      covered.add(xml.slice(s + 14, pEnd));
+      pos = endTag + 10;
+    }
+  }
+  return covered;
 }
 
 /**
@@ -277,7 +287,11 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   if (!initialPack.allWithinBudget || requiredParts > MAX_GEMINI_PARTS || omitted.length > 0) {
     const part1WithMetaChars = part1OverheadChars + (cappedRecentCommitsText ? cappedRecentCommitsText.length + 1 : 0);
     manifestMaxChars = Math.max(0, Math.min(8_000, Math.floor((maxPackBudget - part1WithMetaChars - 1_500) * 0.5)));
-    part1ReserveChars = manifestMaxChars + 1_200;
+    const expectsUnrecoverable =
+      input.enableContinuation !== true ||
+      omitted.length > 0 ||
+      requiredParts > MAX_GEMINI_PARTS + MAX_CONTINUATION_PARTS;
+    part1ReserveChars = expectsUnrecoverable ? manifestMaxChars + 1_200 : 1_200;
 
     const selection = selectFilesWithinPartLimit(
       validFiles,
@@ -333,17 +347,36 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
       }
     }
 
+    const coveredPaths =
+      input.enableContinuation === true && continuationParts.length > 0
+        ? extractCoveredPartPaths(continuationParts)
+        : undefined;
+    const unrecoverableOmitted = coveredPaths
+      ? omitted.filter((entry) => !coveredPaths.has(entry.path))
+      : omitted;
+    const notice = buildTruncationNotice({
+      includedFiles: keptFiles.length,
+      totalFiles: files.length,
+      omittedFiles: omitted,
+      requiredParts,
+      availableParts: MAX_GEMINI_PARTS,
+      firstContinuationPart: chunkBuckets.length + 1,
+      ...(input.enableContinuation === true ? { continuationPartsCount, continuationFilesCount } : {}),
+    });
+    let manifestBudget = manifestMaxChars;
+    if (unrecoverableOmitted.length > 0 && part1ReserveChars < manifestMaxChars + 1_200) {
+      const baseLen = fitPart({
+        partNum: 1, totalParts: chunkBuckets.length, instructionsText: DEFAULT_MIX_INSTRUCTIONS,
+        truncationNoticeText: notice, metadata: cappedRecentCommitsText, treeText: fullTreeXml,
+        fileEntries: chunkBuckets[0] ?? [],
+      }).xml.length;
+      manifestBudget = Math.max(0, Math.min(manifestMaxChars, maxPackBudget - baseLen - 1));
+    }
     part1Extras = {
-      notice: buildTruncationNotice({
-        includedFiles: keptFiles.length,
-        totalFiles: files.length,
-        omittedFiles: omitted,
-        requiredParts,
-        availableParts: MAX_GEMINI_PARTS,
-        firstContinuationPart: chunkBuckets.length + 1,
-        ...(input.enableContinuation === true ? { continuationPartsCount, continuationFilesCount } : {}),
-      }),
-      manifest: buildOmittedManifest(omitted, manifestMaxChars),
+      notice,
+      manifest: manifestBudget >= 120 || part1ReserveChars >= manifestMaxChars + 1_200
+        ? buildOmittedManifest(unrecoverableOmitted, manifestBudget)
+        : '',
     };
   }
 
@@ -355,10 +388,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   for (let i = 0; i < totalParts; i++) {
     const bucket = chunkBuckets[i];
     const partNum = i + 1;
-    const partTreeText =
-      i === 0
-        ? fullTreeXml
-        : `# Part ${partNum}/${totalParts} files (${bucket.length} files):\n${bucket.map((b) => b.path).join('\n')}`;
+    const partTreeText = i === 0 ? fullTreeXml : '';
 
     const partInstructions = partNum === 1 ? DEFAULT_MIX_INSTRUCTIONS : CONTINUATION_MIX_INSTRUCTIONS(partNum, totalParts);
 

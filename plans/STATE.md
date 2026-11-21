@@ -5,9 +5,9 @@
 > **Crash- & Quota-Recovery:** Bei Neustart eines Chats oder Subagenten zuerst diese Datei und `plans/TEST_LOG.md` lesen!
 
 ## Aktuelle Phase
-- **Aktive Stufe:** Version 0.80.25 live deployed & synchron. Plan `plan-20261121215928-lhlu` (kompakter hover-aufklappbarer & verschiebbarer HUD-Trigger mit Smart Panel Anchoring) und Plan `plan-20261121223228-anma` abgeschlossen (`PASS`); Cloudflare Worker 1 & 2 (`gemini-git-bridge` & `gemini-git-bridge-account2`) live auf `v0.80.25`; Registry-Karteileichen in `.tmp/plan-registry.json` bereinigt.
+- **Aktive Stufe:** Version 0.80.26 lokal abgeschlossen (Plan `plan-20261121231816-usvd`: RepoMix Kapazitätsmaximierung — Noise Hygiene, `!`-Negationsfilter, CRLF→LF-Normalisierung, Greedy Bucket Backfill, kompakte Parts `2..N`, 40 Continuation-Parts `11..50`, Part-1-Reserve-Rückgewinnung & Unrecoverable-Only-Manifest). Live Cloudflare Worker 1 & 2 noch auf `v0.80.25` (Deploy auf `v0.80.26` ausstehend).
 - **Modell-Politik:** 3-Tier-Modellmatrix: Vorab-Gesamtplanung auf **Argon High / Medium (`pro`/`inherit`)**; Ausführung mit Flash-First: Tier 1 (`flash_lite` [1–3]), Tier 2 (`flash` [4–6]), Tier 3 (`pro` [7–10]).
-- **Letztes Update:** 2026-11-22T00:02:00+01:00 — Release `v0.80.25` (HUD Trigger Drag + Live Worker Deploy + Registry Cleanup) abgeschlossen.
+- **Letztes Update:** 2026-11-22T00:34:00+01:00 — Plan `plan-20261121231816-usvd` (`v0.80.26` lokal) abgeschlossen.
 
 ## Stufen-Fortschritt
 - [x] **Stufe 0: Architektur, Schnittstellen (`shared/types.ts`) & Orchestrator-Design**
@@ -107,6 +107,10 @@
   - Status: *ABGESCHLOSSEN (`PASS`, `COMPLETED` in `plan-registry`)*.
   - Ziel: Kompakter, oben rechts (`top: 72px; right: 16px;`) gedockter `.hud-trigger` mit `.hud-trigger-dot` + `.hud-trigger-expand`, Pointer-Event Drag-and-Drop (`hudTriggerDrag.ts`, `hud_trigger_pos`, Viewport-Clamping, `Alt+Click`/Doppelklick-Reset) und dynamischem `.hud-panel` Smart-Anchoring; defensive `classList?.toggle`-Kompatibilität in `hudRender.ts`; Angleichung der 3 gedrifteten HUD-Test-Suites (`406a577`); Live-Deployment beider Cloudflare Worker (`gemini-git-bridge` & `gemini-git-bridge-account2`) auf `v0.80.25` und Bereinigung veralteter Einträge in `.tmp/plan-registry.json`.
   - Verifikation: Typechecks aller 3 Pakete PASS, `run-regressions.mjs` 17/17 PASS, `worker-smoke.mjs` 14/14 PASS (inkl. Live-`/health` Worker 1 & 2 auf `0.80.25`).
+- [x] **Plan `plan-20261121231816-usvd` (v0.80.26 lokal): RepoMix Capacity Maximization (Items 1–6)**
+  - Status: *ABGESCHLOSSEN (`PASS`, `COMPLETED` in `plan-registry`)*.
+  - Ziel: Erweiterte Default-Noise-Ignores (`__snapshots__`, `.DS_Store`, `Thumbs.db`, `CHANGELOG.md`, `LICENSE*`, `.snap`/`.icns`/`.sqlite`/`.db`/`.log`, `*.min.json`), `!`-präfigierte Negation in `includePaths` (`partitionIncludeExcludePaths`, `.repomixignore*` ausgenommen), verlustfreie `\r\n`→`\n`-Normalisierung (`mixerTarScan.ts`), deterministischer Greedy Bucket Backfill mit `smallestFailedChars`-Pruning (`mixSelection.ts`), Auslassen von `<file_tree>` in Parts `2..N` & `11..50` (`mixSerializer.ts`, `mixContinuation.ts`, `mixChunker.ts`), `MAX_CONTINUATION_PARTS = 40` (Parts `11..50`), Part-1-Phantom-Reserve-Rückgewinnung & Unrecoverable-Only-`<omitted_files>` (`mixChunker.ts`), neue Suite `test-mix-capacity.mjs` + Case-1.3-Update + Rule-Sync `edge-worker-architecture.md`.
+  - Verifikation: Typechecks aller 3 Pakete PASS (`0` Fehler), `run-regressions.mjs` 18/18 PASS, `worker-smoke.mjs` 14/14 PASS (59 TS-Dateien, 0 ≥ 500 Zeilen, `mixChunker.ts` 458 Zeilen < 465), `git diff --check` PASS. Live-Worker noch auf `0.80.25` (Hard Stop: `git push` / `wrangler deploy` ausstehend).
 
 ## Offene Entscheidungen / Blocker
 - **Retest-Status (2026-10-21):** E2E-Retest nach dem OID-Scope-Fix ist auf dem **Worker-/GitHub-Pfad abgeschlossen**. Branch `bridge` wurde vom Worker aus `alexanderpeschkaGit/sikanda_projectinart_11-on-main@preview` (`65dbd85…`) erzeugt; Commit `e98e02c003b245a6d713dea7a46f8787d783bb40` enthaelt genau eine Datei (`src/store/portfolioFetchActions.ts`, +7/-0). `preview` (`65dbd85…`), `main` (`7151026…`) und `sikanda_projectinart_11` (`639fb9e…`) sind unveraendert. Mit korrekt gescopeter Snapshot-OID tritt **kein** `GIT_CONFLICT` mehr auf; ein Payload mit veraltetem Anker wird deterministisch als `PREFLIGHT_FAILED`/`SEARCH_REPLACE` abgelehnt.

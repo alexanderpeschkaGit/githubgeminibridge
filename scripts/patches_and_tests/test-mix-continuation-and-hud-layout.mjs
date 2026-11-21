@@ -8,7 +8,7 @@
  *    - enableContinuation: true on a 24-part fixture emits parts (1..10) + continuationParts (11..24),
  *      every single part <= HARD_GEMINI_CHAR_LIMIT (100_000), disjoint file sets covering 100% of valid files,
  *      and <truncation_notice> mentions pre-packed continuation parts.
- *    - enableContinuation: true on a 35-part fixture caps continuationParts at MAX_CONTINUATION_PARTS = 20 (Parts 11..30)
+ *    - enableContinuation: true on a 55-part fixture caps continuationParts at MAX_CONTINUATION_PARTS = 40 (Parts 11..50)
  *      and reports unrecoverableFilesCount > 0.
  *    - file_over_hard_limit (>100k single file) is never placed in continuationParts.
  * 2. Compact HUD DOM & Dropdown (hudDomTree.ts + hudRepoHistoryDropdown.ts + hudRender.ts):
@@ -148,22 +148,22 @@ function extractFilePathsFromPartXml(xml) {
   console.log('PASS: 24-part fixture emits conforming, disjoint, 100%-covered continuation parts (11..24)');
 }
 
-// 1.3: enableContinuation: true on a 35-part fixture caps continuationParts at MAX_CONTINUATION_PARTS = 20
+// 1.3: enableContinuation: true on a 55-part fixture caps continuationParts at MAX_CONTINUATION_PARTS = 40
 {
-  const files35 = makeUniformFiles(35, 70_000);
-  const res35 = buildChunkedMixXml(makeChunkInput(files35, { enableContinuation: true }));
+  const files55 = makeUniformFiles(55, 70_000);
+  const res55 = buildChunkedMixXml(makeChunkInput(files55, { enableContinuation: true }));
 
-  assert.equal(res35.parts.length, 10, 'base parts capped at 10');
-  assert.equal(res35.continuationParts.length, MAX_CONTINUATION_PARTS, 'continuationParts capped at 20');
-  assert.equal(res35.continuationParts[0].partIndex, 11);
-  assert.equal(res35.continuationParts[19].partIndex, 30);
+  assert.equal(res55.parts.length, 10, 'base parts capped at 10');
+  assert.equal(res55.continuationParts.length, MAX_CONTINUATION_PARTS, 'continuationParts capped at 40');
+  assert.equal(res55.continuationParts[0].partIndex, 11);
+  assert.equal(res55.continuationParts[39].partIndex, 50);
 
-  assert.ok(res35.truncation, 'truncation summary must be present');
-  assert.equal(res35.truncation.continuationPartsCount, 20);
-  assert.equal(res35.truncation.continuationFilesCount, 20);
-  assert.ok(res35.truncation.unrecoverableFilesCount > 0, 'unrecoverableFilesCount > 0 when repository > 30 parts');
-  assert.equal(res35.truncation.unrecoverableFilesCount, 5, '35 files - 10 base - 20 continuation = 5 unrecoverable');
-  console.log('PASS: 35-part fixture caps continuationParts at 20 (Parts 11..30) and reports unrecoverableFilesCount > 0');
+  assert.ok(res55.truncation, 'truncation summary must be present');
+  assert.equal(res55.truncation.continuationPartsCount, 40);
+  assert.equal(res55.truncation.continuationFilesCount, 40);
+  assert.ok(res55.truncation.unrecoverableFilesCount > 0, 'unrecoverableFilesCount > 0 when repository > 50 parts');
+  assert.equal(res55.truncation.unrecoverableFilesCount, 5, '55 files - 10 base - 40 continuation = 5 unrecoverable');
+  console.log('PASS: 55-part fixture caps continuationParts at 40 (Parts 11..50) and reports unrecoverableFilesCount > 0');
 }
 
 // 1.4: file_over_hard_limit (>100k single file) is never placed in continuationParts

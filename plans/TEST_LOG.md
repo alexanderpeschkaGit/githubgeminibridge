@@ -664,3 +664,11 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261121215928-lhlu / release v0.80.25] Live deploy Worker 1 (gemini-git-bridge, ec3e209c): PASS -> /health 200 v0.80.25 (hasBridgeSecret: true, hasGithubToken: true)
 [plan-20261121215928-lhlu / release v0.80.25] Live deploy Worker 2 (gemini-git-bridge-account2, a6940f9b): PASS -> /health 200 v0.80.25 (hasBridgeSecret: true, hasGithubToken: true)
 [plan-20261121215928-lhlu / release v0.80.25] GESAMTSTATUS: PASS
+
+[plan-20261121231816-usvd / release v0.80.26] npm --prefix packages/userscript-hud run release:patch & build: PASS (0.80.25 -> 0.80.26 lockstep; dist/ & root gemini-bridge.user.js byte-identical, 181,219 B)
+[plan-20261121231816-usvd / release v0.80.26] npm --prefix packages/edge-worker run build: PASS (dist/worker.mjs rebuilt @ 0.80.26)
+[plan-20261121231816-usvd / release v0.80.26] typecheck (edge-worker, userscript-hud, local-cli): PASS (0 errors)
+[plan-20261121231816-usvd / release v0.80.26] node scripts/patches_and_tests/run-regressions.mjs: PASS (18/18 suites including test-mix-capacity.mjs & updated Case 1.3 in test-mix-continuation-and-hud-layout.mjs, exit 0)
+[plan-20261121231816-usvd / release v0.80.26] node scripts/patches_and_tests/worker-smoke.mjs (OUTPUT_FILE=.tmp/smoke-baseline-usvd.json): PASS (14/14 probes; Probe 10: 59 TS files audited, 0 >= 500 lines, mixChunker.ts 458 lines < 465, bundleContentIdentical: true; Probe 5 live /health 200 @ 0.80.25)
+[plan-20261121231816-usvd / release v0.80.26] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261121231816-usvd / release v0.80.26] GESAMTSTATUS: PASS

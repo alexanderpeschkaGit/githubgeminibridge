@@ -4,6 +4,7 @@ import {
   parseOctal,
   parseIgnoreLines,
   matchesIgnorePattern,
+  partitionIncludeExcludePaths,
   DEFAULT_IGNORED_DIR_NAMES,
   DEFAULT_IGNORED_FILES,
   DEFAULT_IGNORED_EXTENSIONS,
@@ -38,7 +39,7 @@ export function escapeCdata(content: string): string {
   return content.replace(/\]\]>/g, ']]]]><![CDATA[>');
 }
 
-const MINIFIED_ASSET_PATTERN = /\.min\.(?:js|mjs|cjs|css)$/i;
+const MINIFIED_ASSET_PATTERN = /\.min\.(?:js|mjs|cjs|css|json)$/i;
 export const MAX_TOTAL_TAR_BYTES = 24 * 1024 * 1024; // 24 MB cumulative stream cap
 
 /**
@@ -103,13 +104,18 @@ export function shouldSkipTarEntry(
     return { skip: true, reason: 'IGNORED_PATH' };
   }
 
-  // 6. Whitelist includePaths filter
+  // 6. Whitelist / Negation includePaths filter
   if (includePaths && includePaths.length > 0) {
     if (normalized !== '.repomixignore.cf' && normalized !== '.repomixignore') {
-      const normalizedIncludes = includePaths.map((p) => p.replace(/^\.?\/+/, ''));
-      const isIncluded = normalizedIncludes.some((prefix) => normalized.startsWith(prefix));
-      if (!isIncluded) {
-        return { skip: true, reason: 'NOT_INCLUDED' };
+      const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
+      if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
+        return { skip: true, reason: 'IGNORED_PATH' };
+      }
+      if (positiveIncludes.length > 0) {
+        const isIncluded = positiveIncludes.some((prefix) => normalized.startsWith(prefix));
+        if (!isIncluded) {
+          return { skip: true, reason: 'NOT_INCLUDED' };
+        }
       }
     }
   }
@@ -325,7 +331,7 @@ export async function scanTarGzipStream(
       const fileBytes = buffer.subarray(0, size);
       buffer = buffer.subarray(paddedSize);
 
-      const content = textDecoder.decode(fileBytes);
+      const content = textDecoder.decode(fileBytes).replace(/\r\n/g, '\n');
 
       // Skip binary files if null bytes are present
       if (content.includes('\0')) {
