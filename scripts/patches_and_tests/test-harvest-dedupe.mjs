@@ -238,6 +238,10 @@ function mountHarvester(startDomHarvester) {
   const document = new FakeDocument();
   globalThis.document = document;
   globalThis.MutationObserver = FakeMutationObserver;
+  globalThis.requestAnimationFrame = (cb) => {
+    cb(0);
+    return 1;
+  };
   const harvested = [];
   const inlineApplied = [];
   const observer = startDomHarvester(
@@ -370,14 +374,32 @@ const {
   addCodeBlock(document, identical);
   observer.callback();
   assert.equal(harvested.length, 1, 'initial scan harvests exactly one patch');
-  assert.equal(document.querySelectorAll('.ggb-inline-btn').length, 1, 'exactly one inline button is attached');
+  assert.equal(
+    document.querySelectorAll('.ggb-inline-btn:not(.ggb-inline-check-btn)').length,
+    1,
+    'exactly one inline apply button is attached'
+  );
+  assert.equal(
+    document.querySelectorAll('.ggb-inline-check-btn').length,
+    1,
+    'exactly one inline check button is attached'
+  );
   assert.equal(harvested[0].id, createStablePatchId('v2_json', JSON.parse(identical)), 'queue id is content-derived');
 
   observer.callback();
   assert.equal(harvested.length, 1, 'a repeated scan does not re-harvest the same block');
-  assert.equal(document.querySelectorAll('.ggb-inline-btn').length, 1, 'a repeated scan adds no second button');
+  assert.equal(
+    document.querySelectorAll('.ggb-inline-btn:not(.ggb-inline-check-btn)').length,
+    1,
+    'a repeated scan adds no second apply button'
+  );
+  assert.equal(
+    document.querySelectorAll('.ggb-inline-check-btn').length,
+    1,
+    'a repeated scan adds no second check button'
+  );
 
-  const inlineButton = document.querySelector('.ggb-inline-btn');
+  const inlineButton = document.querySelector('.ggb-inline-btn:not(.ggb-inline-check-btn)');
   inlineButton.onclick({ preventDefault() {}, stopPropagation() {} });
   assert.equal(inlineApplied.length, 1, 'the inline button applies the harvested patch once');
   assert.equal(inlineApplied[0].id, harvested[0].id, 'inline apply uses the same stable patch');
@@ -386,16 +408,30 @@ const {
   observer.callback();
   assert.equal(harvested.length, 1, 'a re-rendered block with an inline button is not queued again');
   assert.equal(
-    document.querySelectorAll('.ggb-inline-btn').length,
+    document.querySelectorAll('.ggb-inline-btn:not(.ggb-inline-check-btn)').length,
     2,
-    'the re-rendered block keeps only its cloned button'
+    'the re-rendered block keeps only its cloned apply button'
+  );
+  assert.equal(
+    document.querySelectorAll('.ggb-inline-check-btn').length,
+    2,
+    'the re-rendered block is retrofitted with one check button'
   );
 
   addCodeBlock(document, payloadJson({ commitMessage: 'fix(types): different payload', pathName: 'src/other.ts' }));
   observer.callback();
   assert.equal(harvested.length, 2, 'a genuinely different payload is still harvested');
   assert.notEqual(harvested[1].id, harvested[0].id, 'the second patch has its own identity');
-  assert.equal(document.querySelectorAll('.ggb-inline-btn').length, 3, 'the third block receives its own button');
+  assert.equal(
+    document.querySelectorAll('.ggb-inline-btn:not(.ggb-inline-check-btn)').length,
+    3,
+    'the third block receives its own apply button'
+  );
+  assert.equal(
+    document.querySelectorAll('.ggb-inline-check-btn').length,
+    3,
+    'the third block receives its own check button'
+  );
 }
 
 {
@@ -438,7 +474,7 @@ const {
   lateHeading.textContent = 'file :`src/store/portfolioFetchActions.ts`';
   second.document.body.insertBefore(lateHeading, secondBlock.codeBlock);
   // No extra scan: the click itself must re-read the DOM.
-  const button = secondBlock.codeBlock.querySelector('.ggb-inline-btn');
+  const button = secondBlock.codeBlock.querySelector('.ggb-inline-btn:not(.ggb-inline-check-btn)');
   button.onclick({ preventDefault() {}, stopPropagation() {} });
   assert.equal(
     second.inlineApplied[0].payload.patches[0].path,

@@ -1,10 +1,9 @@
 /**
- * Regression: the update banner must not outlive the action it asks for.
+ * Regression: post-install reload prompt is persistent until clicked or dismissed.
  *
- * The running userscript instance keeps executing after Tampermonkey installs a
- * new version (no reload), so a banner that stays up after the install click
- * keeps claiming a pending update that is already applied. A manual "up to date"
- * result must not stick in the panel either.
+ * After installing a new version, a persistent reload banner prompts the user
+ * to reload the page via an interactive Reload button. A manual "up to date"
+ * result remains a transient toast.
  */
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -74,21 +73,25 @@ async function mount(checkResult) {
     updateBannerBtn: makeElement(),
   };
   const calls = [];
+  let reloaded = 0;
   initHudUpdateBanner(dom, {
     check: async (options) => {
       calls.push(options);
       return checkResult;
     },
+    reload: () => {
+      reloaded += 1;
+    },
   });
   await flush();
-  return { dom, calls };
+  return { dom, calls, getReloaded: () => reloaded };
 }
 
 // ---------------------------------------------------------------------------
-// 1. A published update is persistent, but the install click retires it
+// 1. A published update is persistent, and install click switches to persistent reload prompt
 // ---------------------------------------------------------------------------
 {
-  const { dom } = await mount({ currentVersion: '2.0.14', latestVersion: '2.0.15', hasUpdate: true });
+  const { dom, getReloaded } = await mount({ currentVersion: '2.0.14', latestVersion: '2.0.15', hasUpdate: true });
 
   assert.equal(dom.updateBanner.style.display, 'flex');
   assert.match(dom.updateBanner.className, /\bupdate\b/);
@@ -102,9 +105,15 @@ async function mount(checkResult) {
   assert.match(dom.updateBannerText.textContent, /Reload this page after installing v2\.0\.15/);
   assert.match(dom.updateBanner.className, /\bok\b/);
   assert.equal(dom.updateBanner.style.display, 'flex');
+  assert.match(dom.updateBannerBtn.textContent, /Reload/);
 
   runTimers();
-  assert.equal(dom.updateBanner.style.display, 'none', 'reload hint auto-hides');
+  assert.equal(dom.updateBanner.style.display, 'flex', 'reload banner is persistent until clicked');
+
+  assert.equal(getReloaded(), 0);
+  dom.updateBannerBtn.fire('click');
+  assert.equal(getReloaded(), 1);
+  assert.equal(dom.updateBanner.style.display, 'none', 'clicking reload hides the banner');
 }
 
 // ---------------------------------------------------------------------------

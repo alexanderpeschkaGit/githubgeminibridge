@@ -613,16 +613,16 @@ function findByTag(root, tag) {
   });
 
   pushRepoHistory({
-    owner: 'myorg',
+    owner: '',
     repo: 'myorg/myrepo',
     branch: 'main',
   });
 
   const history = loadRepoHistory();
   assert.equal(history.length, 1, 'case-insensitive dedupe must collapse MyOrg/MyRepo and myorg/myrepo into 1 entry');
-  assert.equal(history[0].owner, 'myorg', 'latest push casing is preserved');
-  assert.equal(history[0].repo, 'myorg/myrepo');
-  console.log('PASS: pushRepoHistory deduplicates case-insensitively and preserves profile scoping');
+  assert.equal(history[0].owner, 'myorg', 'owner is correctly derived or preserved lowercase');
+  assert.equal(history[0].repo, 'myrepo', 'repo is normalized to pure repo name');
+  console.log('PASS: pushRepoHistory deduplicates case-insensitively and normalizes owner/repo');
 }
 
 console.log('Multi-turn mix continuation & compact HUD layout suite: PASS');
