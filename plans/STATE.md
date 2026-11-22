@@ -5,9 +5,9 @@
 > **Crash- & Quota-Recovery:** Bei Neustart eines Chats oder Subagenten zuerst diese Datei und `plans/TEST_LOG.md` lesen!
 
 ## Aktuelle Phase
-- **Aktive Stufe:** Version 0.80.26 lokal abgeschlossen (Plan `plan-20261121231816-usvd`: RepoMix Kapazitätsmaximierung — Noise Hygiene, `!`-Negationsfilter, CRLF→LF-Normalisierung, Greedy Bucket Backfill, kompakte Parts `2..N`, 40 Continuation-Parts `11..50`, Part-1-Reserve-Rückgewinnung & Unrecoverable-Only-Manifest). Live Cloudflare Worker 1 & 2 noch auf `v0.80.25` (Deploy auf `v0.80.26` ausstehend).
+- **Aktive Stufe:** Version 0.80.27 live & synchronisiert (Commits `72730ad` RepoMix Kapazitätsmaximierung & `2e78e2d` Bare-Repo-Owner-Handling; beide Cloudflare Worker `gemini-git-bridge` & `gemini-git-bridge-account2` auf `v0.80.27` deployed, `worker-baseline.json` aktualisiert und mit `origin/main` synchronisiert).
 - **Modell-Politik:** 3-Tier-Modellmatrix: Vorab-Gesamtplanung auf **Argon High / Medium (`pro`/`inherit`)**; Ausführung mit Flash-First: Tier 1 (`flash_lite` [1–3]), Tier 2 (`flash` [4–6]), Tier 3 (`pro` [7–10]).
-- **Letztes Update:** 2026-11-22T00:34:00+01:00 — Plan `plan-20261121231816-usvd` (`v0.80.26` lokal) abgeschlossen.
+- **Letztes Update:** 2026-11-22T10:33:00+01:00 — Option A ausgeführt: `v0.80.27` live auf Worker 1 & 2 deployed, Smoke-Baseline (14/14 PASS) aktualisiert und nach `origin/main` gepusht.
 
 ## Stufen-Fortschritt
 - [x] **Stufe 0: Architektur, Schnittstellen (`shared/types.ts`) & Orchestrator-Design**
