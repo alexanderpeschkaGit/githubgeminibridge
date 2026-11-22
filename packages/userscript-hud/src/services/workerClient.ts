@@ -6,6 +6,7 @@ import type {
   WorkerPatchResponse,
   CommitRequest,
 } from '../types';
+import { formatFullRepoName } from './storage';
 
 export type { SkippedFile } from '../types';
 
@@ -164,7 +165,7 @@ export async function requestRepoMix(
 ): Promise<MixResponse> {
   const url = `${cfg.workerUrl}/api/mix`;
   const payload: MixRequest = {
-    repo: req?.repo || cfg.repo,
+    repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
     branch: req?.branch || cfg.branch,
     includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : undefined),
     persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
@@ -237,7 +238,7 @@ export async function requestBranchHead(
   repo: string,
   branch: string
 ): Promise<string> {
-  const body = buildBranchHeadRequestBody(repo, branch);
+  const body = buildBranchHeadRequestBody(formatFullRepoName(repo, cfg.owner), branch);
   const payload = await gmRequestJson<unknown>(
     `${cfg.workerUrl}/graphql`,
     'POST',

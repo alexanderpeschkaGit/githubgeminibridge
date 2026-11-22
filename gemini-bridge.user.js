@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.26
+// @version      0.80.27
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -298,7 +298,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return (branch || "").trim().replace(/^refs\/heads\//, "");
   }
   function buildOidScope(config) {
-    return `${(config.repo || "").trim().toLowerCase()}#${normalizeBranch(config.branch).toLowerCase()}`;
+    return `${formatFullRepoName(config.repo, config.owner).toLowerCase()}#${normalizeBranch(config.branch).toLowerCase()}`;
   }
   function resolvePatchOidState(config, stored) {
     if ((stored.headOidScope || "") !== buildOidScope(config)) {
@@ -318,7 +318,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const isDistinctTarget = !!targetBranch && normalizeBranch(targetBranch) !== normalizeBranch(config.branch);
     const targetOidIsCurrent = isDistinctTarget && normalizeBranch(state.targetHeadBranch) === normalizeBranch(targetBranch) && OID_REGEX.test(state.targetHeadOid);
     return {
-      repo: config.repo,
+      repo: formatFullRepoName(config.repo, config.owner),
       branch: config.branch,
       expectedHeadOid: state.headOid,
       payload,
@@ -1672,7 +1672,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       const previousBranch = config.branch;
       const previousTarget = config.targetBranch || "";
       config.owner = entry.owner || config.owner;
-      config.repo = sanitizeRepo(entry.repo || config.repo);
+      config.repo = formatFullRepoName(entry.repo || config.repo, config.owner);
       config.branch = entry.branch || config.branch;
       config.targetBranch = entry.targetBranch || "";
       dom.ownerInput.value = config.owner;
@@ -1798,12 +1798,17 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     setStoredValue("active_profile", target);
     return loadHudConfig();
   }
-  function ownerOfRepo(repo) {
+  function ownerOfRepo(repo, fallbackOwner) {
     const cleaned = (repo || "").trim().replace(/^https?:\/\/github\.com\//i, "").replace(/^git@github\.com:/i, "");
-    return cleaned.split("/")[0].trim().toLowerCase();
+    if (!cleaned) return (fallbackOwner || "").trim().toLowerCase();
+    if (cleaned.includes("/")) {
+      return cleaned.split("/")[0].trim().toLowerCase();
+    }
+    return (fallbackOwner || "").trim().toLowerCase();
   }
   function classifyRepoOwner(cfg) {
-    const owner = ownerOfRepo(cfg.repo);
+    if (!(cfg.repo || "").trim()) return "empty";
+    const owner = ownerOfRepo(cfg.repo, cfg.owner);
     if (!owner) return "empty";
     if (owner === (cfg.owner || "").trim().toLowerCase()) return "active";
     const active = getActiveProfileId();
@@ -1848,7 +1853,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     hint.className = match === "foreign" ? "hud-account-hint foreign" : "hud-account-hint";
     hint.style.display = "block";
     if (match === "foreign") {
-      hint.textContent = `\u26A0\uFE0F Owner "${ownerOfRepo(config.repo)}" ist keiner der registrierten GitHub-Accounts. \xD6ffentliche Repos k\xF6nnen weiterhin gemischt werden; Patches sind blockiert (kein PAT f\xFCr diesen Owner). Private Fremd-Repos scheitern auch beim Mix.`;
+      hint.textContent = `\u26A0\uFE0F Owner "${ownerOfRepo(config.repo, config.owner)}" ist keiner der registrierten GitHub-Accounts. \xD6ffentliche Repos k\xF6nnen weiterhin gemischt werden; Patches sind blockiert (kein PAT f\xFCr diesen Owner). Private Fremd-Repos scheitern auch beim Mix.`;
       return;
     }
     const info = profileInfo(match);
@@ -2610,7 +2615,7 @@ Fix Instructions:
   async function requestRepoMix(cfg, req) {
     const url = `${cfg.workerUrl}/api/mix`;
     const payload = {
-      repo: req?.repo || cfg.repo,
+      repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
       branch: req?.branch || cfg.branch,
       includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : void 0),
       persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
@@ -2652,7 +2657,7 @@ Fix Instructions:
     return OID_REGEX2.test(String(oid || "")) ? String(oid) : "";
   }
   async function requestBranchHead(cfg, repo, branch) {
-    const body = buildBranchHeadRequestBody(repo, branch);
+    const body = buildBranchHeadRequestBody(formatFullRepoName(repo, cfg.owner), branch);
     const payload = await gmRequestJson(
       `${cfg.workerUrl}/graphql`,
       "POST",
@@ -2816,7 +2821,7 @@ Fix Instructions:
     if (classifyRepoOwner(config) !== "foreign") return false;
     updateState({
       status: "ERROR",
-      statusMessage: `\u274C Patch blockiert: "${ownerOfRepo(config.repo)}" ist keiner der registrierten GitHub-Accounts. \xD6ffentliche Repos k\xF6nnen weiterhin gemischt werden, aber Commits brauchen einen PAT f\xFCr diesen Owner.`
+      statusMessage: `\u274C Patch blockiert: "${ownerOfRepo(config.repo, config.owner)}" ist keiner der registrierten GitHub-Accounts. \xD6ffentliche Repos k\xF6nnen weiterhin gemischt werden, aber Commits brauchen einen PAT f\xFCr diesen Owner.`
     });
     return true;
   }

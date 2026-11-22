@@ -131,7 +131,7 @@ function installStorage(initial = {}) {
   console.log('PASS: account1 <-> account2 round-trip keeps both profiles');
 }
 
-// 5. Repo-owner classification.
+// 5. Repo-owner classification (including bare repo names).
 {
   const store = installStorage({ owner_repo: 'alexanderpeschkaGit/Portfolio_VJ_Brave_V2_0' });
   const cfg = loadHudConfig();
@@ -141,7 +141,12 @@ function installStorage(initial = {}) {
   assert.equal(classifyRepoOwner({ ...cfg, repo: '' }), 'empty');
   assert.equal(ownerOfRepo('https://github.com/ALEXANDERPESCHKAGIT/repo'), 'alexanderpeschkagit');
   assert.equal(ownerOfRepo('git@github.com:vijaysikanda/repo'), 'vijaysikanda');
-  console.log('PASS: owner classification (active / account2 / foreign / empty)');
+  // Bare repo tests
+  assert.equal(ownerOfRepo('githubgeminibridge'), '', 'bare repo without fallback returns empty');
+  assert.equal(ownerOfRepo('githubgeminibridge', 'alexanderpeschkaGit'), 'alexanderpeschkagit', 'bare repo with fallback uses fallback owner');
+  assert.equal(classifyRepoOwner({ ...cfg, repo: 'githubgeminibridge', owner: 'alexanderpeschkaGit' }), 'active', 'bare repo matching active owner classifies as active');
+  assert.equal(classifyRepoOwner({ ...cfg, repo: 'other/githubgeminibridge' }), 'foreign', 'explicit foreign owner/repo classifies as foreign');
+  console.log('PASS: owner classification (active / account2 / foreign / empty / bare repo)');
 }
 
 // 6. typed_wins: the typed repo is adopted into the target profile on hint switch.

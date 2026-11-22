@@ -4,6 +4,7 @@ import type {
   WorkerPatchResponse,
 } from '../../../../shared/types';
 import type { HudConfig, HudState } from '../types';
+import { formatFullRepoName } from './storage';
 
 const OID_REGEX = /^[0-9a-f]{40}$/i;
 
@@ -16,8 +17,8 @@ function normalizeBranch(branch: string): string {
  * Persisting it without this scope made every patch fail with GIT_CONFLICT after
  * switching the repo/branch in the HUD (foreign OID vs. real branch HEAD).
  */
-export function buildOidScope(config: Pick<HudConfig, 'repo' | 'branch'>): string {
-  return `${(config.repo || '').trim().toLowerCase()}#${normalizeBranch(config.branch).toLowerCase()}`;
+export function buildOidScope(config: Pick<HudConfig, 'repo' | 'branch'> & { owner?: string }): string {
+  return `${formatFullRepoName(config.repo, config.owner).toLowerCase()}#${normalizeBranch(config.branch).toLowerCase()}`;
 }
 
 /**
@@ -58,7 +59,7 @@ export function buildWorkerPatchRequest(
     normalizeBranch(state.targetHeadBranch) === normalizeBranch(targetBranch) &&
     OID_REGEX.test(state.targetHeadOid);
   return {
-    repo: config.repo,
+    repo: formatFullRepoName(config.repo, config.owner),
     branch: config.branch,
     expectedHeadOid: state.headOid,
     payload,

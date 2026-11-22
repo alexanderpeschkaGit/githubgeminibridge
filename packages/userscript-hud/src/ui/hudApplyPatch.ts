@@ -42,7 +42,7 @@ function checkForeignOwnerBlocked(
   if (classifyRepoOwner(config) !== 'foreign') return false;
   updateState({
     status: 'ERROR',
-    statusMessage: `❌ Patch blockiert: "${ownerOfRepo(config.repo)}" ist keiner der registrierten GitHub-Accounts. Öffentliche Repos können weiterhin gemischt werden, aber Commits brauchen einen PAT für diesen Owner.`,
+    statusMessage: `❌ Patch blockiert: "${ownerOfRepo(config.repo, config.owner)}" ist keiner der registrierten GitHub-Accounts. Öffentliche Repos können weiterhin gemischt werden, aber Commits brauchen einen PAT für diesen Owner.`,
   });
   return true;
 }

@@ -54,6 +54,21 @@ const configB = { ...configA, repo: 'alexanderpeschkaGit/sikanda_projectinart_11
 assert.equal(buildOidScope(configA), 'alexanderpeschkagit/sikanda_projectinart_11#main');
 assert.notEqual(buildOidScope(configA), buildOidScope(configB));
 assert.equal(buildOidScope({ repo: ' A/B ', branch: 'refs/heads/Main' }), 'a/b#main');
+// Bare repo scope normalization
+assert.equal(
+  buildOidScope({ repo: 'githubgeminibridge', owner: 'alexanderpeschkaGit', branch: 'main' }),
+  'alexanderpeschkagit/githubgeminibridge#main',
+  'bare repo combined with owner normalizes correctly in oid scope'
+);
+assert.equal(
+  buildWorkerPatchRequest(
+    { repo: 'githubgeminibridge', owner: 'alexanderpeschkaGit', branch: 'main' },
+    { headOid: OID_REPO_A, targetHeadOid: '', targetHeadBranch: '' },
+    { patches: [] }
+  ).repo,
+  'alexanderpeschkaGit/githubgeminibridge',
+  'buildWorkerPatchRequest formats bare repo with owner'
+);
 
 const stored = {
   headOidScope: buildOidScope(configA),

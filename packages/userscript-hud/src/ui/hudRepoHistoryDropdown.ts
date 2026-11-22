@@ -55,7 +55,7 @@ export function bindRepoHistoryDropdown(deps: RepoHistoryDropdownDeps): RepoHist
     const previousTarget = config.targetBranch || '';
 
     config.owner = entry.owner || config.owner;
-    config.repo = sanitizeRepo(entry.repo || config.repo);
+    config.repo = formatFullRepoName(entry.repo || config.repo, config.owner);
     config.branch = entry.branch || config.branch;
     config.targetBranch = entry.targetBranch || '';
 

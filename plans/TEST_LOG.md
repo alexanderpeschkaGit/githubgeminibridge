@@ -672,3 +672,10 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261121231816-usvd / release v0.80.26] node scripts/patches_and_tests/worker-smoke.mjs (OUTPUT_FILE=.tmp/smoke-baseline-usvd.json): PASS (14/14 probes; Probe 10: 59 TS files audited, 0 >= 500 lines, mixChunker.ts 458 lines < 465, bundleContentIdentical: true; Probe 5 live /health 200 @ 0.80.25)
 [plan-20261121231816-usvd / release v0.80.26] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [plan-20261121231816-usvd / release v0.80.26] GESAMTSTATUS: PASS
+
+[plan-20261122091137-2azr / release v0.80.27] npm --prefix packages/userscript-hud run release:patch: PASS (0.80.26 -> 0.80.27; dist/ & root gemini-bridge.user.js synced, 177.4 KB; edge-worker package.json & src/index.ts version synced)
+[plan-20261122091137-2azr / release v0.80.27] npm --prefix packages/userscript-hud run typecheck: PASS (0 errors)
+[plan-20261122091137-2azr / release v0.80.27] npm --prefix packages/edge-worker run typecheck: PASS (0 errors)
+[plan-20261122091137-2azr / release v0.80.27] node scripts/patches_and_tests/run-regressions.mjs: PASS (18/18 suites passed, exit 0)
+[plan-20261122091137-2azr / release v0.80.27] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed, Probe 10 < 500 lines & bundle identity verified)
+[plan-20261122091137-2azr / release v0.80.27] GESAMTSTATUS: PASS

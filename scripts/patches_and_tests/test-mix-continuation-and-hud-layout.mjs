@@ -484,12 +484,12 @@ function findByTag(root, tag) {
   itemBtn.onclick(new FakeEvent('click', { bubbles: true }));
 
   assert.equal(config.owner, 'histowner', 'selecting item updates config.owner');
-  assert.equal(config.repo, 'histrepo', 'selecting item updates config.repo');
+  assert.equal(config.repo, 'histowner/histrepo', 'selecting item updates config.repo');
   assert.equal(config.branch, 'feat/test', 'selecting item updates config.branch');
   assert.equal(config.targetBranch, 'target-main', 'selecting item updates config.targetBranch');
 
   assert.equal(dom.ownerInput.value, 'histowner', 'dom.ownerInput reflects selected item');
-  assert.equal(dom.repoInput.value, 'histrepo', 'dom.repoInput reflects selected item');
+  assert.equal(dom.repoInput.value, 'histowner/histrepo', 'dom.repoInput reflects selected item');
   assert.equal(dom.branchInput.value, 'feat/test', 'dom.branchInput reflects selected item');
   assert.equal(dom.targetBranchInput.value, 'target-main', 'dom.targetBranchInput reflects selected item');
 

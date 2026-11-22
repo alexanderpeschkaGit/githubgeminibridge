@@ -30,18 +30,23 @@ export function switchAccountProfileWithRepo(target: AccountProfileId, repo: str
   return loadHudConfig();
 }
 
-export function ownerOfRepo(repo: string): string {
+export function ownerOfRepo(repo: string, fallbackOwner?: string): string {
   const cleaned = (repo || '')
     .trim()
     .replace(/^https?:\/\/github\.com\//i, '')
     .replace(/^git@github\.com:/i, '');
-  return cleaned.split('/')[0].trim().toLowerCase();
+  if (!cleaned) return (fallbackOwner || '').trim().toLowerCase();
+  if (cleaned.includes('/')) {
+    return cleaned.split('/')[0].trim().toLowerCase();
+  }
+  return (fallbackOwner || '').trim().toLowerCase();
 }
 
 export type RepoOwnerMatch = 'active' | 'account1' | 'account2' | 'foreign' | 'empty';
 
 export function classifyRepoOwner(cfg: HudConfig): RepoOwnerMatch {
-  const owner = ownerOfRepo(cfg.repo);
+  if (!(cfg.repo || '').trim()) return 'empty';
+  const owner = ownerOfRepo(cfg.repo, cfg.owner);
   if (!owner) return 'empty';
   if (owner === (cfg.owner || '').trim().toLowerCase()) return 'active';
   const active = getActiveProfileId();

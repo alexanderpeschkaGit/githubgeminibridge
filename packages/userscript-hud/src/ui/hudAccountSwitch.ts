@@ -62,7 +62,7 @@ export function refreshAccountHint(): void {
   hint.style.display = 'block';
 
   if (match === 'foreign') {
-    hint.textContent = `⚠️ Owner "${ownerOfRepo(config.repo)}" ist keiner der registrierten GitHub-Accounts. Öffentliche Repos können weiterhin gemischt werden; Patches sind blockiert (kein PAT für diesen Owner). Private Fremd-Repos scheitern auch beim Mix.`;
+    hint.textContent = `⚠️ Owner "${ownerOfRepo(config.repo, config.owner)}" ist keiner der registrierten GitHub-Accounts. Öffentliche Repos können weiterhin gemischt werden; Patches sind blockiert (kein PAT für diesen Owner). Private Fremd-Repos scheitern auch beim Mix.`;
     return;
   }
 
