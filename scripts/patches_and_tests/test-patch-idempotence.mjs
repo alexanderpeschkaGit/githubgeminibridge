@@ -225,4 +225,27 @@ assert.equal(count(threeOpsContent, SOCIAL_LINE), 1, 'social line is inserted ex
 assert.ok(threeOpsContent.includes('set({ second: true });'), 'second operation is present');
 assert.ok(threeOpsContent.includes('const prepared = true;'), 'third operation is present');
 
+// 11. CRLF repository content remains idempotent when Gemini emits LF blocks.
+const toCrlf = (s) => s.replace(/\r?\n/g, '\r\n');
+const crlfReplacePatched = toCrlf(replaceFirst.additions[0].content);
+assert.equal(
+  isAlreadyAppliedReplacement(crlfReplacePatched, REPLACE_STYLE.replace),
+  true,
+  'isAlreadyAppliedReplacement matches LF replace against CRLF content'
+);
+const crlfReplaceReplay = await apply(crlfReplacePatched, [REPLACE_STYLE]);
+assert.equal(crlfReplaceReplay.errors.length, 0, 'CRLF replace-style replay stays error-free');
+assert.equal(crlfReplaceReplay.hasEffectiveChanges, false, 'CRLF replace-style replay is a no-op');
+
+const crlfPatched = toCrlf(patched);
+assert.equal(
+  isInsertStyleBlockApplied(crlfPatched, INSERT_STYLE),
+  true,
+  'isInsertStyleBlockApplied matches LF insert block against CRLF content'
+);
+const crlfInsertReplay = await apply(crlfPatched, [INSERT_STYLE]);
+assert.equal(crlfInsertReplay.errors.length, 0, 'CRLF insert-style replay stays error-free');
+assert.equal(crlfInsertReplay.hasEffectiveChanges, false, 'CRLF insert-style replay is a no-op');
+assert.equal(count(crlfPatched, SOCIAL_LINE), 1, 'CRLF insert-style replay does not duplicate lines');
+
 console.log('PASS: insert-style patches are idempotent, replace-style idempotency needs a specific marker');

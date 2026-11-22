@@ -996,14 +996,20 @@ function runBuiltinPreflightRules(files, preflight) {
   return errors;
 }
 function isInsertStyleBlockApplied(currentContent, block) {
-  return block.search.length > 0 && block.replace.length > 0 && block.replace.includes(block.search) && currentContent.includes(block.replace);
+  if (block.search.length === 0 || block.replace.length === 0) {
+    return false;
+  }
+  const normContent = currentContent.replace(/\r\n/g, "\n");
+  const normSearch = block.search.replace(/\r\n/g, "\n");
+  const normReplace = block.replace.replace(/\r\n/g, "\n");
+  return normReplace.includes(normSearch) && normContent.includes(normReplace);
 }
 var MIN_ALREADY_APPLIED_REPLACE_CHARS = 8;
 function isAlreadyAppliedReplacement(currentContent, replace) {
   if (replace.replace(/\s+/g, "").length < MIN_ALREADY_APPLIED_REPLACE_CHARS) {
     return false;
   }
-  return currentContent.includes(replace);
+  return currentContent.replace(/\r\n/g, "\n").includes(replace.replace(/\r\n/g, "\n"));
 }
 async function applyPatchesInMemory(patches, existingFiles, preflight, preflightHook = runPreflightLinter) {
   const additions = [];
@@ -3934,7 +3940,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
       { status: 200, headers: { "Content-Type": "application/json" } }
     );
   }
-  const authorAssociation = payload.comment?.author_association || payload.issue?.author_association;
+  const authorAssociation = payload.comment?.author_association || payload.issue?.author_association || payload.pull_request?.author_association;
   if (authorAssociation) {
     const allowed = ["OWNER", "MEMBER", "COLLABORATOR"];
     if (!allowed.includes(authorAssociation)) {

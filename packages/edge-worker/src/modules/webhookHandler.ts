@@ -320,7 +320,8 @@ export async function handleGithubWebhookRequest(
 
   const authorAssociation =
     (payload as any).comment?.author_association ||
-    (payload as any).issue?.author_association;
+    (payload as any).issue?.author_association ||
+    (payload as any).pull_request?.author_association;
   if (authorAssociation) {
     const allowed = ['OWNER', 'MEMBER', 'COLLABORATOR'];
     if (!allowed.includes(authorAssociation)) {

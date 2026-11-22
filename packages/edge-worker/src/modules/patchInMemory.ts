@@ -109,12 +109,13 @@ export function isInsertStyleBlockApplied(
   currentContent: string,
   block: PatchBlock
 ): boolean {
-  return (
-    block.search.length > 0 &&
-    block.replace.length > 0 &&
-    block.replace.includes(block.search) &&
-    currentContent.includes(block.replace)
-  );
+  if (block.search.length === 0 || block.replace.length === 0) {
+    return false;
+  }
+  const normContent = currentContent.replace(/\r\n/g, '\n');
+  const normSearch = block.search.replace(/\r\n/g, '\n');
+  const normReplace = block.replace.replace(/\r\n/g, '\n');
+  return normReplace.includes(normSearch) && normContent.includes(normReplace);
 }
 
 /**
@@ -137,7 +138,7 @@ export function isAlreadyAppliedReplacement(
   if (replace.replace(/\s+/g, '').length < MIN_ALREADY_APPLIED_REPLACE_CHARS) {
     return false;
   }
-  return currentContent.includes(replace);
+  return currentContent.replace(/\r\n/g, '\n').includes(replace.replace(/\r\n/g, '\n'));
 }
 
 /**

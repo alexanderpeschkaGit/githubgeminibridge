@@ -262,4 +262,26 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
   await settle();
 }
 
+// 16. Test pull_request payload with unauthorized author_association
+{
+  const prPayload = {
+    action: 'opened',
+    repository: { full_name: 'sikanda/test-repo', default_branch: 'main' },
+    pull_request: {
+      number: 203,
+      comments_url: 'https://api.github.com/repos/sikanda/test-repo/issues/203/comments',
+      body: '@gemini fix',
+      author_association: 'NONE'
+    }
+  };
+  const res = await postSignedWebhook(prPayload);
+  assert(res.status === 200, 'POST pull_request with author_association "NONE" returns 200 OK');
+  const data = await res.json();
+  assert(data.status === 'IGNORED', 'pull_request with author_association "NONE" is ignored');
+  assert(
+    typeof data.message === 'string' && data.message.toLowerCase().includes('association'),
+    'pull_request author_association "NONE" response message cites the association guard'
+  );
+}
+
 console.log(`\n🎉 Stufe III Test abgeschlossen: ${passCount}/${totalCount} Assertions bestanden!`);

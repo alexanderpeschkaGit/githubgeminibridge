@@ -678,14 +678,20 @@ function runBuiltinPreflightRules(files, preflight) {
   return errors;
 }
 function isInsertStyleBlockApplied(currentContent, block) {
-  return block.search.length > 0 && block.replace.length > 0 && block.replace.includes(block.search) && currentContent.includes(block.replace);
+  if (block.search.length === 0 || block.replace.length === 0) {
+    return false;
+  }
+  const normContent = currentContent.replace(/\r\n/g, "\n");
+  const normSearch = block.search.replace(/\r\n/g, "\n");
+  const normReplace = block.replace.replace(/\r\n/g, "\n");
+  return normReplace.includes(normSearch) && normContent.includes(normReplace);
 }
 var MIN_ALREADY_APPLIED_REPLACE_CHARS = 8;
 function isAlreadyAppliedReplacement(currentContent, replace) {
   if (replace.replace(/\s+/g, "").length < MIN_ALREADY_APPLIED_REPLACE_CHARS) {
     return false;
   }
-  return currentContent.includes(replace);
+  return currentContent.replace(/\r\n/g, "\n").includes(replace.replace(/\r\n/g, "\n"));
 }
 async function applyPatchesInMemory(patches, existingFiles, preflight, preflightHook = runPreflightLinter) {
   const additions = [];
@@ -699,6 +705,7 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
       if (current !== null) {
         workingFiles[op.path] = null;
       }
+      resultingFiles.delete(op.path);
       continue;
     }
     if (op.action === "create") {
@@ -1050,6 +1057,18 @@ ${userContent}` }]
   const jsonText = extractJsonFromResponse(rawText);
   return JSON.parse(jsonText);
 }
+function getLocalHeadOid(cwd) {
+  try {
+    const branch = execFileSync("git", ["branch", "--show-current"], { cwd, stdio: "pipe" }).toString().trim();
+    const oid = execFileSync("git", ["rev-parse", "HEAD"], { cwd, stdio: "pipe" }).toString().trim();
+    if (!/^[0-9a-f]{40}$/i.test(oid)) {
+      return { error: "Unable to resolve local HEAD OID" };
+    }
+    return { oid: oid.toLowerCase(), branch: branch || void 0, isDetached: branch === "" };
+  } catch (err) {
+    return { error: err.message || "Not a git repository or git not available" };
+  }
+}
 async function runLocalHybridTask(input, options = {}) {
   const cwd = options.cwd || process.cwd();
   loadEnvFile(cwd);
@@ -1061,41 +1080,47 @@ async function runLocalHybridTask(input, options = {}) {
       message: "GEMINI_API_KEY is not set in environment or options."
     };
   }
+  const strictHeadCheck = options.strictHeadCheck !== false;
+  const expectedHeadOid = options.expectedHeadOid ? options.expectedHeadOid.trim().toLowerCase() : void 0;
+  if (strictHeadCheck && expectedHeadOid && /^[0-9a-f]{40}$/.test(expectedHeadOid)) {
+    const local = getLocalHeadOid(cwd);
+    if (local.oid && local.oid !== expectedHeadOid) {
+      if (!options.allowHeadMismatch) {
+        return {
+          mode: "local",
+          status: "LOCAL_HEAD_MISMATCH",
+          localHeadOid: local.oid,
+          expectedHeadOid,
+          message: `Local HEAD "${local.oid}" does not match expected HEAD "${expectedHeadOid}" for branch "${input.branch}".`,
+          suggestions: [
+            `git fetch origin ${input.branch}`,
+            `git checkout -B ${input.branch} origin/${input.branch}`,
+            local.isDetached ? `git checkout ${input.branch} (or create/switch to a branch)` : `git stash push -u -m "wip-before-bridge"`,
+            `Then generate a new RepoMix from the updated branch.`
+          ]
+        };
+      }
+    }
+  }
   const targetPaths = input.targetPaths || [];
   const originalFiles = [];
   for (const relPath of targetPaths) {
     const pathIssue = findRepoPathIssue(relPath);
     if (pathIssue) {
-      return {
-        mode: "local",
-        status: "ERROR",
-        message: pathIssue
-      };
+      return { mode: "local", status: "ERROR", message: pathIssue };
     }
     const normalizedRelPath = normalizeRepoPath(relPath);
     const absPath = path.resolve(cwd, normalizedRelPath);
     const resolvedCwd = path.resolve(cwd);
     if (!absPath.startsWith(resolvedCwd + path.sep) && absPath !== resolvedCwd) {
-      return {
-        mode: "local",
-        status: "ERROR",
-        message: `Path traversal detected: "${relPath}" escapes repository root.`
-      };
+      return { mode: "local", status: "ERROR", message: `Path traversal detected: "${relPath}" escapes repository root.` };
     }
     if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
-      originalFiles.push({
-        path: normalizedRelPath,
-        content: fs.readFileSync(absPath, "utf-8")
-      });
+      originalFiles.push({ path: normalizedRelPath, content: fs.readFileSync(absPath, "utf-8") });
     }
   }
   try {
-    const patchPayload = await callGeminiForPatch(
-      input.prompt,
-      originalFiles,
-      apiKey,
-      options.model
-    );
+    const patchPayload = await callGeminiForPatch(input.prompt, originalFiles, apiKey, options.model);
     const existingRecord = {};
     for (const f of originalFiles) {
       existingRecord[f.path] = f.content;
@@ -1103,32 +1128,20 @@ async function runLocalHybridTask(input, options = {}) {
     for (const patch of patchPayload.patches) {
       const pathIssue = findRepoPathIssue(patch.path);
       if (pathIssue) {
-        return {
-          mode: "local",
-          status: "ERROR",
-          message: pathIssue
-        };
+        return { mode: "local", status: "ERROR", message: pathIssue };
       }
       const normalizedPatchPath = normalizeRepoPath(patch.path);
       const absPath = path.resolve(cwd, normalizedPatchPath);
       const resolvedCwd = path.resolve(cwd);
       if (!absPath.startsWith(resolvedCwd + path.sep) && absPath !== resolvedCwd) {
-        return {
-          mode: "local",
-          status: "ERROR",
-          message: `Path traversal detected: "${patch.path}" escapes repository root.`
-        };
+        return { mode: "local", status: "ERROR", message: `Path traversal detected: "${patch.path}" escapes repository root.` };
       }
       if (!(normalizedPatchPath in existingRecord)) {
         existingRecord[normalizedPatchPath] = fs.existsSync(absPath) ? fs.readFileSync(absPath, "utf-8") : null;
       }
       patch.path = normalizedPatchPath;
     }
-    const patchResult = await applyPatchesInMemory(
-      patchPayload.patches,
-      existingRecord,
-      patchPayload.preflight
-    );
+    const patchResult = await applyPatchesInMemory(patchPayload.patches, existingRecord, patchPayload.preflight);
     if (patchResult.errors.length > 0) {
       return {
         mode: "local",
@@ -1141,21 +1154,13 @@ async function runLocalHybridTask(input, options = {}) {
     for (const item of patchResult.deletions) {
       const pathIssue = findRepoPathIssue(item.path);
       if (pathIssue) {
-        return {
-          mode: "local",
-          status: "ERROR",
-          message: pathIssue
-        };
+        return { mode: "local", status: "ERROR", message: pathIssue };
       }
       const normalized = normalizeRepoPath(item.path);
       const absPath = path.resolve(cwd, normalized);
       const resolvedCwd = path.resolve(cwd);
       if (!absPath.startsWith(resolvedCwd + path.sep) && absPath !== resolvedCwd) {
-        return {
-          mode: "local",
-          status: "ERROR",
-          message: `Path traversal detected: "${item.path}" escapes repository root.`
-        };
+        return { mode: "local", status: "ERROR", message: `Path traversal detected: "${item.path}" escapes repository root.` };
       }
       if (fs.existsSync(absPath)) {
         fs.unlinkSync(absPath);
@@ -1165,21 +1170,13 @@ async function runLocalHybridTask(input, options = {}) {
     for (const item of patchResult.additions) {
       const pathIssue = findRepoPathIssue(item.path);
       if (pathIssue) {
-        return {
-          mode: "local",
-          status: "ERROR",
-          message: pathIssue
-        };
+        return { mode: "local", status: "ERROR", message: pathIssue };
       }
       const normalized = normalizeRepoPath(item.path);
       const absPath = path.resolve(cwd, normalized);
       const resolvedCwd = path.resolve(cwd);
       if (!absPath.startsWith(resolvedCwd + path.sep) && absPath !== resolvedCwd) {
-        return {
-          mode: "local",
-          status: "ERROR",
-          message: `Path traversal detected: "${item.path}" escapes repository root.`
-        };
+        return { mode: "local", status: "ERROR", message: `Path traversal detected: "${item.path}" escapes repository root.` };
       }
       fs.mkdirSync(path.dirname(absPath), { recursive: true });
       fs.writeFileSync(absPath, item.content, "utf-8");
@@ -1228,6 +1225,9 @@ function parseCliArgs(argv) {
   let model;
   let skipCommit = false;
   let help = false;
+  let allowHeadMismatch = false;
+  let strictHeadCheck = true;
+  let expectedHeadOid;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--help" || arg === "-h") {
@@ -1245,6 +1245,12 @@ function parseCliArgs(argv) {
       model = args[++i];
     } else if (arg === "--skip-commit") {
       skipCommit = true;
+    } else if (arg === "--allow-head-mismatch") {
+      allowHeadMismatch = true;
+    } else if (arg === "--no-strict-head-check") {
+      strictHeadCheck = false;
+    } else if (arg === "--expected-head-oid") {
+      expectedHeadOid = args[++i];
     } else if (!arg.startsWith("-") && !prompt) {
       prompt = arg;
     }
@@ -1258,7 +1264,10 @@ function parseCliArgs(argv) {
     },
     model,
     skipCommit,
-    help
+    help,
+    allowHeadMismatch,
+    strictHeadCheck,
+    expectedHeadOid
   };
 }
 function printHelp() {
@@ -1268,20 +1277,23 @@ Usage:
   gemini-local [options] [prompt]
 
 Options:
-  -p, --prompt <prompt>      Task instruction for Gemini
-  -t, --path <filepath>      Target file(s) to include in context (repeatable)
-  -r, --repo <owner/repo>    Repository name identifier (default: local/repo)
-  -b, --branch <branch>      Branch name (default: main)
-  -m, --model <model>        Gemini model (default: gemini-2.0-flash)
-      --skip-commit          Apply changes to disk without creating a Git commit
-  -h, --help                 Display this help message
+  -p, --prompt <prompt>           Task instruction for Gemini
+  -t, --path <filepath>           Target file(s) to include in context (repeatable)
+  -r, --repo <owner/repo>         Repository name identifier (default: local/repo)
+  -b, --branch <branch>           Branch name (default: main)
+  -m, --model <model>             Gemini model (default: gemini-2.0-flash)
+      --skip-commit               Apply changes to disk without creating a Git commit
+      --expected-head-oid <oid>   Expected base HEAD OID to compare against local HEAD
+      --allow-head-mismatch       Allow proceeding if local HEAD differs from expected HEAD
+      --no-strict-head-check      Disable strict local HEAD check (default: enabled)
+  -h, --help                      Display this help message
 
 Environment:
-  GEMINI_API_KEY             Google Gemini API Key (or set in .env)
+  GEMINI_API_KEY                  Google Gemini API Key (or set in .env)
 `);
 }
 async function runCli(argv = process.argv) {
-  const { input, model, skipCommit, help } = parseCliArgs(argv);
+  const { input, model, skipCommit, help, allowHeadMismatch, strictHeadCheck, expectedHeadOid } = parseCliArgs(argv);
   if (help || !input.prompt) {
     printHelp();
     return help ? 0 : 1;
@@ -1290,7 +1302,7 @@ async function runCli(argv = process.argv) {
   if (input.targetPaths && input.targetPaths.length > 0) {
     console.log(`[gemini-local] Target files: ${input.targetPaths.join(", ")}`);
   }
-  const result = await runLocalHybridTask(input, { model, skipCommit });
+  const result = await runLocalHybridTask(input, { model, skipCommit, allowHeadMismatch, strictHeadCheck, expectedHeadOid });
   if (result.status === "SUCCESS") {
     console.log(`[gemini-local] Status: SUCCESS`);
     if (result.commitSha) {
@@ -1308,6 +1320,25 @@ async function runCli(argv = process.argv) {
       }
     }
     return 2;
+  } else if (result.status === "LOCAL_HEAD_MISMATCH") {
+    console.error(`[gemini-local] Local HEAD mismatch!`);
+    if (result.message) {
+      console.error(result.message);
+    }
+    if (result.localHeadOid) {
+      console.error(`  Local HEAD:      ${result.localHeadOid}`);
+    }
+    if (result.expectedHeadOid) {
+      console.error(`  Expected HEAD:   ${result.expectedHeadOid}`);
+    }
+    if (result.suggestions && Array.isArray(result.suggestions)) {
+      console.error("\nSuggestions:");
+      for (const s of result.suggestions) {
+        console.error(`  - ${s}`);
+      }
+    }
+    console.error("\nUse --allow-head-mismatch to proceed anyway (not recommended).");
+    return 3;
   } else {
     console.error(`[gemini-local] Error: ${result.message}`);
     return 1;
