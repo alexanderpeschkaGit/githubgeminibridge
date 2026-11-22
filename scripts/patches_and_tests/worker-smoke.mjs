@@ -3,7 +3,9 @@ import path from 'path';
 
 const ROOT_DIR = process.cwd();
 const LIVE_URL = process.env.TEST_BASE_URL || 'https://gemini-git-bridge.sikanda.workers.dev';
-const OUTPUT_FILE = process.env.OUTPUT_FILE || 'scripts/patches_and_tests/worker-baseline.json';
+const DEFAULT_BASELINE_FILE = 'scripts/patches_and_tests/worker-baseline.json';
+const WRITE_BASELINE = process.argv.includes('--write-baseline');
+const OUTPUT_FILE = process.env.OUTPUT_FILE || (WRITE_BASELINE ? DEFAULT_BASELINE_FILE : '');
 
 async function runProbe(id, name, fn) {
   try {
@@ -904,9 +906,9 @@ async function main() {
   };
 
   if (OUTPUT_FILE) {
-    const outPath = path.join(ROOT_DIR, OUTPUT_FILE);
+    const outPath = path.resolve(ROOT_DIR, OUTPUT_FILE);
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    fs.writeFileSync(outPath, JSON.stringify(summary, null, 2), 'utf-8');
+    fs.writeFileSync(outPath, JSON.stringify(summary, null, 2) + '\n', 'utf-8');
   }
 
   console.log(`Smoke Suite Result: ${summary.overallStatus} (${passedCount}/${results.length} probes passed)`);

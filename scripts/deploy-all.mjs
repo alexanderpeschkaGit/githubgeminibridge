@@ -43,7 +43,7 @@ async function main() {
 
   // Step 5: Run Live Smoke Suite (updates worker-baseline.json with deployed version)
   console.log('\n[5/6] Running Smoke Tests against Live Worker...');
-  run('node scripts/patches_and_tests/worker-smoke.mjs', rootDir);
+  run('node scripts/patches_and_tests/worker-smoke.mjs --write-baseline', rootDir);
 
   // Step 6: Git Commit & Push
   console.log('\n[6/6] Committing & Pushing to GitHub (main)...');
