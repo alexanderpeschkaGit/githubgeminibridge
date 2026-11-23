@@ -1,7 +1,8 @@
 import type { HudConfig, HudState } from '../types';
 import { getActivePlatformLimits } from '../services/platform';
 import { formatFullRepoName } from '../services/storage';
-import { HUD_STYLES, createHudElement, type HudDomElements } from './hudStylesAndDom';
+import { findDocumentStyleNonce, resolveHudMountParent } from '../dom/spaMountGuard';
+import { HUD_HOST_CSS_TEXT, HUD_STYLES, createHudElement, type HudDomElements } from './hudStylesAndDom';
 
 export function buildHudDomTree(config: HudConfig, state: HudState): HudDomElements {
   const existing = document.getElementById('gemini-edge-hud-root');
@@ -9,16 +10,37 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     existing.remove();
   }
 
+  const mountParent = resolveHudMountParent();
+  if (!mountParent) {
+    throw new Error('buildHudDomTree requires documentElement or body to mount HUD host');
+  }
+
   const host = createHudElement('div');
   host.id = 'gemini-edge-hud-root';
-  host.style.cssText = 'all: initial; position: fixed; z-index: 2147483647;';
-  document.body.appendChild(host);
+  host.style.cssText = HUD_HOST_CSS_TEXT;
+  mountParent.appendChild(host);
 
   const shadowRoot = host.attachShadow({ mode: 'open' });
 
   const styleEl = createHudElement('style');
+  const cspNonce = findDocumentStyleNonce();
+  if (cspNonce) {
+    (styleEl as HTMLStyleElement & { nonce?: string }).nonce = cspNonce;
+    styleEl.setAttribute('nonce', cspNonce);
+  }
   styleEl.textContent = HUD_STYLES;
   shadowRoot.appendChild(styleEl);
+
+  try {
+    const adoptedTarget = shadowRoot as ShadowRoot & { adoptedStyleSheets?: CSSStyleSheet[] };
+    if (typeof CSSStyleSheet === 'function' && Array.isArray(adoptedTarget.adoptedStyleSheets)) {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(HUD_STYLES);
+      adoptedTarget.adoptedStyleSheets = [sheet];
+    }
+  } catch {
+    // Fallback to inline <style> element if constructable stylesheets are unavailable.
+  }
 
   // Trigger button
   const trigger = createHudElement('div', 'hud-trigger');

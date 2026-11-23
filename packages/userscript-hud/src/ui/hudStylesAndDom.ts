@@ -1,3 +1,6 @@
+export const HUD_HOST_CSS_TEXT =
+  'all: initial !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; display: block !important; visibility: visible !important; opacity: 1 !important; pointer-events: none !important; z-index: 2147483647 !important;';
+
 export const HUD_STYLES = `
   :host {
     all: initial;
@@ -5,7 +8,7 @@ export const HUD_STYLES = `
   }
   * { box-sizing: border-box; }
   .hud-trigger {
-    position: fixed; top: 72px; right: 16px; z-index: 2147483647;
+    position: fixed; top: 72px; right: 16px; z-index: 2147483647; pointer-events: auto;
     background: linear-gradient(135deg, #0f172a, #1e293b); color: #38bdf8;
     border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 28px;
     padding: 6px 8px; font-size: 13px; font-weight: 700; cursor: grab;
@@ -58,7 +61,7 @@ export const HUD_STYLES = `
   .hud-trigger-badge.error { background: #dc2626; color: #ffffff; }
 
   .hud-panel {
-    position: fixed; bottom: 80px; right: 24px; width: 440px;
+    position: fixed; bottom: 80px; right: 24px; width: 440px; pointer-events: auto;
     max-width: calc(100vw - 48px); max-height: calc(100vh - 120px);
     background: #0f172a; border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 16px;
     box-shadow: 0 20px 48px rgba(0, 0, 0, 0.75); color: #f1f5f9; z-index: 2147483647;

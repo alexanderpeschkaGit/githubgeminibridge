@@ -18,7 +18,8 @@ import {
   runPatchQueue,
   activeQueue,
 } from '../services/patchQueue';
-import { HUD_STYLES, HUD_SHADOW_STYLES, createHudElement, type HudDomElements } from './hudStylesAndDom';
+import { resolveHudMountParent } from '../dom/spaMountGuard';
+import { HUD_HOST_CSS_TEXT, HUD_STYLES, HUD_SHADOW_STYLES, createHudElement, type HudDomElements } from './hudStylesAndDom';
 import { buildHudDomTree } from './hudDomTree';
 import { initHudUpdateBanner } from './updateBanner';
 import { bindHudConfigInputs, setRepoHistorySelectRefresher } from './hudConfigBindings';
@@ -55,6 +56,8 @@ export interface ShadowHudController {
   handleApplyPatch: (patch: HarvestedPatch) => Promise<boolean>;
   handleCheckPatch?: (patch: HarvestedPatch) => Promise<boolean>;
   addHarvestedPatch: (patch: HarvestedPatch) => void;
+  ensureMounted?: () => boolean;
+  getHostElement?: () => HTMLDivElement;
 }
 
 export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => Promise<boolean>): ShadowHudController {
@@ -77,6 +80,66 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   };
 
   const dom = buildHudDomTree(config, state);
+  let expectedHostCssText = dom.host.style.cssText;
+  let expectedHostStyleAttr =
+    typeof dom.host.getAttribute === 'function' ? dom.host.getAttribute('style') : null;
+
+  function ensureMounted(): boolean {
+    const mountParent = resolveHudMountParent();
+    if (!mountParent) return false;
+
+    const existing =
+      typeof document.getElementById === 'function'
+        ? document.getElementById('gemini-edge-hud-root')
+        : null;
+    if (existing && existing !== dom.host && typeof existing.remove === 'function') {
+      existing.remove();
+    }
+
+    if (typeof dom.host.hasAttribute === 'function' ? dom.host.hasAttribute('hidden') : dom.host.getAttribute?.('hidden') !== null) {
+      dom.host.removeAttribute?.('hidden');
+    }
+
+    const currentStyleAttr =
+      typeof dom.host.getAttribute === 'function' ? dom.host.getAttribute('style') : null;
+    const styleTampered =
+      dom.host.style.cssText !== expectedHostCssText ||
+      currentStyleAttr !== expectedHostStyleAttr ||
+      dom.host.style.display === 'none' ||
+      dom.host.style.visibility === 'hidden' ||
+      dom.host.style.opacity === '0';
+
+    if (styleTampered) {
+      dom.host.style.cssText = HUD_HOST_CSS_TEXT;
+      if (dom.host.style.display === 'none') dom.host.style.display = 'block';
+      if (dom.host.style.visibility === 'hidden') dom.host.style.visibility = 'visible';
+      if (dom.host.style.opacity === '0') dom.host.style.opacity = '1';
+      const postStyleAttr =
+        typeof dom.host.getAttribute === 'function' ? dom.host.getAttribute('style') : null;
+      if (postStyleAttr !== expectedHostStyleAttr && typeof dom.host.setAttribute === 'function') {
+        if (expectedHostStyleAttr === null) {
+          dom.host.removeAttribute?.('style');
+        } else {
+          dom.host.setAttribute('style', expectedHostStyleAttr);
+        }
+      }
+      expectedHostCssText = dom.host.style.cssText;
+      expectedHostStyleAttr =
+        typeof dom.host.getAttribute === 'function' ? dom.host.getAttribute('style') : null;
+    }
+
+    const connected =
+      typeof dom.host.isConnected === 'boolean' ? dom.host.isConnected : dom.host.parentNode !== null;
+    if (!connected || dom.host.parentNode !== mountParent) {
+      mountParent.appendChild(dom.host);
+    }
+
+    if (dom.panel.classList?.contains('open')) {
+      positionPanelRelativeToTrigger(dom.trigger, dom.panel);
+    }
+
+    return true;
+  }
 
   // Surfaces the actually executing script version: a stale Tampermonkey install is
   // otherwise indistinguishable from a logic bug when diagnosing HUD behaviour.
@@ -312,6 +375,8 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     closePanel,
     handleApplyPatch,
     handleCheckPatch,
+    ensureMounted,
+    getHostElement: () => dom.host,
     addHarvestedPatch: (patch: HarvestedPatch) => {
       const duplicateId = findDuplicatePatchId(state.harvestedPatches, patch);
       if (duplicateId !== null) {

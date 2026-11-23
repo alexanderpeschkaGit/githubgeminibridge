@@ -18,7 +18,9 @@ export function reportHudInitFailure(error: unknown): void {
   // eslint-disable-next-line no-console
   console.error('[Gemini Edge HUD] Initialisation failed:', error);
 
-  if (typeof document === 'undefined' || !document.body) return;
+  if (typeof document === 'undefined') return;
+  const mountParent = document.documentElement || document.body;
+  if (!mountParent) return;
   if (document.getElementById(INIT_FAILURE_ID)) return;
 
   const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -40,5 +42,5 @@ export function reportHudInitFailure(error: unknown): void {
     'box-shadow:0 6px 24px rgba(0,0,0,.45)',
     'white-space:pre-wrap'
   ].join(';');
-  document.body.appendChild(box);
+  mountParent.appendChild(box);
 }

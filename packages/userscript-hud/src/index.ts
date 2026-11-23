@@ -1,5 +1,6 @@
 import { mountShadowHud, ShadowHudController } from './ui/shadowHud';
 import { startDomHarvester } from './dom/harvester';
+import { resolveHudMountParent, startHudMountGuard } from './dom/spaMountGuard';
 import { loadHudConfig } from './services/storage';
 import { getRunningScriptVersion, reportHudInitFailure } from './services/runtimeInfo';
 
@@ -9,22 +10,41 @@ export * from './services/workerClient';
 export * from './services/selfHealing';
 export * from './dom/injector';
 export * from './dom/harvester';
+export * from './dom/spaMountGuard';
 export * from './ui/shadowHud';
 
 let controllerInstance: ShadowHudController | null = null;
+let stopMountGuard: (() => void) | null = null;
+let pendingBootListener = false;
 
 export function initGeminiEdgeHud(): ShadowHudController | null {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
     return null;
   }
 
-  // Prevent duplicate initialization
+  // Only run in the top window, ignore Google sub-iframes (accounts, ogs)
+  if (window.top !== window.self) {
+    return null;
+  }
+
+  // Ensure existing instance stays attached across SPA navigations
   if (controllerInstance) {
+    controllerInstance.ensureMounted?.();
     return controllerInstance;
   }
 
-  // Only run in the top window, ignore Google sub-iframes (accounts, ogs)
-  if (window.top !== window.self) {
+  if (!resolveHudMountParent()) {
+    if (!pendingBootListener && typeof document.addEventListener === 'function') {
+      pendingBootListener = true;
+      document.addEventListener(
+        'DOMContentLoaded',
+        () => {
+          pendingBootListener = false;
+          initGeminiEdgeHud();
+        },
+        { once: true }
+      );
+    }
     return null;
   }
 
@@ -40,7 +60,7 @@ export function initGeminiEdgeHud(): ShadowHudController | null {
 
     controllerInstance = mountShadowHud();
 
-    startDomHarvester(
+    const harvesterObserver = startDomHarvester(
       (patch) => {
         controllerInstance?.addHarvestedPatch(patch);
       },
@@ -52,6 +72,15 @@ export function initGeminiEdgeHud(): ShadowHudController | null {
         (controllerInstance as any)?.handleCheckPatch?.(patch);
       }
     );
+
+    stopMountGuard?.();
+    stopMountGuard = startHudMountGuard({
+      getHost: () => controllerInstance?.getHostElement?.() ?? null,
+      ensureMounted: () => controllerInstance?.ensureMounted?.() ?? false,
+      onRouteSettled: () => {
+        harvesterObserver.rescan?.();
+      },
+    });
   } catch (error) {
     reportHudInitFailure(error);
     return null;

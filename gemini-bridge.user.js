@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.29
+// @version      0.80.30
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -312,7 +312,9 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   }
   function reportHudInitFailure(error) {
     console.error("[Gemini Edge HUD] Initialisation failed:", error);
-    if (typeof document === "undefined" || !document.body) return;
+    if (typeof document === "undefined") return;
+    const mountParent = document.documentElement || document.body;
+    if (!mountParent) return;
     if (document.getElementById(INIT_FAILURE_ID)) return;
     const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
     const version = getRunningScriptVersion();
@@ -333,7 +335,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       "box-shadow:0 6px 24px rgba(0,0,0,.45)",
       "white-space:pre-wrap"
     ].join(";");
-    document.body.appendChild(box);
+    mountParent.appendChild(box);
   }
 
   // packages/userscript-hud/src/services/patchOidState.ts
@@ -701,7 +703,278 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
+  // packages/userscript-hud/src/dom/spaMountGuard.ts
+  function resolveHudMountParent() {
+    if (typeof document === "undefined") return null;
+    const docEl = document.documentElement;
+    if (docEl && typeof docEl.appendChild === "function") {
+      return docEl;
+    }
+    const body = document.body;
+    if (body && typeof body.appendChild === "function") {
+      return body;
+    }
+    return null;
+  }
+  function findDocumentStyleNonce() {
+    if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") {
+      return "";
+    }
+    try {
+      const candidates = document.querySelectorAll("style[nonce], script[nonce]");
+      for (let i = 0; i < candidates.length; i += 1) {
+        const el = candidates[i];
+        const idlNonce = typeof el.nonce === "string" ? el.nonce.trim() : "";
+        if (idlNonce) return idlNonce;
+        const attrNonce = typeof el.getAttribute === "function" ? (el.getAttribute("nonce") || "").trim() : "";
+        if (attrNonce) return attrNonce;
+      }
+    } catch {
+    }
+    return "";
+  }
+  function readCurrentHref() {
+    if (typeof location !== "undefined" && typeof location.href === "string") {
+      return location.href;
+    }
+    if (typeof window !== "undefined" && window.location && typeof window.location.href === "string") {
+      return window.location.href;
+    }
+    return "";
+  }
+  function observeSpaNavigations(onNavigate) {
+    let lastUrl = readCurrentHref();
+    let routeController = new AbortController();
+    let disposed = false;
+    const checkUrl = () => {
+      if (disposed) return;
+      const nextUrl = readCurrentHref();
+      if (!nextUrl || nextUrl === lastUrl) return;
+      lastUrl = nextUrl;
+      routeController.abort();
+      routeController = new AbortController();
+      onNavigate(nextUrl, routeController.signal);
+    };
+    const scheduleMicroCheck = () => {
+      if (typeof queueMicrotask === "function") {
+        queueMicrotask(checkUrl);
+      } else {
+        void Promise.resolve().then(checkUrl);
+      }
+    };
+    const win = typeof window !== "undefined" ? window : void 0;
+    const nav = win?.navigation;
+    const hasNavApi = Boolean(nav && typeof nav.addEventListener === "function");
+    if (hasNavApi) {
+      nav.addEventListener("currententrychange", checkUrl);
+    }
+    const hist = typeof history !== "undefined" ? history : win?.history;
+    let origPush = null;
+    let origReplace = null;
+    let wrappedPush = null;
+    let wrappedReplace = null;
+    if (hist && typeof hist.pushState === "function" && typeof hist.replaceState === "function") {
+      origPush = hist.pushState;
+      origReplace = hist.replaceState;
+      wrappedPush = function(...args) {
+        const result = origPush.apply(this, args);
+        scheduleMicroCheck();
+        return result;
+      };
+      wrappedReplace = function(...args) {
+        const result = origReplace.apply(this, args);
+        scheduleMicroCheck();
+        return result;
+      };
+      try {
+        hist.pushState = wrappedPush;
+        hist.replaceState = wrappedReplace;
+      } catch {
+        origPush = null;
+        origReplace = null;
+        wrappedPush = null;
+        wrappedReplace = null;
+      }
+    }
+    if (win && typeof win.addEventListener === "function") {
+      win.addEventListener("popstate", checkUrl);
+      win.addEventListener("hashchange", checkUrl);
+    }
+    return () => {
+      disposed = true;
+      routeController.abort();
+      if (hasNavApi && typeof nav?.removeEventListener === "function") {
+        nav.removeEventListener("currententrychange", checkUrl);
+      }
+      if (hist) {
+        try {
+          if (origPush && hist.pushState === wrappedPush) {
+            hist.pushState = origPush;
+          }
+          if (origReplace && hist.replaceState === wrappedReplace) {
+            hist.replaceState = origReplace;
+          }
+        } catch {
+        }
+      }
+      if (win && typeof win.removeEventListener === "function") {
+        win.removeEventListener("popstate", checkUrl);
+        win.removeEventListener("hashchange", checkUrl);
+      }
+    };
+  }
+  function startHudMountGuard(options) {
+    const settleMs = options.settleMs ?? 60;
+    const followUpMs = options.followUpMs ?? 300;
+    let disposed = false;
+    let isEnsuring = false;
+    let scheduledHandle = null;
+    let scheduledKind = null;
+    let observedDocEl = null;
+    let observedBody = null;
+    let observedHost = null;
+    const activeTimers = /* @__PURE__ */ new Set();
+    const treeObserver = typeof MutationObserver === "function" ? new MutationObserver(() => {
+      if (!disposed && !isEnsuring) {
+        scheduleEnsure();
+      }
+    }) : null;
+    const hostObserver = typeof MutationObserver === "function" ? new MutationObserver(() => {
+      if (!disposed && !isEnsuring) {
+        scheduleEnsure();
+      }
+    }) : null;
+    const bindObservers = () => {
+      if (disposed || typeof document === "undefined") return;
+      const docEl = document.documentElement ?? null;
+      const body = document.body ?? null;
+      if (treeObserver && (docEl !== observedDocEl || body !== observedBody)) {
+        treeObserver.disconnect();
+        observedDocEl = docEl;
+        observedBody = body;
+        if (docEl) {
+          treeObserver.observe(docEl, { childList: true, subtree: false });
+        }
+        if (body && body !== docEl) {
+          treeObserver.observe(body, { childList: true, subtree: false });
+        }
+      }
+      const host = options.getHost();
+      if (hostObserver && host !== observedHost) {
+        hostObserver.disconnect();
+        observedHost = host;
+        if (host) {
+          hostObserver.observe(host, {
+            attributes: true,
+            attributeFilter: ["style", "hidden", "class"]
+          });
+        }
+      }
+    };
+    const runEnsure = () => {
+      if (disposed || isEnsuring) return;
+      isEnsuring = true;
+      try {
+        options.ensureMounted();
+        bindObservers();
+        hostObserver?.takeRecords?.();
+        treeObserver?.takeRecords?.();
+      } finally {
+        isEnsuring = false;
+      }
+    };
+    function scheduleEnsure() {
+      if (disposed || scheduledHandle !== null) return;
+      const canUseRaf = typeof requestAnimationFrame === "function" && (typeof document === "undefined" || document.hidden !== true);
+      if (canUseRaf) {
+        scheduledKind = "raf";
+        scheduledHandle = requestAnimationFrame(() => {
+          scheduledHandle = null;
+          scheduledKind = null;
+          runEnsure();
+        });
+      } else {
+        scheduledKind = "timer";
+        scheduledHandle = setTimeout(() => {
+          scheduledHandle = null;
+          scheduledKind = null;
+          runEnsure();
+        }, 16);
+      }
+    }
+    const stopNav = observeSpaNavigations((url, signal) => {
+      if (disposed) return;
+      scheduleEnsure();
+      const timers = [];
+      const scheduleSettlePass = (delayMs) => {
+        const id = setTimeout(() => {
+          activeTimers.delete(id);
+          if (disposed || signal.aborted) return;
+          runEnsure();
+          options.onRouteSettled?.(url);
+        }, delayMs);
+        activeTimers.add(id);
+        timers.push(id);
+      };
+      scheduleSettlePass(settleMs);
+      if (followUpMs > settleMs) {
+        scheduleSettlePass(followUpMs);
+      }
+      signal.addEventListener(
+        "abort",
+        () => {
+          for (const id of timers) {
+            clearTimeout(id);
+            activeTimers.delete(id);
+          }
+        },
+        { once: true }
+      );
+    });
+    const onPageShow = () => scheduleEnsure();
+    const onVisibilityChange = () => {
+      if (typeof document === "undefined" || !document.hidden) {
+        scheduleEnsure();
+      }
+    };
+    const win = typeof window !== "undefined" ? window : void 0;
+    const doc = typeof document !== "undefined" ? document : void 0;
+    if (win && typeof win.addEventListener === "function") {
+      win.addEventListener("pageshow", onPageShow);
+    }
+    if (doc && typeof doc.addEventListener === "function") {
+      doc.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    runEnsure();
+    return () => {
+      disposed = true;
+      stopNav();
+      if (scheduledHandle !== null) {
+        if (scheduledKind === "raf" && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(scheduledHandle);
+        } else {
+          clearTimeout(scheduledHandle);
+        }
+        scheduledHandle = null;
+        scheduledKind = null;
+      }
+      for (const id of activeTimers) {
+        clearTimeout(id);
+      }
+      activeTimers.clear();
+      treeObserver?.disconnect();
+      hostObserver?.disconnect();
+      if (win && typeof win.removeEventListener === "function") {
+        win.removeEventListener("pageshow", onPageShow);
+      }
+      if (doc && typeof doc.removeEventListener === "function") {
+        doc.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }
+
   // packages/userscript-hud/src/ui/hudStylesAndDom.ts
+  var HUD_HOST_CSS_TEXT = "all: initial !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; display: block !important; visibility: visible !important; opacity: 1 !important; pointer-events: none !important; z-index: 2147483647 !important;";
   var HUD_STYLES = `
   :host {
     all: initial;
@@ -709,7 +982,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   }
   * { box-sizing: border-box; }
   .hud-trigger {
-    position: fixed; top: 72px; right: 16px; z-index: 2147483647;
+    position: fixed; top: 72px; right: 16px; z-index: 2147483647; pointer-events: auto;
     background: linear-gradient(135deg, #0f172a, #1e293b); color: #38bdf8;
     border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 28px;
     padding: 6px 8px; font-size: 13px; font-weight: 700; cursor: grab;
@@ -762,7 +1035,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   .hud-trigger-badge.error { background: #dc2626; color: #ffffff; }
 
   .hud-panel {
-    position: fixed; bottom: 80px; right: 24px; width: 440px;
+    position: fixed; bottom: 80px; right: 24px; width: 440px; pointer-events: auto;
     max-width: calc(100vw - 48px); max-height: calc(100vh - 120px);
     background: #0f172a; border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 16px;
     box-shadow: 0 20px 48px rgba(0, 0, 0, 0.75); color: #f1f5f9; z-index: 2147483647;
@@ -938,14 +1211,32 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     if (existing) {
       existing.remove();
     }
+    const mountParent = resolveHudMountParent();
+    if (!mountParent) {
+      throw new Error("buildHudDomTree requires documentElement or body to mount HUD host");
+    }
     const host = createHudElement("div");
     host.id = "gemini-edge-hud-root";
-    host.style.cssText = "all: initial; position: fixed; z-index: 2147483647;";
-    document.body.appendChild(host);
+    host.style.cssText = HUD_HOST_CSS_TEXT;
+    mountParent.appendChild(host);
     const shadowRoot = host.attachShadow({ mode: "open" });
     const styleEl = createHudElement("style");
+    const cspNonce = findDocumentStyleNonce();
+    if (cspNonce) {
+      styleEl.nonce = cspNonce;
+      styleEl.setAttribute("nonce", cspNonce);
+    }
     styleEl.textContent = HUD_STYLES;
     shadowRoot.appendChild(styleEl);
+    try {
+      const adoptedTarget = shadowRoot;
+      if (typeof CSSStyleSheet === "function" && Array.isArray(adoptedTarget.adoptedStyleSheets)) {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(HUD_STYLES);
+        adoptedTarget.adoptedStyleSheets = [sheet];
+      }
+    } catch {
+    }
     const trigger = createHudElement("div", "hud-trigger");
     trigger.tabIndex = 0;
     trigger.setAttribute("role", "button");
@@ -3558,6 +3849,45 @@ Fix Instructions:
       continuationQueue: []
     };
     const dom = buildHudDomTree(config, state);
+    let expectedHostCssText = dom.host.style.cssText;
+    let expectedHostStyleAttr = typeof dom.host.getAttribute === "function" ? dom.host.getAttribute("style") : null;
+    function ensureMounted() {
+      const mountParent = resolveHudMountParent();
+      if (!mountParent) return false;
+      const existing = typeof document.getElementById === "function" ? document.getElementById("gemini-edge-hud-root") : null;
+      if (existing && existing !== dom.host && typeof existing.remove === "function") {
+        existing.remove();
+      }
+      if (typeof dom.host.hasAttribute === "function" ? dom.host.hasAttribute("hidden") : dom.host.getAttribute?.("hidden") !== null) {
+        dom.host.removeAttribute?.("hidden");
+      }
+      const currentStyleAttr = typeof dom.host.getAttribute === "function" ? dom.host.getAttribute("style") : null;
+      const styleTampered = dom.host.style.cssText !== expectedHostCssText || currentStyleAttr !== expectedHostStyleAttr || dom.host.style.display === "none" || dom.host.style.visibility === "hidden" || dom.host.style.opacity === "0";
+      if (styleTampered) {
+        dom.host.style.cssText = HUD_HOST_CSS_TEXT;
+        if (dom.host.style.display === "none") dom.host.style.display = "block";
+        if (dom.host.style.visibility === "hidden") dom.host.style.visibility = "visible";
+        if (dom.host.style.opacity === "0") dom.host.style.opacity = "1";
+        const postStyleAttr = typeof dom.host.getAttribute === "function" ? dom.host.getAttribute("style") : null;
+        if (postStyleAttr !== expectedHostStyleAttr && typeof dom.host.setAttribute === "function") {
+          if (expectedHostStyleAttr === null) {
+            dom.host.removeAttribute?.("style");
+          } else {
+            dom.host.setAttribute("style", expectedHostStyleAttr);
+          }
+        }
+        expectedHostCssText = dom.host.style.cssText;
+        expectedHostStyleAttr = typeof dom.host.getAttribute === "function" ? dom.host.getAttribute("style") : null;
+      }
+      const connected = typeof dom.host.isConnected === "boolean" ? dom.host.isConnected : dom.host.parentNode !== null;
+      if (!connected || dom.host.parentNode !== mountParent) {
+        mountParent.appendChild(dom.host);
+      }
+      if (dom.panel.classList?.contains("open")) {
+        positionPanelRelativeToTrigger(dom.trigger, dom.panel);
+      }
+      return true;
+    }
     const runningVersion = getRunningScriptVersion();
     if (runningVersion && dom.title) {
       dom.title.textContent = `\u26A1 Cloudflare Edge HUD v${runningVersion}`;
@@ -3764,6 +4094,8 @@ Fix Instructions:
       closePanel,
       handleApplyPatch,
       handleCheckPatch,
+      ensureMounted,
+      getHostElement: () => dom.host,
       addHarvestedPatch: (patch) => {
         const duplicateId = findDuplicatePatchId(state.harvestedPatches, patch);
         if (duplicateId !== null) {
@@ -4494,30 +4826,49 @@ Fix Instructions:
     });
     if (typeof document !== "undefined") {
       const obsOptions = { childList: true, subtree: true, characterData: true };
-      if (document.body) {
-        observer.observe(document.body, obsOptions);
+      if (document.documentElement || document.body) {
+        observer.observe(document.documentElement || document.body, obsOptions);
       } else {
         document.addEventListener("DOMContentLoaded", () => {
-          if (document.body) {
-            observer.observe(document.body, obsOptions);
+          scheduleScan();
+          if (document.documentElement || document.body) {
+            observer.observe(document.documentElement || document.body, obsOptions);
           }
         });
       }
       scanDOM();
     }
+    observer.rescan = scheduleScan;
     return observer;
   }
 
   // packages/userscript-hud/src/index.ts
   var controllerInstance = null;
+  var stopMountGuard = null;
+  var pendingBootListener = false;
   function initGeminiEdgeHud() {
     if (typeof window === "undefined" || typeof document === "undefined") {
       return null;
     }
+    if (window.top !== window.self) {
+      return null;
+    }
     if (controllerInstance) {
+      controllerInstance.ensureMounted?.();
       return controllerInstance;
     }
-    if (window.top !== window.self) {
+    if (!resolveHudMountParent()) {
+      if (!pendingBootListener && typeof document.addEventListener === "function") {
+        pendingBootListener = true;
+        document.addEventListener(
+          "DOMContentLoaded",
+          () => {
+            pendingBootListener = false;
+            initGeminiEdgeHud();
+          },
+          { once: true }
+        );
+      }
       return null;
     }
     const runningVersion = getRunningScriptVersion();
@@ -4529,7 +4880,7 @@ Fix Instructions:
         branch: cfg.branch
       });
       controllerInstance = mountShadowHud();
-      startDomHarvester(
+      const harvesterObserver = startDomHarvester(
         (patch) => {
           controllerInstance?.addHarvestedPatch(patch);
         },
@@ -4540,6 +4891,14 @@ Fix Instructions:
           controllerInstance?.handleCheckPatch?.(patch);
         }
       );
+      stopMountGuard?.();
+      stopMountGuard = startHudMountGuard({
+        getHost: () => controllerInstance?.getHostElement?.() ?? null,
+        ensureMounted: () => controllerInstance?.ensureMounted?.() ?? false,
+        onRouteSettled: () => {
+          harvesterObserver.rescan?.();
+        }
+      });
     } catch (error) {
       reportHudInitFailure(error);
       return null;

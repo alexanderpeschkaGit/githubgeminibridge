@@ -154,11 +154,13 @@ function createInlineCheckButton(): HTMLButtonElement {
    * Starts the DOM Harvester MutationObserver.
    * Watches for code blocks and Gemini Canvas cards, attaching Trusted-Types-safe buttons.
    */
+export type DomHarvesterObserver = MutationObserver & { rescan?: () => void };
+
 export function startDomHarvester(
   onPatchHarvested: (patch: HarvestedPatch) => void,
   onInlineApply: (patch: HarvestedPatch) => void,
   onInlineCheck?: (patch: HarvestedPatch) => void
-): MutationObserver {
+): DomHarvesterObserver {
   const processedSet = new WeakSet<Element>();
   const pendingPathFills: Array<{
     element: HTMLElement;
@@ -470,17 +472,19 @@ export function startDomHarvester(
 
   if (typeof document !== 'undefined') {
     const obsOptions: MutationObserverInit = { childList: true, subtree: true, characterData: true };
-    if (document.body) {
-      observer.observe(document.body, obsOptions);
+    if (document.documentElement || document.body) {
+      observer.observe((document.documentElement || document.body)!, obsOptions);
     } else {
       document.addEventListener('DOMContentLoaded', () => {
-        if (document.body) {
-          observer.observe(document.body, obsOptions);
+        scheduleScan();
+        if (document.documentElement || document.body) {
+          observer.observe((document.documentElement || document.body)!, obsOptions);
         }
       });
     }
     scanDOM();
   }
 
-  return observer;
+  (observer as DomHarvesterObserver).rescan = scheduleScan;
+  return observer as DomHarvesterObserver;
 }

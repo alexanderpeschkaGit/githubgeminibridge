@@ -63,6 +63,11 @@ const LOCAL_SUITES = [
     finding: 'Compact hover-expanding trigger, Pointer-Event drag clamping, hud_trigger_pos persistence, and smart panel anchoring',
   },
   {
+    id: 'hud-spa-mount-guard',
+    script: 'test-hud-spa-mount-guard.mjs',
+    finding: 'HUD mounts on documentElement, survives SPA navigations/hydration detachment, propagates CSP nonce/adoptedStyleSheets, and cancels stale route settle timers',
+  },
+  {
     id: 'account-profiles',
     script: 'test-account-profiles.mjs',
     finding: 'Profile-scoped storage, migration seeds, foreign-owner classification and typed-wins account switch',
