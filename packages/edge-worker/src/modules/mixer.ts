@@ -108,7 +108,10 @@ export async function handleMixRequest(
 
   let scan: TarScanResult;
   try {
-    scan = await scanTarGzipStream(res.body, req.includePaths);
+    scan = await scanTarGzipStream(res.body, req.includePaths, {
+      disableRepomixIgnore: req.disableRepomixIgnore === true,
+      disableRepomixIgnoreCf: req.disableRepomixIgnoreCf === true,
+    });
   } catch (err: any) {
     if (err instanceof TarScanError) {
       return {

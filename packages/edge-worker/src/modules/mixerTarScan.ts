@@ -10,6 +10,11 @@ import {
   DEFAULT_IGNORED_EXTENSIONS,
 } from '../utils/tarUtils';
 
+export interface TarScanOptions {
+  disableRepomixIgnore?: boolean;
+  disableRepomixIgnoreCf?: boolean;
+}
+
 export interface TarScanResult {
   headOid: string | null;
   fileTreeEntries: string[];
@@ -142,8 +147,12 @@ export function extractHeadOidFromPaxHeader(paxText: string): string | null {
  */
 export async function scanTarGzipStream(
   stream: ReadableStream<Uint8Array>,
-  includePaths?: string[]
+  includePaths?: string[],
+  options?: TarScanOptions
 ): Promise<TarScanResult> {
+  const isActiveIgnoreConfig = (path: string): boolean =>
+    (path === '.repomixignore' && options?.disableRepomixIgnore !== true) ||
+    (path === '.repomixignore.cf' && options?.disableRepomixIgnoreCf !== true);
   const decompressedStream = stream.pipeThrough(new DecompressionStream('gzip'));
   const reader = decompressedStream.getReader();
 
@@ -296,8 +305,7 @@ export async function scanTarGzipStream(
       // Early skip if dynamic ignore patterns already matched
       if (
         dynamicIgnorePatterns.length > 0 &&
-        relPath !== '.repomixignore.cf' &&
-        relPath !== '.repomixignore' &&
+        !isActiveIgnoreConfig(relPath) &&
         matchesIgnorePattern(relPath, dynamicIgnorePatterns)
       ) {
         await discardBytes(paddedSize);
@@ -318,7 +326,7 @@ export async function scanTarGzipStream(
         continue;
       }
 
-      const isIgnoreConfig = relPath === '.repomixignore.cf' || relPath === '.repomixignore';
+      const isIgnoreConfig = isActiveIgnoreConfig(relPath);
         if (!isIgnoreConfig && totalCollectedBytes + size > MAX_TOTAL_TAR_BYTES) {
           fileTreeEntries.push(`${relPath} [SKIPPED: total mix >24MB]`);
           skippedFiles.push({ path: relPath, reason: 'stream_cap', bytes: size });
@@ -339,7 +347,7 @@ export async function scanTarGzipStream(
       }
 
       // Dynamically load ignore rules from .repomixignore.cf or .repomixignore
-      if (relPath === '.repomixignore.cf' || relPath === '.repomixignore') {
+      if (isActiveIgnoreConfig(relPath)) {
         const newPatterns = parseIgnoreLines(content);
         if (newPatterns.length > 0) {
           dynamicIgnorePatterns.push(...newPatterns);

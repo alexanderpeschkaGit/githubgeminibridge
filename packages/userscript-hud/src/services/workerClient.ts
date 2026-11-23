@@ -180,6 +180,8 @@ export async function requestRepoMix(
     splitOutput: req?.splitOutput,
     includeRecentCommits: req?.includeRecentCommits ?? cfg.includeRecentCommits,
     enableContinuation: req?.enableContinuation ?? true,
+    disableRepomixIgnore: req?.disableRepomixIgnore ?? cfg.disableRepomixIgnore,
+    disableRepomixIgnoreCf: req?.disableRepomixIgnoreCf ?? cfg.disableRepomixIgnoreCf,
   };
   return gmRequestJson<MixResponse>(url, 'POST', cfg.workerSecret, payload);
 }

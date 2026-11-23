@@ -170,4 +170,14 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     config.includeRecentCommits = dom.recentCommitsCheck.checked;
     saveHudConfig({ includeRecentCommits: config.includeRecentCommits });
   };
+
+  dom.disableRepomixIgnoreCheck.onchange = () => {
+    config.disableRepomixIgnore = dom.disableRepomixIgnoreCheck.checked;
+    saveHudConfig({ disableRepomixIgnore: config.disableRepomixIgnore });
+  };
+
+  dom.disableRepomixIgnoreCfCheck.onchange = () => {
+    config.disableRepomixIgnoreCf = dom.disableRepomixIgnoreCfCheck.checked;
+    saveHudConfig({ disableRepomixIgnoreCf: config.disableRepomixIgnoreCf });
+  };
 }

@@ -287,6 +287,31 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
   togglesRow.appendChild(recentCommitsLabel);
   body.appendChild(togglesRow);
 
+  // Ignore-Rule Override Toggles Row
+  const ignoreTogglesRow = createHudElement('div', 'hud-ignore-toggles-row');
+
+  const disableRepomixIgnoreLabel = createHudElement('label', 'hud-toggle-label');
+  disableRepomixIgnoreLabel.title = 'Disable .repomixignore rules when loading Repo Mix';
+  const disableRepomixIgnoreCheck = createHudElement('input');
+  disableRepomixIgnoreCheck.type = 'checkbox';
+  disableRepomixIgnoreCheck.checked = config.disableRepomixIgnore === true;
+  const disableRepomixIgnoreText = createHudElement('span', undefined, '🚫 .repomixignore');
+  disableRepomixIgnoreLabel.appendChild(disableRepomixIgnoreCheck);
+  disableRepomixIgnoreLabel.appendChild(disableRepomixIgnoreText);
+
+  const disableRepomixIgnoreCfLabel = createHudElement('label', 'hud-toggle-label');
+  disableRepomixIgnoreCfLabel.title = 'Disable .repomixignore.cf rules when loading Repo Mix';
+  const disableRepomixIgnoreCfCheck = createHudElement('input');
+  disableRepomixIgnoreCfCheck.type = 'checkbox';
+  disableRepomixIgnoreCfCheck.checked = config.disableRepomixIgnoreCf === true;
+  const disableRepomixIgnoreCfText = createHudElement('span', undefined, '🚫 .repomixignore.cf');
+  disableRepomixIgnoreCfLabel.appendChild(disableRepomixIgnoreCfCheck);
+  disableRepomixIgnoreCfLabel.appendChild(disableRepomixIgnoreCfText);
+
+  ignoreTogglesRow.appendChild(disableRepomixIgnoreLabel);
+  ignoreTogglesRow.appendChild(disableRepomixIgnoreCfLabel);
+  body.appendChild(ignoreTogglesRow);
+
   // Patch Queue Header Row
   const queueHeaderRow = createHudElement('div');
   queueHeaderRow.style.cssText = 'display: flex; align-items: center; justify-content: space-between; margin-top: 4px;';
@@ -362,6 +387,8 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     continueMixBtn,
     autoPilotCheck,
     recentCommitsCheck,
+    disableRepomixIgnoreCheck,
+    disableRepomixIgnoreCfCheck,
     retryIndicator,
     checkAllBtn,
     applyAllBtn,

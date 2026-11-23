@@ -110,6 +110,8 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
   maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
   includeRecentCommits: false,
+  disableRepomixIgnore: false,
+  disableRepomixIgnoreCf: false,
 };
 
 const RECENT_COMMITS_MIGRATION_KEY = 'recent_commits_opt_in_migration_v1';
@@ -188,6 +190,8 @@ export function loadHudConfig(): HudConfig {
   const persistStr = getStoredValue('persist_to_github', 'false');
   const includePathsStr = getStoredValue('include_paths', '');
   const includeRecentCommitsStr = getStoredValue('include_recent_commits', 'false');
+  const disableRepomixIgnoreStr = getStoredValue('disable_repomixignore', 'false');
+  const disableRepomixIgnoreCfStr = getStoredValue('disable_repomixignore_cf', 'false');
 
   let includePaths: string[] = [];
   if (includePathsStr) {
@@ -221,6 +225,8 @@ export function loadHudConfig(): HudConfig {
     persistToGitHub: persistStr === 'true',
     maxChunkChars,
     includeRecentCommits: includeRecentCommitsStr === 'true',
+    disableRepomixIgnore: disableRepomixIgnoreStr === 'true',
+    disableRepomixIgnoreCf: disableRepomixIgnoreCfStr === 'true',
   };
 }
 
@@ -267,6 +273,12 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
   }
   if (cfg.includeRecentCommits !== undefined) {
     setStoredValue('include_recent_commits', updated.includeRecentCommits ? 'true' : 'false');
+  }
+  if (cfg.disableRepomixIgnore !== undefined) {
+    setStoredValue('disable_repomixignore', updated.disableRepomixIgnore ? 'true' : 'false');
+  }
+  if (cfg.disableRepomixIgnoreCf !== undefined) {
+    setStoredValue('disable_repomixignore_cf', updated.disableRepomixIgnoreCf ? 'true' : 'false');
   }
 
   return updated;

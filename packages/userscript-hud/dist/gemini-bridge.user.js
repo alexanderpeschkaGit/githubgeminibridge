@@ -167,7 +167,9 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     persistToGitHub: false,
     // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
     maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
-    includeRecentCommits: false
+    includeRecentCommits: false,
+    disableRepomixIgnore: false,
+    disableRepomixIgnoreCf: false
   };
   var RECENT_COMMITS_MIGRATION_KEY = "recent_commits_opt_in_migration_v1";
   function migrateAccountProfiles() {
@@ -227,6 +229,8 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const persistStr = getStoredValue("persist_to_github", "false");
     const includePathsStr = getStoredValue("include_paths", "");
     const includeRecentCommitsStr = getStoredValue("include_recent_commits", "false");
+    const disableRepomixIgnoreStr = getStoredValue("disable_repomixignore", "false");
+    const disableRepomixIgnoreCfStr = getStoredValue("disable_repomixignore_cf", "false");
     let includePaths = [];
     if (includePathsStr) {
       try {
@@ -253,7 +257,9 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       autoPilot: autoPilotStr === "true",
       persistToGitHub: persistStr === "true",
       maxChunkChars,
-      includeRecentCommits: includeRecentCommitsStr === "true"
+      includeRecentCommits: includeRecentCommitsStr === "true",
+      disableRepomixIgnore: disableRepomixIgnoreStr === "true",
+      disableRepomixIgnoreCf: disableRepomixIgnoreCfStr === "true"
     };
   }
   function saveHudConfig(cfg) {
@@ -298,6 +304,12 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     }
     if (cfg.includeRecentCommits !== void 0) {
       setStoredValue("include_recent_commits", updated.includeRecentCommits ? "true" : "false");
+    }
+    if (cfg.disableRepomixIgnore !== void 0) {
+      setStoredValue("disable_repomixignore", updated.disableRepomixIgnore ? "true" : "false");
+    }
+    if (cfg.disableRepomixIgnoreCf !== void 0) {
+      setStoredValue("disable_repomixignore_cf", updated.disableRepomixIgnoreCf ? "true" : "false");
     }
     return updated;
   }
@@ -1131,6 +1143,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   .hud-account-btns { display: flex; gap: 6px; }
   .hud-account-btns .hud-btn { padding: 7px 9px; font-size: 11px; white-space: nowrap; }
   .hud-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
+  .hud-ignore-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
   .hud-retry-pill { font-size: 10px; color: #94a3b8; white-space: nowrap; }
   .hud-label {
     font-size: 11px; font-weight: 600; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px;
@@ -1429,6 +1442,26 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     togglesRow.appendChild(autoPilotGroup);
     togglesRow.appendChild(recentCommitsLabel);
     body.appendChild(togglesRow);
+    const ignoreTogglesRow = createHudElement("div", "hud-ignore-toggles-row");
+    const disableRepomixIgnoreLabel = createHudElement("label", "hud-toggle-label");
+    disableRepomixIgnoreLabel.title = "Disable .repomixignore rules when loading Repo Mix";
+    const disableRepomixIgnoreCheck = createHudElement("input");
+    disableRepomixIgnoreCheck.type = "checkbox";
+    disableRepomixIgnoreCheck.checked = config.disableRepomixIgnore === true;
+    const disableRepomixIgnoreText = createHudElement("span", void 0, "\u{1F6AB} .repomixignore");
+    disableRepomixIgnoreLabel.appendChild(disableRepomixIgnoreCheck);
+    disableRepomixIgnoreLabel.appendChild(disableRepomixIgnoreText);
+    const disableRepomixIgnoreCfLabel = createHudElement("label", "hud-toggle-label");
+    disableRepomixIgnoreCfLabel.title = "Disable .repomixignore.cf rules when loading Repo Mix";
+    const disableRepomixIgnoreCfCheck = createHudElement("input");
+    disableRepomixIgnoreCfCheck.type = "checkbox";
+    disableRepomixIgnoreCfCheck.checked = config.disableRepomixIgnoreCf === true;
+    const disableRepomixIgnoreCfText = createHudElement("span", void 0, "\u{1F6AB} .repomixignore.cf");
+    disableRepomixIgnoreCfLabel.appendChild(disableRepomixIgnoreCfCheck);
+    disableRepomixIgnoreCfLabel.appendChild(disableRepomixIgnoreCfText);
+    ignoreTogglesRow.appendChild(disableRepomixIgnoreLabel);
+    ignoreTogglesRow.appendChild(disableRepomixIgnoreCfLabel);
+    body.appendChild(ignoreTogglesRow);
     const queueHeaderRow = createHudElement("div");
     queueHeaderRow.style.cssText = "display: flex; align-items: center; justify-content: space-between; margin-top: 4px;";
     const queueLabel = createHudElement("span", "hud-label", "Harvested Patches");
@@ -1493,6 +1526,8 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       continueMixBtn,
       autoPilotCheck,
       recentCommitsCheck,
+      disableRepomixIgnoreCheck,
+      disableRepomixIgnoreCfCheck,
       retryIndicator,
       checkAllBtn,
       applyAllBtn,
@@ -1905,6 +1940,14 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     dom.recentCommitsCheck.onchange = () => {
       config.includeRecentCommits = dom.recentCommitsCheck.checked;
       saveHudConfig({ includeRecentCommits: config.includeRecentCommits });
+    };
+    dom.disableRepomixIgnoreCheck.onchange = () => {
+      config.disableRepomixIgnore = dom.disableRepomixIgnoreCheck.checked;
+      saveHudConfig({ disableRepomixIgnore: config.disableRepomixIgnore });
+    };
+    dom.disableRepomixIgnoreCfCheck.onchange = () => {
+      config.disableRepomixIgnoreCf = dom.disableRepomixIgnoreCfCheck.checked;
+      saveHudConfig({ disableRepomixIgnoreCf: config.disableRepomixIgnoreCf });
     };
   }
 
@@ -3052,7 +3095,9 @@ Fix Instructions:
       maxChunkTokens: req?.maxChunkTokens,
       splitOutput: req?.splitOutput,
       includeRecentCommits: req?.includeRecentCommits ?? cfg.includeRecentCommits,
-      enableContinuation: req?.enableContinuation ?? true
+      enableContinuation: req?.enableContinuation ?? true,
+      disableRepomixIgnore: req?.disableRepomixIgnore ?? cfg.disableRepomixIgnore,
+      disableRepomixIgnoreCf: req?.disableRepomixIgnoreCf ?? cfg.disableRepomixIgnoreCf
     };
     return gmRequestJson(url, "POST", cfg.workerSecret, payload);
   }

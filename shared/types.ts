@@ -67,6 +67,8 @@ export interface MixRequest {
   includeRecentCommits?: boolean; // Opt-in (default: false): fetch & include recent commit metadata and volatile file summaries
   recentCommitsCount?: number;   // Number of recent commits to analyze (default: 3, max: 5)
   enableContinuation?: boolean;  // Opt-in (default: false): pre-pack continuation parts (Gemini 11..50, AI Studio 51..150) for omitted files
+  disableRepomixIgnore?: boolean; // Opt-in (default: false): skip loading .repomixignore rules
+  disableRepomixIgnoreCf?: boolean; // Opt-in (default: false): skip loading .repomixignore.cf rules
 }
 
 // Tarball-level skips only; chunker omissions are reported via MixOmittedFile in MixTruncation.

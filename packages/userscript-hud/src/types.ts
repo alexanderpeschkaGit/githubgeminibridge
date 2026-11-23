@@ -13,6 +13,8 @@ export interface HudConfig {
   persistToGitHub: boolean;
   maxChunkChars: number;
   includeRecentCommits: boolean;
+  disableRepomixIgnore: boolean;
+  disableRepomixIgnoreCf: boolean;
 }
 
 export interface HarvestedPatch {
