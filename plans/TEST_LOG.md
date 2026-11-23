@@ -679,3 +679,9 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261122091137-2azr / release v0.80.27] node scripts/patches_and_tests/run-regressions.mjs: PASS (18/18 suites passed, exit 0)
 [plan-20261122091137-2azr / release v0.80.27] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed, Probe 10 < 500 lines & bundle identity verified)
 [plan-20261122091137-2azr / release v0.80.27] GESAMTSTATUS: PASS
+
+[plan-20261123122900-defr / release v0.80.28] npm --prefix packages/edge-worker run typecheck: PASS (0 errors)
+[plan-20261123122900-defr / release v0.80.28] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed; Probe 10 < 500 lines & Probe 14 updated)
+[plan-20261123122900-defr / release v0.80.28] node scripts/patches_and_tests/run-regressions.mjs: PASS (19/19 suites passed, exit 0)
+[plan-20261123122900-defr / release v0.80.28] line-count audit: patcher.ts=183, commitLegacy.ts=150, gitOrchestrator.ts=298, v1PatchAdapter.ts=107, githubError.ts=246, github.ts=27 (all < 500 lines)
+[plan-20261123122900-defr / release v0.80.28] GESAMTSTATUS: PASS

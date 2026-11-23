@@ -16,6 +16,8 @@ export type { CommitSingleFileParams } from './githubCommit';
 export { createCommitOnBranch, commitSingleFileViaGraphQL } from './githubCommit';
 export type { NormalizedGitHubError } from './githubError';
 export {
+  ClientValidationError,
+  UpstreamRequestError,
   GitHubApiError,
   classifyGitHubError,
   extractConflictingHeadOid,

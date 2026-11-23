@@ -9,6 +9,32 @@ export interface NormalizedGitHubError {
   retryable: boolean;
 }
 
+export class ClientValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ClientValidationError';
+  }
+}
+
+export class UpstreamRequestError extends Error {
+  readonly httpStatus: number;
+  readonly errorCode: GitHubErrorCode;
+  readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    httpStatus = 502,
+    errorCode: GitHubErrorCode = 'UPSTREAM_ERROR',
+    retryable = false
+  ) {
+    super(message);
+    this.name = 'UpstreamRequestError';
+    this.httpStatus = httpStatus;
+    this.errorCode = errorCode;
+    this.retryable = retryable;
+  }
+}
+
 export class GitHubApiError extends Error {
   readonly code: GitHubErrorCode;
   readonly httpStatus: number;

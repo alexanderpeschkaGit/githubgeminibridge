@@ -1,110 +1,25 @@
-import type { CommitRequest, FileChangeInput, GitHubErrorCode } from '../types';
-import { utf8ToBase64 } from '../utils/encoding';
+import type { CommitRequest, FileChangeInput } from '../types';
 import { normalizeRepoPath, findRepoPathIssue } from '../../../../shared/repoPaths';
+import { parseRepoOwner } from '../utils/github';
+import { ClientValidationError, UpstreamRequestError } from '../utils/githubError';
+import { executeGitPatchPipeline } from './gitOrchestrator';
 import {
-  parseRepoOwner,
-  BranchNotFoundError,
-  getBranchHeadOid,
-  fetchMultipleFilesViaGraphQL,
-  createCommitOnBranch
-} from '../utils/github';
-import { classifyGitHubError } from '../utils/githubError';
-import { resolveOrCreateTarget } from './branchResolver';
-import { validateNoPlaceholders, parseSearchReplaceBlocks, applySearchReplace } from './searchReplace';
+  fileChangeNeedsExistingContent,
+  resolveFileContent,
+  applyV1ChangesInMemory
+} from './v1PatchAdapter';
 
-export class ClientValidationError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'ClientValidationError';
-  }
-}
-
-export class UpstreamRequestError extends Error {
-  readonly httpStatus: number;
-  readonly errorCode: GitHubErrorCode;
-  readonly retryable: boolean;
-
-  constructor(
-    message: string,
-    httpStatus = 502,
-    errorCode: GitHubErrorCode = 'UPSTREAM_ERROR',
-    retryable = false
-  ) {
-    super(message);
-    this.name = 'UpstreamRequestError';
-    this.httpStatus = httpStatus;
-    this.errorCode = errorCode;
-    this.retryable = retryable;
-  }
-}
+export { ClientValidationError, UpstreamRequestError, resolveFileContent };
 
 export interface LegacyCommitHttpResult {
   httpStatus: number;
   body: Record<string, any>;
 }
 
-function fileChangeNeedsExistingContent(fileInput: FileChangeInput): boolean {
-  if (typeof fileInput.search === 'string' && typeof fileInput.replace === 'string') return true;
-  if (Array.isArray(fileInput.patches) && fileInput.patches.length > 0) return true;
-  const diffToCheck = fileInput.diff || fileInput.content || '';
-  return diffToCheck.includes('<<<<<<<') || diffToCheck.includes('=====');
-}
-
-/**
- * Resolves a FileChangeInput into full updated file content.
- * Kept for 100% backward compatibility with V1 routes (/push, /commit).
- */
-export async function resolveFileContent(
-  fileInput: FileChangeInput,
-  existingContentFetcher: (path: string) => Promise<string>
-): Promise<string> {
-  const patchesToApply: { search: string; replace: string }[] = [];
-
-  if (typeof fileInput.search === 'string' && typeof fileInput.replace === 'string') {
-    patchesToApply.push({ search: fileInput.search, replace: fileInput.replace });
-  }
-
-  if (Array.isArray(fileInput.patches)) {
-    for (const p of fileInput.patches) {
-      if (typeof p.search === 'string' && typeof p.replace === 'string') {
-        patchesToApply.push(p);
-      }
-    }
-  }
-
-  const diffToCheck = fileInput.diff || fileInput.content || '';
-  if (diffToCheck.includes('<<<<<<<') || diffToCheck.includes('=====')) {
-    const parsed = parseSearchReplaceBlocks(diffToCheck);
-    patchesToApply.push(...parsed);
-  }
-
-  if (patchesToApply.length === 0) {
-    if (typeof fileInput.content === 'string') {
-      validateNoPlaceholders(fileInput.content, fileInput.path);
-      return fileInput.content;
-    }
-    throw new Error(`File change for "${fileInput.path}" must provide either "content" or search/replace patches.`);
-  }
-
-  for (const patch of patchesToApply) {
-    validateNoPlaceholders(patch.replace, fileInput.path);
-  }
-
-  const existingContent = await existingContentFetcher(fileInput.path);
-  let resolved = existingContent;
-
-  for (const patch of patchesToApply) {
-    resolved = applySearchReplace(resolved, patch.search, patch.replace, fileInput.path);
-  }
-
-  validateNoPlaceholders(resolved, fileInput.path);
-  return resolved;
-}
-
 /**
  * Unified V1 commit handler (/push, /commit, /api/commit, /).
- * Shares the V2 1-subrequest GraphQL batch read at the pinned commit OID,
- * sequential workingFiles chaining, target-branch concurrency, and normalized GraphQL errors.
+ * Validates legacy payloads and delegates Git orchestration to executeGitPatchPipeline
+ * and sequential workingFiles transformation to v1PatchAdapter.
  */
 export async function handleCommitRequest(
   body: CommitRequest,
@@ -153,208 +68,82 @@ export async function handleCommitRequest(
     return { path: normalizeRepoPath(rawPath) };
   });
 
-  const normalizeBranch = (branch: string) => branch.replace(/^refs\/heads\//, '');
   const effectiveTargetBranch = (body.targetBranch || body.branch || 'main').trim();
   const baseBranch = (body.baseBranch || body.branch || effectiveTargetBranch).trim();
-  const isDistinctTarget = normalizeBranch(effectiveTargetBranch) !== normalizeBranch(baseBranch);
-
-  let sourceInfo: Awaited<ReturnType<typeof getBranchHeadOid>>;
-  try {
-    sourceInfo = await getBranchHeadOid(owner, repo, baseBranch, githubToken);
-  } catch (err: any) {
-    const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: baseBranch });
-    throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
-  }
-
-  if (body.expectedHeadOid && sourceInfo.headOid !== body.expectedHeadOid) {
-    const errorMessage = `Expected HEAD "${body.expectedHeadOid}" but branch "${sourceInfo.resolvedBranch}" is at "${sourceInfo.headOid}". Fetch the latest repo mix and retry.`;
-    return {
-      httpStatus: 409,
-      body: {
-        success: false,
-        error: errorMessage,
-        status: 'GIT_CONFLICT',
-        errorCode: 'GIT_CONFLICT',
-        retryable: true,
-        newHeadOid: sourceInfo.headOid,
-        errorMessage
-      }
-    };
-  }
-
-  let targetInfo = sourceInfo;
-  let createdBranch = false;
-  if (isDistinctTarget) {
-    try {
-      const resolved = await resolveOrCreateTarget({
-        owner,
-        repo,
-        baseBranch,
-        effectiveTargetBranch,
-        sourceInfo,
-        expectedTargetHeadOid: body.expectedTargetHeadOid,
-        createBranchIfNeeded: body.createBranchIfNeeded,
-        dryRun: false,
-        githubToken,
-        baseOidForCreate: body.expectedHeadOid || sourceInfo.headOid
-      });
-      targetInfo = resolved.targetInfo;
-      createdBranch = resolved.createdBranch;
-    } catch (err: any) {
-      if (!(err instanceof BranchNotFoundError)) {
-        const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
-        throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
-      }
-      if (body.expectedTargetHeadOid) {
-        const errorMessage = `Target branch "${effectiveTargetBranch}" no longer exists at expected HEAD "${body.expectedTargetHeadOid}".`;
-        return {
-          httpStatus: 409,
-          body: {
-            success: false,
-            error: errorMessage,
-            status: 'GIT_CONFLICT',
-            errorCode: 'GIT_CONFLICT',
-            retryable: true,
-            targetBranch: normalizeBranch(effectiveTargetBranch),
-            errorMessage
-          }
-        };
-      }
-      if (body.createBranchIfNeeded === false) {
-        throw new ClientValidationError(
-          `Target branch "${effectiveTargetBranch}" does not exist and createBranchIfNeeded is false.`
-        );
-      }
-      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
-      throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
-    }
-
-    if (body.expectedTargetHeadOid && targetInfo.headOid !== body.expectedTargetHeadOid) {
-      const errorMessage = `Expected target HEAD "${body.expectedTargetHeadOid}" but branch "${targetInfo.resolvedBranch}" is at "${targetInfo.headOid}".`;
-      return {
-        httpStatus: 409,
-        body: {
-          success: false,
-          error: errorMessage,
-          status: 'GIT_CONFLICT',
-          errorCode: 'GIT_CONFLICT',
-          retryable: true,
-          newHeadOid: targetInfo.headOid,
-          targetBranch: targetInfo.resolvedBranch,
-          errorMessage
-        }
-      };
-    }
-  }
-
-  const commitBranch = targetInfo.resolvedBranch;
-  const commitExpectedHeadOid = targetInfo.headOid;
-
-  const pathsNeedingFetch = Array.from(
+  const pathsToFetch = Array.from(
     new Set(normalizedChanges.filter(fileChangeNeedsExistingContent).map((c) => c.path))
   );
 
-  let existingFiles: Record<string, string | null> = {};
-  if (pathsNeedingFetch.length > 0) {
-    try {
-      existingFiles = await fetchMultipleFilesViaGraphQL(
-        owner,
-        repo,
-        commitExpectedHeadOid,
-        pathsNeedingFetch,
-        githubToken
-      );
-    } catch (err: any) {
-      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: commitBranch });
-      throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
+  const outcome = await executeGitPatchPipeline<never>({
+    owner,
+    repo,
+    baseBranch,
+    effectiveTargetBranch,
+    expectedHeadOid: body.expectedHeadOid,
+    expectedTargetHeadOid: body.expectedTargetHeadOid,
+    createBranchIfNeeded: body.createBranchIfNeeded,
+    dryRun: false,
+    pathsToFetch,
+    githubToken,
+    onApply: async (ctx) => {
+      const { additions, deletions: resolvedDeletions } = await applyV1ChangesInMemory({
+        normalizedChanges,
+        formattedDeletions,
+        existingFiles: ctx.existingFiles,
+        commitBranch: ctx.commitBranch,
+        commitExpectedHeadOid: ctx.commitExpectedHeadOid
+      });
+      return {
+        kind: 'COMMIT',
+        additions,
+        deletions: resolvedDeletions,
+        commitMessage
+      };
     }
-  }
+  });
 
-  const workingFiles: Record<string, string | null> = { ...existingFiles };
-  const additionsMap = new Map<string, string>();
-
-  for (const fileInput of normalizedChanges) {
-    const contentFetcher = async (requestedPath: string): Promise<string> => {
-      const norm = normalizeRepoPath(requestedPath);
-      const current = workingFiles[norm];
-      if (typeof current === 'string') return current;
-      throw new ClientValidationError(
-        `Target file "${norm}" does not exist on branch "${commitBranch}" at revision ${commitExpectedHeadOid.slice(0, 7)}.`
-      );
-    };
-
-    let resolvedText: string;
-    try {
-      resolvedText = await resolveFileContent(fileInput, contentFetcher);
-    } catch (err: any) {
-      if (err instanceof ClientValidationError || err instanceof UpstreamRequestError) throw err;
-      throw new ClientValidationError(err?.message || 'Invalid file change payload');
-    }
-    workingFiles[fileInput.path] = resolvedText;
-    additionsMap.set(fileInput.path, utf8ToBase64(resolvedText));
-  }
-
-  for (const del of formattedDeletions) {
-    additionsMap.delete(del.path);
-  }
-
-  const additions = Array.from(additionsMap, ([path, contents]) => ({ path, contents }));
-
-  try {
-    const commitResult = await createCommitOnBranch(
-      owner,
-      repo,
-      commitBranch,
-      commitExpectedHeadOid,
-      commitMessage,
-      additions,
-      formattedDeletions,
-      githubToken
-    );
-    const compareUrl = `https://github.com/${owner}/${repo}/compare/${sourceInfo.resolvedBranch}...${commitBranch}?expand=1`;
-    return {
-      httpStatus: 200,
-      body: {
-        success: true,
-        status: 'COMMITTED',
-        commit: commitResult,
-        newHeadOid: commitResult.oid,
-        commitUrl: commitResult.url,
-        branch: commitBranch,
-        targetBranch: commitBranch,
-        createdBranch,
-        ...(isDistinctTarget ? { pullRequestUrl: compareUrl } : {}),
-        repository: `${owner}/${repo}`,
-        filesChanged: additions.length + formattedDeletions.length
-      }
-    };
-  } catch (err: any) {
-    const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: commitBranch, operation: 'commit' });
-    if (classified.code === 'GIT_CONFLICT') {
-      const latestHead = classified.actualHeadOid
-        ? { headOid: classified.actualHeadOid }
-        : await getBranchHeadOid(owner, repo, commitBranch, githubToken).catch(() => ({
-            headOid: commitExpectedHeadOid
-          }));
+  switch (outcome.kind) {
+    case 'COMMITTED':
+      return {
+        httpStatus: 200,
+        body: {
+          success: true,
+          status: 'COMMITTED',
+          commit: outcome.commit,
+          newHeadOid: outcome.newHeadOid,
+          commitUrl: outcome.commitUrl,
+          branch: outcome.targetBranch,
+          targetBranch: outcome.targetBranch,
+          createdBranch: outcome.createdBranch,
+          ...(outcome.pullRequestUrl ? { pullRequestUrl: outcome.pullRequestUrl } : {}),
+          repository: `${owner}/${repo}`,
+          filesChanged: outcome.filesChanged
+        }
+      };
+    case 'GIT_CONFLICT':
       return {
         httpStatus: 409,
         body: {
           success: false,
-          error: classified.message,
+          error: outcome.errorMessage,
           status: 'GIT_CONFLICT',
           errorCode: 'GIT_CONFLICT',
           retryable: true,
-          newHeadOid: latestHead.headOid,
-          ...(isDistinctTarget ? { targetBranch: commitBranch } : {}),
-          errorMessage: classified.message
+          ...(outcome.newHeadOid ? { newHeadOid: outcome.newHeadOid } : {}),
+          ...(outcome.targetBranch ? { targetBranch: outcome.targetBranch } : {}),
+          errorMessage: outcome.errorMessage
         }
       };
-    }
-    throw new UpstreamRequestError(
-      `Commit execution failed: ${classified.message}`,
-      classified.httpStatus,
-      classified.code,
-      classified.retryable
-    );
+    case 'BRANCH_NOT_FOUND_DISALLOWED':
+      throw new ClientValidationError(outcome.errorMessage);
+    case 'UPSTREAM_ERROR':
+      throw new UpstreamRequestError(
+        outcome.rawMessage,
+        outcome.httpStatus,
+        outcome.errorCode,
+        outcome.retryable
+      );
+    case 'EARLY_RETURN':
+      throw new UpstreamRequestError('Unexpected early return in V1 commit pipeline');
   }
 }

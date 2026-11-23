@@ -871,10 +871,15 @@ async function main() {
 
   // Probe 14: Target-Branch Snapshot and Independent Source/Target OID Contracts
   results.push(await runProbe(14, 'Target-Branch Snapshot and Independent OID Contracts', async () => {
-    const patcher = fs.readFileSync(path.join(ROOT_DIR, 'packages/edge-worker/src/modules/patcher.ts'), 'utf-8').replace(/\r\n/g, '\n');
+    const patcher = [
+      'packages/edge-worker/src/modules/patcher.ts',
+      'packages/edge-worker/src/modules/gitOrchestrator.ts'
+    ]
+      .map((rel) => fs.readFileSync(path.join(ROOT_DIR, rel), 'utf-8').replace(/\r\n/g, '\n'))
+      .join('\n');
     const types = fs.readFileSync(path.join(ROOT_DIR, 'shared/types.ts'), 'utf-8').replace(/\r\n/g, '\n');
     const hudState = fs.readFileSync(path.join(ROOT_DIR, 'packages/userscript-hud/src/services/patchOidState.ts'), 'utf-8').replace(/\r\n/g, '\n');
-    const sourceFreshness = patcher.includes('sourceInfo.headOid !== req.expectedHeadOid');
+    const sourceFreshness = /sourceInfo\.headOid !== (?:req|params)\.expectedHeadOid/.test(patcher);
     const targetSnapshotRead = /fetchMultipleFilesViaGraphQL\(\s*owner,\s*repo,\s*commitExpectedHeadOid,\s*allTargetPaths/.test(patcher);
     const exactTargetCommit = patcher.includes('commitExpectedHeadOid = targetInfo.headOid') &&
       /commitBranch,\s*commitExpectedHeadOid,/.test(patcher);
