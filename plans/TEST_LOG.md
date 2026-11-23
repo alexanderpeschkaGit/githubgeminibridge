@@ -691,3 +691,12 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261123142337-tah4 / release v0.80.28] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed, Probe 10 < 500 lines & bundle freshness verified)
 [plan-20261123142337-tah4 / release v0.80.28] node scripts/patches_and_tests/run-regressions.mjs: PASS (19/19 suites passed including SSOT drift guard in test-aistudio-platform-limits.mjs, exit 0)
 [plan-20261123142337-tah4 / release v0.80.28] GESAMTSTATUS: PASS
+
+[plan-20261123145512-mc60 / release v0.80.29] git merge --ff-only origin/main (preview 4de19dd -> fe3a35a): PASS
+[plan-20261123145512-mc60 / release v0.80.29] node packages/userscript-hud/scripts/build-userscript.mjs --bump=patch: PASS (0.80.28 -> 0.80.29 lockstep; dist/ & root gemini-bridge.user.js synced at 183.5 KB; edge-worker package.json & src/index.ts synced)
+[plan-20261123145512-mc60 / release v0.80.29] typecheck (userscript-hud, edge-worker, local-cli): PASS (0 errors)
+[plan-20261123145512-mc60 / release v0.80.29] node scripts/patches_and_tests/test-hud-mix-injector.mjs: PASS (6/6 cases)
+[plan-20261123145512-mc60 / release v0.80.29] node scripts/patches_and_tests/run-regressions.mjs: PASS (20/20 suites passed, exit 0)
+[plan-20261123145512-mc60 / release v0.80.29] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed, Probe 10 < 500 lines & bundle byte-identity verified, Probe 12 PASS)
+[plan-20261123145512-mc60 / release v0.80.29] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261123145512-mc60 / release v0.80.29] GESAMTSTATUS: PASS

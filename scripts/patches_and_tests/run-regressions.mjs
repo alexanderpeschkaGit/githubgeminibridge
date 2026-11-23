@@ -103,6 +103,11 @@ const LOCAL_SUITES = [
     finding: 'Platform-adaptive RepoMix limits (Gemini 100k/10+40 vs AI Studio 1M/50+100), ladder escalation, and HUD platform/storage isolation',
   },
   {
+    id: 'hud-mix-injector',
+    script: 'test-hud-mix-injector.mjs',
+    finding: 'Async batched RepoMix paste (5/frame, background-tab/no-rAF safe), auto-submit selector specificity, and continueMixBtn re-entrancy/reset guards',
+  },
+  {
     id: 'path-normalization',
     script: 'test-path-normalization.mjs',
     finding: 'Repo-relative paths are canonicalized before GraphQL blob reads/commits; no invented default path',

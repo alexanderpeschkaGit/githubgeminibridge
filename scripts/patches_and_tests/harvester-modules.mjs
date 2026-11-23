@@ -139,6 +139,6 @@ export async function loadBatchFormulaModule(rootDir) {
 export async function loadSelfHealingModule(rootDir) {
   const ts = loadTypeScript(rootDir);
   const inlined = buildInlinedModules(ts, rootDir);
-  inlined.set('../dom/injector', toDataUrl('export function injectPromptText() {} export function injectRepoMixParts() {}'));
+  inlined.set('../dom/injector', toDataUrl('export function injectPromptText() {} export async function injectRepoMixParts() { return true; }'));
   return import(buildEntryUrl(ts, rootDir, SELF_HEALING_SOURCE, inlined));
 }

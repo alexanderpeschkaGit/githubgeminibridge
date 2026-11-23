@@ -45,19 +45,74 @@ export interface MixFileItem {
   xmlContent: string;
 }
 
+export const DEFAULT_PASTE_BATCH_SIZE = 5;
+
+/**
+ * Yields between paste batches without stalling in hidden tabs or non-rAF environments.
+ */
+function yieldToMainThread(fallbackDelayMs = 50): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    let rafId: number | undefined;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timerId !== undefined) {
+        clearTimeout(timerId);
+        timerId = undefined;
+      }
+      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+        rafId = undefined;
+      }
+      resolve();
+    };
+
+    const canUseRaf =
+      typeof requestAnimationFrame === 'function' &&
+      (typeof document === 'undefined' || document.hidden !== true);
+
+    timerId = setTimeout(finish, canUseRaf ? fallbackDelayMs : 0);
+
+    if (canUseRaf) {
+      rafId = requestAnimationFrame(() => {
+        rafId = undefined;
+        if (!settled) {
+          setTimeout(finish, 0);
+        }
+      });
+    }
+  });
+}
+
 /**
  * Injects multiple repo-mix parts as a virtual file paste into the chat prompt area.
  */
-export async function injectRepoMixParts(parts: MixFileItem[], batchSize = 10): Promise<boolean> {
+export async function injectRepoMixParts(parts: MixFileItem[], batchSize = DEFAULT_PASTE_BATCH_SIZE): Promise<boolean> {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
   if (!parts || parts.length === 0) return false;
 
-  const inputEl = findPromptInputElement();
-  const target = inputEl || document.activeElement || document.body;
+  const safeBatchSize =
+    Number.isFinite(batchSize) && batchSize >= 1
+      ? Math.floor(batchSize)
+      : DEFAULT_PASTE_BATCH_SIZE;
+
+  const resolvePasteTarget = (): EventTarget | null =>
+    findPromptInputElement() || document.activeElement || document.body;
+
+  let target = resolvePasteTarget();
+  if (!target) return false;
 
   try {
-    for (let i = 0; i < parts.length; i += batchSize) {
-      const batch = parts.slice(i, i + batchSize);
+    for (let i = 0; i < parts.length; i += safeBatchSize) {
+      const maybeNode = target as { isConnected?: unknown };
+      if (typeof maybeNode.isConnected === 'boolean' && !maybeNode.isConnected) {
+        target = resolvePasteTarget() || target;
+      }
+
+      const batch = parts.slice(i, i + safeBatchSize);
       const dataTransfer = new DataTransfer();
       for (const part of batch) {
         const file = new File([part.xmlContent], part.fileName, { type: 'text/plain' });
@@ -72,8 +127,8 @@ export async function injectRepoMixParts(parts: MixFileItem[], batchSize = 10): 
 
       target.dispatchEvent(pasteEvent);
 
-      if (i + batchSize < parts.length) {
-        await new Promise((resolve) => requestAnimationFrame(resolve));
+      if (i + safeBatchSize < parts.length) {
+        await yieldToMainThread();
       }
     }
     return true;
@@ -140,6 +195,7 @@ export function injectPromptText(promptText: string, autoSubmit = false): boolea
         'button[aria-label*="Senden" i]',
         'ms-run-button button',
         'button.run-button',
+        'button[aria-label="Run" i]',
       ];
 
       for (const sel of sendButtonSelectors) {

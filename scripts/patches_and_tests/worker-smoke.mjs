@@ -560,7 +560,7 @@ async function main() {
     const rootUserScript = fs.readFileSync(rootUserScriptPath, 'utf-8');
 
     const hasBuildChunked = chunkerContent.includes('export function buildChunkedMixXml');
-    const hasInjectParts = injectorContent.includes('export function injectRepoMixParts');
+    const hasInjectParts = /export\s+(?:async\s+)?function\s+injectRepoMixParts/.test(injectorContent);
     const hasDefault85k = chunkerContent.includes('DEFAULT_MAX_CHUNK_CHARS = 85_000') || chunkerContent.includes('85000');
     const hasMaxParts10 = chunkerContent.includes('MAX_GEMINI_PARTS = 10');
     const hasTxtExtension = chunkerContent.includes('repo-mix.part${partNum}.txt') && injectorContent.includes("type: 'text/plain'") && injectorContent.includes("'repo-mix.txt'");

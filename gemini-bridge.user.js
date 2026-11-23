@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.28
+// @version      0.80.29
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -41,7 +41,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
 
 "use strict";
 (() => {
-  // ../../shared/platformLimits.ts
+  // shared/platformLimits.ts
   var PLATFORM_MIX_LIMITS = {
     gemini: {
       platform: "gemini",
@@ -68,7 +68,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return platform === "aistudio" ? PLATFORM_MIX_LIMITS.aistudio : PLATFORM_MIX_LIMITS.gemini;
   }
 
-  // src/services/platform.ts
+  // packages/userscript-hud/src/services/platform.ts
   function detectClientPlatform(hostname) {
     const host = (hostname ?? (typeof location !== "undefined" ? location.hostname : "")).trim().toLowerCase();
     return host === "aistudio.google.com" ? "aistudio" : "gemini";
@@ -81,7 +81,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return active === "aistudio" ? "aistudio_max_chunk_chars" : "max_chunk_chars";
   }
 
-  // src/services/storage.ts
+  // packages/userscript-hud/src/services/storage.ts
   var PAT_REGEX = /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{30,}|gho_[a-zA-Z0-9]{20,}|ghs_[a-zA-Z0-9]{20,})/;
   function sanitizeNoGithubPat(value, fieldName = "value") {
     if (!value) return "";
@@ -302,7 +302,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return updated;
   }
 
-  // src/services/runtimeInfo.ts
+  // packages/userscript-hud/src/services/runtimeInfo.ts
   var INIT_FAILURE_ID = "gemini-edge-hud-init-error";
   function getRunningScriptVersion() {
     if (typeof GM_info === "undefined" || !GM_info || !GM_info.script) {
@@ -336,7 +336,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     document.body.appendChild(box);
   }
 
-  // src/services/patchOidState.ts
+  // packages/userscript-hud/src/services/patchOidState.ts
   var OID_REGEX = /^[0-9a-f]{40}$/i;
   function normalizeBranch(branch) {
     return (branch || "").trim().replace(/^refs\/heads\//, "");
@@ -408,7 +408,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // src/services/patchOidStore.ts
+  // packages/userscript-hud/src/services/patchOidStore.ts
   function loadPatchOidState(config) {
     return resolvePatchOidState(config, {
       headOidScope: getStoredValue("head_oid_scope", ""),
@@ -452,7 +452,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     }
   }
 
-  // ../../shared/repoPaths.ts
+  // shared/repoPaths.ts
   function normalizeRepoPath(input) {
     return (input || "").trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
   }
@@ -474,7 +474,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return null;
   }
 
-  // src/services/patchIdentity.ts
+  // packages/userscript-hud/src/services/patchIdentity.ts
   function canonicalize(value) {
     if (Array.isArray(value)) {
       return value.map((entry) => canonicalize(entry));
@@ -505,7 +505,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return "patch-" + djb2Hash(computePatchSignature(mode, payload)).toString(36);
   }
 
-  // src/services/patchQueue.ts
+  // packages/userscript-hud/src/services/patchQueue.ts
   var MAX_QUEUED_PATCHES = 20;
   function findDuplicatePatchId(queue, candidate) {
     const signature = computePatchSignature(candidate.mode, candidate.payload);
@@ -701,7 +701,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // src/ui/hudStylesAndDom.ts
+  // packages/userscript-hud/src/ui/hudStylesAndDom.ts
   var HUD_STYLES = `
   :host {
     all: initial;
@@ -932,7 +932,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return el;
   }
 
-  // src/ui/hudDomTree.ts
+  // packages/userscript-hud/src/ui/hudDomTree.ts
   function buildHudDomTree(config, state) {
     const existing = document.getElementById("gemini-edge-hud-root");
     if (existing) {
@@ -1212,7 +1212,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // src/services/updateChecker.ts
+  // packages/userscript-hud/src/services/updateChecker.ts
   var SCRIPT_SOURCE_URL = "https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js";
   var LAST_EXECUTED_VERSION_KEY = "last_executed_version";
   var LAST_CHECK_KEY = "script_update_last_check";
@@ -1318,7 +1318,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return evaluateUpdateState(getRunningScriptVersion(), latestVersion);
   }
 
-  // src/ui/updateBanner.ts
+  // packages/userscript-hud/src/ui/updateBanner.ts
   var TRANSIENT_MESSAGE_MS = 6e3;
   function initHudUpdateBanner(dom, deps = {}) {
     const check = deps.check ?? checkForScriptUpdate;
@@ -1479,7 +1479,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     void runCheck(false);
   }
 
-  // src/ui/hudConfigBindings.ts
+  // packages/userscript-hud/src/ui/hudConfigBindings.ts
   var refreshRepoHistorySelect = null;
   function setRepoHistorySelectRefresher(fn) {
     refreshRepoHistorySelect = fn;
@@ -1617,7 +1617,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // src/services/repoHistory.ts
+  // packages/userscript-hud/src/services/repoHistory.ts
   var HISTORY_KEY = "repo_history_v1";
   var MAX_ENTRIES = 4;
   function historyKey() {
@@ -1691,7 +1691,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     });
   }
 
-  // src/ui/hudRepoHistoryDropdown.ts
+  // packages/userscript-hud/src/ui/hudRepoHistoryDropdown.ts
   var activeDocumentClickHandler = null;
   var activeDocumentKeydownHandler = null;
   function formatRepoHistoryLabel(entry) {
@@ -1830,7 +1830,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return refresher;
   }
 
-  // src/services/accountProfiles.ts
+  // packages/userscript-hud/src/services/accountProfiles.ts
   var ACCOUNT_PROFILES = [
     { id: "account1", label: "Account 1", workerName: "gemini-git-bridge" },
     { id: "account2", label: "Account 2", workerName: "gemini-git-bridge-account2" }
@@ -1868,7 +1868,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return "foreign";
   }
 
-  // src/ui/hudAccountSwitch.ts
+  // packages/userscript-hud/src/ui/hudAccountSwitch.ts
   var activeDeps = null;
   function profileInfo(id) {
     return ACCOUNT_PROFILES.find((p) => p.id === id) ?? ACCOUNT_PROFILES[0];
@@ -1977,7 +1977,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // src/dom/injector.ts
+  // packages/userscript-hud/src/dom/injector.ts
   function findPromptInputElement() {
     if (typeof document === "undefined") return null;
     const geminiSelectors = [
@@ -2007,30 +2007,73 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     }
     return document.querySelector('textarea, div[contenteditable="true"]');
   }
-  function injectRepoMixParts(parts) {
+  var DEFAULT_PASTE_BATCH_SIZE = 5;
+  function yieldToMainThread(fallbackDelayMs = 50) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timerId;
+      let rafId;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timerId !== void 0) {
+          clearTimeout(timerId);
+          timerId = void 0;
+        }
+        if (rafId !== void 0 && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(rafId);
+          rafId = void 0;
+        }
+        resolve();
+      };
+      const canUseRaf = typeof requestAnimationFrame === "function" && (typeof document === "undefined" || document.hidden !== true);
+      timerId = setTimeout(finish, canUseRaf ? fallbackDelayMs : 0);
+      if (canUseRaf) {
+        rafId = requestAnimationFrame(() => {
+          rafId = void 0;
+          if (!settled) {
+            setTimeout(finish, 0);
+          }
+        });
+      }
+    });
+  }
+  async function injectRepoMixParts(parts, batchSize = DEFAULT_PASTE_BATCH_SIZE) {
     if (typeof window === "undefined" || typeof document === "undefined") return false;
     if (!parts || parts.length === 0) return false;
-    const inputEl = findPromptInputElement();
-    const target = inputEl || document.activeElement || document.body;
+    const safeBatchSize = Number.isFinite(batchSize) && batchSize >= 1 ? Math.floor(batchSize) : DEFAULT_PASTE_BATCH_SIZE;
+    const resolvePasteTarget = () => findPromptInputElement() || document.activeElement || document.body;
+    let target = resolvePasteTarget();
+    if (!target) return false;
     try {
-      const dataTransfer = new DataTransfer();
-      for (const part of parts) {
-        const file = new File([part.xmlContent], part.fileName, { type: "text/plain" });
-        dataTransfer.items.add(file);
+      for (let i = 0; i < parts.length; i += safeBatchSize) {
+        const maybeNode = target;
+        if (typeof maybeNode.isConnected === "boolean" && !maybeNode.isConnected) {
+          target = resolvePasteTarget() || target;
+        }
+        const batch = parts.slice(i, i + safeBatchSize);
+        const dataTransfer = new DataTransfer();
+        for (const part of batch) {
+          const file = new File([part.xmlContent], part.fileName, { type: "text/plain" });
+          dataTransfer.items.add(file);
+        }
+        const pasteEvent = new ClipboardEvent("paste", {
+          clipboardData: dataTransfer,
+          bubbles: true,
+          cancelable: true
+        });
+        target.dispatchEvent(pasteEvent);
+        if (i + safeBatchSize < parts.length) {
+          await yieldToMainThread();
+        }
       }
-      const pasteEvent = new ClipboardEvent("paste", {
-        clipboardData: dataTransfer,
-        bubbles: true,
-        cancelable: true
-      });
-      target.dispatchEvent(pasteEvent);
       return true;
     } catch (err) {
       console.error("[Gemini Bridge Injector] Failed to inject repo mix parts:", err);
       return false;
     }
   }
-  function injectRepoMixFile(xmlContent, fileName = "repo-mix.txt") {
+  async function injectRepoMixFile(xmlContent, fileName = "repo-mix.txt") {
     return injectRepoMixParts([{ fileName, xmlContent }]);
   }
   function injectPromptText(promptText, autoSubmit = false) {
@@ -2071,9 +2114,9 @@ ${promptText}` : promptText).replace(/\u200B/g, "");
           "button.send-button",
           'button[aria-label*="Send" i]',
           'button[aria-label*="Senden" i]',
-          'button[aria-label*="Run" i]',
           "ms-run-button button",
-          "button.run-button"
+          "button.run-button",
+          'button[aria-label="Run" i]'
         ];
         for (const sel of sendButtonSelectors) {
           const btn = document.querySelector(sel);
@@ -2087,7 +2130,7 @@ ${promptText}` : promptText).replace(/\u200B/g, "");
     return true;
   }
 
-  // src/services/selfHealing.ts
+  // packages/userscript-hud/src/services/selfHealing.ts
   var MAX_SELF_HEALING_RETRIES = 3;
   function buildSelfHealingPrompt(errors, repo, branch, headOid, retryAttempt, options) {
     const formattedErrors = errors.map((err, idx) => {
@@ -2202,7 +2245,7 @@ Fix Instructions:
     };
   }
 
-  // src/services/patchReviewStore.ts
+  // packages/userscript-hud/src/services/patchReviewStore.ts
   var REVIEW_STORE_KEY = "patch_review_store_v1";
   var MAX_RECORDS_PER_SCOPE = 50;
   var MAX_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
@@ -2318,7 +2361,7 @@ Fix Instructions:
     return false;
   }
 
-  // src/ui/hudRender.ts
+  // packages/userscript-hud/src/ui/hudRender.ts
   function buildReviewScopeKeyLocal(config) {
     try {
       return buildReviewScopeKey({
@@ -2532,7 +2575,7 @@ Fix Instructions:
     }
   }
 
-  // src/services/batchFormula.ts
+  // packages/userscript-hud/src/services/batchFormula.ts
   function buildBatchFormulaPrompt(config, state) {
     const branchLabel = config.targetBranch?.trim() || config.branch || "main";
     const headLabel = state.headOid ? ` (base headOid: ${state.headOid.slice(0, 7)})` : "";
@@ -2552,7 +2595,7 @@ Fix Instructions:
     ].join("\n");
   }
 
-  // src/services/workerClient.ts
+  // packages/userscript-hud/src/services/workerClient.ts
   function isV2ErrorPayload(data) {
     if (!data || typeof data !== "object") {
       return false;
@@ -2730,7 +2773,7 @@ Fix Instructions:
     return gmRequestJson(url, "POST", cfg.workerSecret, req, { resolveV2Errors: false });
   }
 
-  // src/ui/hudMixAction.ts
+  // packages/userscript-hud/src/ui/hudMixAction.ts
   function bindMixAction({ dom, config, state, updateState }) {
     dom.mixBtn.onclick = async () => {
       try {
@@ -2765,7 +2808,7 @@ Fix Instructions:
           const slotNotice = res.parts && res.parts.length >= Math.max(1, limits.maxParts - 1) ? ` | \u26A0\uFE0F Using ${res.parts.length}/${limits.maxParts} ${limits.label} attachment slots; existing prompt attachments may trigger the ${limits.maxParts}-file warning` : "";
           if (res.parts && res.parts.length > 1) {
             const partBreakdown = res.parts.map((p) => `P${p.partIndex}: ${(p.stats.charCount ?? p.xmlContent.length).toLocaleString()} chars`).join(", ");
-            injected = injectRepoMixParts(
+            injected = await injectRepoMixParts(
               res.parts.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent }))
             );
             updateState({
@@ -2774,7 +2817,7 @@ Fix Instructions:
               statusMessage: `\u2705 Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : ""}${skippedNotice}${truncationNotice}${slotNotice}`
             });
           } else {
-            injected = injectRepoMixFile(res.xmlContent);
+            injected = await injectRepoMixFile(res.xmlContent);
             const charLen = res.stats.charCount ?? res.xmlContent.length;
             updateState({
               status: "IDLE",
@@ -2800,10 +2843,13 @@ Fix Instructions:
         dom.mixBtn.style.opacity = "1";
       }
     };
-    dom.continueMixBtn.onclick = () => {
+    let isContinuing = false;
+    dom.continueMixBtn.onclick = async () => {
+      if (isContinuing || state.status === "MIXING" || state.status === "PATCHING") return;
       if (!state.continuationQueue || state.continuationQueue.length === 0) return;
+      const queueSnapshot = state.continuationQueue;
       const limits = getActivePlatformLimits();
-      const batch = state.continuationQueue.slice(0, limits.maxParts);
+      const batch = queueSnapshot.slice(0, limits.maxParts);
       if (batch.length === 0) return;
       const first = batch[0].partIndex;
       const last = batch[batch.length - 1].partIndex;
@@ -2815,29 +2861,60 @@ Fix Instructions:
         });
         return;
       }
-      const promptText = ("value" in promptEl ? promptEl.value : promptEl.textContent) || "";
-      if (promptText.trim().length === 0) {
-        injectPromptText(
-          `[RepoMix Continuation: Parts ${first}\u2013${last} for ${config.repo} (${config.branch})]`,
-          false
-        );
+      isContinuing = true;
+      dom.continueMixBtn.disabled = true;
+      if (dom.continueMixBtn.style) {
+        dom.continueMixBtn.style.opacity = "0.6";
       }
-      const injected = injectRepoMixParts(
-        batch.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent }))
-      );
-      if (injected) {
-        const remainingQueue = state.continuationQueue.slice(batch.length);
-        state.continuationQueue = remainingQueue;
-        const remainingNotice = remainingQueue.length > 0 ? ` (${remainingQueue.length} continuation part(s) remaining)` : "";
+      try {
         updateState({
-          status: "IDLE",
-          continuationQueue: remainingQueue,
-          statusMessage: `\u2705 Injected continuation Parts ${first}\u2013${last} into chat prompt${remainingNotice}.`
+          status: "MIXING",
+          statusMessage: `\u23F3 Injecting continuation Parts ${first}\u2013${last} for ${config.repo} (${config.branch})...`
         });
-      } else {
+        const promptText = ("value" in promptEl ? promptEl.value : promptEl.textContent) || "";
+        if (promptText.trim().length === 0) {
+          injectPromptText(
+            `[RepoMix Continuation: Parts ${first}\u2013${last} for ${config.repo} (${config.branch})]`,
+            false
+          );
+        }
+        const injected = await injectRepoMixParts(
+          batch.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent }))
+        );
+        if (state.continuationQueue !== queueSnapshot) {
+          return;
+        }
+        if (injected) {
+          const remainingQueue = queueSnapshot.slice(batch.length);
+          state.continuationQueue = remainingQueue;
+          const remainingNotice = remainingQueue.length > 0 ? ` (${remainingQueue.length} continuation part(s) remaining)` : "";
+          updateState({
+            status: "IDLE",
+            continuationQueue: remainingQueue,
+            statusMessage: `\u2705 Injected continuation Parts ${first}\u2013${last} into chat prompt${remainingNotice}.`
+          });
+        } else {
+          updateState({
+            status: "IDLE",
+            statusMessage: `\u274C Failed to inject continuation Parts ${first}\u2013${last} into chat prompt. Focus prompt input and try again.`
+          });
+        }
+      } catch (err) {
+        if (state.continuationQueue !== queueSnapshot) {
+          return;
+        }
         updateState({
-          statusMessage: `\u274C Failed to inject continuation Parts ${first}\u2013${last} into chat prompt. Focus prompt input and try again.`
+          status: "ERROR",
+          statusMessage: `\u274C Continuation error: ${err?.message || String(err)}`
         });
+      } finally {
+        isContinuing = false;
+        const currentStatus = state.status;
+        const isBusy = currentStatus === "MIXING" || currentStatus === "PATCHING";
+        dom.continueMixBtn.disabled = isBusy;
+        if (dom.continueMixBtn.style) {
+          dom.continueMixBtn.style.opacity = isBusy ? "0.6" : "1";
+        }
       }
     };
     dom.batchFormulaBtn.onclick = () => {
@@ -2848,7 +2925,7 @@ Fix Instructions:
     };
   }
 
-  // src/services/patchPaths.ts
+  // packages/userscript-hud/src/services/patchPaths.ts
   function resolvePatchPaths(payload, prompt) {
     const patches = (payload.patches || []).map((patch) => ({
       ...patch,
@@ -2874,7 +2951,7 @@ Fix Instructions:
     return { payload: { ...payload, patches }, cancelled: false };
   }
 
-  // src/ui/hudApplyPatch.ts
+  // packages/userscript-hud/src/ui/hudApplyPatch.ts
   function checkForeignOwnerBlocked(config, updateState) {
     if (classifyRepoOwner(config) !== "foreign") return false;
     updateState({
@@ -3180,7 +3257,7 @@ Fix Instructions:
     }
   }
 
-  // src/ui/hudTriggerDrag.ts
+  // packages/userscript-hud/src/ui/hudTriggerDrag.ts
   var DRAG_THRESHOLD_PX = 5;
   var HUD_TRIGGER_POS_KEY = "hud_trigger_pos";
   var DEFAULT_MARGIN_PX = 8;
@@ -3464,7 +3541,7 @@ Fix Instructions:
     };
   }
 
-  // src/ui/shadowHud.ts
+  // packages/userscript-hud/src/ui/shadowHud.ts
   function mountShadowHud(onApplyPatchCustom) {
     if (typeof document === "undefined") {
       throw new Error("mountShadowHud requires a DOM environment");
@@ -3723,7 +3800,7 @@ Fix Instructions:
     return controller;
   }
 
-  // src/dom/pathHints.ts
+  // packages/userscript-hud/src/dom/pathHints.ts
   var FILE_PATH_TOKEN = /^[A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+$/;
   var LABELED_HEADER_PATH = /(?:filepath|file[\s_-]?path|filename|dateiname|file|datei|pfad|path)\s*[:=]\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)/i;
   var PATH_COMMENT_LINE = /^(?:\/\/|#|\/\*+)\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)\s*\*?\/?$/;
@@ -3838,7 +3915,7 @@ Fix Instructions:
     fillMissingPatchPaths(patch, extractPathFromCode(codeText, element));
   }
 
-  // ../../shared/patchPayloadParser.ts
+  // shared/patchPayloadParser.ts
   function isValidPatchBlock(b) {
     return Boolean(b && typeof b === "object" && typeof b.search === "string" && typeof b.replace === "string");
   }
@@ -3922,7 +3999,7 @@ Fix Instructions:
     return null;
   }
 
-  // src/dom/patchParser.ts
+  // packages/userscript-hud/src/dom/patchParser.ts
   function isSearchReplace(text) {
     return text.includes("<<<<<<<") && text.includes("=======") && text.includes(">>>>>>>");
   }
@@ -4041,7 +4118,7 @@ Fix Instructions:
     return { payload, legacyPayload };
   }
 
-  // src/dom/harvester.ts
+  // packages/userscript-hud/src/dom/harvester.ts
   function hasInlineBtn(root) {
     if (!root || typeof root.querySelector !== "function") return false;
     return Boolean(root.querySelector(".ggb-inline-btn"));
@@ -4431,7 +4508,7 @@ Fix Instructions:
     return observer;
   }
 
-  // src/index.ts
+  // packages/userscript-hud/src/index.ts
   var controllerInstance = null;
   function initGeminiEdgeHud() {
     if (typeof window === "undefined" || typeof document === "undefined") {

@@ -2,7 +2,7 @@ import { injectPromptText, injectRepoMixFile, injectRepoMixParts } from '../dom/
 import { buildBatchFormulaPrompt } from '../services/batchFormula';
 import { getActivePlatformLimits } from '../services/platform';
 
-import type { HudConfig, HudState } from '../types';
+import type { HudConfig, HudState, HudStatus } from '../types';
 import { findPromptInputElement } from '../dom/injector';
 import { requestRepoMix } from '../services/workerClient';
 import { clearTargetOidState, setSourceHeadOid } from '../services/patchOidStore';
@@ -110,11 +110,15 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
     }
   };
 
+  let isContinuing = false;
+
   dom.continueMixBtn.onclick = async () => {
+    if (isContinuing || state.status === 'MIXING' || state.status === 'PATCHING') return;
     if (!state.continuationQueue || state.continuationQueue.length === 0) return;
 
+    const queueSnapshot = state.continuationQueue;
     const limits = getActivePlatformLimits();
-    const batch = state.continuationQueue.slice(0, limits.maxParts);
+    const batch = queueSnapshot.slice(0, limits.maxParts);
     if (batch.length === 0) return;
 
     const first = batch[0].partIndex;
@@ -129,34 +133,68 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
       return;
     }
 
-    const promptText =
-      ('value' in promptEl ? (promptEl as HTMLTextAreaElement).value : promptEl.textContent) || '';
-    if (promptText.trim().length === 0) {
-      injectPromptText(
-        `[RepoMix Continuation: Parts ${first}–${last} for ${config.repo} (${config.branch})]`,
-        false
-      );
+    isContinuing = true;
+    dom.continueMixBtn.disabled = true;
+    if (dom.continueMixBtn.style) {
+      dom.continueMixBtn.style.opacity = '0.6';
     }
 
-    const injected = await injectRepoMixParts(
-      batch.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent }))
-    );
+    try {
+      updateState({
+        status: 'MIXING',
+        statusMessage: `⏳ Injecting continuation Parts ${first}–${last} for ${config.repo} (${config.branch})...`,
+      });
 
-    if (injected) {
-      const remainingQueue = state.continuationQueue.slice(batch.length);
-      state.continuationQueue = remainingQueue;
-      const remainingNotice = remainingQueue.length > 0
-        ? ` (${remainingQueue.length} continuation part(s) remaining)`
-        : '';
+      const promptText =
+        ('value' in promptEl ? (promptEl as HTMLTextAreaElement).value : promptEl.textContent) || '';
+      if (promptText.trim().length === 0) {
+        injectPromptText(
+          `[RepoMix Continuation: Parts ${first}–${last} for ${config.repo} (${config.branch})]`,
+          false
+        );
+      }
+
+      const injected = await injectRepoMixParts(
+        batch.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent }))
+      );
+
+      if (state.continuationQueue !== queueSnapshot) {
+        return;
+      }
+
+      if (injected) {
+        const remainingQueue = queueSnapshot.slice(batch.length);
+        state.continuationQueue = remainingQueue;
+        const remainingNotice = remainingQueue.length > 0
+          ? ` (${remainingQueue.length} continuation part(s) remaining)`
+          : '';
+        updateState({
+          status: 'IDLE',
+          continuationQueue: remainingQueue,
+          statusMessage: `✅ Injected continuation Parts ${first}–${last} into chat prompt${remainingNotice}.`,
+        });
+      } else {
+        updateState({
+          status: 'IDLE',
+          statusMessage: `❌ Failed to inject continuation Parts ${first}–${last} into chat prompt. Focus prompt input and try again.`,
+        });
+      }
+    } catch (err: any) {
+      if (state.continuationQueue !== queueSnapshot) {
+        return;
+      }
       updateState({
-        status: 'IDLE',
-        continuationQueue: remainingQueue,
-        statusMessage: `✅ Injected continuation Parts ${first}–${last} into chat prompt${remainingNotice}.`,
+        status: 'ERROR',
+        statusMessage: `❌ Continuation error: ${err?.message || String(err)}`,
       });
-    } else {
-      updateState({
-        statusMessage: `❌ Failed to inject continuation Parts ${first}–${last} into chat prompt. Focus prompt input and try again.`,
-      });
+    } finally {
+      isContinuing = false;
+      const currentStatus = state.status as HudStatus;
+      const isBusy = currentStatus === 'MIXING' || currentStatus === 'PATCHING';
+      dom.continueMixBtn.disabled = isBusy;
+      if (dom.continueMixBtn.style) {
+        dom.continueMixBtn.style.opacity = isBusy ? '0.6' : '1';
+      }
     }
   };
 
