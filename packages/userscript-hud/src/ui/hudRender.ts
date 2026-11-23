@@ -1,5 +1,6 @@
 import type { HarvestedPatch, HudConfig, HudState } from '../types';
 import { injectPromptText } from '../dom/injector';
+import { getActivePlatformLimits } from '../services/platform';
 import { formatFullRepoName } from '../services/storage';
 import { buildSelfHealingPrompt, MAX_SELF_HEALING_RETRIES } from '../services/selfHealing';
 import { createHudElement, type HudDomElements } from './hudStylesAndDom';
@@ -154,8 +155,9 @@ export function renderHudState({
   }
 
   if (state.continuationQueue && state.continuationQueue.length > 0) {
-    const nextBatch = state.continuationQueue.slice(0, 10);
-    const first = nextBatch[0]?.partIndex ?? 11;
+    const limits = getActivePlatformLimits();
+    const nextBatch = state.continuationQueue.slice(0, limits.maxParts);
+    const first = nextBatch[0]?.partIndex ?? (limits.maxParts + 1);
     const last = nextBatch[nextBatch.length - 1]?.partIndex ?? first;
     const fileCount = nextBatch.reduce((sum, p) => sum + (p.stats?.fileCount ?? 0), 0);
     const totalRemaining = state.continuationQueue.length;

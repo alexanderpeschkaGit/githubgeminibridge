@@ -1,4 +1,5 @@
 import type { HudConfig, HudState } from '../types';
+import { getActivePlatformLimits } from '../services/platform';
 import { formatFullRepoName, saveHudConfig, sanitizeNoGithubPat, sanitizeRepo } from '../services/storage';
 
 import type { HudDomElements } from './hudStylesAndDom';
@@ -123,15 +124,16 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
   };
 
   dom.maxChunkCharsInput.onchange = () => {
+    const limits = getActivePlatformLimits();
     try {
       const val = parseInt(dom.maxChunkCharsInput.value, 10);
-      const safe = Math.max(10000, Math.min(2000000, Number.isFinite(val) ? val : 85000));
+      const safe = Math.max(10_000, Math.min(limits.hardLimit, Number.isFinite(val) ? val : limits.defaultChars));
       config.maxChunkChars = safe;
       dom.maxChunkCharsInput.value = String(safe);
       saveHudConfig({ maxChunkChars: safe });
     } catch (e: any) {
       alert(e.message);
-      dom.maxChunkCharsInput.value = String(config.maxChunkChars || 85000);
+      dom.maxChunkCharsInput.value = String(config.maxChunkChars || limits.defaultChars);
     }
   };
 

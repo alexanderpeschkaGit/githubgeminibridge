@@ -98,6 +98,11 @@ const LOCAL_SUITES = [
     finding: 'Negation excludes, noise ignores, CRLF normalization, greedy backfill, compact parts 2..N, and unrecoverable-only manifest',
   },
   {
+    id: 'aistudio-platform-limits',
+    script: 'test-aistudio-platform-limits.mjs',
+    finding: 'Platform-adaptive RepoMix limits (Gemini 100k/10+40 vs AI Studio 1M/50+100), ladder escalation, and HUD platform/storage isolation',
+  },
+  {
     id: 'path-normalization',
     script: 'test-path-normalization.mjs',
     finding: 'Repo-relative paths are canonicalized before GraphQL blob reads/commits; no invented default path',

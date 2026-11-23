@@ -25,11 +25,11 @@ function hasInlineBtn(root: Element | DocumentFragment | null | undefined): bool
 }
 
 function resolveCodeBlockScope(pre: HTMLElement): HTMLElement {
-  const closestBlock = pre.closest('code-block') as HTMLElement | null;
+  const closestBlock = pre.closest('code-block, ms-code-block') as HTMLElement | null;
   if (closestBlock) return closestBlock;
   const parent = pre.parentElement;
   if (parent && typeof parent.querySelectorAll === 'function') {
-    const codeBlocksInParent = parent.querySelectorAll('pre, code-block');
+    const codeBlocksInParent = parent.querySelectorAll('pre, code-block, ms-code-block');
     if (codeBlocksInParent.length <= 1) {
       return parent;
     }
@@ -440,10 +440,10 @@ export function startDomHarvester(
   function scanDOM() {
     refreshPendingPathFills();
     const blocks = document.querySelectorAll<HTMLElement>(
-      'code-block:not([data-ggh-processed]), pre:not([data-ggh-processed])'
+      'code-block:not([data-ggh-processed]), ms-code-block:not([data-ggh-processed]), pre:not([data-ggh-processed])'
     );
     blocks.forEach((el) => {
-      if (el.tagName.toLowerCase() === 'pre' && el.closest('code-block')) {
+      if (el.tagName.toLowerCase() === 'pre' && el.closest('code-block, ms-code-block')) {
         processedSet.add(el);
         el.setAttribute('data-ggh-processed', 'true');
         return;

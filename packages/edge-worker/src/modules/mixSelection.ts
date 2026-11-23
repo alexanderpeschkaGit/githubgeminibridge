@@ -165,6 +165,7 @@ export interface TruncationSummary {
   firstContinuationPart?: number;
   continuationPartsCount?: number;
   continuationFilesCount?: number;
+  platformLabel?: string;
 }
 
 /** LLM-visible notice: omission is explicit and patching omitted paths is forbidden. */
@@ -178,13 +179,14 @@ export function buildTruncationNotice(summary: TruncationSummary): string {
   const reasons = [...new Set(summary.omittedFiles.map((entry) => entry.reason))].join(', ');
   const firstCont = summary.firstContinuationPart ?? 11;
   const lastCont = firstCont + (summary.continuationPartsCount ?? 0) - 1;
+  const platformLabel = summary.platformLabel || 'Gemini';
   const continuationNotice =
     summary.continuationFilesCount && summary.continuationFilesCount > 0
       ? `${summary.continuationFilesCount} omitted file(s) are pre-packed into ${summary.continuationPartsCount ?? 0} continuation part(s) (Parts ${firstCont}-${lastCont}) for follow-up prompt attachment.`
       : '';
   return [
     '<truncation_notice>',
-    `RepoMix is TRUNCATED to fit Gemini's ${summary.availableParts}-file attachment limit.`,
+    `RepoMix is TRUNCATED to fit ${platformLabel}'s ${summary.availableParts}-file attachment limit.`,
     `Included: ${summary.includedFiles} of ${summary.totalFiles} files. Omitted: ${summary.omittedFiles.length} file(s) (${reasons}).`,
     `The complete file set would need at least ${summary.requiredParts} parts; available: ${summary.availableParts}.`,
     sample ? `Sample omitted paths: ${sample}${suffix}` : '',

@@ -1,4 +1,9 @@
 import type { HudConfig } from '../types';
+import {
+  detectClientPlatform,
+  getActivePlatformLimits,
+  getMaxChunkCharsStorageKey,
+} from './platform';
 
 const PAT_REGEX = /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{30,}|gho_[a-zA-Z0-9]{20,}|ghs_[a-zA-Z0-9]{20,})/;
 
@@ -193,9 +198,15 @@ export function loadHudConfig(): HudConfig {
     }
   }
 
-  const maxChunkCharsStr = getStoredValue('max_chunk_chars', '85000');
+  const limits = getActivePlatformLimits();
+  const maxChunkKey = getMaxChunkCharsStorageKey(limits.platform);
+  const maxChunkCharsStr = getStoredValue(maxChunkKey, String(limits.defaultChars));
   const parsedChars = parseInt(maxChunkCharsStr, 10);
-  const maxChunkChars = Number.isFinite(parsedChars) && parsedChars >= 10000 && parsedChars <= 2000000 ? parsedChars : 85000;
+  const maxAllowedChars = Math.min(2000000, limits.hardLimit);
+  const maxChunkChars =
+    Number.isFinite(parsedChars) && parsedChars >= 10_000 && parsedChars <= maxAllowedChars
+      ? parsedChars
+      : limits.defaultChars;
 
   return {
     workerUrl: workerUrl.replace(/\/+$/, ''),
@@ -251,7 +262,7 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
     setStoredValue('include_paths', JSON.stringify(updated.includePaths));
   }
   if (cfg.maxChunkChars !== undefined) {
-    setStoredValue('max_chunk_chars', String(updated.maxChunkChars));
+    setStoredValue(getMaxChunkCharsStorageKey(detectClientPlatform()), String(updated.maxChunkChars));
   }
   if (cfg.includeRecentCommits !== undefined) {
     setStoredValue('include_recent_commits', updated.includeRecentCommits ? 'true' : 'false');

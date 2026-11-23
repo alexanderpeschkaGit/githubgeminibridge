@@ -41,7 +41,47 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
 
 "use strict";
 (() => {
-  // src/services/storage.ts
+  // shared/platformLimits.ts
+  var PLATFORM_MIX_LIMITS = {
+    gemini: {
+      platform: "gemini",
+      label: "Gemini",
+      defaultChars: 85e3,
+      escalateChars: 95e3,
+      hardLimit: 1e5,
+      maxParts: 10,
+      maxContinuationParts: 40,
+      maxTreeChars: 14e3
+    },
+    aistudio: {
+      platform: "aistudio",
+      label: "AI Studio",
+      defaultChars: 95e4,
+      escalateChars: 98e4,
+      hardLimit: 1e6,
+      maxParts: 50,
+      maxContinuationParts: 100,
+      maxTreeChars: 4e4
+    }
+  };
+  function getPlatformMixLimits(platform) {
+    return platform === "aistudio" ? PLATFORM_MIX_LIMITS.aistudio : PLATFORM_MIX_LIMITS.gemini;
+  }
+
+  // packages/userscript-hud/src/services/platform.ts
+  function detectClientPlatform(hostname) {
+    const host = (hostname ?? (typeof location !== "undefined" ? location.hostname : "")).trim().toLowerCase();
+    return host === "aistudio.google.com" ? "aistudio" : "gemini";
+  }
+  function getActivePlatformLimits(hostname) {
+    return getPlatformMixLimits(detectClientPlatform(hostname));
+  }
+  function getMaxChunkCharsStorageKey(platform) {
+    const active = platform ?? detectClientPlatform();
+    return active === "aistudio" ? "aistudio_max_chunk_chars" : "max_chunk_chars";
+  }
+
+  // packages/userscript-hud/src/services/storage.ts
   var PAT_REGEX = /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{30,}|gho_[a-zA-Z0-9]{20,}|ghs_[a-zA-Z0-9]{20,})/;
   function sanitizeNoGithubPat(value, fieldName = "value") {
     if (!value) return "";
@@ -195,9 +235,12 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
         includePaths = includePathsStr.split(",").map((s) => s.trim()).filter(Boolean);
       }
     }
-    const maxChunkCharsStr = getStoredValue("max_chunk_chars", "85000");
+    const limits = getActivePlatformLimits();
+    const maxChunkKey = getMaxChunkCharsStorageKey(limits.platform);
+    const maxChunkCharsStr = getStoredValue(maxChunkKey, String(limits.defaultChars));
     const parsedChars = parseInt(maxChunkCharsStr, 10);
-    const maxChunkChars = Number.isFinite(parsedChars) && parsedChars >= 1e4 && parsedChars <= 2e6 ? parsedChars : 85e3;
+    const maxAllowedChars = Math.min(2e6, limits.hardLimit);
+    const maxChunkChars = Number.isFinite(parsedChars) && parsedChars >= 1e4 && parsedChars <= maxAllowedChars ? parsedChars : limits.defaultChars;
     return {
       workerUrl: workerUrl.replace(/\/+$/, ""),
       workerSecret,
@@ -250,7 +293,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       setStoredValue("include_paths", JSON.stringify(updated.includePaths));
     }
     if (cfg.maxChunkChars !== void 0) {
-      setStoredValue("max_chunk_chars", String(updated.maxChunkChars));
+      setStoredValue(getMaxChunkCharsStorageKey(detectClientPlatform()), String(updated.maxChunkChars));
     }
     if (cfg.includeRecentCommits !== void 0) {
       setStoredValue("include_recent_commits", updated.includeRecentCommits ? "true" : "false");
@@ -258,7 +301,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return updated;
   }
 
-  // src/services/runtimeInfo.ts
+  // packages/userscript-hud/src/services/runtimeInfo.ts
   var INIT_FAILURE_ID = "gemini-edge-hud-init-error";
   function getRunningScriptVersion() {
     if (typeof GM_info === "undefined" || !GM_info || !GM_info.script) {
@@ -292,7 +335,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     document.body.appendChild(box);
   }
 
-  // src/services/patchOidState.ts
+  // packages/userscript-hud/src/services/patchOidState.ts
   var OID_REGEX = /^[0-9a-f]{40}$/i;
   function normalizeBranch(branch) {
     return (branch || "").trim().replace(/^refs\/heads\//, "");
@@ -364,7 +407,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // src/services/patchOidStore.ts
+  // packages/userscript-hud/src/services/patchOidStore.ts
   function loadPatchOidState(config) {
     return resolvePatchOidState(config, {
       headOidScope: getStoredValue("head_oid_scope", ""),
@@ -408,7 +451,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     }
   }
 
-  // ../../shared/repoPaths.ts
+  // shared/repoPaths.ts
   function normalizeRepoPath(input) {
     return (input || "").trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
   }
@@ -430,7 +473,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return null;
   }
 
-  // src/services/patchIdentity.ts
+  // packages/userscript-hud/src/services/patchIdentity.ts
   function canonicalize(value) {
     if (Array.isArray(value)) {
       return value.map((entry) => canonicalize(entry));
@@ -461,7 +504,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return "patch-" + djb2Hash(computePatchSignature(mode, payload)).toString(36);
   }
 
-  // src/services/patchQueue.ts
+  // packages/userscript-hud/src/services/patchQueue.ts
   var MAX_QUEUED_PATCHES = 20;
   function findDuplicatePatchId(queue, candidate) {
     const signature = computePatchSignature(candidate.mode, candidate.payload);
@@ -657,7 +700,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // src/ui/hudStylesAndDom.ts
+  // packages/userscript-hud/src/ui/hudStylesAndDom.ts
   var HUD_STYLES = `
   :host {
     all: initial;
@@ -888,7 +931,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return el;
   }
 
-  // src/ui/hudDomTree.ts
+  // packages/userscript-hud/src/ui/hudDomTree.ts
   function buildHudDomTree(config, state) {
     const existing = document.getElementById("gemini-edge-hud-root");
     if (existing) {
@@ -995,13 +1038,18 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     includePathsInput.value = (config.includePaths || []).join(", ");
     pathsRow.appendChild(pathsLabel);
     pathsRow.appendChild(includePathsInput);
+    const limits = getActivePlatformLimits();
     const maxChunkRow = createHudElement("div", "hud-form-row");
-    const maxChunkLabel = createHudElement("span", "hud-label", "Max Chunk Chars (Default: 85000, Max 10 Parts)");
+    const maxChunkLabel = createHudElement(
+      "span",
+      "hud-label",
+      `Max Chunk Chars (${limits.label}: ${limits.defaultChars.toLocaleString()}, Max ${limits.maxParts} Parts)`
+    );
     const maxChunkCharsInput = createHudElement("input", "hud-input");
     maxChunkCharsInput.type = "number";
     maxChunkCharsInput.min = "10000";
-    maxChunkCharsInput.max = "2000000";
-    maxChunkCharsInput.value = String(config.maxChunkChars || 85e3);
+    maxChunkCharsInput.max = String(limits.hardLimit);
+    maxChunkCharsInput.value = String(config.maxChunkChars || limits.defaultChars);
     maxChunkRow.appendChild(maxChunkLabel);
     maxChunkRow.appendChild(maxChunkCharsInput);
     scopeGrid.appendChild(pathsRow);
@@ -1163,7 +1211,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // src/services/updateChecker.ts
+  // packages/userscript-hud/src/services/updateChecker.ts
   var SCRIPT_SOURCE_URL = "https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js";
   var LAST_EXECUTED_VERSION_KEY = "last_executed_version";
   var LAST_CHECK_KEY = "script_update_last_check";
@@ -1269,7 +1317,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return evaluateUpdateState(getRunningScriptVersion(), latestVersion);
   }
 
-  // src/ui/updateBanner.ts
+  // packages/userscript-hud/src/ui/updateBanner.ts
   var TRANSIENT_MESSAGE_MS = 6e3;
   function initHudUpdateBanner(dom, deps = {}) {
     const check = deps.check ?? checkForScriptUpdate;
@@ -1430,7 +1478,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     void runCheck(false);
   }
 
-  // src/ui/hudConfigBindings.ts
+  // packages/userscript-hud/src/ui/hudConfigBindings.ts
   var refreshRepoHistorySelect = null;
   function setRepoHistorySelectRefresher(fn) {
     refreshRepoHistorySelect = fn;
@@ -1524,15 +1572,16 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       }
     };
     dom.maxChunkCharsInput.onchange = () => {
+      const limits = getActivePlatformLimits();
       try {
         const val = parseInt(dom.maxChunkCharsInput.value, 10);
-        const safe = Math.max(1e4, Math.min(2e6, Number.isFinite(val) ? val : 85e3));
+        const safe = Math.max(1e4, Math.min(limits.hardLimit, Number.isFinite(val) ? val : limits.defaultChars));
         config.maxChunkChars = safe;
         dom.maxChunkCharsInput.value = String(safe);
         saveHudConfig({ maxChunkChars: safe });
       } catch (e) {
         alert(e.message);
-        dom.maxChunkCharsInput.value = String(config.maxChunkChars || 85e3);
+        dom.maxChunkCharsInput.value = String(config.maxChunkChars || limits.defaultChars);
       }
     };
     dom.workerUrlInput.onchange = () => {
@@ -1567,7 +1616,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // src/services/repoHistory.ts
+  // packages/userscript-hud/src/services/repoHistory.ts
   var HISTORY_KEY = "repo_history_v1";
   var MAX_ENTRIES = 4;
   function historyKey() {
@@ -1641,7 +1690,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     });
   }
 
-  // src/ui/hudRepoHistoryDropdown.ts
+  // packages/userscript-hud/src/ui/hudRepoHistoryDropdown.ts
   var activeDocumentClickHandler = null;
   var activeDocumentKeydownHandler = null;
   function formatRepoHistoryLabel(entry) {
@@ -1780,7 +1829,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return refresher;
   }
 
-  // src/services/accountProfiles.ts
+  // packages/userscript-hud/src/services/accountProfiles.ts
   var ACCOUNT_PROFILES = [
     { id: "account1", label: "Account 1", workerName: "gemini-git-bridge" },
     { id: "account2", label: "Account 2", workerName: "gemini-git-bridge-account2" }
@@ -1818,7 +1867,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return "foreign";
   }
 
-  // src/ui/hudAccountSwitch.ts
+  // packages/userscript-hud/src/ui/hudAccountSwitch.ts
   var activeDeps = null;
   function profileInfo(id) {
     return ACCOUNT_PROFILES.find((p) => p.id === id) ?? ACCOUNT_PROFILES[0];
@@ -1927,7 +1976,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // src/dom/injector.ts
+  // packages/userscript-hud/src/dom/injector.ts
   function findPromptInputElement() {
     if (typeof document === "undefined") return null;
     const geminiSelectors = [
@@ -2037,7 +2086,7 @@ ${promptText}` : promptText).replace(/\u200B/g, "");
     return true;
   }
 
-  // src/services/selfHealing.ts
+  // packages/userscript-hud/src/services/selfHealing.ts
   var MAX_SELF_HEALING_RETRIES = 3;
   function buildSelfHealingPrompt(errors, repo, branch, headOid, retryAttempt, options) {
     const formattedErrors = errors.map((err, idx) => {
@@ -2152,7 +2201,7 @@ Fix Instructions:
     };
   }
 
-  // src/services/patchReviewStore.ts
+  // packages/userscript-hud/src/services/patchReviewStore.ts
   var REVIEW_STORE_KEY = "patch_review_store_v1";
   var MAX_RECORDS_PER_SCOPE = 50;
   var MAX_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
@@ -2268,7 +2317,7 @@ Fix Instructions:
     return false;
   }
 
-  // src/ui/hudRender.ts
+  // packages/userscript-hud/src/ui/hudRender.ts
   function buildReviewScopeKeyLocal(config) {
     try {
       return buildReviewScopeKey({
@@ -2386,8 +2435,9 @@ Fix Instructions:
       hintEl.textContent = "Check = this patch only; Check All = complete queue including dependencies.";
     }
     if (state.continuationQueue && state.continuationQueue.length > 0) {
-      const nextBatch = state.continuationQueue.slice(0, 10);
-      const first = nextBatch[0]?.partIndex ?? 11;
+      const limits = getActivePlatformLimits();
+      const nextBatch = state.continuationQueue.slice(0, limits.maxParts);
+      const first = nextBatch[0]?.partIndex ?? limits.maxParts + 1;
       const last = nextBatch[nextBatch.length - 1]?.partIndex ?? first;
       const fileCount = nextBatch.reduce((sum, p) => sum + (p.stats?.fileCount ?? 0), 0);
       const totalRemaining = state.continuationQueue.length;
@@ -2481,7 +2531,7 @@ Fix Instructions:
     }
   }
 
-  // src/services/batchFormula.ts
+  // packages/userscript-hud/src/services/batchFormula.ts
   function buildBatchFormulaPrompt(config, state) {
     const branchLabel = config.targetBranch?.trim() || config.branch || "main";
     const headLabel = state.headOid ? ` (base headOid: ${state.headOid.slice(0, 7)})` : "";
@@ -2501,7 +2551,7 @@ Fix Instructions:
     ].join("\n");
   }
 
-  // src/services/workerClient.ts
+  // packages/userscript-hud/src/services/workerClient.ts
   function isV2ErrorPayload(data) {
     if (!data || typeof data !== "object") {
       return false;
@@ -2614,12 +2664,15 @@ Fix Instructions:
   }
   async function requestRepoMix(cfg, req) {
     const url = `${cfg.workerUrl}/api/mix`;
+    const clientPlatform = req?.clientPlatform ?? detectClientPlatform();
+    const limits = getPlatformMixLimits(clientPlatform);
     const payload = {
       repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
       branch: req?.branch || cfg.branch,
       includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : void 0),
       persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
-      maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== 85e3 ? cfg.maxChunkChars : void 0),
+      clientPlatform,
+      maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== limits.defaultChars ? cfg.maxChunkChars : void 0),
       maxChunkBytes: req?.maxChunkBytes,
       maxChunkTokens: req?.maxChunkTokens,
       splitOutput: req?.splitOutput,
@@ -2676,7 +2729,7 @@ Fix Instructions:
     return gmRequestJson(url, "POST", cfg.workerSecret, req, { resolveV2Errors: false });
   }
 
-  // src/ui/hudMixAction.ts
+  // packages/userscript-hud/src/ui/hudMixAction.ts
   function bindMixAction({ dom, config, state, updateState }) {
     dom.mixBtn.onclick = async () => {
       try {
@@ -2701,11 +2754,14 @@ Fix Instructions:
           const metaCommits = res.stats.recentCommitsCount ? ` (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)` : "";
           const skipped = res.skippedFiles || [];
           const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s)${skipped.length <= 3 ? ": " + skipped.slice(0, 3).map((s) => s.path.split("/").pop()).join(", ") + (skipped.length > 3 ? "..." : "") : ""} \u2014 see details (add to .repomixignore.cf or narrow includePaths)` : "";
+          const limits = getActivePlatformLimits();
           const truncation = res.truncation;
           const nextContinuation = res.continuationParts ? [...res.continuationParts] : [];
-          const continuationNoticeHint = nextContinuation.length > 0 ? ` \u2014 click "\u23ED\uFE0F Parts 11\u2013${10 + Math.min(10, nextContinuation.length)}" in Prompt 2` : "";
+          const firstContPart = nextContinuation[0]?.partIndex ?? limits.maxParts + 1;
+          const lastContPart = nextContinuation[Math.min(limits.maxParts, nextContinuation.length) - 1]?.partIndex ?? firstContPart + Math.min(limits.maxParts, nextContinuation.length) - 1;
+          const continuationNoticeHint = nextContinuation.length > 0 ? ` \u2014 click "\u23ED\uFE0F Parts ${firstContPart}\u2013${lastContPart}" in Prompt 2` : "";
           const truncationNotice = truncation ? ` | \u26A0\uFE0F Truncated: ${truncation.includedFiles}/${truncation.totalFiles} files (${truncation.omittedFiles.length} omitted${truncation.omittedFiles.length <= 3 ? ": " + truncation.omittedFiles.slice(0, 3).map((entry) => entry.path.split("/").pop()).join(", ") : ""})${continuationNoticeHint} \u2014 add to .repomixignore.cf or narrow includePaths` : "";
-          const slotNotice = res.parts && res.parts.length >= 9 ? ` | \u26A0\uFE0F Using ${res.parts.length}/10 Gemini attachment slots; existing prompt attachments may trigger the 10-file warning` : "";
+          const slotNotice = res.parts && res.parts.length >= Math.max(1, limits.maxParts - 1) ? ` | \u26A0\uFE0F Using ${res.parts.length}/${limits.maxParts} ${limits.label} attachment slots; existing prompt attachments may trigger the ${limits.maxParts}-file warning` : "";
           if (res.parts && res.parts.length > 1) {
             const partBreakdown = res.parts.map((p) => `P${p.partIndex}: ${(p.stats.charCount ?? p.xmlContent.length).toLocaleString()} chars`).join(", ");
             injected = injectRepoMixParts(
@@ -2745,7 +2801,8 @@ Fix Instructions:
     };
     dom.continueMixBtn.onclick = () => {
       if (!state.continuationQueue || state.continuationQueue.length === 0) return;
-      const batch = state.continuationQueue.slice(0, 10);
+      const limits = getActivePlatformLimits();
+      const batch = state.continuationQueue.slice(0, limits.maxParts);
       if (batch.length === 0) return;
       const first = batch[0].partIndex;
       const last = batch[batch.length - 1].partIndex;
@@ -2790,7 +2847,7 @@ Fix Instructions:
     };
   }
 
-  // src/services/patchPaths.ts
+  // packages/userscript-hud/src/services/patchPaths.ts
   function resolvePatchPaths(payload, prompt) {
     const patches = (payload.patches || []).map((patch) => ({
       ...patch,
@@ -2816,7 +2873,7 @@ Fix Instructions:
     return { payload: { ...payload, patches }, cancelled: false };
   }
 
-  // src/ui/hudApplyPatch.ts
+  // packages/userscript-hud/src/ui/hudApplyPatch.ts
   function checkForeignOwnerBlocked(config, updateState) {
     if (classifyRepoOwner(config) !== "foreign") return false;
     updateState({
@@ -3122,7 +3179,7 @@ Fix Instructions:
     }
   }
 
-  // src/ui/hudTriggerDrag.ts
+  // packages/userscript-hud/src/ui/hudTriggerDrag.ts
   var DRAG_THRESHOLD_PX = 5;
   var HUD_TRIGGER_POS_KEY = "hud_trigger_pos";
   var DEFAULT_MARGIN_PX = 8;
@@ -3406,7 +3463,7 @@ Fix Instructions:
     };
   }
 
-  // src/ui/shadowHud.ts
+  // packages/userscript-hud/src/ui/shadowHud.ts
   function mountShadowHud(onApplyPatchCustom) {
     if (typeof document === "undefined") {
       throw new Error("mountShadowHud requires a DOM environment");
@@ -3665,7 +3722,7 @@ Fix Instructions:
     return controller;
   }
 
-  // src/dom/pathHints.ts
+  // packages/userscript-hud/src/dom/pathHints.ts
   var FILE_PATH_TOKEN = /^[A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+$/;
   var LABELED_HEADER_PATH = /(?:filepath|file[\s_-]?path|filename|dateiname|file|datei|pfad|path)\s*[:=]\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)/i;
   var PATH_COMMENT_LINE = /^(?:\/\/|#|\/\*+)\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)\s*\*?\/?$/;
@@ -3780,7 +3837,7 @@ Fix Instructions:
     fillMissingPatchPaths(patch, extractPathFromCode(codeText, element));
   }
 
-  // ../../shared/patchPayloadParser.ts
+  // shared/patchPayloadParser.ts
   function isValidPatchBlock(b) {
     return Boolean(b && typeof b === "object" && typeof b.search === "string" && typeof b.replace === "string");
   }
@@ -3864,7 +3921,7 @@ Fix Instructions:
     return null;
   }
 
-  // src/dom/patchParser.ts
+  // packages/userscript-hud/src/dom/patchParser.ts
   function isSearchReplace(text) {
     return text.includes("<<<<<<<") && text.includes("=======") && text.includes(">>>>>>>");
   }
@@ -3983,17 +4040,17 @@ Fix Instructions:
     return { payload, legacyPayload };
   }
 
-  // src/dom/harvester.ts
+  // packages/userscript-hud/src/dom/harvester.ts
   function hasInlineBtn(root) {
     if (!root || typeof root.querySelector !== "function") return false;
     return Boolean(root.querySelector(".ggb-inline-btn"));
   }
   function resolveCodeBlockScope(pre) {
-    const closestBlock = pre.closest("code-block");
+    const closestBlock = pre.closest("code-block, ms-code-block");
     if (closestBlock) return closestBlock;
     const parent = pre.parentElement;
     if (parent && typeof parent.querySelectorAll === "function") {
-      const codeBlocksInParent = parent.querySelectorAll("pre, code-block");
+      const codeBlocksInParent = parent.querySelectorAll("pre, code-block, ms-code-block");
       if (codeBlocksInParent.length <= 1) {
         return parent;
       }
@@ -4332,10 +4389,10 @@ Fix Instructions:
     function scanDOM() {
       refreshPendingPathFills();
       const blocks = document.querySelectorAll(
-        "code-block:not([data-ggh-processed]), pre:not([data-ggh-processed])"
+        "code-block:not([data-ggh-processed]), ms-code-block:not([data-ggh-processed]), pre:not([data-ggh-processed])"
       );
       blocks.forEach((el) => {
-        if (el.tagName.toLowerCase() === "pre" && el.closest("code-block")) {
+        if (el.tagName.toLowerCase() === "pre" && el.closest("code-block, ms-code-block")) {
           processedSet.add(el);
           el.setAttribute("data-ggh-processed", "true");
           return;
@@ -4373,7 +4430,7 @@ Fix Instructions:
     return observer;
   }
 
-  // src/index.ts
+  // packages/userscript-hud/src/index.ts
   var controllerInstance = null;
   function initGeminiEdgeHud() {
     if (typeof window === "undefined" || typeof document === "undefined") {

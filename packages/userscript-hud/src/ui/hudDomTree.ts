@@ -1,4 +1,5 @@
 import type { HudConfig, HudState } from '../types';
+import { getActivePlatformLimits } from '../services/platform';
 import { formatFullRepoName } from '../services/storage';
 import { HUD_STYLES, createHudElement, type HudDomElements } from './hudStylesAndDom';
 
@@ -142,13 +143,18 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
   pathsRow.appendChild(pathsLabel);
   pathsRow.appendChild(includePathsInput);
 
+  const limits = getActivePlatformLimits();
   const maxChunkRow = createHudElement('div', 'hud-form-row');
-  const maxChunkLabel = createHudElement('span', 'hud-label', 'Max Chunk Chars (Default: 85000, Max 10 Parts)');
+  const maxChunkLabel = createHudElement(
+    'span',
+    'hud-label',
+    `Max Chunk Chars (${limits.label}: ${limits.defaultChars.toLocaleString()}, Max ${limits.maxParts} Parts)`
+  );
   const maxChunkCharsInput = createHudElement('input', 'hud-input');
   maxChunkCharsInput.type = 'number';
   maxChunkCharsInput.min = '10000';
-  maxChunkCharsInput.max = '2000000';
-  maxChunkCharsInput.value = String(config.maxChunkChars || 85000);
+  maxChunkCharsInput.max = String(limits.hardLimit);
+  maxChunkCharsInput.value = String(config.maxChunkChars || limits.defaultChars);
   maxChunkRow.appendChild(maxChunkLabel);
   maxChunkRow.appendChild(maxChunkCharsInput);
   scopeGrid.appendChild(pathsRow);

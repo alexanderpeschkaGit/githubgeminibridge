@@ -1,4 +1,4 @@
-import type { MixPart } from '../types';
+import { PLATFORM_MIX_LIMITS, type MixPart } from '../types';
 import {
   buildPartXml,
   CONTINUATION_MIX_INSTRUCTIONS,
@@ -8,7 +8,7 @@ import {
 } from './mixSerializer';
 import { selectFilesWithinPartLimit } from './mixSelection';
 
-export const MAX_CONTINUATION_PARTS = 40;
+export const MAX_CONTINUATION_PARTS = PLATFORM_MIX_LIMITS.gemini.maxContinuationParts;
 
 export interface BuildContinuationPartsParams<T extends PackableMixFile = PackableMixFile> {
   owner: string;
@@ -21,6 +21,8 @@ export interface BuildContinuationPartsParams<T extends PackableMixFile = Packab
   maxPackBudget: number;
   canEscalateBudget: boolean;
   hardLimit: number;
+  maxContinuationParts?: number;
+  escalateChars?: number;
 }
 
 export interface BuildContinuationPartsResult {
@@ -141,9 +143,11 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
     maxPackBudget,
     canEscalateBudget,
     hardLimit,
+    escalateChars,
   } = params;
+  const maxContParts = Math.max(0, Math.floor(params.maxContinuationParts ?? MAX_CONTINUATION_PARTS));
 
-  if (!omittedEntries || omittedEntries.length === 0) {
+  if (!omittedEntries || omittedEntries.length === 0 || maxContParts <= 0) {
     return { continuationParts: [], coveredFilesCount: 0 };
   }
 
@@ -160,7 +164,7 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
       branch,
       headOid,
       basePartCount,
-      maxContinuationParts: MAX_CONTINUATION_PARTS,
+      maxContinuationParts: maxContParts,
       partBudget,
       files: source,
     });
@@ -169,14 +173,14 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
   const initialPack = partitionContinuation(maxPackBudget, entries);
   let keptFiles = entries;
 
-  if (!initialPack.allWithinBudget || initialPack.buckets.length > MAX_CONTINUATION_PARTS) {
+  if (!initialPack.allWithinBudget || initialPack.buckets.length > maxContParts) {
     const selection = selectFilesWithinPartLimit(
       entries,
       (subset) => {
         const res = partitionContinuation(maxPackBudget, subset);
-        return res.allWithinBudget ? res.buckets.length : MAX_CONTINUATION_PARTS + 1;
+        return res.allWithinBudget ? res.buckets.length : maxContParts + 1;
       },
-      MAX_CONTINUATION_PARTS
+      maxContParts
     );
     keptFiles = selection.kept;
   }
@@ -185,10 +189,13 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
     return { continuationParts: [], coveredFilesCount: 0 };
   }
 
+  const candidateEscalate = escalateChars ?? PLATFORM_MIX_LIMITS.gemini.escalateChars;
   const budgetLadder = canEscalateBudget
     ? [
         effectiveMaxChars,
-        Math.min(95_000, hardLimit),
+        ...(candidateEscalate > effectiveMaxChars && candidateEscalate < hardLimit
+          ? [candidateEscalate]
+          : []),
         hardLimit,
       ]
     : [effectiveMaxChars];
@@ -201,14 +208,14 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
     const packed = partitionContinuation(budget, keptFiles);
     chunkBuckets = packed.buckets;
     triedBudgets.push(budget);
-    if (packed.allWithinBudget && chunkBuckets.length <= MAX_CONTINUATION_PARTS) {
+    if (packed.allWithinBudget && chunkBuckets.length <= maxContParts) {
       break;
     }
   }
 
-  if (chunkBuckets.length > MAX_CONTINUATION_PARTS) {
+  if (chunkBuckets.length > maxContParts) {
     throw new Error(
-      `RepoMix continuation invariant failed: ${chunkBuckets.length} parts after selecting within ${MAX_CONTINUATION_PARTS}.`
+      `RepoMix continuation invariant failed: ${chunkBuckets.length} parts after selecting within ${maxContParts}.`
     );
   }
 

@@ -1,3 +1,8 @@
+import type { ClientPlatform } from './platformLimits';
+
+export type { ClientPlatform, PlatformMixLimits } from './platformLimits';
+export { PLATFORM_MIX_LIMITS, getPlatformMixLimits } from './platformLimits';
+
 // ==========================================
 // 1. WORKER ENVIRONMENT & AUTH (V2 + V1 Compatible)
 // ==========================================
@@ -54,13 +59,14 @@ export interface MixRequest {
   targetBranch?: string;     // Optionaler Zielbranch für den Commit (Standard: wie branch)
   includePaths?: string[];   // Optionaler Subpfad-Filter (z.B. ["src/", "shared/"])
   persistToGitHub?: boolean; // Speichert Mix optional nach /_context/repo-mix.xml
-  maxChunkChars?: number;    // Maximale Zeichenanzahl pro Part (Standard: 85_000, unterhalb 100k Gemini-Limit)
-  maxChunkBytes?: number;    // Maximale Byte-Größe pro Part (Standard: 512_000 ~500 KB)
-  maxChunkTokens?: number;   // Maximale geschätzte Tokens pro Part (Standard: 125_000)
+  clientPlatform?: ClientPlatform; // Ziel-Client ('gemini' Standard, 'aistudio' für AI Studio Limits)
+  maxChunkChars?: number;    // Maximale Zeichenanzahl pro Part (Standard: plattformabhängig — Gemini 85_000 / AI Studio 950_000)
+  maxChunkBytes?: number;    // Maximale Byte-Größe pro Part (optionales Ceiling; Standard: plattformabhängiges hardLimit)
+  maxChunkTokens?: number;   // Maximale geschätzte Tokens pro Part (optionales Ceiling; Standard: hardLimit / 4)
   splitOutput?: boolean;     // Ob Chunking aktiviert werden soll (Standard: true wenn Budget überschritten)
   includeRecentCommits?: boolean; // Opt-in (default: false): fetch & include recent commit metadata and volatile file summaries
   recentCommitsCount?: number;   // Number of recent commits to analyze (default: 3, max: 5)
-  enableContinuation?: boolean;  // Opt-in (default: true): pre-pack continuation parts 11..30 for omitted files
+  enableContinuation?: boolean;  // Opt-in (default: false): pre-pack continuation parts (Gemini 11..50, AI Studio 51..150) for omitted files
 }
 
 // Tarball-level skips only; chunker omissions are reported via MixOmittedFile in MixTruncation.

@@ -6,6 +6,8 @@ import type {
   WorkerPatchResponse,
   CommitRequest,
 } from '../types';
+import { getPlatformMixLimits } from '../types';
+import { detectClientPlatform } from './platform';
 import { formatFullRepoName } from './storage';
 
 export type { SkippedFile } from '../types';
@@ -164,12 +166,15 @@ export async function requestRepoMix(
   req?: Partial<MixRequest>
 ): Promise<MixResponse> {
   const url = `${cfg.workerUrl}/api/mix`;
+  const clientPlatform = req?.clientPlatform ?? detectClientPlatform();
+  const limits = getPlatformMixLimits(clientPlatform);
   const payload: MixRequest = {
     repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
     branch: req?.branch || cfg.branch,
     includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : undefined),
     persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
-    maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== 85000 ? cfg.maxChunkChars : undefined),
+    clientPlatform,
+    maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== limits.defaultChars ? cfg.maxChunkChars : undefined),
     maxChunkBytes: req?.maxChunkBytes,
     maxChunkTokens: req?.maxChunkTokens,
     splitOutput: req?.splitOutput,

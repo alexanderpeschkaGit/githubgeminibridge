@@ -174,6 +174,7 @@ export async function handleMixRequest(
       fileTreeEntries,
       files,
       recentCommitsText,
+      clientPlatform: req.clientPlatform,
       maxChunkChars: req.maxChunkChars,
       maxChunkBytes: req.maxChunkBytes,
       maxChunkTokens: req.maxChunkTokens,

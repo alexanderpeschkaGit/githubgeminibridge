@@ -1,5 +1,6 @@
 import { injectPromptText, injectRepoMixFile, injectRepoMixParts } from '../dom/injector';
 import { buildBatchFormulaPrompt } from '../services/batchFormula';
+import { getActivePlatformLimits } from '../services/platform';
 
 import type { HudConfig, HudState } from '../types';
 import { findPromptInputElement } from '../dom/injector';
@@ -50,16 +51,21 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
           ? ` | Skipped ${skipped.length} file(s)${skipped.length <= 3 ? ': ' + skipped.slice(0, 3).map(s => s.path.split('/').pop()).join(', ') + (skipped.length > 3 ? '...' : '') : ''} — see details (add to .repomixignore.cf or narrow includePaths)`
           : '';
 
+        const limits = getActivePlatformLimits();
         const truncation = res.truncation;
         const nextContinuation = res.continuationParts ? [...res.continuationParts] : [];
+        const firstContPart = nextContinuation[0]?.partIndex ?? (limits.maxParts + 1);
+        const lastContPart =
+          nextContinuation[Math.min(limits.maxParts, nextContinuation.length) - 1]?.partIndex ??
+          (firstContPart + Math.min(limits.maxParts, nextContinuation.length) - 1);
         const continuationNoticeHint = nextContinuation.length > 0
-          ? ` — click "⏭️ Parts 11–${10 + Math.min(10, nextContinuation.length)}" in Prompt 2`
+          ? ` — click "⏭️ Parts ${firstContPart}–${lastContPart}" in Prompt 2`
           : '';
         const truncationNotice = truncation
           ? ` | ⚠️ Truncated: ${truncation.includedFiles}/${truncation.totalFiles} files (${truncation.omittedFiles.length} omitted${truncation.omittedFiles.length <= 3 ? ': ' + truncation.omittedFiles.slice(0, 3).map((entry) => entry.path.split('/').pop()).join(', ') : ''})${continuationNoticeHint} — add to .repomixignore.cf or narrow includePaths`
           : '';
-        const slotNotice = res.parts && res.parts.length >= 9
-          ? ` | ⚠️ Using ${res.parts.length}/10 Gemini attachment slots; existing prompt attachments may trigger the 10-file warning`
+        const slotNotice = res.parts && res.parts.length >= Math.max(1, limits.maxParts - 1)
+          ? ` | ⚠️ Using ${res.parts.length}/${limits.maxParts} ${limits.label} attachment slots; existing prompt attachments may trigger the ${limits.maxParts}-file warning`
           : '';
 
         if (res.parts && res.parts.length > 1) {
@@ -107,7 +113,8 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
   dom.continueMixBtn.onclick = () => {
     if (!state.continuationQueue || state.continuationQueue.length === 0) return;
 
-    const batch = state.continuationQueue.slice(0, 10);
+    const limits = getActivePlatformLimits();
+    const batch = state.continuationQueue.slice(0, limits.maxParts);
     if (batch.length === 0) return;
 
     const first = batch[0].partIndex;
