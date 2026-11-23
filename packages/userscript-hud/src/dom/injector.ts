@@ -48,7 +48,7 @@ export interface MixFileItem {
 /**
  * Injects multiple repo-mix parts as a virtual file paste into the chat prompt area.
  */
-export function injectRepoMixParts(parts: MixFileItem[]): boolean {
+export async function injectRepoMixParts(parts: MixFileItem[], batchSize = 10): Promise<boolean> {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
   if (!parts || parts.length === 0) return false;
 
@@ -56,19 +56,26 @@ export function injectRepoMixParts(parts: MixFileItem[]): boolean {
   const target = inputEl || document.activeElement || document.body;
 
   try {
-    const dataTransfer = new DataTransfer();
-    for (const part of parts) {
-      const file = new File([part.xmlContent], part.fileName, { type: 'text/plain' });
-      dataTransfer.items.add(file);
+    for (let i = 0; i < parts.length; i += batchSize) {
+      const batch = parts.slice(i, i + batchSize);
+      const dataTransfer = new DataTransfer();
+      for (const part of batch) {
+        const file = new File([part.xmlContent], part.fileName, { type: 'text/plain' });
+        dataTransfer.items.add(file);
+      }
+
+      const pasteEvent = new ClipboardEvent('paste', {
+        clipboardData: dataTransfer,
+        bubbles: true,
+        cancelable: true,
+      });
+
+      target.dispatchEvent(pasteEvent);
+
+      if (i + batchSize < parts.length) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
     }
-
-    const pasteEvent = new ClipboardEvent('paste', {
-      clipboardData: dataTransfer,
-      bubbles: true,
-      cancelable: true,
-    });
-
-    target.dispatchEvent(pasteEvent);
     return true;
   } catch (err) {
     console.error('[Gemini Bridge Injector] Failed to inject repo mix parts:', err);
@@ -79,7 +86,7 @@ export function injectRepoMixParts(parts: MixFileItem[]): boolean {
 /**
  * Injects repo-mix.txt as a virtual file paste into the chat prompt area.
  */
-export function injectRepoMixFile(xmlContent: string, fileName = 'repo-mix.txt'): boolean {
+export async function injectRepoMixFile(xmlContent: string, fileName = 'repo-mix.txt'): Promise<boolean> {
   return injectRepoMixParts([{ fileName, xmlContent }]);
 }
 
@@ -131,7 +138,6 @@ export function injectPromptText(promptText: string, autoSubmit = false): boolea
         'button.send-button',
         'button[aria-label*="Send" i]',
         'button[aria-label*="Senden" i]',
-        'button[aria-label*="Run" i]',
         'ms-run-button button',
         'button.run-button',
       ];

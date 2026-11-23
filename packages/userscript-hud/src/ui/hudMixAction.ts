@@ -72,7 +72,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
           const partBreakdown = res.parts
             .map((p) => `P${p.partIndex}: ${(p.stats.charCount ?? p.xmlContent.length).toLocaleString()} chars`)
             .join(', ');
-          injected = injectRepoMixParts(
+          injected = await injectRepoMixParts(
             res.parts.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent }))
           );
           updateState({
@@ -81,7 +81,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
             statusMessage: `✅ Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ''}${skippedNotice}${truncationNotice}${slotNotice}`,
           });
         } else {
-          injected = injectRepoMixFile(res.xmlContent);
+          injected = await injectRepoMixFile(res.xmlContent);
           const charLen = res.stats.charCount ?? res.xmlContent.length;
           updateState({
             status: 'IDLE',
@@ -110,7 +110,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
     }
   };
 
-  dom.continueMixBtn.onclick = () => {
+  dom.continueMixBtn.onclick = async () => {
     if (!state.continuationQueue || state.continuationQueue.length === 0) return;
 
     const limits = getActivePlatformLimits();
@@ -138,7 +138,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
       );
     }
 
-    const injected = injectRepoMixParts(
+    const injected = await injectRepoMixParts(
       batch.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent }))
     );
 
