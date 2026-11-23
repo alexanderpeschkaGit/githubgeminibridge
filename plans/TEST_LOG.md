@@ -700,3 +700,11 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261123145512-mc60 / release v0.80.29] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed, Probe 10 < 500 lines & bundle byte-identity verified, Probe 12 PASS)
 [plan-20261123145512-mc60 / release v0.80.29] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [plan-20261123145512-mc60 / release v0.80.29] GESAMTSTATUS: PASS
+
+[aistudio-apps-paste-fix / release v0.80.31] node packages/userscript-hud/scripts/build-userscript.mjs --bump=patch: PASS (0.80.30 -> 0.80.31 lockstep; dist/ & root gemini-bridge.user.js synced at 198.4 KB; edge-worker package.json & src/index.ts synced)
+[aistudio-apps-paste-fix / release v0.80.31] typecheck (userscript-hud, edge-worker, local-cli): PASS (0 errors)
+[aistudio-apps-paste-fix / release v0.80.31] node scripts/patches_and_tests/test-hud-mix-injector.mjs: PASS (9/9 cases incl. AI Studio /apps contenteditable="plaintext-only", /apps/<id> textarea[msfilecopypaste], and no document.body paste fallback)
+[aistudio-apps-paste-fix / release v0.80.31] node scripts/patches_and_tests/run-regressions.mjs: PASS (21/21 suites passed, exit 0)
+[aistudio-apps-paste-fix / release v0.80.31] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed, Probe 10 < 500 lines & bundle byte-identity verified)
+[aistudio-apps-paste-fix / release v0.80.31] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[aistudio-apps-paste-fix / release v0.80.31] GESAMTSTATUS: PASS

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.30
+// @version      0.80.31
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -2269,6 +2269,38 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   }
 
   // packages/userscript-hud/src/dom/injector.ts
+  function findFirstVisible(selectors) {
+    for (const sel of selectors) {
+      if (typeof document.querySelectorAll === "function") {
+        const list = document.querySelectorAll(sel);
+        for (let i = 0; i < list.length; i += 1) {
+          const el = list[i];
+          if (el && el.offsetParent !== null) {
+            return el;
+          }
+        }
+      } else {
+        const el = document.querySelector(sel);
+        if (el && el.offsetParent !== null) {
+          return el;
+        }
+      }
+    }
+    return null;
+  }
+  function isEditablePasteTarget(el) {
+    if (!el) return false;
+    if (el === document.body || el === document.documentElement) return false;
+    if (typeof HTMLTextAreaElement !== "undefined" && el instanceof HTMLTextAreaElement) {
+      return true;
+    }
+    const htmlEl = el;
+    if (htmlEl.isContentEditable) return true;
+    const ce = typeof htmlEl.getAttribute === "function" ? htmlEl.getAttribute("contenteditable") : null;
+    if (ce !== null && ce !== "false") return true;
+    const role = typeof htmlEl.getAttribute === "function" ? htmlEl.getAttribute("role") : null;
+    return role === "textbox";
+  }
   function findPromptInputElement() {
     if (typeof document === "undefined") return null;
     const geminiSelectors = [
@@ -2277,26 +2309,29 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       'div[contenteditable="true"][role="textbox"]',
       'div[contenteditable="true"]'
     ];
-    for (const sel of geminiSelectors) {
-      const el = document.querySelector(sel);
-      if (el && el.offsetParent !== null) {
-        return el;
-      }
+    const geminiEl = findFirstVisible(geminiSelectors);
+    if (geminiEl) {
+      return geminiEl;
     }
     const aiStudioSelectors = [
       "ms-autosize-textarea textarea",
+      "textarea[msfilecopypaste]",
+      'ms-autocomplete-textarea div[role="textbox"]',
+      "ms-autocomplete-textarea [contenteditable]",
+      'div.prompt-textarea[role="textbox"]',
+      'div[contenteditable="plaintext-only"][role="textbox"]',
       'textarea[aria-label*="prompt" i]',
       'textarea[placeholder*="prompt" i]',
       "textarea.prompt-textarea",
       "textarea"
     ];
-    for (const sel of aiStudioSelectors) {
-      const el = document.querySelector(sel);
-      if (el && el.offsetParent !== null) {
-        return el;
-      }
+    const aiStudioEl = findFirstVisible(aiStudioSelectors);
+    if (aiStudioEl) {
+      return aiStudioEl;
     }
-    return document.querySelector('textarea, div[contenteditable="true"]');
+    return document.querySelector(
+      'textarea, div[contenteditable="true"], div[contenteditable="plaintext-only"], ms-autocomplete-textarea [role="textbox"]'
+    );
   }
   var DEFAULT_PASTE_BATCH_SIZE = 5;
   function yieldToMainThread(fallbackDelayMs = 50) {
@@ -2333,7 +2368,12 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     if (typeof window === "undefined" || typeof document === "undefined") return false;
     if (!parts || parts.length === 0) return false;
     const safeBatchSize = Number.isFinite(batchSize) && batchSize >= 1 ? Math.floor(batchSize) : DEFAULT_PASTE_BATCH_SIZE;
-    const resolvePasteTarget = () => findPromptInputElement() || document.activeElement || document.body;
+    const resolvePasteTarget = () => {
+      const promptEl = findPromptInputElement();
+      if (promptEl) return promptEl;
+      const active = typeof document.activeElement !== "undefined" ? document.activeElement : null;
+      return isEditablePasteTarget(active) ? active : null;
+    };
     let target = resolvePasteTarget();
     if (!target) return false;
     try {
@@ -3105,7 +3145,7 @@ Fix Instructions:
             updateState({
               status: "IDLE",
               continuationQueue: nextContinuation,
-              statusMessage: `\u2705 Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : ""}${skippedNotice}${truncationNotice}${slotNotice}`
+              statusMessage: `\u2705 Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}`
             });
           } else {
             injected = await injectRepoMixFile(res.xmlContent);
@@ -3113,7 +3153,7 @@ Fix Instructions:
             updateState({
               status: "IDLE",
               continuationQueue: nextContinuation,
-              statusMessage: `\u2705 Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : ""}${skippedNotice}${truncationNotice}${slotNotice}`
+              statusMessage: `\u2705 Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}`
             });
           }
         } else {

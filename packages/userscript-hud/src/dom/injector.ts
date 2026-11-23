@@ -2,6 +2,40 @@
  * DOM-Injector for Google Gemini and Google AI Studio
  */
 
+function findFirstVisible(selectors: string[]): HTMLElement | null {
+  for (const sel of selectors) {
+    if (typeof document.querySelectorAll === 'function') {
+      const list = document.querySelectorAll<HTMLElement>(sel);
+      for (let i = 0; i < list.length; i += 1) {
+        const el = list[i];
+        if (el && el.offsetParent !== null) {
+          return el;
+        }
+      }
+    } else {
+      const el = document.querySelector<HTMLElement>(sel);
+      if (el && el.offsetParent !== null) {
+        return el;
+      }
+    }
+  }
+  return null;
+}
+
+function isEditablePasteTarget(el: Element | null): el is HTMLElement {
+  if (!el) return false;
+  if (el === document.body || el === document.documentElement) return false;
+  if (typeof HTMLTextAreaElement !== 'undefined' && el instanceof HTMLTextAreaElement) {
+    return true;
+  }
+  const htmlEl = el as HTMLElement;
+  if (htmlEl.isContentEditable) return true;
+  const ce = typeof htmlEl.getAttribute === 'function' ? htmlEl.getAttribute('contenteditable') : null;
+  if (ce !== null && ce !== 'false') return true;
+  const role = typeof htmlEl.getAttribute === 'function' ? htmlEl.getAttribute('role') : null;
+  return role === 'textbox';
+}
+
 export function findPromptInputElement(): HTMLElement | HTMLTextAreaElement | null {
   if (typeof document === 'undefined') return null;
 
@@ -13,31 +47,34 @@ export function findPromptInputElement(): HTMLElement | HTMLTextAreaElement | nu
     'div[contenteditable="true"]',
   ];
 
-  for (const sel of geminiSelectors) {
-    const el = document.querySelector<HTMLElement>(sel);
-    if (el && el.offsetParent !== null) {
-      return el;
-    }
+  const geminiEl = findFirstVisible(geminiSelectors);
+  if (geminiEl) {
+    return geminiEl;
   }
 
-  // 2. Google AI Studio (aistudio.google.com)
+  // 2. Google AI Studio (aistudio.google.com — Playground, /apps Build start, /apps/<id>)
   const aiStudioSelectors = [
     'ms-autosize-textarea textarea',
+    'textarea[msfilecopypaste]',
+    'ms-autocomplete-textarea div[role="textbox"]',
+    'ms-autocomplete-textarea [contenteditable]',
+    'div.prompt-textarea[role="textbox"]',
+    'div[contenteditable="plaintext-only"][role="textbox"]',
     'textarea[aria-label*="prompt" i]',
     'textarea[placeholder*="prompt" i]',
     'textarea.prompt-textarea',
     'textarea',
   ];
 
-  for (const sel of aiStudioSelectors) {
-    const el = document.querySelector<HTMLTextAreaElement>(sel);
-    if (el && el.offsetParent !== null) {
-      return el;
-    }
+  const aiStudioEl = findFirstVisible(aiStudioSelectors);
+  if (aiStudioEl) {
+    return aiStudioEl;
   }
 
   // 3. Fallback
-  return document.querySelector<HTMLElement>('textarea, div[contenteditable="true"]');
+  return document.querySelector<HTMLElement>(
+    'textarea, div[contenteditable="true"], div[contenteditable="plaintext-only"], ms-autocomplete-textarea [role="textbox"]'
+  );
 }
 
 export interface MixFileItem {
@@ -99,8 +136,12 @@ export async function injectRepoMixParts(parts: MixFileItem[], batchSize = DEFAU
       ? Math.floor(batchSize)
       : DEFAULT_PASTE_BATCH_SIZE;
 
-  const resolvePasteTarget = (): EventTarget | null =>
-    findPromptInputElement() || document.activeElement || document.body;
+  const resolvePasteTarget = (): EventTarget | null => {
+    const promptEl = findPromptInputElement();
+    if (promptEl) return promptEl;
+    const active = typeof document.activeElement !== 'undefined' ? document.activeElement : null;
+    return isEditablePasteTarget(active) ? active : null;
+  };
 
   let target = resolvePasteTarget();
   if (!target) return false;

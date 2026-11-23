@@ -170,6 +170,7 @@ function setupFakeEnvironment(options = {}) {
 const injectorUrl = await bundleModule('packages/userscript-hud/src/dom/injector.ts');
 const {
   DEFAULT_PASTE_BATCH_SIZE,
+  findPromptInputElement,
   injectRepoMixParts,
   injectRepoMixFile,
   injectPromptText,
@@ -451,6 +452,133 @@ function makeParts(count) {
   }
 
   console.log('PASS: Case 6 — continueMixBtn blocks concurrent double-clicks and aborts cleanly on queue reset');
+}
+
+// ============================================================================
+// Case 7: AI Studio /apps contenteditable="plaintext-only" prompt textbox
+// ============================================================================
+{
+  const bodyDispatched = [];
+  const bodyStub = {
+    dispatched: bodyDispatched,
+    dispatchEvent(ev) {
+      bodyDispatched.push(ev);
+      return true;
+    },
+  };
+  const appsTextbox = {
+    tagName: 'DIV',
+    textContent: '',
+    offsetParent: {},
+    isConnected: true,
+    isContentEditable: true,
+    focused: false,
+    dispatched: [],
+    getAttribute(name) {
+      if (name === 'contenteditable') return 'plaintext-only';
+      if (name === 'role') return 'textbox';
+      return null;
+    },
+    focus() {
+      this.focused = true;
+    },
+    dispatchEvent(ev) {
+      this.dispatched.push(ev);
+      return true;
+    },
+  };
+
+  globalThis.window = { location: { hostname: 'aistudio.google.com' } };
+  globalThis.location = globalThis.window.location;
+  globalThis.document = {
+    hidden: false,
+    activeElement: bodyStub,
+    body: bodyStub,
+    documentElement: {},
+    querySelector(sel) {
+      return sel === 'ms-autocomplete-textarea div[role="textbox"]' ? appsTextbox : null;
+    },
+    execCommand() {
+      return false;
+    },
+  };
+
+  assert.equal(findPromptInputElement(), appsTextbox, 'Must find AI Studio /apps plaintext-only textbox');
+  const injectedFiles = await injectRepoMixParts(makeParts(2));
+  assert.equal(injectedFiles, true, 'injectRepoMixParts must succeed on /apps textbox');
+  assert.equal(appsTextbox.dispatched.filter((ev) => ev.type === 'paste').length, 1);
+  assert.equal(bodyDispatched.length, 0, 'Must never dispatch paste to document.body when /apps textbox exists');
+
+  const injectedText = injectPromptText('Build an app');
+  assert.equal(injectedText, true);
+  assert.equal(appsTextbox.textContent, 'Build an app');
+
+  console.log('PASS: Case 7 — AI Studio /apps contenteditable="plaintext-only" textbox receives mix files and prompt text');
+}
+
+// ============================================================================
+// Case 8: AI Studio /apps/<id> prefers visible textarea[msfilecopypaste] over hidden Monaco textarea
+// ============================================================================
+{
+  const hiddenMonaco = new FakeHTMLTextAreaElement();
+  hiddenMonaco.offsetParent = null;
+  const appChatTextarea = new FakeHTMLTextAreaElement();
+
+  globalThis.window = { location: { hostname: 'aistudio.google.com' } };
+  globalThis.location = globalThis.window.location;
+  globalThis.document = {
+    hidden: false,
+    activeElement: null,
+    body: {},
+    documentElement: {},
+    querySelectorAll(sel) {
+      if (sel === 'textarea[msfilecopypaste]') return [appChatTextarea];
+      if (sel === 'textarea') return [hiddenMonaco, appChatTextarea];
+      return [];
+    },
+    querySelector(sel) {
+      if (sel === 'textarea[msfilecopypaste]') return appChatTextarea;
+      if (sel === 'textarea') return hiddenMonaco;
+      return null;
+    },
+  };
+
+  assert.equal(findPromptInputElement(), appChatTextarea, 'Must pick visible textarea[msfilecopypaste]');
+  console.log('PASS: Case 8 — AI Studio /apps/<id> picks visible textarea[msfilecopypaste] over hidden Monaco textarea');
+}
+
+// ============================================================================
+// Case 9: Missing prompt input returns false without dispatching onto document.body
+// ============================================================================
+{
+  const bodyDispatched = [];
+  const bodyStub = {
+    dispatchEvent(ev) {
+      bodyDispatched.push(ev);
+      return true;
+    },
+  };
+
+  globalThis.window = { location: { hostname: 'aistudio.google.com' } };
+  globalThis.location = globalThis.window.location;
+  globalThis.document = {
+    hidden: false,
+    activeElement: bodyStub,
+    body: bodyStub,
+    documentElement: {},
+    querySelectorAll() {
+      return [];
+    },
+    querySelector() {
+      return null;
+    },
+  };
+
+  const ok = await injectRepoMixParts(makeParts(1));
+  assert.equal(ok, false, 'injectRepoMixParts must return false when no editable prompt target exists');
+  assert.equal(bodyDispatched.length, 0, 'Must never dispatch paste onto document.body');
+
+  console.log('PASS: Case 9 — missing prompt input returns false without falling back to document.body');
 }
 
 console.log('\nAll HUD mix-injector regression assertions passed.');
