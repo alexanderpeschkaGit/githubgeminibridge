@@ -425,7 +425,7 @@ function extractFilePathsFromPartXml(xml) {
   const { detectClientPlatform, getActivePlatformLimits, getMaxChunkCharsStorageKey } = await import(platformUrl);
 
   const storageUrl = await bundleModule('packages/userscript-hud/src/services/storage.ts');
-  const { loadHudConfig, saveHudConfig } = await import(storageUrl);
+  const { loadHudConfig, saveHudConfig, DEFAULT_HUD_CONFIG } = await import(storageUrl);
 
   const workerClientUrl = await bundleModule('packages/userscript-hud/src/services/workerClient.ts');
   const { requestRepoMix } = await import(workerClientUrl);
@@ -445,6 +445,12 @@ function extractFilePathsFromPartXml(xml) {
   assert.equal(getActivePlatformLimits('aistudio.google.com').maxParts, 50);
 
   // 5b: Cross-host storage isolation (Gemini 85k vs AI Studio 950k)
+  // Exported default is baseline-only; runtime maxChunkChars is platform-scoped via loadHudConfig().
+  assert.equal(
+    DEFAULT_HUD_CONFIG.maxChunkChars,
+    PLATFORM_MIX_LIMITS.gemini.defaultChars,
+    'DEFAULT_HUD_CONFIG.maxChunkChars tracks Gemini SSOT'
+  );
   gmStore.clear();
   localStore.clear();
   locationState.hostname = 'gemini.google.com';

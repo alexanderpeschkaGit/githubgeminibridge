@@ -1,4 +1,4 @@
-import type { HudConfig } from '../types';
+import { PLATFORM_MIX_LIMITS, type HudConfig } from '../types';
 import {
   detectClientPlatform,
   getActivePlatformLimits,
@@ -107,7 +107,8 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   includePaths: [],
   autoPilot: false,
   persistToGitHub: false,
-  maxChunkChars: 85000,
+  // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
+  maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
   includeRecentCommits: false,
 };
 

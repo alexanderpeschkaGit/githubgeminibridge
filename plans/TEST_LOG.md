@@ -685,3 +685,9 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261123122900-defr / release v0.80.28] node scripts/patches_and_tests/run-regressions.mjs: PASS (19/19 suites passed, exit 0)
 [plan-20261123122900-defr / release v0.80.28] line-count audit: patcher.ts=183, commitLegacy.ts=150, gitOrchestrator.ts=298, v1PatchAdapter.ts=107, githubError.ts=246, github.ts=27 (all < 500 lines)
 [plan-20261123122900-defr / release v0.80.28] GESAMTSTATUS: PASS
+
+[plan-20261123142337-tah4 / release v0.80.28] npm --prefix packages/userscript-hud run typecheck: PASS (0 errors)
+[plan-20261123142337-tah4 / release v0.80.28] npm --prefix packages/userscript-hud run release:patch: PASS (0.80.27 -> 0.80.28; dist/ & root gemini-bridge.user.js synced at 180.0 KB; edge-worker remains 0.80.28)
+[plan-20261123142337-tah4 / release v0.80.28] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed, Probe 10 < 500 lines & bundle freshness verified)
+[plan-20261123142337-tah4 / release v0.80.28] node scripts/patches_and_tests/run-regressions.mjs: PASS (19/19 suites passed including SSOT drift guard in test-aistudio-platform-limits.mjs, exit 0)
+[plan-20261123142337-tah4 / release v0.80.28] GESAMTSTATUS: PASS
