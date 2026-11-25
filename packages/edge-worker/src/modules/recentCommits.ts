@@ -4,6 +4,7 @@
  * Formats structured XML metadata embedded into Part 1 of the RepoMix snapshot.
  */
 
+import { DEFAULT_LAST_COMMITS_COUNT, clampLastCommitsCount } from '../../../../shared/mixLimits';
 import { normalizeRepoPath } from '../../../../shared/repoPaths';
 
 export interface CommitFileChange {
@@ -30,6 +31,24 @@ export interface RecentCommitsResult {
   volatileFiles: VolatileFileInfo[];
   xmlContent: string;
   failed: boolean;
+}
+
+export interface OnlyLastCommitsResult {
+  commits: RecentCommitInfo[];
+  changedPaths: string[];
+  xmlContent: string;
+  failed: boolean;
+}
+
+export const MAX_COMPARE_PAGES = 10;
+
+interface CompareFilePayload {
+  filename?: unknown;
+  previous_filename?: unknown;
+}
+
+interface ComparePagePayload {
+  files?: CompareFilePayload[];
 }
 
 /**
@@ -89,33 +108,193 @@ export function formatRecentCommitsXml(
   return sections.join('\n');
 }
 
-export function collectChangedFilePaths(commits: RecentCommitInfo[]): string[] {
+interface GitHubCommitListItem {
+  sha?: unknown;
+  commit?: {
+    message?: unknown;
+    author?: { name?: unknown; date?: unknown };
+    committer?: { date?: unknown };
+  };
+  parents?: Array<{ sha?: unknown }>;
+}
+
+function addCleanedRepoPath(rawPath: unknown, seen: Set<string>, paths: string[]): void {
+  if (typeof rawPath !== 'string') {
+    return;
+  }
+  const normalized = normalizeRepoPath(rawPath);
+  if (!normalized) {
+    return;
+  }
+  const cleaned = normalized
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.' && segment !== '..')
+    .join('/');
+  if (!cleaned || seen.has(cleaned)) {
+    return;
+  }
+  seen.add(cleaned);
+  paths.push(cleaned);
+}
+
+/**
+ * Normalizes and deduplicates changed file paths from GitHub compare file entries,
+ * including both `filename` and `previous_filename` (for renames).
+ */
+export function collectChangedFilePathsFromFiles(
+  files: ReadonlyArray<CompareFilePayload | null | undefined> | null | undefined
+): string[] {
   const seen = new Set<string>();
   const paths: string[] = [];
-  if (!Array.isArray(commits)) {
+  if (!Array.isArray(files)) {
     return paths;
   }
-  for (const commit of commits) {
-    if (!commit || !Array.isArray(commit.files)) {
+  for (const file of files) {
+    if (!file) {
       continue;
     }
-    for (const file of commit.files) {
-      const normalized = normalizeRepoPath(file?.path);
-      if (!normalized) {
-        continue;
-      }
-      const cleaned = normalized
-        .split('/')
-        .filter((segment) => segment !== '' && segment !== '.' && segment !== '..')
-        .join('/');
-      if (!cleaned || seen.has(cleaned)) {
-        continue;
-      }
-      seen.add(cleaned);
-      paths.push(cleaned);
-    }
+    addCleanedRepoPath(file.filename, seen, paths);
+    addCleanedRepoPath(file.previous_filename, seen, paths);
   }
   return paths;
+}
+
+function parseNextLinkUrl(linkHeader: string | null): string | null {
+  if (!linkHeader) {
+    return null;
+  }
+  const entries = linkHeader.split(/,\s*(?=<)/);
+  for (const entry of entries) {
+    const urlMatch = entry.match(/<([^>]+)>/);
+    if (!urlMatch) {
+      continue;
+    }
+    const params = entry.slice(urlMatch[0].length);
+    const relMatch = params.match(/;\s*rel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s,]+))/i);
+    const relValue = relMatch ? (relMatch[1] ?? relMatch[2] ?? relMatch[3] ?? '') : '';
+    const relTokens = relValue.trim().toLowerCase().split(/\s+/);
+    if (relTokens.includes('next')) {
+      return urlMatch[1];
+    }
+  }
+  return null;
+}
+
+function mapCommitListItem(item: GitHubCommitListItem): RecentCommitInfo {
+  const rawMsg = typeof item?.commit?.message === 'string' ? item.commit.message : '';
+  const title = rawMsg.split(/\r?\n/)[0] || '';
+  const rawDate = item?.commit?.author?.date ?? item?.commit?.committer?.date;
+  const rawAuthor = item?.commit?.author?.name;
+  return {
+    hash: typeof item?.sha === 'string' ? item.sha : '',
+    date: typeof rawDate === 'string' ? rawDate : '',
+    author: typeof rawAuthor === 'string' ? rawAuthor : '',
+    title,
+    files: [],
+  };
+}
+
+/**
+ * Fetches the last N commits and resolves all changed paths in one compare call
+ * (plus bounded pagination), avoiding per-commit detail fan-out under Cloudflare's
+ * 50-subrequest limit. If the oldest listed commit has no parent (root commit),
+ * compares `oldest...newest`, which omits the root commit's own delta.
+ */
+export async function fetchOnlyLastCommits(
+  owner: string,
+  repo: string,
+  branch: string,
+  token: string,
+  count = DEFAULT_LAST_COMMITS_COUNT
+): Promise<OnlyLastCommitsResult> {
+  const clampedCount = clampLastCommitsCount(count);
+  const failure: OnlyLastCommitsResult = { commits: [], changedPaths: [], xmlContent: '', failed: true };
+  const empty: OnlyLastCommitsResult = { commits: [], changedPaths: [], xmlContent: '', failed: false };
+
+  const headers = {
+    'User-Agent': 'Cloudflare-Worker-gemini-git-bridge',
+    'Authorization': `Bearer ${token}`,
+    'Accept': 'application/vnd.github+json',
+  };
+
+  try {
+    const listUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?sha=${encodeURIComponent(branch)}&per_page=${clampedCount}`;
+    const listRes = await fetch(listUrl, { headers });
+    if (!listRes.ok) {
+      return failure;
+    }
+
+    const listData = (await listRes.json()) as unknown;
+    if (!Array.isArray(listData)) {
+      return failure;
+    }
+    if (listData.length === 0) {
+      return empty;
+    }
+
+    const listed = listData.slice(0, clampedCount) as GitHubCommitListItem[];
+    const commits = listed.map(mapCommitListItem);
+
+    const newestItem = listed[0];
+    const oldestItem = listed[listed.length - 1];
+    const newest = typeof newestItem?.sha === 'string' ? newestItem.sha : '';
+    const oldest = typeof oldestItem?.sha === 'string' ? oldestItem.sha : '';
+    if (!newest || !oldest) {
+      return failure;
+    }
+
+    const firstParent = typeof oldestItem?.parents?.[0]?.sha === 'string' ? oldestItem.parents[0].sha : '';
+    const base = firstParent || oldest;
+
+    const initialCompareUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(newest)}?per_page=300`;
+    const compareOrigin = new URL(initialCompareUrl).origin;
+    const pages: ComparePagePayload[] = [];
+    const visitedUrls = new Set<string>();
+    let nextUrl: string | null = initialCompareUrl;
+
+    while (nextUrl && pages.length < MAX_COMPARE_PAGES) {
+      const currentUrl: string = nextUrl;
+      if (visitedUrls.has(currentUrl)) {
+        break;
+      }
+      visitedUrls.add(currentUrl);
+
+      const compareRes = await fetch(currentUrl, { headers });
+      if (!compareRes.ok) {
+        return failure;
+      }
+      const pageData = (await compareRes.json()) as unknown;
+      if (!pageData || typeof pageData !== 'object') {
+        return failure;
+      }
+      pages.push(pageData as ComparePagePayload);
+
+      const rawNext = parseNextLinkUrl(compareRes.headers?.get?.('link') ?? null);
+      if (!rawNext) {
+        nextUrl = null;
+        continue;
+      }
+      const resolvedNext: URL = new URL(rawNext, currentUrl);
+      if (resolvedNext.origin !== compareOrigin) {
+        return failure;
+      }
+      nextUrl = resolvedNext.toString();
+    }
+
+    const changedPaths = collectChangedFilePathsFromFiles(
+      pages.flatMap((page) => (Array.isArray(page.files) ? page.files : []))
+    );
+    const xmlContent = formatRecentCommitsXml(commits, []);
+
+    return {
+      commits,
+      changedPaths,
+      xmlContent,
+      failed: false,
+    };
+  } catch {
+    return failure;
+  }
 }
 
 /**

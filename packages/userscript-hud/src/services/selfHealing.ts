@@ -1,14 +1,10 @@
 import type {
   LinterError,
-  WorkerPatchResponse,
   HudConfig,
   HudState,
   PatchFileContext
 } from '../types';
 import { injectPromptText } from '../dom/injector';
-
-/** Retained for legacy callers; manual repairs have no fixed retry ceiling. */
-export const MAX_SELF_HEALING_RETRIES = 3;
 
 /** Hard upper character budget for manual repair prompts. */
 export const MAX_SELF_HEALING_PROMPT_CHARS = 24_000;
@@ -250,30 +246,6 @@ Fix Instructions:
   );
   const fullPrompt = `${corePrompt}${groundTruth}`;
   return fullPrompt.length <= maxChars ? fullPrompt : fullPrompt.slice(0, maxChars);
-}
-
-/** Manual confirmation is always required; never auto-triggers self-healing. */
-export function shouldTriggerSelfHealing(
-  response: WorkerPatchResponse,
-  _autoPilot: boolean,
-  currentRetryCount: number
-): { trigger: boolean; nextRetryCount: number; reason: string } {
-  if (response.status === 'COMMITTED') {
-    return { trigger: false, nextRetryCount: 0, reason: 'COMMITTED_SUCCESS' };
-  }
-  return { trigger: false, nextRetryCount: currentRetryCount, reason: 'MANUAL_CONFIRMATION_REQUIRED' };
-}
-
-/** Legacy automatic hook disabled: never auto-injects or auto-submits repair prompts. */
-export function executeSelfHealingTurn(
-  response: WorkerPatchResponse,
-  cfg: HudConfig,
-  state: HudState,
-  _autoSubmit = false,
-  _targetFiles?: string[]
-): { triggered: boolean; nextRetryCount: number; prompt?: string; reason: string } {
-  const evalResult = shouldTriggerSelfHealing(response, cfg.autoPilot, state.retryCount);
-  return { triggered: false, nextRetryCount: evalResult.nextRetryCount, reason: evalResult.reason };
 }
 
 /** Builds and inserts a manual-only repair prompt into the chat composer (never auto-submits). */

@@ -344,13 +344,13 @@ async function main() {
     const patcherBuildsFileContexts = patcherContent.includes('buildFailedFileContexts') && patcherContent.includes('evaluatedHeadOid');
 
     // 3. Verify selfHealing.ts exports & manual-only enforcement
-    const hasMaxRetries = selfHealingContent.includes('export const MAX_SELF_HEALING_RETRIES = 3');
+    const noDeadAutoHealExports =
+      !selfHealingContent.includes('MAX_SELF_HEALING_RETRIES') &&
+      !selfHealingContent.includes('shouldTriggerSelfHealing') &&
+      !selfHealingContent.includes('executeSelfHealingTurn');
     const hasBuildPrompt = selfHealingContent.includes('export function buildSelfHealingPrompt');
-    const hasShouldTrigger = selfHealingContent.includes('export function shouldTriggerSelfHealing');
-    const hasExecuteTurn = selfHealingContent.includes('export function executeSelfHealingTurn');
     const hasInjectManual = selfHealingContent.includes('export function injectManualRepairPrompt');
     const enforcesManualOnly =
-      selfHealingContent.includes('MANUAL_CONFIRMATION_REQUIRED') &&
       selfHealingContent.includes('injectPromptText(prompt, false)') &&
       !selfHealingContent.includes('injectPromptText(prompt, true)');
 
@@ -367,39 +367,20 @@ async function main() {
 
     // 5. Verify root userscript bundle parity for manual repair contracts
     const bundleHasPrompt = rootUserScriptContent.includes('buildSelfHealingPrompt');
-    const bundleHasTrigger = rootUserScriptContent.includes('shouldTriggerSelfHealing');
     const bundleHasInjectManual = rootUserScriptContent.includes('injectManualRepairPrompt');
-    const bundleHasManualReason = rootUserScriptContent.includes('MANUAL_CONFIRMATION_REQUIRED');
-
-    // 6. Functional logic verification: manual confirmation required even if autoPilot=true
-    const testTriggerEval = (status, _autoPilot, retryCount) => {
-      if (status === 'COMMITTED') return { trigger: false, nextRetryCount: 0, reason: 'COMMITTED_SUCCESS' };
-      return { trigger: false, nextRetryCount: retryCount, reason: 'MANUAL_CONFIRMATION_REQUIRED' };
-    };
-
-    const case1 = testTriggerEval('PREFLIGHT_FAILED', true, 0);
-    const case1Pass = case1.trigger === false && case1.nextRetryCount === 0 && case1.reason === 'MANUAL_CONFIRMATION_REQUIRED';
-
-    const case2 = testTriggerEval('PREFLIGHT_FAILED', true, 5);
-    const case2Pass = case2.trigger === false && case2.nextRetryCount === 5 && case2.reason === 'MANUAL_CONFIRMATION_REQUIRED';
-
-    const case3 = testTriggerEval('COMMITTED', true, 2);
-    const case3Pass = case3.trigger === false && case3.nextRetryCount === 0 && case3.reason === 'COMMITTED_SUCCESS';
 
     const pass = hasValidateSyntax && hasRunCustomRules && hasRunPreflightLinter && hasDiagnosticsHelpers &&
                  patcherImportsLinter && patcherWiresDefaultHook && patcherBuildsFileContexts &&
-                 hasMaxRetries && hasBuildPrompt && hasShouldTrigger && hasExecuteTurn && hasInjectManual &&
+                 noDeadAutoHealExports && hasBuildPrompt && hasInjectManual &&
                  enforcesManualOnly && applyNoAutoHeal && renderUsesManualRepair && domNoAutoPilotToggle &&
-                 bundleHasPrompt && bundleHasTrigger && bundleHasInjectManual && bundleHasManualReason &&
-                 case1Pass && case2Pass && case3Pass;
+                 bundleHasPrompt && bundleHasInjectManual;
 
     return {
       pass, hasValidateSyntax, hasRunCustomRules, hasRunPreflightLinter, hasDiagnosticsHelpers,
       patcherImportsLinter, patcherWiresDefaultHook, patcherBuildsFileContexts,
-      hasMaxRetries, hasBuildPrompt, hasShouldTrigger, hasExecuteTurn, hasInjectManual,
+      noDeadAutoHealExports, hasBuildPrompt, hasInjectManual,
       enforcesManualOnly, applyNoAutoHeal, renderUsesManualRepair, domNoAutoPilotToggle,
-      bundleHasPrompt, bundleHasTrigger, bundleHasInjectManual, bundleHasManualReason,
-      functionalLogicPass: case1Pass && case2Pass && case3Pass
+      bundleHasPrompt, bundleHasInjectManual
     };
   }));
 
@@ -805,8 +786,19 @@ async function main() {
 
     // 1. Verify recentCommits.ts exports
     const hasFetchFn = recentCommitsContent.includes('export async function fetchRecentCommitsAndVolatileFiles');
+    const hasFetchOnlyFn = recentCommitsContent.includes('export async function fetchOnlyLastCommits');
+    const hasCollectFromFiles = recentCommitsContent.includes('export function collectChangedFilePathsFromFiles');
     const hasFormatXml = recentCommitsContent.includes('export function formatRecentCommitsXml');
     const hasEscapeXml = recentCommitsContent.includes('export function escapeXml');
+    const onlyStart = recentCommitsContent.indexOf('export async function fetchOnlyLastCommits');
+    const normalStart = recentCommitsContent.indexOf('export async function fetchRecentCommitsAndVolatileFiles');
+    const onlyModeBody = onlyStart !== -1 && normalStart > onlyStart
+      ? recentCommitsContent.slice(onlyStart, normalStart)
+      : '';
+    const usesCompareEndpoint = onlyModeBody.includes('/compare/');
+    const onlyModeNoDetailLoop = onlyModeBody.length > 0 &&
+      !onlyModeBody.includes('detailPromises') &&
+      !onlyModeBody.includes('/commits/${encodeURIComponent(sha)}');
 
     // 2. Functional XML generation test
     function testFormatXml(commits, volatileFiles) {
@@ -847,12 +839,15 @@ async function main() {
                      xml.includes('<volatile_files>') && xml.includes('touchCount="2"');
 
     // 3. Verify mixer.ts wiring
-    const mixerImportsRecent = mixerContent.includes("from './recentCommits'") && mixerContent.includes('fetchRecentCommitsAndVolatileFiles');
+    const mixerImportsRecent = mixerContent.includes("from './recentCommits'") &&
+      mixerContent.includes('fetchRecentCommitsAndVolatileFiles') &&
+      mixerContent.includes('fetchOnlyLastCommits');
     const mixerPassesTextToChunker = mixerContent.includes('recentCommitsText') && mixerContent.includes('recentCommitsCount');
     const mixerOptInOnly = mixerContent.includes('req.includeRecentCommits === true') &&
       !mixerContent.includes('req.includeRecentCommits !== false');
     const mixerOnlyLastCommits = mixerContent.includes('req.onlyLastCommits === true') &&
-      mixerContent.includes('collectChangedFilePaths') &&
+      mixerContent.includes('fetchOnlyLastCommits') &&
+      mixerContent.includes('commitsResult.changedPaths') &&
       mixerContent.includes('onlyPaths');
 
     // 3b. Verify header-level onlyPaths allowlist wiring
@@ -895,11 +890,12 @@ async function main() {
     const hudDomTreeContent = fs.existsSync(hudDomTreePath) ? fs.readFileSync(hudDomTreePath, 'utf-8') : '';
     const onlyLastCommitsCheck = hudDomTreeContent.includes('onlyLastCommitsCheck') &&
       hudDomTreeContent.includes('🕒 Only Last Commits') &&
-      hudDomTreeContent.includes("lastCommitsCountInput.min = '1'") &&
-      hudDomTreeContent.includes("lastCommitsCountInput.max = '50'") &&
+      hudDomTreeContent.includes('lastCommitsCountInput.min = String(MIN_LAST_COMMITS_COUNT)') &&
+      hudDomTreeContent.includes('lastCommitsCountInput.max = String(MAX_LAST_COMMITS_COUNT)') &&
       hudDomTreeContent.includes('lastCommitsCountInput.disabled = config.onlyLastCommits !== true');
 
-    const pass = hasFetchFn && hasFormatXml && hasEscapeXml && xmlValid &&
+    const pass = hasFetchFn && hasFetchOnlyFn && hasCollectFromFiles && hasFormatXml && hasEscapeXml &&
+                 usesCompareEndpoint && onlyModeNoDetailLoop && xmlValid &&
                  mixerImportsRecent && mixerPassesTextToChunker && mixerOptInOnly &&
                  mixerOnlyLastCommits && tarOnlyPaths &&
                  hudDefaultOff && hudMigration && onlyLastCommitsCheck &&
@@ -911,8 +907,12 @@ async function main() {
     return {
       pass,
       hasFetchFn,
+      hasFetchOnlyFn,
+      hasCollectFromFiles,
       hasFormatXml,
       hasEscapeXml,
+      usesCompareEndpoint,
+      onlyModeNoDetailLoop,
       xmlValid,
       mixerImportsRecent,
       mixerPassesTextToChunker,

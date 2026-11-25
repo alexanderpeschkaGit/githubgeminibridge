@@ -1089,7 +1089,7 @@ function buildSingleContext(path, content, rawWindows, fileBudget, source) {
     used: rendered.content.length
   };
 }
-function buildFailedFileContexts(errors, existingFiles, resultingFiles, _branch, _revision) {
+function buildFailedFileContexts(errors, existingFiles, resultingFiles) {
   const errorsByFile = /* @__PURE__ */ new Map();
   for (const err of errors) {
     if (!err.file) continue;
@@ -1115,7 +1115,8 @@ function buildFailedFileContexts(errors, existingFiles, resultingFiles, _branch,
     const fileBudget = Math.min(MAX_FILE_CONTEXT_CHARS, remainingTotal, fairBudget);
     const { path, fileErrors, liveRaw, postRaw, hasNonSearchError } = entries[idx];
     if (liveRaw) {
-      const errorWindows = collectErrorLineWindows(fileErrors);
+      const searchErrors = fileErrors.filter((e) => e.stage === "SEARCH_REPLACE");
+      const errorWindows = collectErrorLineWindows(searchErrors);
       const rawWindows = hasNonSearchError && postRaw && postRaw !== liveRaw ? [...errorWindows, ...computeDiffWindows(liveRaw.split("\n"), postRaw.split("\n"))] : errorWindows;
       const built = buildSingleContext(path, liveRaw, rawWindows, fileBudget, "live");
       if (built) {
@@ -1281,6 +1282,8 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
         });
         continue;
       }
+      const rawCommittedBaseline = Object.prototype.hasOwnProperty.call(existingFiles, op.path) ? existingFiles[op.path] : null;
+      const baselineContent = typeof rawCommittedBaseline === "string" && rawCommittedBaseline.length > 0 ? rawCommittedBaseline : existing;
       let currentContent = existing;
       let hasError = false;
       for (let blockIdx = 0; blockIdx < op.blocks.length; blockIdx++) {
@@ -1323,7 +1326,7 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
           if (isAlreadyAppliedReplacement(currentContent, block.replace)) {
             continue;
           }
-          const closest = findClosestSearchMatch(currentContent, block.search);
+          const closest = findClosestSearchMatch(baselineContent, block.search);
           errors.push({
             file: op.path,
             stage: "SEARCH_REPLACE",
@@ -2282,9 +2285,7 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
         const fileContexts = buildFailedFileContexts(
           errors,
           ctx.existingFiles,
-          patchResult.resultingFiles,
-          ctx.commitBranch,
-          ctx.commitExpectedHeadOid
+          patchResult.resultingFiles
         );
         return {
           kind: "EARLY_RETURN",
@@ -2319,6 +2320,16 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
     }
   });
   return mapPipelineOutcome(outcome);
+}
+
+// ../../shared/mixLimits.ts
+var MIN_LAST_COMMITS_COUNT = 1;
+var DEFAULT_LAST_COMMITS_COUNT = 30;
+var MAX_LAST_COMMITS_COUNT = 50;
+function clampLastCommitsCount(value) {
+  const parsed = typeof value === "number" ? value : parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(parsed)) return DEFAULT_LAST_COMMITS_COUNT;
+  return Math.min(MAX_LAST_COMMITS_COUNT, Math.max(MIN_LAST_COMMITS_COUNT, Math.trunc(parsed)));
 }
 
 // ../../shared/platformLimits.ts
@@ -3676,6 +3687,7 @@ function buildChunkedMixXml(input) {
 }
 
 // src/modules/recentCommits.ts
+var MAX_COMPARE_PAGES = 10;
 function escapeXml(str) {
   if (!str) return "";
   return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
@@ -3713,30 +3725,146 @@ function formatRecentCommitsXml(commits, volatileFiles) {
   }
   return sections.join("\n");
 }
-function collectChangedFilePaths(commits) {
+function addCleanedRepoPath(rawPath, seen, paths) {
+  if (typeof rawPath !== "string") {
+    return;
+  }
+  const normalized = normalizeRepoPath(rawPath);
+  if (!normalized) {
+    return;
+  }
+  const cleaned = normalized.split("/").filter((segment) => segment !== "" && segment !== "." && segment !== "..").join("/");
+  if (!cleaned || seen.has(cleaned)) {
+    return;
+  }
+  seen.add(cleaned);
+  paths.push(cleaned);
+}
+function collectChangedFilePathsFromFiles(files) {
   const seen = /* @__PURE__ */ new Set();
   const paths = [];
-  if (!Array.isArray(commits)) {
+  if (!Array.isArray(files)) {
     return paths;
   }
-  for (const commit of commits) {
-    if (!commit || !Array.isArray(commit.files)) {
+  for (const file of files) {
+    if (!file) {
       continue;
     }
-    for (const file of commit.files) {
-      const normalized = normalizeRepoPath(file?.path);
-      if (!normalized) {
-        continue;
-      }
-      const cleaned = normalized.split("/").filter((segment) => segment !== "" && segment !== "." && segment !== "..").join("/");
-      if (!cleaned || seen.has(cleaned)) {
-        continue;
-      }
-      seen.add(cleaned);
-      paths.push(cleaned);
-    }
+    addCleanedRepoPath(file.filename, seen, paths);
+    addCleanedRepoPath(file.previous_filename, seen, paths);
   }
   return paths;
+}
+function parseNextLinkUrl(linkHeader) {
+  if (!linkHeader) {
+    return null;
+  }
+  const entries = linkHeader.split(/,\s*(?=<)/);
+  for (const entry of entries) {
+    const urlMatch = entry.match(/<([^>]+)>/);
+    if (!urlMatch) {
+      continue;
+    }
+    const params = entry.slice(urlMatch[0].length);
+    const relMatch = params.match(/;\s*rel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s,]+))/i);
+    const relValue = relMatch ? relMatch[1] ?? relMatch[2] ?? relMatch[3] ?? "" : "";
+    const relTokens = relValue.trim().toLowerCase().split(/\s+/);
+    if (relTokens.includes("next")) {
+      return urlMatch[1];
+    }
+  }
+  return null;
+}
+function mapCommitListItem(item) {
+  const rawMsg = typeof item?.commit?.message === "string" ? item.commit.message : "";
+  const title = rawMsg.split(/\r?\n/)[0] || "";
+  const rawDate = item?.commit?.author?.date ?? item?.commit?.committer?.date;
+  const rawAuthor = item?.commit?.author?.name;
+  return {
+    hash: typeof item?.sha === "string" ? item.sha : "",
+    date: typeof rawDate === "string" ? rawDate : "",
+    author: typeof rawAuthor === "string" ? rawAuthor : "",
+    title,
+    files: []
+  };
+}
+async function fetchOnlyLastCommits(owner, repo, branch, token, count = DEFAULT_LAST_COMMITS_COUNT) {
+  const clampedCount = clampLastCommitsCount(count);
+  const failure = { commits: [], changedPaths: [], xmlContent: "", failed: true };
+  const empty = { commits: [], changedPaths: [], xmlContent: "", failed: false };
+  const headers = {
+    "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
+    "Authorization": `Bearer ${token}`,
+    "Accept": "application/vnd.github+json"
+  };
+  try {
+    const listUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?sha=${encodeURIComponent(branch)}&per_page=${clampedCount}`;
+    const listRes = await fetch(listUrl, { headers });
+    if (!listRes.ok) {
+      return failure;
+    }
+    const listData = await listRes.json();
+    if (!Array.isArray(listData)) {
+      return failure;
+    }
+    if (listData.length === 0) {
+      return empty;
+    }
+    const listed = listData.slice(0, clampedCount);
+    const commits = listed.map(mapCommitListItem);
+    const newestItem = listed[0];
+    const oldestItem = listed[listed.length - 1];
+    const newest = typeof newestItem?.sha === "string" ? newestItem.sha : "";
+    const oldest = typeof oldestItem?.sha === "string" ? oldestItem.sha : "";
+    if (!newest || !oldest) {
+      return failure;
+    }
+    const firstParent = typeof oldestItem?.parents?.[0]?.sha === "string" ? oldestItem.parents[0].sha : "";
+    const base = firstParent || oldest;
+    const initialCompareUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(newest)}?per_page=300`;
+    const compareOrigin = new URL(initialCompareUrl).origin;
+    const pages = [];
+    const visitedUrls = /* @__PURE__ */ new Set();
+    let nextUrl = initialCompareUrl;
+    while (nextUrl && pages.length < MAX_COMPARE_PAGES) {
+      const currentUrl = nextUrl;
+      if (visitedUrls.has(currentUrl)) {
+        break;
+      }
+      visitedUrls.add(currentUrl);
+      const compareRes = await fetch(currentUrl, { headers });
+      if (!compareRes.ok) {
+        return failure;
+      }
+      const pageData = await compareRes.json();
+      if (!pageData || typeof pageData !== "object") {
+        return failure;
+      }
+      pages.push(pageData);
+      const rawNext = parseNextLinkUrl(compareRes.headers?.get?.("link") ?? null);
+      if (!rawNext) {
+        nextUrl = null;
+        continue;
+      }
+      const resolvedNext = new URL(rawNext, currentUrl);
+      if (resolvedNext.origin !== compareOrigin) {
+        return failure;
+      }
+      nextUrl = resolvedNext.toString();
+    }
+    const changedPaths = collectChangedFilePathsFromFiles(
+      pages.flatMap((page) => Array.isArray(page.files) ? page.files : [])
+    );
+    const xmlContent = formatRecentCommitsXml(commits, []);
+    return {
+      commits,
+      changedPaths,
+      xmlContent,
+      failed: false
+    };
+  } catch {
+    return failure;
+  }
 }
 async function fetchRecentCommitsAndVolatileFiles(owner, repo, branch, token, count = 3, options) {
   const maxAllowed = Math.max(1, options?.maxCount ?? 5);
@@ -3883,8 +4011,8 @@ async function handleMixRequest(req, githubToken) {
   const resolvedBranch = (req.branch || "").trim().replace(/^refs\/heads\//, "") || "main";
   const tarUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tarball/${encodeURIComponent(resolvedBranch)}`;
   const onlyLastCommits = req.onlyLastCommits === true;
-  const requestedOnlyCount = Math.min(50, Math.max(1, req.recentCommitsCount ?? 30));
-  const onlyCommitsPromise = onlyLastCommits ? fetchRecentCommitsAndVolatileFiles(owner, repo, resolvedBranch, githubToken, requestedOnlyCount, { maxCount: 50 }) : void 0;
+  const requestedOnlyCount = clampLastCommitsCount(req.recentCommitsCount);
+  const onlyCommitsPromise = onlyLastCommits ? fetchOnlyLastCommits(owner, repo, resolvedBranch, githubToken, requestedOnlyCount) : void 0;
   const res = await fetch(tarUrl, {
     headers: {
       Authorization: `Bearer ${githubToken}`,
@@ -3935,7 +4063,7 @@ async function handleMixRequest(req, githubToken) {
         errorMessage: `Only Last Commits mode found no commits on ${owner}/${repo}@${resolvedBranch}. Choose a branch with commit history or disable "Only Last Commits".`
       };
     }
-    const changedPaths = collectChangedFilePaths(commitsResult.commits);
+    const changedPaths = commitsResult.changedPaths;
     if (changedPaths.length === 0) {
       return {
         status: "ERROR",
@@ -3946,7 +4074,7 @@ async function handleMixRequest(req, githubToken) {
       };
     }
     onlyPaths = new Set(changedPaths);
-    onlyCommitsText = commitsResult.xmlContent.replace(/\n?<volatile_files>[\s\S]*?<\/volatile_files>/, "");
+    onlyCommitsText = commitsResult.xmlContent;
     onlyCommitsCount = commitsResult.commits.length;
   }
   let scan;
@@ -4494,7 +4622,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "0.80.35",
+        version: "0.80.36",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))

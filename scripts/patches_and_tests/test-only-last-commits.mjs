@@ -6,13 +6,14 @@
  * 1. shouldSkipTarEntry onlyPaths allowlist: include/exclude, .repomixignore* exemption,
  *    intersection with includePaths, empty/undefined allowlist, oversized precedence and
  *    backward-compatible 4-argument calls.
- * 2. Only-mode mixer integration with a mocked fetch (commit list + details + tarball):
- *    only changed tarball files are emitted, <recent_commits> present, <volatile_files>
- *    absent, the 24,000-char metadata cap applies and changedFileCount is reported.
- * 3. Hard errors: failed commit fetch, zero commits and zero resolved paths => status ERROR;
- *    count clamping 1 / 50 / 999 (999 => 50) and the default 30 when omitted.
- * 4. HUD storage defaults (false / 30), clamping and persisted mutual exclusion.
- * 5. HUD source wiring: labels, min/max, disabled state and persistence keys.
+ * 2. Only-mode mixer integration with a mocked fetch (1 commit list + 1 compare + tarball,
+ *    0 per-commit detail calls): only changed tarball files are emitted, <recent_commits>
+ *    present, <volatile_files> absent, compare pagination, rename (previous_filename),
+ *    root-commit/no-parent fallback, 24,000-char metadata cap and changedFileCount.
+ * 3. Hard errors: failed commit list fetch, non-OK compare fetch, zero commits and zero
+ *    resolved paths => status ERROR; count clamping 1 / 50 / 999 (999 => 50) and default 30.
+ * 4. HUD storage defaults (false / 30), shared clamping and persisted mutual exclusion.
+ * 5. HUD source wiring: labels, shared min/max bounds, disabled state and persistence keys.
  */
 
 import assert from 'node:assert/strict';
@@ -147,6 +148,9 @@ globalThis.__onlyMixMocks = {
 const mixerUrl = `data:text/javascript;base64,${Buffer.from(mixerBuild.outputFiles[0].text).toString('base64')}`;
 const { handleMixRequest } = await import(mixerUrl);
 
+const mixLimitsUrl = await bundleUrl('shared/mixLimits.ts');
+const sharedMixLimits = await import(mixLimitsUrl);
+
 const chunkerUrl = await bundleUrl('packages/edge-worker/src/modules/mixChunker.ts');
 const {
   ONLY_LAST_COMMITS_METADATA_CHARS,
@@ -162,27 +166,29 @@ const tarballGz = buildTarGz([
 ]);
 
 const sha = (index) => index.toString(16).padStart(40, '0');
-const makeCommits = (count, filesFn = () => [CHANGED_ONE], titleLength = 0) =>
+const PARENT_SHA = sha(9999);
+const makeCommits = (count, titleLength = 0, { rootCommit = false } = {}) =>
   Array.from({ length: count }, (_, index) => ({
     sha: sha(index),
     title: `${titleLength > 0 ? 'x'.repeat(titleLength) : 'feat: change'} ${index}`,
-    files: filesFn(index),
+    parents: rootCommit && index === count - 1 ? [] : [{ sha: index === count - 1 ? PARENT_SHA : sha(index + 1) }],
   }));
-
-const defaultCommits = () => [
-  { sha: sha(0), title: 'feat: change one', files: [CHANGED_ONE, CHANGED_DOCS_ONLY] },
-  { sha: sha(1), title: 'feat: change two', files: [CHANGED_TWO, CHANGED_ONE] },
-];
 
 const realFetch = globalThis.fetch;
 const listCalls = [];
+const compareCalls = [];
 const detailCalls = [];
 const tarballCalls = [];
 let activeCommits = [];
+let activeComparePages = [];
 let activeFailed = false;
+let activeCompareFailed = false;
 
-const jsonResponse = (value) =>
-  new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+const jsonResponse = (value, extraHeaders = {}) =>
+  new Response(JSON.stringify(value), {
+    status: 200,
+    headers: { 'content-type': 'application/json', ...extraHeaders },
+  });
 
 globalThis.fetch = async (url) => {
   const target = String(url);
@@ -198,28 +204,52 @@ globalThis.fetch = async (url) => {
       activeCommits.map((commit) => ({
         sha: commit.sha,
         commit: { message: commit.title, author: { name: 'Dev', date: '2026-11-20' } },
+        parents: commit.parents ?? [],
       }))
+    );
+  }
+  const compareMatch = target.match(/\/compare\/([^?]+)/);
+  if (compareMatch) {
+    const parsedUrl = new URL(target);
+    const page = Number(parsedUrl.searchParams.get('page') || '1');
+    compareCalls.push({ url: target, spec: decodeURIComponent(compareMatch[1]), page });
+    if (activeCompareFailed) return new Response('compare failed', { status: 500 });
+    const pageData = activeComparePages[page - 1] ?? { files: [] };
+    const headers = pageData.nextPage
+      ? {
+          Link: `<https://api.github.com/repos/test/repo/compare/${compareMatch[1]}?per_page=300&page=${pageData.nextPage}>; rel="next"`,
+        }
+      : {};
+    return jsonResponse(
+      {
+        files: pageData.files.map((entry) =>
+          typeof entry === 'string' ? { filename: entry, status: 'modified' } : entry
+        ),
+      },
+      headers
     );
   }
   const detailMatch = target.match(/\/commits\/([0-9a-f]+)$/);
   if (detailMatch) {
     detailCalls.push(detailMatch[1]);
-    const commit = activeCommits.find((candidate) => candidate.sha === detailMatch[1]);
-    if (!commit) throw new Error(`Unexpected commit detail request: ${target}`);
-    return jsonResponse({
-      commit: { message: commit.title, author: { name: 'Dev', date: '2026-11-20' } },
-      files: commit.files.map((file) => ({ filename: file, status: 'modified' })),
-    });
+    throw new Error(`Only-mode must not issue per-commit detail request: ${target}`);
   }
   throw new Error(`Unexpected fetch: ${target}`);
 };
 
 async function runMix(overrides, plan = {}) {
   listCalls.length = 0;
+  compareCalls.length = 0;
   detailCalls.length = 0;
   tarballCalls.length = 0;
   activeFailed = plan.failed === true;
-  activeCommits = plan.commits ?? makeCommits(plan.count ?? 2);
+  activeCompareFailed = plan.compareFailed === true;
+  activeCommits = plan.commits ?? makeCommits(plan.count ?? 2, 0, { rootCommit: plan.rootCommit });
+  if (plan.comparePages) {
+    activeComparePages = plan.comparePages;
+  } else {
+    activeComparePages = [{ files: plan.compareFiles ?? [CHANGED_ONE, CHANGED_DOCS_ONLY, CHANGED_TWO] }];
+  }
   return handleMixRequest({ repo: 'test/repo', branch: 'main', ...overrides }, 'token');
 }
 
@@ -227,13 +257,15 @@ const contentFiles = (xml) =>
   Array.from(xml.matchAll(/  <file path="([^"]+)"><!\[CDATA\[/g), (match) => match[1]);
 
 {
-  const result = await runMix({ onlyLastCommits: true }, { commits: defaultCommits() });
+  const result = await runMix({ onlyLastCommits: true });
   assert.equal(result.status, 'OK', `only-mode mix succeeds: ${result.errorMessage || ''}`);
   assert.equal(result.headOid, HEAD_OID);
   assert.equal(tarballCalls.length, 1, 'tarball is fetched exactly once');
   assert.equal(listCalls.length, 1, 'commit list is fetched exactly once');
-  assert.equal(listCalls[0], 30, 'omitted count defaults to 30');
-  assert.equal(detailCalls.length, 2, 'one detail request per listed commit');
+  assert.equal(listCalls[0], sharedMixLimits.DEFAULT_LAST_COMMITS_COUNT, 'omitted count defaults to shared default');
+  assert.equal(compareCalls.length, 1, 'compare endpoint is fetched exactly once');
+  assert.equal(compareCalls[0].spec, `${PARENT_SHA}...${sha(0)}`, 'compare uses oldest first parent to newest');
+  assert.equal(detailCalls.length, 0, 'only-mode issues zero per-commit detail calls');
   assert.ok(result.xmlContent.includes('<recent_commits>'), 'only-mode embeds recent commit metadata');
   assert.equal(result.xmlContent.includes('<volatile_files>'), false, 'only-mode omits <volatile_files>');
   assert.deepEqual(
@@ -248,42 +280,118 @@ const contentFiles = (xml) =>
   assert.equal(result.stats.changedFileCount, 3, 'changedFileCount reports the union of changed paths');
   assert.equal(result.stats.recentCommitsCount, 2, 'metadata commit count is reported');
   assert.equal(result.stats.volatileFilesCount, 0, 'only-mode reports no volatile files');
-  console.log('PASS: only-mode mix emits changed files only, with recent_commits and no volatile_files');
+  console.log('PASS: only-mode mix uses 1 list + 1 compare (0 detail calls) and emits changed files only');
 }
 
 {
-  for (const [requested, expected] of [[1, 1], [50, 50], [999, 50]]) {
+  for (const [requested, expected] of [
+    [sharedMixLimits.MIN_LAST_COMMITS_COUNT, sharedMixLimits.MIN_LAST_COMMITS_COUNT],
+    [sharedMixLimits.MAX_LAST_COMMITS_COUNT, sharedMixLimits.MAX_LAST_COMMITS_COUNT],
+    [999, sharedMixLimits.MAX_LAST_COMMITS_COUNT],
+  ]) {
     const result = await runMix(
       { onlyLastCommits: true, recentCommitsCount: requested },
       { count: expected }
     );
     assert.equal(result.status, 'OK', `count ${requested} mix succeeds: ${result.errorMessage || ''}`);
+    assert.equal(listCalls.length, 1);
     assert.equal(listCalls[0], expected, `requested count ${requested} clamps to ${expected}`);
-    assert.equal(detailCalls.length, expected, `detail requests follow the clamped count ${expected}`);
+    assert.equal(compareCalls.length, 1, 'compare remains 1 call regardless of commit depth');
+    assert.equal(detailCalls.length, 0, 'zero detail calls regardless of commit depth');
   }
-  console.log('PASS: only-mode count clamps to 1..50 (999 => 50)');
+  console.log('PASS: only-mode count clamps to 1..50 (999 => 50) with depth-independent 1 list + 1 compare');
+}
+
+{
+  const result = await runMix(
+    { onlyLastCommits: true },
+    {
+      comparePages: [
+        { files: [CHANGED_ONE], nextPage: 2 },
+        { files: [CHANGED_TWO] },
+      ],
+    }
+  );
+  assert.equal(result.status, 'OK', `paginated compare succeeds: ${result.errorMessage || ''}`);
+  assert.equal(compareCalls.length, 2, 'follows Link rel=next pagination across compare pages');
+  assert.equal(detailCalls.length, 0, 'paginated compare issues zero detail calls');
+  assert.deepEqual(
+    contentFiles(result.xmlContent).sort(),
+    ['.repomixignore', CHANGED_ONE, CHANGED_TWO].sort(),
+    'collects changed files across all compare pages'
+  );
+  console.log('PASS: compare Link rel="next" pagination aggregates changed paths');
+}
+
+{
+  const result = await runMix(
+    { onlyLastCommits: true },
+    {
+      compareFiles: [{ filename: CHANGED_TWO, previous_filename: CHANGED_ONE, status: 'renamed' }],
+    }
+  );
+  assert.equal(result.status, 'OK', `rename compare succeeds: ${result.errorMessage || ''}`);
+  assert.equal(compareCalls.length, 1);
+  assert.equal(detailCalls.length, 0);
+  assert.deepEqual(
+    contentFiles(result.xmlContent).sort(),
+    ['.repomixignore', CHANGED_ONE, CHANGED_TWO].sort(),
+    'includes both filename and previous_filename on renames'
+  );
+  assert.equal(result.stats.changedFileCount, 2);
+  console.log('PASS: rename compare entries include previous_filename');
+}
+
+{
+  const result = await runMix(
+    { onlyLastCommits: true },
+    { count: 2, rootCommit: true, compareFiles: [CHANGED_ONE] }
+  );
+  assert.equal(result.status, 'OK', `root-commit fallback succeeds: ${result.errorMessage || ''}`);
+  assert.equal(compareCalls.length, 1);
+  assert.equal(compareCalls[0].spec, `${sha(1)}...${sha(0)}`, 'falls back to oldest...newest when oldest has no parent');
+  assert.equal(detailCalls.length, 0);
+  console.log('PASS: root-commit / no-parent fallback compares oldest...newest');
 }
 
 {
   const failed = await runMix({ onlyLastCommits: true }, { failed: true });
-  assert.equal(failed.status, 'ERROR', 'failed commit fetch is a hard error');
+  assert.equal(failed.status, 'ERROR', 'failed commit list fetch is a hard error');
   assert.match(failed.errorMessage, /could not load the commit history/, 'failed fetch message is actionable');
   assert.equal(failed.xmlContent, '', 'failed fetch never falls back to a full-repo mix');
+  assert.equal(compareCalls.length, 0);
+  assert.equal(detailCalls.length, 0);
+
+  const failedCompare = await runMix({ onlyLastCommits: true }, { compareFailed: true });
+  assert.equal(failedCompare.status, 'ERROR', 'non-OK compare fetch is a hard error');
+  assert.match(failedCompare.errorMessage, /could not load the commit history/, 'failed compare message is actionable');
+  assert.equal(failedCompare.xmlContent, '', 'failed compare never falls back to a full-repo mix');
+  assert.equal(compareCalls.length, 1);
+  assert.equal(detailCalls.length, 0);
 
   const empty = await runMix({ onlyLastCommits: true }, { commits: [] });
   assert.equal(empty.status, 'ERROR', 'zero commits is a hard error');
   assert.match(empty.errorMessage, /found no commits/, 'zero-commit message is actionable');
+  assert.equal(compareCalls.length, 0);
 
-  const noPaths = await runMix({ onlyLastCommits: true }, { commits: makeCommits(2, () => []) });
+  const noPaths = await runMix({ onlyLastCommits: true }, { compareFiles: [] });
   assert.equal(noPaths.status, 'ERROR', 'zero changed paths is a hard error');
   assert.match(noPaths.errorMessage, /found no changed file paths/, 'zero-path message is actionable');
-  console.log('PASS: failed/zero commits/zero paths return ERROR without full-repo fallback');
+  assert.equal(compareCalls.length, 1);
+  assert.equal(detailCalls.length, 0);
+  console.log('PASS: failed list, non-OK compare, zero commits and zero paths return ERROR without full-repo fallback');
 }
 
 {
-  const longCommits = makeCommits(50, () => [CHANGED_ONE], 900);
-  const result = await runMix({ onlyLastCommits: true, recentCommitsCount: 50 }, { commits: longCommits });
+  const longCommits = makeCommits(sharedMixLimits.MAX_LAST_COMMITS_COUNT, 900);
+  const result = await runMix(
+    { onlyLastCommits: true, recentCommitsCount: sharedMixLimits.MAX_LAST_COMMITS_COUNT },
+    { commits: longCommits, compareFiles: [CHANGED_ONE] }
+  );
   assert.equal(result.status, 'OK', `metadata mix succeeds: ${result.errorMessage || ''}`);
+  assert.equal(listCalls.length, 1);
+  assert.equal(compareCalls.length, 1);
+  assert.equal(detailCalls.length, 0);
   const start = result.xmlContent.indexOf('<recent_commits>');
   const markerIndex = result.xmlContent.indexOf(RECENT_COMMITS_TRUNCATION_MARKER, start);
   const closingIndex = result.xmlContent.indexOf('</recent_commits>', start);
@@ -320,28 +428,31 @@ function installStorage(initial = {}) {
 
 {
   installStorage();
+  assert.equal(MIN_LAST_COMMITS_COUNT, sharedMixLimits.MIN_LAST_COMMITS_COUNT, 'storage re-exports shared MIN');
+  assert.equal(DEFAULT_LAST_COMMITS_COUNT, sharedMixLimits.DEFAULT_LAST_COMMITS_COUNT, 'storage re-exports shared DEFAULT');
+  assert.equal(MAX_LAST_COMMITS_COUNT, sharedMixLimits.MAX_LAST_COMMITS_COUNT, 'storage re-exports shared MAX');
   assert.equal(DEFAULT_HUD_CONFIG.onlyLastCommits, false, 'only-last-commits defaults to off');
   assert.equal(DEFAULT_HUD_CONFIG.lastCommitsCount, DEFAULT_LAST_COMMITS_COUNT, 'count defaults to the shared constant');
   assert.equal(DEFAULT_LAST_COMMITS_COUNT, 30, 'default count is 30');
   const loaded = loadHudConfig();
   assert.equal(loaded.onlyLastCommits, false, 'new installation loads only-mode unchecked');
-  assert.equal(loaded.lastCommitsCount, 30, 'new installation loads count 30');
-  console.log('PASS: HUD storage defaults are false / 30');
+  assert.equal(loaded.lastCommitsCount, DEFAULT_LAST_COMMITS_COUNT, 'new installation loads shared default count');
+  console.log('PASS: HUD storage defaults are false / 30 from shared mixLimits');
 }
 
 {
   assert.equal(MIN_LAST_COMMITS_COUNT, 1);
   assert.equal(MAX_LAST_COMMITS_COUNT, 50);
-  assert.equal(clampLastCommitsCount('0'), 1, 'count clamps up to 1');
-  assert.equal(clampLastCommitsCount('999'), 50, 'count clamps down to 50');
+  assert.equal(clampLastCommitsCount('0'), MIN_LAST_COMMITS_COUNT, 'count clamps up to MIN');
+  assert.equal(clampLastCommitsCount('999'), MAX_LAST_COMMITS_COUNT, 'count clamps down to MAX');
   assert.equal(clampLastCommitsCount('25'), 25, 'in-range count is preserved');
-  assert.equal(clampLastCommitsCount('nope'), 30, 'invalid count falls back to 30');
+  assert.equal(clampLastCommitsCount('nope'), DEFAULT_LAST_COMMITS_COUNT, 'invalid count falls back to DEFAULT');
 
   const store = installStorage();
   saveHudConfig({ lastCommitsCount: 999 });
-  assert.equal(store.get('last_commits_count'), '50', 'saved count clamps to 50');
+  assert.equal(store.get('last_commits_count'), String(MAX_LAST_COMMITS_COUNT), 'saved count clamps to MAX');
   saveHudConfig({ lastCommitsCount: 0 });
-  assert.equal(store.get('last_commits_count'), '1', 'saved count clamps to 1');
+  assert.equal(store.get('last_commits_count'), String(MIN_LAST_COMMITS_COUNT), 'saved count clamps to MIN');
   console.log('PASS: HUD count clamping is persisted');
 }
 
@@ -378,15 +489,17 @@ function installStorage(initial = {}) {
   assert.equal(count(domSource, '🕒 Last Commits'), 1, 'exactly one 🕒 Last Commits label');
   assert.equal(count(domSource, '🕒 Only Last Commits'), 1, 'exactly one 🕒 Only Last Commits label');
   assert.equal(domSource.includes('Letzte Commits'), false, 'no German commit labels remain');
-  assert.ok(domSource.includes("lastCommitsCountInput.min = '1'"), 'count input min=1');
-  assert.ok(domSource.includes("lastCommitsCountInput.max = '50'"), 'count input max=50');
+  assert.ok(domSource.includes('shared/mixLimits'), 'hudDomTree imports shared mixLimits');
+  assert.ok(domSource.includes('lastCommitsCountInput.min = String(MIN_LAST_COMMITS_COUNT)'), 'count input min derives from MIN_LAST_COMMITS_COUNT');
+  assert.ok(domSource.includes('lastCommitsCountInput.max = String(MAX_LAST_COMMITS_COUNT)'), 'count input max derives from MAX_LAST_COMMITS_COUNT');
   assert.ok(domSource.includes('lastCommitsCountInput.disabled = config.onlyLastCommits !== true'), 'count input starts disabled unless only-mode is on');
   assert.ok(bindingsSource.includes('dom.lastCommitsCountInput.disabled = !config.onlyLastCommits'), 'count input disabled state follows only-mode');
   assert.ok(bindingsSource.includes('saveHudConfig({ lastCommitsCount: safe })'), 'count changes persist');
   assert.ok(/onlyLastCommits:\s*config\.onlyLastCommits/.test(bindingsSource), 'only-mode toggle persists its state');
+  assert.ok(storageSource.includes("shared/mixLimits"), 'storage re-exports shared mixLimits');
   assert.ok(storageSource.includes("setStoredValue('only_last_commits'"), 'only_last_commits is persisted');
   assert.ok(storageSource.includes("setStoredValue('last_commits_count'"), 'last_commits_count is persisted');
-  console.log('PASS: HUD labels, count bounds, disabled wiring and persistence keys');
+  console.log('PASS: HUD labels, shared count bounds, disabled wiring and persistence keys');
 }
 
 console.log('Only-last-commits contract: PASS');

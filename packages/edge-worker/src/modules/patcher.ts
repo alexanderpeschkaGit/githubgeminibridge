@@ -165,9 +165,7 @@ export async function handlePatchRequest(
         const fileContexts = buildFailedFileContexts(
           errors,
           ctx.existingFiles,
-          patchResult.resultingFiles,
-          ctx.commitBranch,
-          ctx.commitExpectedHeadOid
+          patchResult.resultingFiles
         );
         return {
           kind: 'EARLY_RETURN',

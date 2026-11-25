@@ -1,5 +1,11 @@
 import { PLATFORM_MIX_LIMITS, type HudConfig } from '../types';
 import {
+  DEFAULT_LAST_COMMITS_COUNT,
+  MIN_LAST_COMMITS_COUNT,
+  MAX_LAST_COMMITS_COUNT,
+  clampLastCommitsCount,
+} from '../../../../shared/mixLimits';
+import {
   detectClientPlatform,
   getActivePlatformLimits,
   getMaxChunkCharsStorageKey,
@@ -95,15 +101,12 @@ export function getActiveProfileId(): AccountProfileId {
   return getStoredValue('active_profile', 'account1') === 'account2' ? 'account2' : 'account1';
 }
 
-export const DEFAULT_LAST_COMMITS_COUNT = 30;
-export const MIN_LAST_COMMITS_COUNT = 1;
-export const MAX_LAST_COMMITS_COUNT = 50;
-
-export function clampLastCommitsCount(value: unknown): number {
-  const parsed = typeof value === 'number' ? value : parseInt(String(value ?? ''), 10);
-  if (!Number.isFinite(parsed)) return DEFAULT_LAST_COMMITS_COUNT;
-  return Math.min(MAX_LAST_COMMITS_COUNT, Math.max(MIN_LAST_COMMITS_COUNT, Math.trunc(parsed)));
-}
+export {
+  DEFAULT_LAST_COMMITS_COUNT,
+  MIN_LAST_COMMITS_COUNT,
+  MAX_LAST_COMMITS_COUNT,
+  clampLastCommitsCount,
+};
 
 export const DEFAULT_HUD_CONFIG: HudConfig = {
   workerUrl: 'https://gemini-git-bridge.sikanda.workers.dev',
@@ -115,7 +118,6 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   branch: 'main',
   targetBranch: '',
   includePaths: [],
-  autoPilot: false,
   persistToGitHub: false,
   // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
   maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
@@ -198,7 +200,6 @@ export function loadHudConfig(): HudConfig {
   const repo = sanitizeRepo(readProfile('owner_repo', a2 ? '' : DEFAULT_HUD_CONFIG.repo));
   const branch = readProfile('branch', a2 ? '' : DEFAULT_HUD_CONFIG.branch);
   const targetBranch = readProfile('target_branch', a2 ? '' : DEFAULT_HUD_CONFIG.targetBranch ?? '');
-  const autoPilotStr = getStoredValue('auto_pilot', 'false');
   const persistStr = getStoredValue('persist_to_github', 'false');
   const includePathsStr = getStoredValue('include_paths', '');
   const includeRecentCommitsStr = getStoredValue('include_recent_commits', 'false');
@@ -238,7 +239,6 @@ export function loadHudConfig(): HudConfig {
     branch,
     targetBranch,
     includePaths,
-    autoPilot: autoPilotStr === 'true',
     persistToGitHub: persistStr === 'true',
     maxChunkChars,
     includeRecentCommits,
@@ -277,9 +277,6 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
   if (cfg.targetBranch !== undefined) {
     setStoredValue('target_branch', sanitizeNoGithubPat(updated.targetBranch || '', 'targetBranch'));
     setStoredValue(`${profile}_target_branch`, sanitizeNoGithubPat(updated.targetBranch || '', 'targetBranch'));
-  }
-  if (cfg.autoPilot !== undefined) {
-    setStoredValue('auto_pilot', updated.autoPilot ? 'true' : 'false');
   }
   if (cfg.persistToGitHub !== undefined) {
     setStoredValue('persist_to_github', updated.persistToGitHub ? 'true' : 'false');

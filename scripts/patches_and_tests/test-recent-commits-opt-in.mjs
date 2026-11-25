@@ -74,8 +74,8 @@ globalThis.__mixMocks = {
       failed: false,
     };
   },
-  collectChangedFilePaths() {
-    return [];
+  async fetchOnlyLastCommits() {
+    throw new Error('fetchOnlyLastCommits should not be called when onlyLastCommits is not enabled');
   },
 };
 
@@ -103,8 +103,8 @@ const mixerBuild = await esbuild.build({
         contents: `
           export const fetchRecentCommitsAndVolatileFiles = (...args) =>
             globalThis.__mixMocks.fetchRecentCommitsAndVolatileFiles(...args);
-          export const collectChangedFilePaths = (...args) =>
-            globalThis.__mixMocks.collectChangedFilePaths(...args);
+          export const fetchOnlyLastCommits = (...args) =>
+            globalThis.__mixMocks.fetchOnlyLastCommits(...args);
         `,
         loader: 'js',
       }));

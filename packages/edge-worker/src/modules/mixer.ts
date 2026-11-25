@@ -1,7 +1,8 @@
 import type { MixRequest, MixResponse } from '../types';
+import { clampLastCommitsCount } from '../../../../shared/mixLimits';
 import { parseRepoOwner, getBranchHeadOid, commitSingleFileViaGraphQL, BranchNotFoundError } from '../utils/github';
 import { buildChunkedMixXml, ONLY_LAST_COMMITS_METADATA_CHARS } from './mixChunker';
-import { collectChangedFilePaths, fetchRecentCommitsAndVolatileFiles } from './recentCommits';
+import { fetchOnlyLastCommits, fetchRecentCommitsAndVolatileFiles } from './recentCommits';
 import { scanTarGzipStream, TarScanError, type TarScanResult } from './mixerTarScan';
 
 // Preserve the historical module surface for existing importers.
@@ -74,9 +75,9 @@ export async function handleMixRequest(
     (req.branch || '').trim().replace(/^refs\/heads\//, '') || 'main';
   const tarUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tarball/${encodeURIComponent(resolvedBranch)}`;
   const onlyLastCommits = req.onlyLastCommits === true;
-  const requestedOnlyCount = Math.min(50, Math.max(1, req.recentCommitsCount ?? 30));
+  const requestedOnlyCount = clampLastCommitsCount(req.recentCommitsCount);
   const onlyCommitsPromise = onlyLastCommits
-    ? fetchRecentCommitsAndVolatileFiles(owner, repo, resolvedBranch, githubToken, requestedOnlyCount, { maxCount: 50 })
+    ? fetchOnlyLastCommits(owner, repo, resolvedBranch, githubToken, requestedOnlyCount)
     : undefined;
 
   const res = await fetch(tarUrl, {
@@ -134,7 +135,7 @@ export async function handleMixRequest(
         errorMessage: `Only Last Commits mode found no commits on ${owner}/${repo}@${resolvedBranch}. Choose a branch with commit history or disable "Only Last Commits".`
       };
     }
-    const changedPaths = collectChangedFilePaths(commitsResult.commits);
+    const changedPaths = commitsResult.changedPaths;
     if (changedPaths.length === 0) {
       return {
         status: 'ERROR',
@@ -145,7 +146,7 @@ export async function handleMixRequest(
       };
     }
     onlyPaths = new Set(changedPaths);
-    onlyCommitsText = commitsResult.xmlContent.replace(/\n?<volatile_files>[\s\S]*?<\/volatile_files>/, '');
+    onlyCommitsText = commitsResult.xmlContent;
     onlyCommitsCount = commitsResult.commits.length;
   }
 

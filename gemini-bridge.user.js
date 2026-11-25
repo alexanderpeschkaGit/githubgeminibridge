@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.35
+// @version      0.80.36
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -66,6 +66,16 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   };
   function getPlatformMixLimits(platform) {
     return platform === "aistudio" ? PLATFORM_MIX_LIMITS.aistudio : PLATFORM_MIX_LIMITS.gemini;
+  }
+
+  // ../../shared/mixLimits.ts
+  var MIN_LAST_COMMITS_COUNT = 1;
+  var DEFAULT_LAST_COMMITS_COUNT = 30;
+  var MAX_LAST_COMMITS_COUNT = 50;
+  function clampLastCommitsCount(value) {
+    const parsed = typeof value === "number" ? value : parseInt(String(value ?? ""), 10);
+    if (!Number.isFinite(parsed)) return DEFAULT_LAST_COMMITS_COUNT;
+    return Math.min(MAX_LAST_COMMITS_COUNT, Math.max(MIN_LAST_COMMITS_COUNT, Math.trunc(parsed)));
   }
 
   // src/services/platform.ts
@@ -153,14 +163,6 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   function getActiveProfileId() {
     return getStoredValue("active_profile", "account1") === "account2" ? "account2" : "account1";
   }
-  var DEFAULT_LAST_COMMITS_COUNT = 30;
-  var MIN_LAST_COMMITS_COUNT = 1;
-  var MAX_LAST_COMMITS_COUNT = 50;
-  function clampLastCommitsCount(value) {
-    const parsed = typeof value === "number" ? value : parseInt(String(value ?? ""), 10);
-    if (!Number.isFinite(parsed)) return DEFAULT_LAST_COMMITS_COUNT;
-    return Math.min(MAX_LAST_COMMITS_COUNT, Math.max(MIN_LAST_COMMITS_COUNT, Math.trunc(parsed)));
-  }
   var DEFAULT_HUD_CONFIG = {
     workerUrl: "https://gemini-git-bridge.sikanda.workers.dev",
     // No bundled credential: the WORKER_SECRET is entered once in the HUD panel and kept
@@ -171,7 +173,6 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     branch: "main",
     targetBranch: "",
     includePaths: [],
-    autoPilot: false,
     persistToGitHub: false,
     // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
     maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
@@ -235,7 +236,6 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const repo = sanitizeRepo(readProfile("owner_repo", a2 ? "" : DEFAULT_HUD_CONFIG.repo));
     const branch = readProfile("branch", a2 ? "" : DEFAULT_HUD_CONFIG.branch);
     const targetBranch = readProfile("target_branch", a2 ? "" : DEFAULT_HUD_CONFIG.targetBranch ?? "");
-    const autoPilotStr = getStoredValue("auto_pilot", "false");
     const persistStr = getStoredValue("persist_to_github", "false");
     const includePathsStr = getStoredValue("include_paths", "");
     const includeRecentCommitsStr = getStoredValue("include_recent_commits", "false");
@@ -269,7 +269,6 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       branch,
       targetBranch,
       includePaths,
-      autoPilot: autoPilotStr === "true",
       persistToGitHub: persistStr === "true",
       maxChunkChars,
       includeRecentCommits,
@@ -306,9 +305,6 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     if (cfg.targetBranch !== void 0) {
       setStoredValue("target_branch", sanitizeNoGithubPat(updated.targetBranch || "", "targetBranch"));
       setStoredValue(`${profile}_target_branch`, sanitizeNoGithubPat(updated.targetBranch || "", "targetBranch"));
-    }
-    if (cfg.autoPilot !== void 0) {
-      setStoredValue("auto_pilot", updated.autoPilot ? "true" : "false");
     }
     if (cfg.persistToGitHub !== void 0) {
       setStoredValue("persist_to_github", updated.persistToGitHub ? "true" : "false");
@@ -1468,8 +1464,8 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     onlyLastCommitsLabel.appendChild(onlyLastCommitsText);
     const lastCommitsCountInput = createHudElement("input", "hud-input hud-commits-count");
     lastCommitsCountInput.type = "number";
-    lastCommitsCountInput.min = "1";
-    lastCommitsCountInput.max = "50";
+    lastCommitsCountInput.min = String(MIN_LAST_COMMITS_COUNT);
+    lastCommitsCountInput.max = String(MAX_LAST_COMMITS_COUNT);
     lastCommitsCountInput.value = String(config.lastCommitsCount);
     lastCommitsCountInput.disabled = config.onlyLastCommits !== true;
     togglesCluster.appendChild(recentCommitsLabel);
@@ -2574,7 +2570,6 @@ ${promptText}` : promptText).replace(/\u200B/g, "");
   }
 
   // src/services/selfHealing.ts
-  var MAX_SELF_HEALING_RETRIES = 3;
   var MAX_SELF_HEALING_PROMPT_CHARS = 24e3;
   function stripTargetSnippetTail(message) {
     return message.replace(/\s*Target snippet:(?:\r?\n| )[\s\S]*?(?=\s*\(Note: target branch\b|$)/i, "").trim();
@@ -2763,16 +2758,6 @@ Fix Instructions:
     );
     const fullPrompt = `${corePrompt}${groundTruth}`;
     return fullPrompt.length <= maxChars ? fullPrompt : fullPrompt.slice(0, maxChars);
-  }
-  function shouldTriggerSelfHealing(response, _autoPilot, currentRetryCount) {
-    if (response.status === "COMMITTED") {
-      return { trigger: false, nextRetryCount: 0, reason: "COMMITTED_SUCCESS" };
-    }
-    return { trigger: false, nextRetryCount: currentRetryCount, reason: "MANUAL_CONFIRMATION_REQUIRED" };
-  }
-  function executeSelfHealingTurn(response, cfg, state, _autoSubmit = false, _targetFiles) {
-    const evalResult = shouldTriggerSelfHealing(response, cfg.autoPilot, state.retryCount);
-    return { triggered: false, nextRetryCount: evalResult.nextRetryCount, reason: evalResult.reason };
   }
   function injectManualRepairPrompt(errors, cfg, state, options) {
     if (!Array.isArray(errors) || errors.length === 0) {
@@ -4290,10 +4275,7 @@ Fix Instructions:
       state,
       openPanel,
       updateState: (partial) => updateState(partial),
-      onApplyPatchCustom,
-      onMarkQueueSuperseded: (ids) => {
-        supersededPatchIds = new Set(ids);
-      }
+      onApplyPatchCustom
     });
     const handleCheckPatch = async (patch) => {
       openPanel();
@@ -4321,10 +4303,7 @@ Fix Instructions:
         openPanel,
         updateState: (partial) => updateState(partial),
         dryRun: true,
-        isFocused: false,
-        onMarkQueueSuperseded: (ids) => {
-          supersededPatchIds = new Set(ids);
-        }
+        isFocused: false
       });
     };
     dom.applyAllBtn.onclick = async () => {
@@ -4374,10 +4353,7 @@ Fix Instructions:
         openPanel,
         updateState: (partial) => updateState(partial),
         dryRun: false,
-        isFocused: false,
-        onMarkQueueSuperseded: (ids) => {
-          supersededPatchIds = new Set(ids);
-        }
+        isFocused: false
       });
     };
     const controller = {

@@ -115,8 +115,6 @@ const selfHealingModule = await import(
 );
 const {
   buildSelfHealingPrompt,
-  shouldTriggerSelfHealing,
-  executeSelfHealingTurn,
   injectManualRepairPrompt,
 } = selfHealingModule;
 
@@ -432,19 +430,6 @@ const cappedPrompt = buildSelfHealingPrompt(
 assert.ok(cappedPrompt.length <= 3_200, `enforces maxPromptChars budget (got ${cappedPrompt.length})`);
 
 // 4. Manual-only invariant verification
-const triggerPreflight = shouldTriggerSelfHealing(patchRes, true, 0);
-assert.deepEqual(
-  triggerPreflight,
-  { trigger: false, nextRetryCount: 0, reason: 'MANUAL_CONFIRMATION_REQUIRED' },
-  'shouldTriggerSelfHealing never auto-triggers even when autoPilot=true'
-);
-const triggerCommitted = shouldTriggerSelfHealing({ status: 'COMMITTED' }, true, 5);
-assert.deepEqual(
-  triggerCommitted,
-  { trigger: false, nextRetryCount: 0, reason: 'COMMITTED_SUCCESS' },
-  'COMMITTED resets retry count without triggering'
-);
-
 const mockConfig = {
   workerUrl: 'https://example.workers.dev',
   workerSecret: 'secret',
@@ -453,7 +438,6 @@ const mockConfig = {
   branch: 'main',
   targetBranch: 'lowBand',
   includePaths: [],
-  autoPilot: true,
   persistToGitHub: false,
   maxChunkChars: 85_000,
   includeRecentCommits: false,
@@ -475,10 +459,6 @@ const mockState = {
 };
 
 injectCalls.length = 0;
-const legacyAutoResult = executeSelfHealingTurn(patchRes, mockConfig, mockState, true, allTargetFiles);
-assert.equal(legacyAutoResult.triggered, false, 'legacy executeSelfHealingTurn never triggers automatically');
-assert.equal(injectCalls.length, 0, 'legacy executeSelfHealingTurn never injects a prompt');
-
 nextInjectReturn = false;
 const missingInputResult = injectManualRepairPrompt(patchRes.errors, mockConfig, mockState);
 assert.equal(missingInputResult.injected, false, 'returns injected: false when prompt input is missing');
@@ -622,5 +602,145 @@ const createSyntaxRes = await handlePatchRequest(
 assert.equal(createSyntaxRes.status, 'PREFLIGHT_FAILED');
 assert.equal(createSyntaxRes.fileContexts.length, 1);
 assert.equal(createSyntaxRes.fileContexts[0].source, 'post_patch');
+
+// 6a. Multi-block insert-then-fail reports committed-baseline line coordinates and live baseline excerpt
+const shiftLines = [];
+for (let i = 1; i <= 190; i++) {
+  if (i === 15) {
+    shiftLines.push('export const SHIFT_ANCHOR = 1;');
+  } else if (i === 155) {
+    shiftLines.push('export function evaluateBaselineCoords(flag: boolean) {');
+    shiftLines.push('  const mode = flag ? "live-a" : "live-b";');
+    shiftLines.push('  return mode;');
+    shiftLines.push('}');
+  } else {
+    shiftLines.push(`// shift baseline line ${i}`);
+  }
+}
+const OID_SHIFT = '5555555555555555555555555555555555555555';
+const shiftBaseline = shiftLines.join('\n');
+branches.set('shift-main', {
+  headOid: OID_SHIFT,
+  files: { 'src/MultiBlockShift.ts': shiftBaseline },
+});
+
+const insertedTwentyLines = Array.from({ length: 20 }, (_, idx) => `export const INSERTED_${idx + 1} = ${idx + 1};`).join('\n');
+const shiftPatchRes = await handlePatchRequest(
+  {
+    repo: 'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+    branch: 'shift-main',
+    expectedHeadOid: OID_SHIFT,
+    payload: {
+      commitMessage: 'fix: insert then fail at drifted anchor',
+      patches: [
+        {
+          path: 'src/MultiBlockShift.ts',
+          action: 'modify',
+          blocks: [
+            {
+              search: 'export const SHIFT_ANCHOR = 1;',
+              replace: `export const SHIFT_ANCHOR = 1;\n${insertedTwentyLines}`,
+            },
+            {
+              search: 'export function evaluateBaselineCoords(flag: boolean) {\n  const mode = flag ? "wrong-a" : "wrong-b";\n  return mode;',
+              replace: 'export function evaluateBaselineCoords(flag: boolean) {\n  const mode = flag ? "next-a" : "next-b";\n  return mode;',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  'ghp_test_token'
+);
+
+assert.equal(shiftPatchRes.status, 'PREFLIGHT_FAILED');
+const shiftErr = shiftPatchRes.errors.find(
+  (e) => e.file === 'src/MultiBlockShift.ts' && e.stage === 'SEARCH_REPLACE' && e.blockIndex === 2
+);
+assert.ok(shiftErr, 'captures block 2 SEARCH_REPLACE failure after block 1 insert');
+assert.ok(
+  shiftErr.actualLineStart >= 153 && shiftErr.actualLineStart <= 157,
+  `actualLineStart must be in committed baseline coordinates near 155, not shifted +20 (got ${shiftErr.actualLineStart})`
+);
+const shiftLiveCtx = shiftPatchRes.fileContexts.find(
+  (c) => c.path === 'src/MultiBlockShift.ts' && c.source === 'live'
+);
+assert.ok(shiftLiveCtx, 'emits live baseline context for multi-block insert-then-fail');
+assert.ok(
+  shiftLiveCtx.content.includes('evaluateBaselineCoords') && !shiftLiveCtx.content.includes('INSERTED_1'),
+  'live baseline excerpt centers on baseline line 155 without inserted working-buffer lines'
+);
+
+// 6b. Syntax error on modified >140-line file after earlier insert windows the changed baseline region in live context
+const syntaxShiftLines = [];
+for (let i = 1; i <= 200; i++) {
+  if (i === 15) {
+    syntaxShiftLines.push('export const SYNTAX_TOP_ANCHOR = true;');
+  } else if (i === 160) {
+    syntaxShiftLines.push('export function computeTailValue(input: number) {');
+    syntaxShiftLines.push('  return input + 1;');
+    syntaxShiftLines.push('}');
+  } else {
+    syntaxShiftLines.push(`// syntax shift line ${i}`);
+  }
+}
+const OID_SYNTAX_SHIFT = '6666666666666666666666666666666666666666';
+branches.set('syntax-shift-main', {
+  headOid: OID_SYNTAX_SHIFT,
+  files: { 'src/SyntaxShift.ts': syntaxShiftLines.join('\n') },
+});
+
+const insertedFifteenLines = Array.from({ length: 15 }, (_, idx) => `export const SYN_INS_${idx + 1} = ${idx + 1};`).join('\n');
+const syntaxShiftRes = await handlePatchRequest(
+  {
+    repo: 'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+    branch: 'syntax-shift-main',
+    expectedHeadOid: OID_SYNTAX_SHIFT,
+    payload: {
+      commitMessage: 'fix: shift lines then introduce syntax error at tail',
+      patches: [
+        {
+          path: 'src/SyntaxShift.ts',
+          action: 'modify',
+          blocks: [
+            {
+              search: 'export const SYNTAX_TOP_ANCHOR = true;',
+              replace: `export const SYNTAX_TOP_ANCHOR = true;\n${insertedFifteenLines}`,
+            },
+            {
+              search: 'export function computeTailValue(input: number) {\n  return input + 1;\n}',
+              replace: 'export function computeTailValue(input: number) {\n  return (input + 1;\n}',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  'ghp_test_token'
+);
+
+assert.equal(syntaxShiftRes.status, 'PREFLIGHT_FAILED');
+assert.ok(
+  syntaxShiftRes.errors.some((e) => e.file === 'src/SyntaxShift.ts' && e.stage === 'OXC_SYNTAX'),
+  'detects OXC_SYNTAX error in modified tail function'
+);
+const syntaxShiftLiveCtx = syntaxShiftRes.fileContexts.find(
+  (c) => c.path === 'src/SyntaxShift.ts' && c.source === 'live'
+);
+const syntaxShiftPostCtx = syntaxShiftRes.fileContexts.find(
+  (c) => c.path === 'src/SyntaxShift.ts' && c.source === 'post_patch'
+);
+assert.ok(syntaxShiftLiveCtx, 'emits live baseline context for modified file syntax error');
+assert.ok(syntaxShiftPostCtx, 'emits post_patch context for modified file syntax error');
+assert.ok(
+  syntaxShiftLiveCtx.content.includes('export function computeTailValue(input: number)') &&
+    syntaxShiftLiveCtx.content.includes('return input + 1;') &&
+    !syntaxShiftLiveCtx.content.includes('return (input + 1;'),
+  'live excerpt captures the changed baseline region around line 160'
+);
+assert.ok(
+  syntaxShiftPostCtx.content.includes('return (input + 1;'),
+  'post_patch excerpt captures the broken post-patch syntax line'
+);
 
 console.log('PASS: self-healing ground-truth diagnostics and manual-only repair prompt contracts verified');

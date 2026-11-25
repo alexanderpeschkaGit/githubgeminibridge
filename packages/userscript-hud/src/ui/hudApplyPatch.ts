@@ -28,7 +28,6 @@ export interface HudApplyPatchDeps {
   openPanel: () => void;
   updateState: (partial: Partial<HudState>) => void;
   onApplyPatchCustom?: (patch: HarvestedPatch) => Promise<boolean>;
-  onMarkQueueSuperseded?: (ids: string[]) => void;
 }
 
 function checkForeignOwnerBlocked(
@@ -265,7 +264,6 @@ export async function applyHudPatch(
 
 export interface HolisticQueuePatchDeps extends HudApplyPatchDeps {
   dryRun: boolean;
-  onMarkQueueSuperseded?: (ids: string[]) => void;
   isFocused?: boolean; // true if checking/applying a single selected patch
   focusedPatchId?: string; // id of the single patch to check in focused mode
   focusedPatch?: HarvestedPatch;

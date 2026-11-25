@@ -236,6 +236,13 @@ export async function applyPatchesInMemory(
         continue;
       }
 
+      const rawCommittedBaseline = Object.prototype.hasOwnProperty.call(existingFiles, op.path)
+        ? existingFiles[op.path]
+        : null;
+      const baselineContent =
+        typeof rawCommittedBaseline === 'string' && rawCommittedBaseline.length > 0
+          ? rawCommittedBaseline
+          : existing;
       let currentContent = existing;
       let hasError = false;
 
@@ -286,7 +293,7 @@ export async function applyPatchesInMemory(
           if (isAlreadyAppliedReplacement(currentContent, block.replace)) {
             continue;
           }
-          const closest = findClosestSearchMatch(currentContent, block.search);
+          const closest = findClosestSearchMatch(baselineContent, block.search);
           errors.push({
             file: op.path,
             stage: 'SEARCH_REPLACE',

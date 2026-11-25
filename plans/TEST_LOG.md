@@ -723,3 +723,11 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261125214239-gkma / release v0.80.35] node scripts/patches_and_tests/run-regressions.mjs: PASS (23/23 suites passed incl. only-last-commits, exit 0)
 [plan-20261125214239-gkma / release v0.80.35] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [plan-20261125214239-gkma / release v0.80.35] GESAMTSTATUS: PASS
+
+[plan-20261125223808-eh5u / release v0.80.36] typecheck (edge-worker, userscript-hud, local-cli): PASS (0 errors)
+[plan-20261125223808-eh5u / release v0.80.36] npm --prefix packages/userscript-hud run release:patch: PASS (0.80.35 -> 0.80.36 lockstep; dist/ & root gemini-bridge.user.js synced at 212.4 KB; edge-worker package.json & src/index.ts synced)
+[plan-20261125223808-eh5u / release v0.80.36] npm --prefix packages/edge-worker run build: PASS (packages/edge-worker/dist/worker.mjs rebuilt)
+[plan-20261125223808-eh5u / release v0.80.36] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed; Probe 9 dead-const cleanup, Probe 10 < 500 lines & bundle identity, Probe 13 compare-only-mode checks verified)
+[plan-20261125223808-eh5u / release v0.80.36] node scripts/patches_and_tests/run-regressions.mjs: PASS (23/23 suites passed incl. only-last-commits compare/pagination/rename/root and self-healing-diagnostics baseline coordinates, exit 0)
+[plan-20261125223808-eh5u / release v0.80.36] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261125223808-eh5u / release v0.80.36] GESAMTSTATUS: PASS

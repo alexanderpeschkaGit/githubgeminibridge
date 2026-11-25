@@ -269,9 +269,6 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
       openPanel,
       updateState: (partial) => updateState(partial),
       onApplyPatchCustom,
-      onMarkQueueSuperseded: (ids) => {
-        supersededPatchIds = new Set(ids);
-      },
     });
 
   const handleCheckPatch = async (patch: HarvestedPatch): Promise<boolean> => {
@@ -305,9 +302,6 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
       updateState: (partial) => updateState(partial),
       dryRun: true,
       isFocused: false,
-      onMarkQueueSuperseded: (ids) => {
-        supersededPatchIds = new Set(ids);
-      },
     });
   };
 
@@ -363,9 +357,6 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
       updateState: (partial) => updateState(partial),
       dryRun: false,
       isFocused: false,
-      onMarkQueueSuperseded: (ids) => {
-        supersededPatchIds = new Set(ids);
-      },
     });
   };
 

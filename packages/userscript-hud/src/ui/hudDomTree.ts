@@ -1,4 +1,5 @@
 import type { HudConfig, HudState } from '../types';
+import { MIN_LAST_COMMITS_COUNT, MAX_LAST_COMMITS_COUNT } from '../../../../shared/mixLimits';
 import { getActivePlatformLimits } from '../services/platform';
 import { formatFullRepoName } from '../services/storage';
 import { findDocumentStyleNonce, resolveHudMountParent } from '../dom/spaMountGuard';
@@ -277,8 +278,8 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
 
   const lastCommitsCountInput = createHudElement('input', 'hud-input hud-commits-count');
   lastCommitsCountInput.type = 'number';
-  lastCommitsCountInput.min = '1';
-  lastCommitsCountInput.max = '50';
+  lastCommitsCountInput.min = String(MIN_LAST_COMMITS_COUNT);
+  lastCommitsCountInput.max = String(MAX_LAST_COMMITS_COUNT);
   lastCommitsCountInput.value = String(config.lastCommitsCount);
   lastCommitsCountInput.disabled = config.onlyLastCommits !== true;
 

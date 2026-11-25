@@ -285,9 +285,7 @@ function buildSingleContext(
 export function buildFailedFileContexts(
   errors: LinterError[],
   existingFiles: Record<string, string | null | undefined>,
-  resultingFiles?: Record<string, string | null | undefined>,
-  _branch?: string,
-  _revision?: string
+  resultingFiles?: Record<string, string | null | undefined>
 ): PatchFileContext[] {
   const errorsByFile = new Map<string, LinterError[]>();
   for (const err of errors) {
@@ -318,7 +316,8 @@ export function buildFailedFileContexts(
     const { path, fileErrors, liveRaw, postRaw, hasNonSearchError } = entries[idx];
 
     if (liveRaw) {
-      const errorWindows = collectErrorLineWindows(fileErrors);
+      const searchErrors = fileErrors.filter((e) => e.stage === 'SEARCH_REPLACE');
+      const errorWindows = collectErrorLineWindows(searchErrors);
       const rawWindows =
         hasNonSearchError && postRaw && postRaw !== liveRaw
           ? [...errorWindows, ...computeDiffWindows(liveRaw.split('\n'), postRaw.split('\n'))]
