@@ -24,6 +24,22 @@ export function registerOxcWasmParser(parser: OxcWasmParser | null): void {
  */
 export const SUPPORTED_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json'];
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return',
+  'throw',
+  'case',
+  'in',
+  'of',
+  'typeof',
+  'void',
+  'delete',
+  'await',
+  'yield',
+  'else',
+  'do',
+  'new'
+]);
+
 export interface BracketEntry {
   char: '(' | '[' | '{' | '${';
   line: number;
@@ -135,6 +151,20 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
   let inRegexCharClass = false;
   let lastTokenWasString = false;
   let lastStringLine = 0;
+  let lastWord = '';
+  let lastWordPrecededByDot = false;
+  let inIdentifier = false;
+  let lastBangWasPostfix = false;
+  let lastWasArrow = false;
+
+  const clearWordAndFlags = (nextChar: string) => {
+    lastNonWhitespaceChar = nextChar;
+    lastWord = '';
+    lastWordPrecededByDot = false;
+    inIdentifier = false;
+    lastBangWasPostfix = false;
+    lastWasArrow = false;
+  };
 
   const len = content.length;
   let i = 0;
@@ -177,7 +207,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
       if (ch === '\\') { i += 2; currentCol += 2; continue; }
       if (ch === quoteChar) {
         state = 'CODE';
-        lastNonWhitespaceChar = quoteChar;
+        clearWordAndFlags(quoteChar);
         lastTokenWasString = true;
         lastStringLine = currentLine;
         i++;
@@ -190,7 +220,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
           message: `Unterminated ${state === 'SINGLE_QUOTE' ? 'single' : 'double'}-quoted string literal.`,
           codeSnippet: getSnippet(stringStartLine)
         });
-        state = 'CODE'; currentLine++; currentCol = 1; i++; continue;
+        state = 'CODE'; inIdentifier = false; currentLine++; currentCol = 1; i++; continue;
       }
       currentCol++; i++;
       continue;
@@ -200,9 +230,10 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
       if (ch === '\\') { i += 2; currentCol += 2; continue; }
       if (ch === '$' && nextCh === '{') {
         bracketStack.push({ char: '${', line: currentLine, col: currentCol });
+        clearWordAndFlags('{');
         state = 'CODE'; i += 2; currentCol += 2; continue;
       }
-      if (ch === '`') { state = 'CODE'; lastNonWhitespaceChar = '`'; i++; currentCol++; continue; }
+      if (ch === '`') { state = 'CODE'; clearWordAndFlags('`'); i++; currentCol++; continue; }
       if (ch === '\n') { currentLine++; currentCol = 1; } else { currentCol++; }
       i++;
       continue;
@@ -213,7 +244,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
       if (ch === '[' && !inRegexCharClass) { inRegexCharClass = true; i++; currentCol++; continue; }
       if (ch === ']' && inRegexCharClass) { inRegexCharClass = false; i++; currentCol++; continue; }
       if (ch === '/' && !inRegexCharClass) {
-        state = 'CODE'; lastNonWhitespaceChar = '/'; i++; currentCol++;
+        state = 'CODE'; clearWordAndFlags('/'); i++; currentCol++;
         while (i < len && /[a-z]/i.test(content[i])) { i++; currentCol++; }
         continue;
       }
@@ -222,16 +253,16 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
           file: filePath, stage: 'OXC_SYNTAX', line: stringStartLine, column: stringStartCol,
           message: 'Unterminated regular expression literal.', codeSnippet: getSnippet(stringStartLine)
         });
-        state = 'CODE'; currentLine++; currentCol = 1; i++; continue;
+        state = 'CODE'; inIdentifier = false; currentLine++; currentCol = 1; i++; continue;
       }
       currentCol++; i++;
       continue;
     }
 
     // STATE: 'CODE'
-    if (ch === '/' && nextCh === '/') { state = 'LINE_COMMENT'; i += 2; currentCol += 2; continue; }
+    if (ch === '/' && nextCh === '/') { state = 'LINE_COMMENT'; inIdentifier = false; i += 2; currentCol += 2; continue; }
     if (ch === '/' && nextCh === '*') {
-      state = 'BLOCK_COMMENT'; stringStartLine = currentLine; stringStartCol = currentCol;
+      state = 'BLOCK_COMMENT'; inIdentifier = false; stringStartLine = currentLine; stringStartCol = currentCol;
       i += 2; currentCol += 2; continue;
     }
 
@@ -239,12 +270,21 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
       // In JSX the sequence "</tag" closes an element; treating that slash as a
       // regex start made every .tsx/.jsx file report "Unterminated regular expression".
       if (allowsJsx && lastNonWhitespaceChar === '<') {
-        lastNonWhitespaceChar = ch; lastTokenWasString = false; i++; currentCol++; continue;
+        clearWordAndFlags(ch); lastTokenWasString = false; i++; currentCol++; continue;
       }
       const regexPreceders = '=([{:;,?!&|+-*^~<%';
-      const isRegex = lastNonWhitespaceChar === '' || regexPreceders.includes(lastNonWhitespaceChar);
+      const isBangRegex = lastNonWhitespaceChar === '!' && !lastBangWasPostfix;
+      const isPrecederRegex =
+        lastNonWhitespaceChar !== '' &&
+        (lastNonWhitespaceChar === '!' ? isBangRegex : regexPreceders.includes(lastNonWhitespaceChar));
+      const isKeywordRegex =
+        /[A-Za-z0-9_$]/.test(lastNonWhitespaceChar) &&
+        REGEX_PRECEDING_KEYWORDS.has(lastWord) &&
+        !lastWordPrecededByDot;
+      const isRegex = lastNonWhitespaceChar === '' || isPrecederRegex || lastWasArrow || isKeywordRegex;
       if (isRegex) {
-        state = 'REGEX'; inRegexCharClass = false; stringStartLine = currentLine; stringStartCol = currentCol;
+        state = 'REGEX'; inRegexCharClass = false; inIdentifier = false;
+        stringStartLine = currentLine; stringStartCol = currentCol;
         i++; currentCol++; continue;
       }
     }
@@ -254,7 +294,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
     if (allowsJsx && (ch === "'" || ch === '"')) {
       const prevChar = i > 0 ? content[i - 1] : '';
       if (/[A-Za-z0-9]/.test(prevChar) && /[A-Za-z0-9]/.test(nextCh)) {
-        lastNonWhitespaceChar = ch; lastTokenWasString = false; i++; currentCol++; continue;
+        clearWordAndFlags(ch); lastTokenWasString = false; i++; currentCol++; continue;
       }
     }
 
@@ -270,6 +310,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
         });
       }
       lastTokenWasString = false;
+      inIdentifier = false;
       state = ch === "'" ? 'SINGLE_QUOTE' : 'DOUBLE_QUOTE';
       stringStartLine = currentLine;
       stringStartCol = currentCol;
@@ -280,6 +321,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
 
     if (ch === '`') {
       lastTokenWasString = false;
+      inIdentifier = false;
       state = 'TEMPLATE';
       stringStartLine = currentLine;
       stringStartCol = currentCol;
@@ -302,7 +344,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
     if (ch === '(' || ch === '[' || ch === '{') {
       bracketStack.push({ char: ch, line: currentLine, col: currentCol });
       lastTokenWasString = false;
-      lastNonWhitespaceChar = ch;
+      clearWordAndFlags(ch);
       i++; currentCol++;
       continue;
     }
@@ -321,7 +363,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
           codeSnippet: getSnippet(currentLine)
         });
       }
-      lastNonWhitespaceChar = ch; lastTokenWasString = false; i++; currentCol++; continue;
+      clearWordAndFlags(ch); lastTokenWasString = false; i++; currentCol++; continue;
     }
 
     if (ch === ']') {
@@ -338,7 +380,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
           codeSnippet: getSnippet(currentLine)
         });
       }
-      lastNonWhitespaceChar = ch; lastTokenWasString = false; i++; currentCol++; continue;
+      clearWordAndFlags(ch); lastTokenWasString = false; i++; currentCol++; continue;
     }
 
     if (ch === '}') {
@@ -357,11 +399,40 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
           codeSnippet: getSnippet(currentLine)
         });
       }
-      lastNonWhitespaceChar = ch; lastTokenWasString = false; i++; currentCol++; continue;
+      clearWordAndFlags(ch); lastTokenWasString = false; i++; currentCol++; continue;
     }
 
-    if (ch === '\n') { currentLine++; currentCol = 1; i++; continue; }
-    if (!/\s/.test(ch)) { lastNonWhitespaceChar = ch; lastTokenWasString = false; }
+    if (ch === '\n') { inIdentifier = false; currentLine++; currentCol = 1; i++; continue; }
+    if (/\s/.test(ch)) { inIdentifier = false; currentCol++; i++; continue; }
+
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      if (!inIdentifier) {
+        lastWordPrecededByDot = lastNonWhitespaceChar === '.';
+        lastWord = ch;
+        inIdentifier = true;
+      } else {
+        lastWord += ch;
+      }
+      lastNonWhitespaceChar = ch;
+      lastTokenWasString = false;
+      lastBangWasPostfix = false;
+      lastWasArrow = false;
+      currentCol++; i++; continue;
+    }
+
+    inIdentifier = false;
+    if (ch === '!') {
+      lastBangWasPostfix =
+        /[A-Za-z0-9_$)\]]/.test(lastNonWhitespaceChar) &&
+        !(REGEX_PRECEDING_KEYWORDS.has(lastWord) && !lastWordPrecededByDot);
+    } else {
+      lastBangWasPostfix = false;
+    }
+    lastWasArrow = ch === '>' && i > 0 && content[i - 1] === '=';
+    lastWord = '';
+    lastWordPrecededByDot = false;
+    lastNonWhitespaceChar = ch;
+    lastTokenWasString = false;
     currentCol++; i++;
   }
 

@@ -496,4 +496,131 @@ assert.equal(injectCalls.length, 2);
 assert.equal(injectCalls[1].autoSubmit, false, 'manual repair injection always requires user Send confirmation');
 assert.ok(manualResult.prompt.includes('Repair #5'));
 
+// 5. OXC_SYNTAX diagnostics on >140-line TSX file: live ground-truth + post_patch excerpt + Opened-at-line span
+const mediaLines = [];
+for (let i = 1; i <= 231; i++) {
+  if (i === 106) {
+    mediaLines.push('export function FeedItemDesktopMedia(props: { width: number }) {');
+  } else if (i === 150) {
+    mediaLines.push('  const ratio = props.width / 2;');
+  } else if (i === 168) {
+    mediaLines.push('  const label = "desktop-media";');
+  } else if (i === 169) {
+    mediaLines.push('  return <div>{ratio}:{label}</div>;');
+  } else if (i === 231) {
+    mediaLines.push('}');
+  } else {
+    mediaLines.push(`  // desktop media line ${i}`);
+  }
+}
+const OID_MEDIA = '4444444444444444444444444444444444444444';
+const liveMediaTsx = mediaLines.join('\n');
+const mediaBranchFiles = {
+  'src/components/feed/FeedItemDesktopMedia.tsx': liveMediaTsx,
+};
+branches.set('media-main', { headOid: OID_MEDIA, files: { ...mediaBranchFiles } });
+
+githubCalls.length = 0;
+const syntaxPatchRes = await handlePatchRequest(
+  {
+    repo: 'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+    branch: 'media-main',
+    expectedHeadOid: OID_MEDIA,
+    payload: {
+      commitMessage: 'fix(media): adjust desktop ratio',
+      patches: [
+        {
+          path: 'src/components/feed/FeedItemDesktopMedia.tsx',
+          action: 'modify',
+          blocks: [
+            {
+              search: '  // desktop media line 149\n  const ratio = props.width / 2;\n  // desktop media line 151',
+              replace: '  // desktop media line 149\n  const ratio = (props.width / 2;\n  // desktop media line 151',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  'ghp_test_token'
+);
+
+assert.equal(syntaxPatchRes.status, 'PREFLIGHT_FAILED');
+assert.ok(
+  syntaxPatchRes.errors.some((e) => e.stage === 'OXC_SYNTAX' && /Opened at line 106/i.test(e.message)),
+  `expected OXC_SYNTAX Opened at line 106 error, got ${JSON.stringify(syntaxPatchRes.errors)}`
+);
+assert.deepEqual(
+  githubCalls.map((c) => c.kind),
+  ['getBranchHeadOid', 'fetchMultipleFilesViaGraphQL'],
+  'uses zero extra GitHub subrequests on OXC_SYNTAX failure'
+);
+
+const liveMediaCtx = syntaxPatchRes.fileContexts.find(
+  (c) => c.path === 'src/components/feed/FeedItemDesktopMedia.tsx' && c.source === 'live'
+);
+const postMediaCtx = syntaxPatchRes.fileContexts.find(
+  (c) => c.path === 'src/components/feed/FeedItemDesktopMedia.tsx' && c.source === 'post_patch'
+);
+assert.ok(liveMediaCtx, 'emits live baseline context on OXC_SYNTAX failure');
+assert.ok(postMediaCtx, 'emits post_patch excerpt context on OXC_SYNTAX failure');
+assert.ok(
+  liveMediaCtx.content.includes('const ratio = props.width / 2;') &&
+    !liveMediaCtx.content.includes('const ratio = (props.width / 2;'),
+  'live context reflects committed GitHub content, not broken post-patch output'
+);
+assert.ok(
+  postMediaCtx.content.includes('export function FeedItemDesktopMedia') &&
+    postMediaCtx.content.includes('const ratio = (props.width / 2;'),
+  'post_patch excerpt includes both Opened-at line 106 and broken line 150'
+);
+for (const ctx of syntaxPatchRes.fileContexts) {
+  assert.ok(ctx.content.length <= 4_800, `context <= 4800 chars (got ${ctx.content.length})`);
+}
+const syntaxTotalChars = syntaxPatchRes.fileContexts.reduce((s, c) => s + c.content.length, 0);
+assert.ok(syntaxTotalChars <= 16_000, `total context <= 16000 chars (got ${syntaxTotalChars})`);
+
+const syntaxRepairPrompt = buildSelfHealingPrompt(
+  syntaxPatchRes.errors,
+  'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+  'media-main',
+  OID_MEDIA,
+  1,
+  {
+    targetFiles: ['src/components/feed/FeedItemDesktopMedia.tsx'],
+    evaluatedBranch: syntaxPatchRes.evaluatedBranch,
+    evaluatedHeadOid: syntaxPatchRes.evaluatedHeadOid,
+    fileContexts: syntaxPatchRes.fileContexts,
+  }
+);
+assert.ok(syntaxRepairPrompt.includes('LIVE FILE GROUND TRUTH (branch "media-main" @'), 'renders LIVE FILE GROUND TRUTH section');
+assert.ok(syntaxRepairPrompt.includes('REJECTED POST-PATCH RESULT'), 'renders REJECTED POST-PATCH RESULT section');
+assert.ok(
+  syntaxRepairPrompt.includes('NEVER copy "search" anchors from this section for existing files'),
+  'warns not to copy search anchors from rejected post-patch output'
+);
+
+// Newly created file with OXC_SYNTAX error has no live baseline and emits source: 'post_patch'
+const createSyntaxRes = await handlePatchRequest(
+  {
+    repo: 'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+    branch: 'media-main',
+    expectedHeadOid: OID_MEDIA,
+    payload: {
+      commitMessage: 'feat: create broken file',
+      patches: [
+        {
+          path: 'src/NewBroken.ts',
+          action: 'create',
+          fullContent: 'export function broken() {\n  return (1 + 2;\n}\n',
+        },
+      ],
+    },
+  },
+  'ghp_test_token'
+);
+assert.equal(createSyntaxRes.status, 'PREFLIGHT_FAILED');
+assert.equal(createSyntaxRes.fileContexts.length, 1);
+assert.equal(createSyntaxRes.fileContexts[0].source, 'post_patch');
+
 console.log('PASS: self-healing ground-truth diagnostics and manual-only repair prompt contracts verified');

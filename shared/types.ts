@@ -157,6 +157,7 @@ export interface PatchFileContext {
   totalLines: number;
   lineStart?: number;
   lineEnd?: number;
+  source?: 'live' | 'post_patch';
 }
 
 export interface WorkerPatchResponse {

@@ -46,6 +46,12 @@ const validJsx = {
   'regex after greater-than': 'const ok = a > /x/.test(s);',
   'escaped regex slash': 'const r = /a\\/b/;',
   'ts pick union': "export type Cfg = Pick<HudConfig, 'repo' | 'branch' | 'targetBranch' | 'includePaths'>;",
+  'ts non-null division': 'export const r = media.width! / (media.height! / 2);',
+  'ts call and index non-null division': 'export const r2 = getW()! / (a / b) + arr[0]! / (x / y);',
+  'return regex with quotes and paren': 'export function isVid(u: string) { return /\\.(mp4|webm|[\'"(])$/i.test(u); }',
+  'arrow regex with paren': 'const fn = (s: string) => /\\(/.test(s);',
+  'return negated regex': 'export function f(s: string) { return !/\\(/.test(s); }',
+  'member return division': 'export const x = obj.return / (a / b);',
 };
 for (const [name, code] of Object.entries(validJsx)) {
   const found = await errors(TSX, code);

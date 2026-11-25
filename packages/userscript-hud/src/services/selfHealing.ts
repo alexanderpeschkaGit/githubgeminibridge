@@ -107,15 +107,12 @@ function formatGroupedErrors(errors: LinterError[]): {
   return { groupedText: sections.join('\n'), errorsByFile };
 }
 
-function buildGroundTruthSection(
+function renderContextList(
   fileContexts: PatchFileContext[],
-  effectiveBranch: string,
-  effectiveHeadOid: string,
+  header: string,
   remainingBudget: number
 ): string {
-  if (fileContexts.length === 0 || remainingBudget < 160) return '';
-  const header = `\nLIVE FILE GROUND TRUTH (branch "${effectiveBranch}" @ ${effectiveHeadOid}, copy-paste verbatim):\n`;
-  if (header.length >= remainingBudget) return '';
+  if (fileContexts.length === 0 || remainingBudget < 160 || header.length >= remainingBudget) return '';
 
   const parts: string[] = [header];
   let used = header.length;
@@ -145,6 +142,24 @@ function buildGroundTruthSection(
   return parts.length > 1 ? parts.join('') : '';
 }
 
+function buildGroundTruthSection(
+  liveContexts: PatchFileContext[],
+  postPatchContexts: PatchFileContext[],
+  effectiveBranch: string,
+  effectiveHeadOid: string,
+  remainingBudget: number
+): string {
+  const liveHeader = `\nLIVE FILE GROUND TRUTH (branch "${effectiveBranch}" @ ${effectiveHeadOid}, copy-paste verbatim for "search" anchors):\n`;
+  const liveSection = renderContextList(liveContexts, liveHeader, remainingBudget);
+  const postHeader = `\nREJECTED POST-PATCH RESULT (uncommitted in-memory output where preflight failed — inspect to fix syntax/rule errors; NEVER copy "search" anchors from this section for existing files):\n`;
+  const postSection = renderContextList(
+    postPatchContexts,
+    postHeader,
+    remainingBudget - liveSection.length
+  );
+  return `${liveSection}${postSection}`;
+}
+
 /** Builds a structured manual #solve repair prompt with live ground truth and batch retention info. */
 export function buildSelfHealingPrompt(
   errors: LinterError[],
@@ -170,7 +185,9 @@ export function buildSelfHealingPrompt(
       : '';
 
   const contexts = options?.fileContexts || [];
-  const fullContextPaths = new Set(contexts.filter((ctx) => !ctx.truncated).map((ctx) => ctx.path));
+  const liveContexts = contexts.filter((ctx) => ctx.source !== 'post_patch');
+  const postPatchContexts = contexts.filter((ctx) => ctx.source === 'post_patch');
+  const fullContextPaths = new Set(liveContexts.filter((ctx) => !ctx.truncated).map((ctx) => ctx.path));
   const fullContentEligible = errorFiles.filter((file) => {
     if (!fullContextPaths.has(file)) return false;
     const searchErrCount = (errorsByFile.get(file) || []).filter((e) => e.stage === 'SEARCH_REPLACE').length;
@@ -180,6 +197,11 @@ export function buildSelfHealingPrompt(
     fullContentEligible.length > 0
       ? `\n5. Escalation Permitted: For ${fullContentEligible.join(', ')} (full live file provided below), you may use "action": "modify" with complete "fullContent" (100% verbatim file with fixes, zero placeholders) instead of fragile search/replace blocks.`
       : '';
+  const hasSyntaxOrPostPatch =
+    postPatchContexts.length > 0 || errors.some((e) => e.stage === 'OXC_SYNTAX');
+  const syntaxInstruction = hasSyntaxOrPostPatch
+    ? `\n${fullContentEligible.length > 0 ? '6' : '5'}. Syntax & Ground-Truth Rule: Nothing was committed; "search" anchors for existing files MUST come verbatim from LIVE FILE GROUND TRUTH (never from REJECTED POST-PATCH RESULT). For any "(Opened at line X, col Y)" bracket mismatch, inspect the full opening-to-closing span.`
+    : '';
 
   const commitMessage =
     options?.originalCommitMessage?.trim() || `fix: resolve preflight linter errors (repair #${retryAttempt})`;
@@ -214,12 +236,18 @@ Fix Instructions:
     }
   ]
 }
-\`\`\`${escalationInstruction}
+\`\`\`${escalationInstruction}${syntaxInstruction}
 `;
 
   const maxChars =
     options?.maxPromptChars && options.maxPromptChars > 0 ? options.maxPromptChars : MAX_SELF_HEALING_PROMPT_CHARS;
-  const groundTruth = buildGroundTruthSection(contexts, effectiveBranch, effectiveHeadOid, maxChars - corePrompt.length);
+  const groundTruth = buildGroundTruthSection(
+    liveContexts,
+    postPatchContexts,
+    effectiveBranch,
+    effectiveHeadOid,
+    maxChars - corePrompt.length
+  );
   const fullPrompt = `${corePrompt}${groundTruth}`;
   return fullPrompt.length <= maxChars ? fullPrompt : fullPrompt.slice(0, maxChars);
 }

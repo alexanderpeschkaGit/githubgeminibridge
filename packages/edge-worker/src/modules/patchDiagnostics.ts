@@ -201,6 +201,86 @@ function renderBoundedWindows(lines: string[], windows: LineWindow[], maxChars: 
   return { content: chunks.join('').slice(0, maxChars), lineStart, lineEnd };
 }
 
+function collectErrorLineWindows(fileErrors: LinterError[]): LineWindow[] {
+  const windows: LineWindow[] = [];
+  for (const err of fileErrors) {
+    if (typeof err.actualLineStart === 'number' && typeof err.actualLineEnd === 'number') {
+      windows.push({
+        start: err.actualLineStart - CONTEXT_PADDING_LINES,
+        end: err.actualLineEnd + CONTEXT_PADDING_LINES
+      });
+    } else if (typeof err.line === 'number' && err.line > 0) {
+      const openedMatch = (err.message || '').match(/\bopened\s+at\s+line\s+(\d+)/i);
+      const openedLine = openedMatch ? parseInt(openedMatch[1], 10) : 0;
+      if (openedLine > 0) {
+        if (err.line >= openedLine && err.line - openedLine <= 65) {
+          windows.push({ start: openedLine - CONTEXT_PADDING_LINES, end: err.line + CONTEXT_PADDING_LINES });
+        } else {
+          windows.push({ start: openedLine - CONTEXT_PADDING_LINES, end: openedLine + CONTEXT_PADDING_LINES });
+          windows.push({ start: err.line - CONTEXT_PADDING_LINES, end: err.line + CONTEXT_PADDING_LINES });
+        }
+      } else {
+        windows.push({ start: err.line - CONTEXT_PADDING_LINES, end: err.line + CONTEXT_PADDING_LINES });
+      }
+    }
+  }
+  return windows;
+}
+
+function computeDiffWindows(liveLines: string[], postLines: string[]): LineWindow[] {
+  const minLen = Math.min(liveLines.length, postLines.length);
+  let start = 0;
+  while (start < minLen && liveLines[start] === postLines[start]) {
+    start++;
+  }
+  if (start === liveLines.length && start === postLines.length) {
+    return [];
+  }
+  let suffix = 0;
+  while (
+    start + suffix < liveLines.length &&
+    start + suffix < postLines.length &&
+    liveLines[liveLines.length - 1 - suffix] === postLines[postLines.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  const liveEnd = Math.max(start, liveLines.length - suffix - 1);
+  return [{ start: start + 1 - CONTEXT_PADDING_LINES, end: liveEnd + 1 + CONTEXT_PADDING_LINES }];
+}
+
+function buildSingleContext(
+  path: string,
+  content: string,
+  rawWindows: LineWindow[],
+  fileBudget: number,
+  source: 'live' | 'post_patch'
+): { ctx: PatchFileContext; used: number } | null {
+  const lines = content.split('\n');
+  const totalLines = lines.length;
+  if (totalLines <= FULL_FILE_MAX_LINES && content.length <= FULL_FILE_MAX_CHARS && content.length <= fileBudget) {
+    return {
+      ctx: { path, content, truncated: false, totalLines, lineStart: 1, lineEnd: totalLines, source },
+      used: content.length
+    };
+  }
+  const windows = mergeLineWindows(rawWindows, totalLines);
+  const rendered = renderBoundedWindows(lines, windows, fileBudget);
+  if (!rendered.content) return null;
+  const coversAll = rendered.lineStart === 1 && rendered.lineEnd === totalLines && windows.length === 1;
+  return {
+    ctx: {
+      path,
+      content: rendered.content,
+      truncated: !coversAll,
+      totalLines,
+      lineStart: rendered.lineStart,
+      lineEnd: rendered.lineEnd,
+      source
+    },
+    used: rendered.content.length
+  };
+}
+
 /** Builds deduplicated, budget-capped verbatim file contexts per failing file (0 extra GitHub calls). */
 export function buildFailedFileContexts(
   errors: LinterError[],
@@ -217,40 +297,60 @@ export function buildFailedFileContexts(
     else errorsByFile.set(err.file, [err]);
   }
   const entries = Array.from(errorsByFile, ([path, fileErrors]) => {
-    const hasSearch = fileErrors.some((e) => e.stage === 'SEARCH_REPLACE');
-    const raw = hasSearch ? existingFiles[path] ?? resultingFiles?.[path] : resultingFiles?.[path] ?? existingFiles[path];
-    return typeof raw === 'string' && raw.length > 0 ? { path, content: raw.replace(/\r\n/g, '\n'), fileErrors } : null;
+    const rawLive = existingFiles[path];
+    const liveRaw = typeof rawLive === 'string' && rawLive.length > 0 ? rawLive.replace(/\r\n/g, '\n') : undefined;
+    const rawPost = resultingFiles?.[path];
+    const postRaw = typeof rawPost === 'string' && rawPost.length > 0 ? rawPost.replace(/\r\n/g, '\n') : undefined;
+    if (!liveRaw && !postRaw) return null;
+    const hasNonSearchError = fileErrors.some((e) => e.stage !== 'SEARCH_REPLACE');
+    return { path, fileErrors, liveRaw, postRaw, hasNonSearchError };
   }).filter((e): e is NonNullable<typeof e> => e !== null);
 
   const contexts: PatchFileContext[] = [];
   let totalUsed = 0;
+
+  // Pass 1 (priority): live committed baseline (or post_patch for newly created files with no live baseline)
   for (let idx = 0; idx < entries.length; idx++) {
     const remainingTotal = MAX_TOTAL_CONTEXT_CHARS - totalUsed;
     if (remainingTotal < 80) break;
     const fairBudget = Math.max(1_200, Math.floor(remainingTotal / (entries.length - idx)));
     const fileBudget = Math.min(MAX_FILE_CONTEXT_CHARS, remainingTotal, fairBudget);
-    const { path, content, fileErrors } = entries[idx];
-    const lines = content.split('\n');
-    const totalLines = lines.length;
-    if (totalLines <= FULL_FILE_MAX_LINES && content.length <= FULL_FILE_MAX_CHARS && content.length <= fileBudget) {
-      contexts.push({ path, content, truncated: false, totalLines, lineStart: 1, lineEnd: totalLines });
-      totalUsed += content.length;
-      continue;
-    }
-    const rawWindows: LineWindow[] = [];
-    for (const err of fileErrors) {
-      if (typeof err.actualLineStart === 'number' && typeof err.actualLineEnd === 'number') {
-        rawWindows.push({ start: err.actualLineStart - CONTEXT_PADDING_LINES, end: err.actualLineEnd + CONTEXT_PADDING_LINES });
-      } else if (typeof err.line === 'number' && err.line > 0) {
-        rawWindows.push({ start: err.line - CONTEXT_PADDING_LINES, end: err.line + CONTEXT_PADDING_LINES });
+    const { path, fileErrors, liveRaw, postRaw, hasNonSearchError } = entries[idx];
+
+    if (liveRaw) {
+      const errorWindows = collectErrorLineWindows(fileErrors);
+      const rawWindows =
+        hasNonSearchError && postRaw && postRaw !== liveRaw
+          ? [...errorWindows, ...computeDiffWindows(liveRaw.split('\n'), postRaw.split('\n'))]
+          : errorWindows;
+      const built = buildSingleContext(path, liveRaw, rawWindows, fileBudget, 'live');
+      if (built) {
+        contexts.push(built.ctx);
+        totalUsed += built.used;
+      }
+    } else if (postRaw) {
+      const built = buildSingleContext(path, postRaw, collectErrorLineWindows(fileErrors), fileBudget, 'post_patch');
+      if (built) {
+        contexts.push(built.ctx);
+        totalUsed += built.used;
       }
     }
-    const windows = mergeLineWindows(rawWindows, totalLines);
-    const rendered = renderBoundedWindows(lines, windows, fileBudget);
-    if (!rendered.content) continue;
-    const coversAll = rendered.lineStart === 1 && rendered.lineEnd === totalLines && windows.length === 1;
-    contexts.push({ path, content: rendered.content, truncated: !coversAll, totalLines, lineStart: rendered.lineStart, lineEnd: rendered.lineEnd });
-    totalUsed += rendered.content.length;
   }
+
+  // Pass 2 (secondary): rejected post-patch excerpts for non-SEARCH_REPLACE failures on modified files
+  const secondaryEntries = entries.filter((e) => e.hasNonSearchError && e.liveRaw && e.postRaw && e.postRaw !== e.liveRaw);
+  for (let idx = 0; idx < secondaryEntries.length; idx++) {
+    const remainingTotal = MAX_TOTAL_CONTEXT_CHARS - totalUsed;
+    if (remainingTotal < 160) break;
+    const fairBudget = Math.max(1_200, Math.floor(remainingTotal / (secondaryEntries.length - idx)));
+    const fileBudget = Math.min(MAX_FILE_CONTEXT_CHARS, remainingTotal, fairBudget);
+    const { path, postRaw, fileErrors } = secondaryEntries[idx];
+    const built = buildSingleContext(path, postRaw!, collectErrorLineWindows(fileErrors), fileBudget, 'post_patch');
+    if (built) {
+      contexts.push(built.ctx);
+      totalUsed += built.used;
+    }
+  }
+
   return contexts;
 }
