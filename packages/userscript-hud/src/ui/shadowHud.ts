@@ -75,6 +75,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
       : 'Set your Worker Secret (WORKER_SECRET) in the panel before using the bridge.',
     retryCount: 0,
     lastErrors: [],
+    lastFileContexts: [],
     harvestedPatches: [],
     continuationQueue: [],
   };
@@ -185,6 +186,8 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
       statusMessage: `🔄 ${reason} Snapshot OID reset — click "Load Repo Mix" before applying patches.`,
       retryCount: 0,
       lastErrors: [],
+      lastFileContexts: [],
+      lastRepairMeta: undefined,
       continuationQueue: [],
     });
   }

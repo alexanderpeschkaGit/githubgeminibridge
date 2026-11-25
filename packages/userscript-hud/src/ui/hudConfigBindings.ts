@@ -161,11 +161,6 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     }
   };
 
-  dom.autoPilotCheck.onchange = () => {
-    config.autoPilot = dom.autoPilotCheck.checked;
-    saveHudConfig({ autoPilot: config.autoPilot });
-  };
-
   dom.recentCommitsCheck.onchange = () => {
     config.includeRecentCommits = dom.recentCommitsCheck.checked;
     saveHudConfig({ includeRecentCommits: config.includeRecentCommits });

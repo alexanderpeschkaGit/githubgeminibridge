@@ -38,6 +38,11 @@ const LOCAL_SUITES = [
     finding: 'Content-derived patch ids: one queue entry per distinct patch, re-renders never duplicate',
   },
   {
+    id: 'self-healing-diagnostics',
+    script: 'test-self-healing-diagnostics.mjs',
+    finding: 'Ground-truth preflight diagnostics, batch retention, closest-match hints, and manual-only repair prompt contracts',
+  },
+  {
     id: 'target-branch-concurrency',
     script: 'test-target-branch-concurrency.mjs',
     finding: 'Existing target branches patched on their snapshot with separate source/target OIDs',

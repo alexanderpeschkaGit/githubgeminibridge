@@ -5,6 +5,7 @@ import { parseRepoOwner } from '../utils/github';
 import { normalizeBranch } from './branchResolver';
 import { executeGitPatchPipeline, type GitPipelineOutcome } from './gitOrchestrator';
 import { runPreflightLinter } from './linter';
+import { buildFailedFileContexts } from './patchDiagnostics';
 import { type PreflightLinterHook as PreflightLinterHookType, applyPatchesInMemory as applyPatchesInMemoryImpl } from './patchInMemory';
 
 export { LLM_PLACEHOLDER_PATTERNS, validateNoPlaceholders, checkPlaceholderErrors, parseSearchReplaceBlocks, applySearchReplace } from './searchReplace';
@@ -26,7 +27,13 @@ export async function applyPatchesInMemory(
   existingFiles: Record<string, string | null>,
   preflight?: GeminiPatchPayload['preflight'],
   preflightHook: PreflightLinterHook = runPreflightLinter
-): Promise<{ additions: { path: string; content: string }[]; deletions: { path: string }[]; errors: LinterError[]; hasEffectiveChanges: boolean }> {
+): Promise<{
+  additions: { path: string; content: string }[];
+  deletions: { path: string }[];
+  errors: LinterError[];
+  hasEffectiveChanges: boolean;
+  resultingFiles: Record<string, string>;
+}> {
   return applyPatchesInMemoryImpl(patches, existingFiles, preflight, preflightHook);
 }
 
@@ -155,7 +162,24 @@ export async function handlePatchRequest(
                 : err
             )
           : patchResult.errors;
-        return { kind: 'EARLY_RETURN', response: { status: 'PREFLIGHT_FAILED', errors } };
+        const fileContexts = buildFailedFileContexts(
+          errors,
+          ctx.existingFiles,
+          patchResult.resultingFiles,
+          ctx.commitBranch,
+          ctx.commitExpectedHeadOid
+        );
+        return {
+          kind: 'EARLY_RETURN',
+          response: {
+            status: 'PREFLIGHT_FAILED',
+            errors,
+            evaluatedBranch: ctx.commitBranch,
+            evaluatedHeadOid: ctx.commitExpectedHeadOid,
+            ...(ctx.isDistinctTarget ? { targetBranch: ctx.commitBranch } : {}),
+            fileContexts
+          }
+        };
       }
       if (!patchResult.hasEffectiveChanges) {
         return {

@@ -253,26 +253,8 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
 
   body.appendChild(actionRow);
 
-  // Toggles Row: Auto-Pilot (left) & Recent Commits (right)
+  // Toggles Row: Recent Commits (left) & Manual Repair Counter Pill (right)
   const togglesRow = createHudElement('div', 'hud-toggles-row');
-
-  const autoPilotGroup = createHudElement('div');
-  autoPilotGroup.style.cssText = 'display: flex; align-items: center; gap: 6px;';
-
-  const autoPilotLabel = createHudElement('label', 'hud-toggle-label');
-  autoPilotLabel.title =
-    'Auto-Pilot: automatically injects focused self-healing prompts (max 3 retries) when a single-patch preflight fails. Manual "Send Self-Healing Prompt to Chat" available below.';
-  const autoPilotCheck = createHudElement('input');
-  autoPilotCheck.type = 'checkbox';
-  autoPilotCheck.checked = config.autoPilot;
-  const autoPilotText = createHudElement('span', undefined, '🤖 Auto-Pilot');
-  autoPilotLabel.appendChild(autoPilotCheck);
-  autoPilotLabel.appendChild(autoPilotText);
-
-  const retryIndicator = createHudElement('span', 'hud-retry-pill', '(' + state.retryCount + '/3)');
-
-  autoPilotGroup.appendChild(autoPilotLabel);
-  autoPilotGroup.appendChild(retryIndicator);
 
   const recentCommitsLabel = createHudElement('label', 'hud-toggle-label');
   recentCommitsLabel.title = 'Volatile Dateien & Letzte Commits in RepoMix einbeziehen';
@@ -283,8 +265,15 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
   recentCommitsLabel.appendChild(recentCommitsCheck);
   recentCommitsLabel.appendChild(recentCommitsText);
 
-  togglesRow.appendChild(autoPilotGroup);
+  const retryIndicator = createHudElement(
+    'span',
+    'hud-retry-pill',
+    state.retryCount > 0 ? `Repair #${state.retryCount}` : ''
+  );
+  retryIndicator.style.display = state.retryCount > 0 ? 'inline-block' : 'none';
+
   togglesRow.appendChild(recentCommitsLabel);
+  togglesRow.appendChild(retryIndicator);
   body.appendChild(togglesRow);
 
   // Ignore-Rule Override Toggles Row
@@ -385,7 +374,6 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     mixBtn,
     batchFormulaBtn,
     continueMixBtn,
-    autoPilotCheck,
     recentCommitsCheck,
     disableRepomixIgnoreCheck,
     disableRepomixIgnoreCfCheck,

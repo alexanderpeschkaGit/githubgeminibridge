@@ -1,0 +1,499 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const require = createRequire(import.meta.url);
+const esbuild = require(path.join(ROOT, 'packages/edge-worker/node_modules/esbuild'));
+
+const OID_MAIN = '1111111111111111111111111111111111111111';
+const OID_LOWBAND = '3b5166503b5166503b5166503b5166503b516650';
+
+const githubCalls = [];
+const branches = new Map();
+
+globalThis.__diagPatchMocks = {
+  parseRepoOwner(value) {
+    const [owner, repo] = value.split('/');
+    return { owner, repo };
+  },
+  async getBranchHeadOid(_owner, _repo, branch) {
+    const key = branch.replace(/^refs\/heads\//, '');
+    githubCalls.push({ kind: 'getBranchHeadOid', branch: key });
+    const entry = branches.get(key);
+    if (!entry) {
+      throw new globalThis.__diagPatchMocks.BranchNotFoundError('test', 'repo', key);
+    }
+    return { headOid: entry.headOid, resolvedBranch: key, repositoryId: 'repo-id' };
+  },
+  async createBranchRef() {
+    throw new Error('createBranchRef should not be called in existing-branch preflight test');
+  },
+  async fetchMultipleFilesViaGraphQL(_owner, _repo, revision, paths) {
+    githubCalls.push({ kind: 'fetchMultipleFilesViaGraphQL', revision, count: paths.length });
+    const entry = [...branches.values()].find((candidate) => candidate.headOid === revision);
+    assert.ok(entry, `expected branch entry for revision ${revision}`);
+    return Object.fromEntries(paths.map((p) => [p, entry.files[p] ?? null]));
+  },
+  async createCommitOnBranch() {
+    throw new Error('createCommitOnBranch must not be called on PREFLIGHT_FAILED');
+  },
+};
+
+const patcherBuild = await esbuild.build({
+  entryPoints: [path.join(ROOT, 'packages/edge-worker/src/modules/patcher.ts')],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+  plugins: [{
+    name: 'mock-github-only',
+    setup(build) {
+      build.onResolve({ filter: /\.\.\/utils\/github$/ }, () => ({
+        path: 'github-mocks',
+        namespace: 'test-mock',
+      }));
+      build.onLoad({ filter: /^github-mocks$/, namespace: 'test-mock' }, () => ({
+        contents: `
+          export class BranchNotFoundError extends Error {}
+          globalThis.__diagPatchMocks.BranchNotFoundError = BranchNotFoundError;
+          export const parseRepoOwner = (...args) => globalThis.__diagPatchMocks.parseRepoOwner(...args);
+          export const getBranchHeadOid = (...args) => globalThis.__diagPatchMocks.getBranchHeadOid(...args);
+          export const createBranchRef = (...args) => globalThis.__diagPatchMocks.createBranchRef(...args);
+          export const fetchMultipleFilesViaGraphQL = (...args) => globalThis.__diagPatchMocks.fetchMultipleFilesViaGraphQL(...args);
+          export const createCommitOnBranch = (...args) => globalThis.__diagPatchMocks.createCommitOnBranch(...args);
+        `,
+        loader: 'js',
+      }));
+    },
+  }],
+});
+
+const patcherModule = await import(
+  `data:text/javascript;base64,${Buffer.from(patcherBuild.outputFiles[0].text).toString('base64')}`
+);
+const { applyPatchesInMemory, handlePatchRequest } = patcherModule;
+
+const injectCalls = [];
+let nextInjectReturn = true;
+globalThis.__selfHealingInjectorStub = {
+  injectPromptText(prompt, autoSubmit) {
+    injectCalls.push({ prompt, autoSubmit });
+    return nextInjectReturn;
+  },
+};
+
+const selfHealingBuild = await esbuild.build({
+  entryPoints: [path.join(ROOT, 'packages/userscript-hud/src/services/selfHealing.ts')],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+  plugins: [{
+    name: 'mock-injector',
+    setup(build) {
+      build.onResolve({ filter: /\.\.\/dom\/injector$/ }, () => ({
+        path: 'injector-mock',
+        namespace: 'test-mock',
+      }));
+      build.onLoad({ filter: /^injector-mock$/, namespace: 'test-mock' }, () => ({
+        contents: `
+          export function injectPromptText(prompt, autoSubmit) {
+            return globalThis.__selfHealingInjectorStub.injectPromptText(prompt, autoSubmit);
+          }
+          export async function injectRepoMixParts() { return true; }
+        `,
+        loader: 'js',
+      }));
+    },
+  }],
+});
+
+const selfHealingModule = await import(
+  `data:text/javascript;base64,${Buffer.from(selfHealingBuild.outputFiles[0].text).toString('base64')}`
+);
+const {
+  buildSelfHealingPrompt,
+  shouldTriggerSelfHealing,
+  executeSelfHealingTurn,
+  injectManualRepairPrompt,
+} = selfHealingModule;
+
+// Build realistic 8-file / 10-error drift scenario (3 passing files + 5 failing files)
+const largeFileLines = [];
+for (let i = 1; i <= 220; i++) {
+  if (i === 40) {
+    largeFileLines.push('export function computeLayoutMetrics(viewportWidth: number) {');
+    largeFileLines.push('  const gutter = viewportWidth < 768 ? 12 : 24;');
+    largeFileLines.push('  return { gutter, columns: viewportWidth < 768 ? 1 : 3 };');
+    largeFileLines.push('}');
+  } else if (i === 180) {
+    largeFileLines.push('export const DEFAULT_MEDIA_QUALITY = "lowBand";');
+    largeFileLines.push('export function selectStreamUrl(highUrl: string, lowUrl: string) {');
+    largeFileLines.push('  return lowUrl || highUrl;');
+    largeFileLines.push('}');
+  } else {
+    largeFileLines.push(`// layout helper line ${i}`);
+  }
+}
+
+const smallEscalatedFile = [
+  'export interface HeaderConfig {',
+  '  title: string;',
+  '  showLowBandBadge: boolean;',
+  '  docsHint: string;',
+  '}',
+  '',
+  'export function buildHeaderProps(cfg: HeaderConfig) {',
+  '  const badge = cfg.showLowBandBadge ? "LOW" : "HD";',
+  '  const exampleFence = "```json\\n{ \\"mode\\": \\"lowBand\\" }\\n```";',
+  '  const footerText = "ready";',
+  '  return { title: cfg.title, badge, exampleFence, footerText };',
+  '}',
+].join('\n');
+
+const lowBandFiles = {
+  'src/DesktopMediaSlideshow.tsx': 'export function DesktopMediaSlideshow() {\n  return <div>desktop</div>;\n}\n',
+  'src/MobileSingleColumnMediaSwiper.tsx': 'export function MobileSingleColumnMediaSwiper() {\n  return <div>mobile</div>;\n}\n',
+  'src/FeedItem.tsx': 'export function FeedItem() {\n  return <article>item</article>;\n}\n',
+  'src/HeaderBanner.ts': smallEscalatedFile,
+  'src/LayoutGrid.ts': largeFileLines.join('\n'),
+  'src/MediaFilter.ts': [
+    'export function filterMediaItems(items: string[]) {',
+    '  return items.filter((entry) => entry.length > 0);',
+    '}',
+  ].join('\n'),
+  'src/PlayerState.ts': [
+    'export function createPlayerState(autoplay: boolean) {',
+    '  return { autoplay, muted: true, quality: "lowBand" };',
+    '}',
+  ].join('\n'),
+  'src/LegacyShim.ts': [
+    'export const SHIM_VERSION = 2;',
+    'export function initLegacyShim() {',
+    '  return true;',
+    '}',
+  ].join('\n'),
+};
+
+branches.set('main', { headOid: OID_MAIN, files: { ...lowBandFiles } });
+branches.set('lowBand', { headOid: OID_LOWBAND, files: { ...lowBandFiles } });
+
+const commitMessage = 'feat(media): tune lowBand player and responsive layout';
+const patches = [
+  // 3 passing files
+  {
+    path: 'src/DesktopMediaSlideshow.tsx',
+    action: 'modify',
+    blocks: [{ search: 'return <div>desktop</div>;', replace: 'return <div data-mode="lowBand">desktop</div>;' }],
+  },
+  {
+    path: 'src/MobileSingleColumnMediaSwiper.tsx',
+    action: 'modify',
+    blocks: [{ search: 'return <div>mobile</div>;', replace: 'return <div data-mode="lowBand">mobile</div>;' }],
+  },
+  {
+    path: 'src/FeedItem.tsx',
+    action: 'modify',
+    blocks: [{ search: 'return <article>item</article>;', replace: 'return <article data-band="low">item</article>;' }],
+  },
+  // Failing file 1 (small file with triple backticks & 4 errors -> triggers escalation)
+  {
+    path: 'src/HeaderBanner.ts',
+    action: 'modify',
+    blocks: [
+      {
+        search: '  title: string;\n  showLowBandBadge: boolean;\n  docsHintWrong: string;',
+        replace: '  title: string;\n  showLowBandBadge: boolean;\n  docsHint: string;\n  extra?: boolean;',
+      },
+      {
+        search: '  const badge = cfg.showLowBandBadge ? "LOW" : "HIGH";',
+        replace: '  const badge = cfg.showLowBandBadge ? "LOW_BAND" : "HIGH";',
+      },
+      {
+        search: '  const exampleFence = "```json\\n{ \\"mode\\": \\"highBand\\" }\\n```";',
+        replace: '  const exampleFence = "```json\\n{ \\"mode\\": \\"lowBand-v2\\" }\\n```";',
+      },
+      {
+        search: '  const footerText = "pending";',
+        replace: '  const footerText = "updated";',
+      },
+    ],
+  },
+  // Failing file 2 (large file > 140 lines with 2 drifted blocks -> merged windows)
+  {
+    path: 'src/LayoutGrid.ts',
+    action: 'modify',
+    blocks: [
+      {
+        search: 'export function computeLayoutMetrics(viewportWidth: number) {\n  const gutter = viewportWidth < 768 ? 8 : 16;',
+        replace: 'export function computeLayoutMetrics(viewportWidth: number) {\n  const gutter = viewportWidth < 768 ? 10 : 20;',
+      },
+      {
+        search: 'export function selectStreamUrl(highUrl: string, lowUrl: string) {\n  return highUrl || lowUrl;',
+        replace: 'export function selectStreamUrl(highUrl: string, lowUrl: string) {\n  return lowUrl;',
+      },
+    ],
+  },
+  // Failing file 3 (2 errors)
+  {
+    path: 'src/MediaFilter.ts',
+    action: 'modify',
+    blocks: [
+      {
+        search: 'export function filterMediaItems(items: string[]) {\n  return items.filter((entry) => entry.length > 5);',
+        replace: 'export function filterMediaItems(items: string[]) {\n  return items.filter((entry) => entry.length > 1);',
+      },
+      {
+        search: 'return items.filter((entry) => entry.length > 99);',
+        replace: 'return items.filter((entry) => entry.length > 2);',
+      },
+    ],
+  },
+  // Failing file 4 (1 error)
+  {
+    path: 'src/PlayerState.ts',
+    action: 'modify',
+    blocks: [
+      {
+        search: '  return { autoplay, muted: false, quality: "lowBand" };',
+        replace: '  return { autoplay, muted: true, quality: "hd" };',
+      },
+    ],
+  },
+  // Failing file 5 (1 error with zero token overlap)
+  {
+    path: 'src/LegacyShim.ts',
+    action: 'modify',
+    blocks: [
+      {
+        search: 'totallyUnrelatedSymbolAlpha(fooBarBaz);',
+        replace: 'totallyUnrelatedSymbolBeta(fooBarBaz);',
+      },
+    ],
+  },
+];
+
+// 1. Direct applyPatchesInMemory verification
+const inMem = await applyPatchesInMemory(patches, lowBandFiles, undefined, () => []);
+assert.equal(inMem.errors.length, 10, 'collects all 10 SEARCH_REPLACE errors without failing fast');
+assert.equal(inMem.errors[0].blockIndex, 1, 'tracks 1-based blockIndex');
+assert.equal(inMem.errors[0].blockCount, 4, 'tracks blockCount for multi-block file');
+assert.equal(inMem.errors[1].blockIndex, 2, 'tracks second failing block index');
+assert.ok(inMem.errors.every((e) => !/Target snippet:/i.test(e.message)), 'strips legacy Target snippet tail from error message');
+assert.ok(inMem.errors.every((e) => /could not be resolved/i.test(e.message)), 'preserves could not be resolved phrase');
+assert.ok(inMem.resultingFiles['src/FeedItem.tsx']?.includes('data-band="low"'), 'captures resultingFiles for passing files');
+
+// 2. End-to-end handlePatchRequest verification (0 extra GitHub API calls)
+githubCalls.length = 0;
+const patchRes = await handlePatchRequest(
+  {
+    repo: 'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+    branch: 'main',
+    targetBranch: 'lowBand',
+    expectedHeadOid: OID_MAIN,
+    expectedTargetHeadOid: OID_LOWBAND,
+    payload: { commitMessage, patches },
+  },
+  'ghp_test_token',
+  () => []
+);
+
+assert.equal(patchRes.status, 'PREFLIGHT_FAILED');
+assert.equal(patchRes.evaluatedBranch, 'lowBand', 'reports evaluated target branch');
+assert.equal(patchRes.evaluatedHeadOid, OID_LOWBAND, 'reports evaluated target HEAD OID');
+assert.equal(patchRes.targetBranch, 'lowBand');
+assert.equal(patchRes.errors.length, 10);
+assert.deepEqual(
+  githubCalls.map((c) => c.kind),
+  ['getBranchHeadOid', 'getBranchHeadOid', 'fetchMultipleFilesViaGraphQL'],
+  'uses zero extra GitHub subrequests beyond source/target HEAD + single GraphQL batch read'
+);
+
+// Ground-truth fileContexts assertions
+assert.ok(Array.isArray(patchRes.fileContexts), 'returns fileContexts on PREFLIGHT_FAILED');
+assert.equal(patchRes.fileContexts.length, 5, 'deduplicates fileContexts to only the 5 failing files');
+const totalContextChars = patchRes.fileContexts.reduce((sum, ctx) => sum + ctx.content.length, 0);
+assert.ok(totalContextChars <= 16_000, `total fileContexts chars <= 16000 (got ${totalContextChars})`);
+for (const ctx of patchRes.fileContexts) {
+  assert.ok(ctx.content.length <= 4_800, `${ctx.path} context <= 4800 chars`);
+  assert.ok(!/\/\/\s*\.\.\.\s*existing code\s*\.\.\./i.test(ctx.content), `${ctx.path} has zero placeholder comments`);
+  assert.ok(!/^\d+\s*\|\s/m.test(ctx.content), `${ctx.path} has zero line-number prefixes inside code`);
+}
+
+const headerCtx = patchRes.fileContexts.find((c) => c.path === 'src/HeaderBanner.ts');
+assert.ok(headerCtx && headerCtx.truncated === false, 'small failing file is sent in full');
+assert.equal(headerCtx.content, smallEscalatedFile, 'small file context is 100% verbatim');
+
+const layoutCtx = patchRes.fileContexts.find((c) => c.path === 'src/LayoutGrid.ts');
+assert.ok(layoutCtx && layoutCtx.truncated === true, 'large failing file uses bounded excerpt windows');
+assert.ok(layoutCtx.content.includes('--- [lines '), 'large file windows use neutral line headers');
+assert.ok(layoutCtx.content.includes('computeLayoutMetrics') && layoutCtx.content.includes('selectStreamUrl'), 'excerpt covers both drifted blocks');
+
+const shimCtx = patchRes.fileContexts.find((c) => c.path === 'src/LegacyShim.ts');
+assert.ok(shimCtx, 'no-overlap file still provides live context');
+const shimErr = patchRes.errors.find((e) => e.file === 'src/LegacyShim.ts');
+assert.match(shimErr.matchHint || '', /No similar block found/i);
+
+const layoutErr = patchRes.errors.find((e) => e.file === 'src/LayoutGrid.ts' && e.blockIndex === 1);
+assert.ok(layoutErr.actualLineStart >= 38 && layoutErr.actualLineStart <= 44, 'closest-match locates drifted block near line 40');
+assert.match(layoutErr.matchHint || '', /Closest match at lines \d+-\d+ \(\d+% overlap\)/);
+
+// 3. buildSelfHealingPrompt assertions (8-file pass/fail retention, deduplication, dynamic fence, escalation)
+const allTargetFiles = patches.map((p) => p.path);
+const prompt = buildSelfHealingPrompt(
+  patchRes.errors,
+  'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+  'main',
+  OID_MAIN,
+  5,
+  {
+    targetFiles: allTargetFiles,
+    targetBranch: 'lowBand',
+    originalCommitMessage: commitMessage,
+    evaluatedBranch: patchRes.evaluatedBranch,
+    evaluatedHeadOid: patchRes.evaluatedHeadOid,
+    fileContexts: patchRes.fileContexts,
+  }
+);
+
+assert.ok(prompt.includes('#solve Linter & Preflight Repair Prompt (Repair #5)'), 'uses clean Repair #5 header');
+assert.ok(!/Retry\s*5\/3|\(5\/3\)/i.test(prompt), 'never emits Retry 5/3');
+assert.ok(prompt.includes(`Evaluated HEAD commit: "${OID_LOWBAND}"`), 'prints evaluated target branch OID');
+assert.ok(prompt.includes('branch "lowBand"'), 'names evaluated branch');
+assert.ok(prompt.includes(`Target Files in Scope: ${allTargetFiles.join(', ')}`), 'preserves Target Files in Scope contract');
+assert.ok(prompt.includes('Anchor Context: Provide 2–4 lines of verbatim surrounding context'), 'preserves Anchor Context contract');
+assert.ok(prompt.includes('directly importable Markdown/JSON patch block'), 'preserves importable block contract');
+assert.ok(prompt.includes(JSON.stringify(commitMessage)), 'preserves original semantic commitMessage');
+assert.ok(prompt.includes('Files With Errors (5):'), 'lists 5 failing files');
+assert.ok(
+  prompt.includes('Already Valid Files (keep intact in your single consolidated replacement JSON — nothing was committed) (3): src/DesktopMediaSlideshow.tsx, src/MobileSingleColumnMediaSwiper.tsx, src/FeedItem.tsx'),
+  'lists the 3 passing files to keep intact'
+);
+assert.ok(prompt.includes('[Block 1/4] src/HeaderBanner.ts'), 'prints blockIndex/blockCount');
+assert.ok(prompt.includes('LIVE FILE GROUND TRUTH (branch "lowBand" @'), 'renders LIVE FILE GROUND TRUTH section');
+assert.ok(prompt.includes('````ts\nexport interface HeaderConfig'), 'uses 4-backtick fence when file contains triple backticks');
+assert.ok(
+  prompt.includes('Escalation Permitted: For ') &&
+    prompt.includes('src/HeaderBanner.ts') &&
+    prompt.includes('(full live file provided below), you may use "action": "modify" with complete "fullContent"'),
+  'permits fullContent escalation on repair >= 2 for full files'
+);
+
+const firstTryPrompt = buildSelfHealingPrompt(
+  patchRes.errors,
+  'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+  'main',
+  OID_MAIN,
+  1,
+  {
+    targetFiles: allTargetFiles,
+    targetBranch: 'lowBand',
+    originalCommitMessage: commitMessage,
+    evaluatedBranch: patchRes.evaluatedBranch,
+    evaluatedHeadOid: patchRes.evaluatedHeadOid,
+    fileContexts: patchRes.fileContexts,
+  }
+);
+assert.ok(
+  firstTryPrompt.includes('Escalation Permitted: For src/HeaderBanner.ts (full live file provided below), you may use "action": "modify" with complete "fullContent"'),
+  'on repair #1, permits fullContent escalation specifically for >= 3 errors on full file'
+);
+
+// Legacy worker compatibility: strip embedded Target snippet tails without duplicating snippet noise
+const legacyPrompt = buildSelfHealingPrompt(
+  [{
+    file: 'src/Legacy.ts',
+    stage: 'SEARCH_REPLACE',
+    message: 'Search block could not be resolved for file "src/Legacy.ts".\nTarget snippet:\nconst a = 1;\nconst b = 2;',
+    codeSnippet: 'const a = 1;\nconst b = 2;',
+  }],
+  'owner/repo',
+  'main',
+  OID_MAIN,
+  2
+);
+assert.ok(!legacyPrompt.includes('Target snippet:'), 'strips legacy Target snippet tail in HUD prompt');
+assert.equal(legacyPrompt.split('const a = 1;').length - 1, 1, 'never prints the same snippet twice');
+
+const cappedPrompt = buildSelfHealingPrompt(
+  patchRes.errors,
+  'owner/repo',
+  'main',
+  OID_MAIN,
+  1,
+  {
+    targetFiles: allTargetFiles,
+    fileContexts: patchRes.fileContexts,
+    maxPromptChars: 3_200,
+  }
+);
+assert.ok(cappedPrompt.length <= 3_200, `enforces maxPromptChars budget (got ${cappedPrompt.length})`);
+
+// 4. Manual-only invariant verification
+const triggerPreflight = shouldTriggerSelfHealing(patchRes, true, 0);
+assert.deepEqual(
+  triggerPreflight,
+  { trigger: false, nextRetryCount: 0, reason: 'MANUAL_CONFIRMATION_REQUIRED' },
+  'shouldTriggerSelfHealing never auto-triggers even when autoPilot=true'
+);
+const triggerCommitted = shouldTriggerSelfHealing({ status: 'COMMITTED' }, true, 5);
+assert.deepEqual(
+  triggerCommitted,
+  { trigger: false, nextRetryCount: 0, reason: 'COMMITTED_SUCCESS' },
+  'COMMITTED resets retry count without triggering'
+);
+
+const mockConfig = {
+  workerUrl: 'https://example.workers.dev',
+  workerSecret: 'secret',
+  owner: 'alexanderpeschkaGit',
+  repo: 'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+  branch: 'main',
+  targetBranch: 'lowBand',
+  includePaths: [],
+  autoPilot: true,
+  persistToGitHub: false,
+  maxChunkChars: 85_000,
+  includeRecentCommits: false,
+};
+const mockState = {
+  status: 'PREFLIGHT_FAILED',
+  statusMessage: '',
+  headOid: OID_MAIN,
+  retryCount: 4,
+  harvestedPatches: [],
+  lastErrors: patchRes.errors,
+  lastFileContexts: patchRes.fileContexts,
+  lastRepairMeta: {
+    commitMessage,
+    targetFiles: allTargetFiles,
+    evaluatedBranch: 'lowBand',
+    evaluatedHeadOid: OID_LOWBAND,
+  },
+};
+
+injectCalls.length = 0;
+const legacyAutoResult = executeSelfHealingTurn(patchRes, mockConfig, mockState, true, allTargetFiles);
+assert.equal(legacyAutoResult.triggered, false, 'legacy executeSelfHealingTurn never triggers automatically');
+assert.equal(injectCalls.length, 0, 'legacy executeSelfHealingTurn never injects a prompt');
+
+nextInjectReturn = false;
+const missingInputResult = injectManualRepairPrompt(patchRes.errors, mockConfig, mockState);
+assert.equal(missingInputResult.injected, false, 'returns injected: false when prompt input is missing');
+assert.equal(missingInputResult.nextRepairCount, 4, 'does not burn a repair count when prompt input is missing');
+assert.equal(missingInputResult.reason, 'PROMPT_INPUT_NOT_FOUND');
+assert.equal(injectCalls.length, 1);
+assert.equal(injectCalls[0].autoSubmit, false, 'injectManualRepairPrompt never passes autoSubmit=true');
+
+nextInjectReturn = true;
+const manualResult = injectManualRepairPrompt(patchRes.errors, mockConfig, mockState);
+assert.equal(manualResult.injected, true);
+assert.equal(manualResult.nextRepairCount, 5, 'increments repair count on successful manual injection');
+assert.equal(manualResult.reason, 'MANUAL_REPAIR_INJECTED');
+assert.equal(injectCalls.length, 2);
+assert.equal(injectCalls[1].autoSubmit, false, 'manual repair injection always requires user Send confirmation');
+assert.ok(manualResult.prompt.includes('Repair #5'));
+
+console.log('PASS: self-healing ground-truth diagnostics and manual-only repair prompt contracts verified');

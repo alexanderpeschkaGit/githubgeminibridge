@@ -143,6 +143,20 @@ export interface LinterError {
   column?: number;
   message: string;
   codeSnippet?: string;
+  blockIndex?: number;
+  blockCount?: number;
+  matchHint?: string;
+  actualLineStart?: number;
+  actualLineEnd?: number;
+}
+
+export interface PatchFileContext {
+  path: string;
+  content: string;
+  truncated: boolean;
+  totalLines: number;
+  lineStart?: number;
+  lineEnd?: number;
 }
 
 export interface WorkerPatchResponse {
@@ -159,6 +173,9 @@ export interface WorkerPatchResponse {
   localHeadOid?: string;
   expectedHeadOid?: string;
   suggestions?: string[];
+  evaluatedBranch?: string;
+  evaluatedHeadOid?: string;
+  fileContexts?: PatchFileContext[];
 }
 
 export type GitHubErrorCode =

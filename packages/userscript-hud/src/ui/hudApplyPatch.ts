@@ -4,10 +4,6 @@ import {
   requestWorkerPatch,
 } from '../services/workerClient';
 import {
-  executeSelfHealingTurn,
-  MAX_SELF_HEALING_RETRIES,
-} from '../services/selfHealing';
-import {
   buildWorkerPatchRequest,
   isPatchSnapshotReady,
   patchSnapshotRequiredMessage,
@@ -77,42 +73,58 @@ function handleConflictOrError(
   return false;
 }
 
+function buildRepairMeta(
+  res: WorkerPatchResponse | undefined,
+  config: HudConfig,
+  state: HudState,
+  targetFiles?: string[],
+  commitMessage?: string
+): HudState['lastRepairMeta'] {
+  const evaluatedBranch =
+    res?.evaluatedBranch?.trim() ||
+    res?.targetBranch?.trim() ||
+    config.targetBranch?.trim() ||
+    config.branch;
+  const evaluatedHeadOid =
+    res?.evaluatedHeadOid?.trim() ||
+    (state.targetHeadOid && state.targetHeadBranch === evaluatedBranch
+      ? state.targetHeadOid
+      : state.headOid) ||
+    undefined;
+  const cleanFiles = targetFiles?.filter(Boolean);
+  return {
+    commitMessage: commitMessage?.trim() || undefined,
+    targetFiles: cleanFiles && cleanFiles.length > 0 ? cleanFiles : undefined,
+    evaluatedBranch,
+    evaluatedHeadOid,
+  };
+}
+
 function handlePreflightFailure(
   res: WorkerPatchResponse,
   config: HudConfig,
   state: HudState,
   updateState: (partial: Partial<HudState>) => void,
   prefixLabel: string,
-  targetFiles?: string[]
+  targetFiles?: string[],
+  commitMessage?: string
 ): false {
-  const selfHealingResult = executeSelfHealingTurn(res, config, state, true, targetFiles);
   const errors = res.errors || [];
-  if (selfHealingResult.triggered) {
-    updateState({
-      status: 'PREFLIGHT_FAILED',
-      statusMessage: `⚠️ ${prefixLabel} 🤖 Auto-Pilot self-healing prompt injected (Turn ${selfHealingResult.nextRetryCount}/${MAX_SELF_HEALING_RETRIES}).`,
-      retryCount: selfHealingResult.nextRetryCount,
-      lastErrors: errors,
-    });
-  } else {
-    const reasonMsg =
-      selfHealingResult.reason === 'MAX_RETRIES_EXCEEDED'
-        ? `Max retries (${MAX_SELF_HEALING_RETRIES}) reached.`
-        : 'Auto-pilot disabled.';
-    updateState({
-      status: 'PREFLIGHT_FAILED',
-      statusMessage: `❌ ${prefixLabel} ${reasonMsg} Review errors below or trigger manual retry.`,
-      retryCount: selfHealingResult.nextRetryCount,
-      lastErrors: errors,
-    });
-  }
+  updateState({
+    status: 'PREFLIGHT_FAILED',
+    statusMessage: `⚠️ ${prefixLabel} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+    retryCount: state.retryCount,
+    lastErrors: errors,
+    lastFileContexts: res.fileContexts || [],
+    lastRepairMeta: buildRepairMeta(res, config, state, targetFiles, commitMessage),
+  });
   return false;
 }
 
 /** Applies one harvested patch through the worker, including OID recovery and self-healing. */
 export async function applyHudPatch(
   patch: HarvestedPatch,
-  { config, state, openPanel, updateState, onApplyPatchCustom, onMarkQueueSuperseded }: HudApplyPatchDeps
+  { config, state, openPanel, updateState, onApplyPatchCustom }: HudApplyPatchDeps
 ): Promise<boolean> {
   if (onApplyPatchCustom) {
     return onApplyPatchCustom(patch);
@@ -195,12 +207,13 @@ export async function applyHudPatch(
           statusMessage: `✅ Committed to ${branchLabel}: ${res.newHeadOid ? res.newHeadOid.slice(0, 7) : 'OK'} (${patch.commitMessage})${prMsg}`,
           retryCount: 0,
           lastErrors: [],
+          lastFileContexts: [],
+          lastRepairMeta: undefined,
         });
         return true;
       }
 
       if (res.status === 'PREFLIGHT_FAILED') {
-        onMarkQueueSuperseded?.([patch.id]);
         const patchTargetFiles = Array.from(
           new Set(effectivePayload.patches.map((p) => p.path).filter(Boolean))
         );
@@ -210,7 +223,8 @@ export async function applyHudPatch(
           state,
           updateState,
           'Preflight failed.',
-          patchTargetFiles
+          patchTargetFiles,
+          effectivePayload.commitMessage || patch.commitMessage
         );
       }
 
@@ -228,6 +242,9 @@ export async function applyHudPatch(
         updateState({
           status: 'IDLE',
           statusMessage: `ℹ️ No changes needed (idempotent patch).`,
+          lastErrors: [],
+          lastFileContexts: [],
+          lastRepairMeta: undefined,
         });
         return true;
       }
@@ -345,10 +362,7 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
     ];
 
     if (allErrors.length > 0) {
-      // Only a real apply may replace the queue via self-healing; a dry-run keeps it.
-      if (!deps.dryRun) {
-        deps.onMarkQueueSuperseded?.(queue.filter((p) => p.reviewStatus !== 'revision-pending').map((p) => p.id));
-      }
+      const batchCommitMessage = partition.validBatch?.commitMessage || queue[0]?.commitMessage;
 
       if (deps.dryRun) {
         // Focused check failures mark the actual queued patch as revision pending;
@@ -363,21 +377,31 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         deps.updateState({
           status: 'PREFLIGHT_FAILED',
           statusMessage: focusedPatch
-            ? `⚠️ Check failed for this patch (${allErrors.length} error(s)). No commit was made; review the errors or click "Revise" to regenerate.`
-            : `⚠️ Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s)). Batch checked as a whole - use "Send Batch Repair Prompt" to get guidance.`,
+            ? `⚠️ Check failed for this patch (${allErrors.length} error(s)). No commit was made; review errors below or click "🔧 Send Repair Prompt to Chat".`
+            : `⚠️ Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s)). Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
           retryCount: deps.state.retryCount,
           lastErrors: allErrors,
+          lastFileContexts: workerRes?.fileContexts || [],
+          lastRepairMeta: buildRepairMeta(workerRes, deps.config, deps.state, targetFiles, batchCommitMessage),
         });
         return false;
       }
 
       return handlePreflightFailure(
-        { status: 'PREFLIGHT_FAILED', errors: allErrors },
+        {
+          status: 'PREFLIGHT_FAILED',
+          errors: allErrors,
+          fileContexts: workerRes?.fileContexts,
+          evaluatedBranch: workerRes?.evaluatedBranch,
+          evaluatedHeadOid: workerRes?.evaluatedHeadOid,
+          targetBranch: workerRes?.targetBranch,
+        },
         deps.config,
         deps.state,
         deps.updateState,
         `Holistic validation failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s)).`,
-        targetFiles
+        targetFiles,
+        batchCommitMessage
       );
     }
 
@@ -389,6 +413,8 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
             ? `✅ This patch passed preflight & syntax validation (dry-run).`
             : `✅ All ${totalSnippets} snippet(s) across ${targetFiles.length} file(s) passed preflight & syntax validation! Click "⚡ Apply All" to commit.`,
           lastErrors: [],
+          lastFileContexts: [],
+          lastRepairMeta: undefined,
           retryCount: 0,
         });
         return true;
@@ -418,6 +444,8 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         status: workerRes.status === 'NO_CHANGES_NEEDED' ? 'IDLE' : 'COMMITTED',
         statusMessage: commitMsg,
         lastErrors: [],
+        lastFileContexts: [],
+        lastRepairMeta: undefined,
         retryCount: 0,
       });
       return true;

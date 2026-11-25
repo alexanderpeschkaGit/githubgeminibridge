@@ -10,6 +10,11 @@ import {
   checkPlaceholderErrors
 } from './searchReplace';
 import { runPreflightLinter } from './linter';
+import {
+  compactSnippetPreview,
+  findClosestSearchMatch,
+  stripTargetSnippetTail
+} from './patchDiagnostics';
 
 /**
  * Stage 4 Linter Hook type: enables modules/linter.ts to inject AST/syntax checks
@@ -155,6 +160,7 @@ export async function applyPatchesInMemory(
   deletions: { path: string }[];
   errors: LinterError[];
   hasEffectiveChanges: boolean;
+  resultingFiles: Record<string, string>;
 }> {
   const additions: { path: string; content: string }[] = [];
   const deletions: { path: string }[] = [];
@@ -233,11 +239,16 @@ export async function applyPatchesInMemory(
       let currentContent = existing;
       let hasError = false;
 
-      for (const block of op.blocks) {
+      for (let blockIdx = 0; blockIdx < op.blocks.length; blockIdx++) {
+        const block = op.blocks[blockIdx];
+        const blockIndex = blockIdx + 1;
+        const blockCount = op.blocks.length;
         if (typeof block.search !== 'string' || block.search.trim().length === 0) {
           errors.push({
             file: op.path,
             stage: 'SEARCH_REPLACE',
+            blockIndex,
+            blockCount,
             message: 'Patch block "search" must be a non-empty string.'
           });
           hasError = true;
@@ -247,6 +258,8 @@ export async function applyPatchesInMemory(
           errors.push({
             file: op.path,
             stage: 'SEARCH_REPLACE',
+            blockIndex,
+            blockCount,
             message: 'Patch block "replace" must be a string.'
           });
           hasError = true;
@@ -273,11 +286,22 @@ export async function applyPatchesInMemory(
           if (isAlreadyAppliedReplacement(currentContent, block.replace)) {
             continue;
           }
+          const closest = findClosestSearchMatch(currentContent, block.search);
           errors.push({
             file: op.path,
             stage: 'SEARCH_REPLACE',
-            message: err.message,
-            codeSnippet: block.search.slice(0, 200)
+            ...(closest.overlapPct >= 35 && closest.actualLineStart !== undefined
+              ? { line: closest.actualLineStart }
+              : {}),
+            message: stripTargetSnippetTail(
+              err?.message || `Search block could not be resolved for file "${op.path}".`
+            ),
+            codeSnippet: compactSnippetPreview(block.search),
+            blockIndex,
+            blockCount,
+            ...(closest.matchHint ? { matchHint: closest.matchHint } : {}),
+            ...(closest.actualLineStart !== undefined ? { actualLineStart: closest.actualLineStart } : {}),
+            ...(closest.actualLineEnd !== undefined ? { actualLineEnd: closest.actualLineEnd } : {})
           });
           hasError = true;
         }
@@ -332,7 +356,7 @@ export async function applyPatchesInMemory(
   const seenErrors = new Set<string>();
   const uniqueErrors: LinterError[] = [];
   for (const err of errors) {
-    const key = `${err.file}:${err.stage}:${err.line ?? 0}:${err.column ?? 0}:${err.message}`;
+    const key = `${err.file}:${err.stage}:${err.blockIndex ?? 0}:${err.line ?? 0}:${err.column ?? 0}:${err.message}`;
     if (!seenErrors.has(key)) {
       seenErrors.add(key);
       uniqueErrors.push(err);
@@ -343,6 +367,7 @@ export async function applyPatchesInMemory(
     additions,
     deletions,
     errors: uniqueErrors,
-    hasEffectiveChanges
+    hasEffectiveChanges,
+    resultingFiles: Object.fromEntries(resultingFiles)
   };
 }

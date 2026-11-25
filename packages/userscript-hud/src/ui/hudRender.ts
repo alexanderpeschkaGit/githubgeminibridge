@@ -1,8 +1,7 @@
-import type { HarvestedPatch, HudConfig, HudState } from '../types';
-import { injectPromptText } from '../dom/injector';
+import type { HarvestedPatch, HudConfig, HudState, LinterError } from '../types';
 import { getActivePlatformLimits } from '../services/platform';
 import { formatFullRepoName } from '../services/storage';
-import { buildSelfHealingPrompt, MAX_SELF_HEALING_RETRIES } from '../services/selfHealing';
+import { injectManualRepairPrompt } from '../services/selfHealing';
 import { createHudElement, type HudDomElements } from './hudStylesAndDom';
 import {
   buildReviewScopeKey,
@@ -24,6 +23,19 @@ function buildReviewScopeKeyLocal(config: HudConfig): string {
   } catch {
     return '';
   }
+}
+
+function formatCompactErrorText(err: LinterError): string {
+  const loc = err.line ? (err.column ? `:${err.line}:${err.column}` : `:${err.line}`) : '';
+  const blockLabel =
+    typeof err.blockIndex === 'number'
+      ? ` (Block ${err.blockIndex}${typeof err.blockCount === 'number' ? `/${err.blockCount}` : ''})`
+      : '';
+  const cleanMessage = (err.message || '')
+    .replace(/\s*Target snippet:(?:\r?\n| )[\s\S]*?(?=\s*\(Note: target branch\b|$)/i, '')
+    .trim();
+  const hintSuffix = err.matchHint ? ` — ${err.matchHint}` : '';
+  return `[${err.stage}] ${err.file}${loc}${blockLabel}: ${cleanMessage}${hintSuffix}`;
 }
 
 export interface HudRenderDeps {
@@ -73,8 +85,15 @@ export function renderHudState({
     dom.oidBadge.style.color = '#94a3b8';
   }
 
-  dom.retryIndicator.textContent = `(${state.retryCount}/3)`;
-  dom.retryIndicator.title = `Self-Healing Retries: ${state.retryCount}/3`;
+  if (state.retryCount > 0) {
+    dom.retryIndicator.style.display = 'inline-block';
+    dom.retryIndicator.textContent = `Repair #${state.retryCount}`;
+    dom.retryIndicator.title = `Manual repair prompts sent: ${state.retryCount}`;
+  } else {
+    dom.retryIndicator.style.display = 'none';
+    dom.retryIndicator.textContent = '';
+    dom.retryIndicator.title = '';
+  }
 
   const statusClasses: Record<string, string> = {
     ERROR: 'error', PREFLIGHT_FAILED: 'error', GIT_CONFLICT: 'error',
@@ -91,35 +110,35 @@ export function renderHudState({
     const errList = createHudElement('ul');
     errList.style.cssText = 'margin: 6px 0 0 16px; padding: 0; font-size: 11px;';
     state.lastErrors.forEach((err) => {
-      const li = createHudElement('li', undefined, `[${err.stage}] ${err.file}: ${err.message}`);
+      const li = createHudElement('li', undefined, formatCompactErrorText(err));
       errList.appendChild(li);
     });
     dom.statusBox.appendChild(errList);
 
-    const healBtn = createHudElement('button', 'hud-btn hud-btn-secondary', '🔧 Send Self-Healing Prompt to Chat');
-    healBtn.title = 'Send repair prompt for current errors (manual; does not auto-submit)';
+    const healBtn = createHudElement('button', 'hud-btn hud-btn-secondary', '🔧 Send Repair Prompt to Chat');
+    healBtn.title = 'Insert ground-truth repair prompt into chat composer (manual review & Send required)';
     healBtn.style.cssText =
       'margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;';
     healBtn.onclick = () => {
-      const nextRetry = (state.retryCount || 0) + 1;
-      const targetFiles: string[] = [];
+      const queueTargetFiles: string[] = [];
       for (const p of state.harvestedPatches) {
         for (const op of p.payload?.patches || []) {
-          if (op.path && !targetFiles.includes(op.path)) targetFiles.push(op.path);
+          if (op.path && !queueTargetFiles.includes(op.path)) queueTargetFiles.push(op.path);
         }
       }
-      const prompt = buildSelfHealingPrompt(
-        state.lastErrors,
-        config.repo,
-        config.branch,
-        state.headOid,
-        nextRetry,
-        {
-          targetFiles,
-          targetBranch: config.targetBranch?.trim() || undefined
-        }
-      );
-      injectPromptText(prompt, false);
+      const targetFiles =
+        state.lastRepairMeta?.targetFiles && state.lastRepairMeta.targetFiles.length > 0
+          ? state.lastRepairMeta.targetFiles
+          : queueTargetFiles;
+      const result = injectManualRepairPrompt(state.lastErrors, config, state, {
+        targetFiles,
+      });
+      if (!result.injected) {
+        updateState({
+          statusMessage: `⚠️ Could not insert repair prompt (${result.reason}): open/focus the chat input and click "🔧 Send Repair Prompt to Chat" again.`,
+        });
+        return;
+      }
       const supersedeIds = state.harvestedPatches
         .filter((p) => p.reviewStatus !== 'revision-pending')
         .map((p) => p.id);
@@ -127,8 +146,8 @@ export function renderHudState({
         onMarkQueueSuperseded?.(supersedeIds);
       }
       updateState({
-        retryCount: nextRetry,
-        statusMessage: `🔧 Injected self-healing prompt (Turn ${nextRetry}/${MAX_SELF_HEALING_RETRIES}) into chat.`,
+        retryCount: result.nextRepairCount,
+        statusMessage: `🔧 Repair prompt #${result.nextRepairCount} inserted into chat — review & press Send to confirm.`,
       });
     };
     dom.statusBox.appendChild(healBtn);

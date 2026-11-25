@@ -258,7 +258,6 @@ export interface HudDomElements {
   mixBtn: HTMLButtonElement;
   batchFormulaBtn: HTMLButtonElement;
   continueMixBtn: HTMLButtonElement;
-  autoPilotCheck: HTMLInputElement;
   recentCommitsCheck: HTMLInputElement;
   disableRepomixIgnoreCheck: HTMLInputElement;
   disableRepomixIgnoreCfCheck: HTMLInputElement;

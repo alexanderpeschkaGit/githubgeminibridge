@@ -708,3 +708,10 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [aistudio-apps-paste-fix / release v0.80.31] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed, Probe 10 < 500 lines & bundle byte-identity verified)
 [aistudio-apps-paste-fix / release v0.80.31] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [aistudio-apps-paste-fix / release v0.80.31] GESAMTSTATUS: PASS
+
+[plan-20261125015344-wfn1 / release v0.80.33] npm --prefix packages/userscript-hud run release:patch: PASS (0.80.32 -> 0.80.33 lockstep; dist/ & root gemini-bridge.user.js synced at 207.9 KB; edge-worker package.json & src/index.ts synced)
+[plan-20261125015344-wfn1 / release v0.80.33] typecheck (edge-worker, userscript-hud, local-cli): PASS (0 errors)
+[plan-20261125015344-wfn1 / release v0.80.33] node scripts/patches_and_tests/run-regressions.mjs: PASS (22/22 suites passed incl. self-healing-diagnostics, exit 0)
+[plan-20261125015344-wfn1 / release v0.80.33] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed; Probe 9 updated for manual-only repair & Probe 10 < 500 lines + bundle identity verified)
+[plan-20261125015344-wfn1 / release v0.80.33] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261125015344-wfn1 / release v0.80.33] GESAMTSTATUS: PASS

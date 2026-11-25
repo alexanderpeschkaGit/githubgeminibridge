@@ -1,5 +1,5 @@
 export * from '../../../shared/types';
-import type { GeminiPatchPayload, CommitRequest, LinterError, MixPart } from '../../../shared/types';
+import type { GeminiPatchPayload, CommitRequest, LinterError, MixPart, PatchFileContext } from '../../../shared/types';
 
 export interface HudConfig {
   workerUrl: string;
@@ -51,6 +51,13 @@ export interface HudState {
   statusMessage: string;
   retryCount: number;
   lastErrors: LinterError[];
+  lastFileContexts?: PatchFileContext[];
+  lastRepairMeta?: {
+    commitMessage?: string;
+    targetFiles?: string[];
+    evaluatedBranch?: string;
+    evaluatedHeadOid?: string;
+  };
   harvestedPatches: HarvestedPatch[];
   continuationQueue: MixPart[];
 }

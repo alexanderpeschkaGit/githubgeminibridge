@@ -2,23 +2,150 @@ import type {
   LinterError,
   WorkerPatchResponse,
   HudConfig,
-  HudState
+  HudState,
+  PatchFileContext
 } from '../types';
 import { injectPromptText } from '../dom/injector';
 
-/**
- * Maximum number of automated self-healing turns before stopping and requiring manual review.
- */
+/** Retained for legacy callers; manual repairs have no fixed retry ceiling. */
 export const MAX_SELF_HEALING_RETRIES = 3;
 
-/**
- * Builds a structured #solve self-healing prompt targeting all collected preflight & syntax errors.
- */
+/** Hard upper character budget for manual repair prompts. */
+export const MAX_SELF_HEALING_PROMPT_CHARS = 24_000;
+
 export interface SelfHealingPromptOptions {
   targetFiles?: string[];
   targetBranch?: string;
+  originalCommitMessage?: string;
+  evaluatedBranch?: string;
+  evaluatedHeadOid?: string;
+  fileContexts?: PatchFileContext[];
+  maxPromptChars?: number;
 }
 
+export interface ManualRepairInjectionResult {
+  injected: boolean;
+  nextRepairCount: number;
+  prompt?: string;
+  reason: string;
+}
+
+function stripTargetSnippetTail(message: string): string {
+  return message
+    .replace(/\s*Target snippet:(?:\r?\n| )[\s\S]*?(?=\s*\(Note: target branch\b|$)/i, '')
+    .trim();
+}
+
+function compactSingleSnippet(snippet?: string, maxChars = 140): string {
+  if (!snippet) return '';
+  const nonEmpty = snippet.replace(/\r\n/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean);
+  const preview = (nonEmpty.length > 0 ? nonEmpty.slice(0, 2) : [snippet.trim()]).join(' / ');
+  if (preview.length <= maxChars) return preview;
+  return maxChars <= 3 ? preview.slice(0, maxChars) : `${preview.slice(0, maxChars - 3)}...`;
+}
+
+function chooseMarkdownFence(content: string): string {
+  let maxRun = 2;
+  for (const run of content.match(/`+/g) || []) {
+    if (run.length > maxRun) maxRun = run.length;
+  }
+  return '`'.repeat(maxRun + 1);
+}
+
+function guessCodeLang(filePath: string): string {
+  const ext = filePath.split('.').pop()?.toLowerCase() || '';
+  const map: Record<string, string> = {
+    ts: 'ts', tsx: 'tsx', js: 'js', jsx: 'jsx', mjs: 'js', cjs: 'js',
+    json: 'json', md: 'md', css: 'css', html: 'html', yml: 'yaml', yaml: 'yaml'
+  };
+  return map[ext] || '';
+}
+
+function trimContentToBudget(content: string, maxChars: number): string {
+  if (content.length <= maxChars) return content;
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of content.split('\n')) {
+    const add = (kept.length > 0 ? 1 : 0) + line.length;
+    if (used + add > maxChars) break;
+    kept.push(line);
+    used += add;
+  }
+  return kept.length > 0 ? kept.join('\n') : content.slice(0, maxChars);
+}
+
+function formatGroupedErrors(errors: LinterError[]): {
+  groupedText: string;
+  errorsByFile: Map<string, LinterError[]>;
+} {
+  const errorsByFile = new Map<string, LinterError[]>();
+  for (const err of errors) {
+    const key = err.file || '(unknown)';
+    const list = errorsByFile.get(key);
+    if (list) list.push(err);
+    else errorsByFile.set(key, [err]);
+  }
+  if (errorsByFile.size === 0) return { groupedText: '(none reported)', errorsByFile };
+
+  const sections: string[] = [];
+  for (const [file, fileErrors] of errorsByFile.entries()) {
+    const lines = [`- ${file} (${fileErrors.length}):`];
+    fileErrors.forEach((err, idx) => {
+      const loc = err.line ? (err.column ? `:${err.line}:${err.column}` : `:${err.line}`) : '';
+      const blockLabel =
+        typeof err.blockIndex === 'number'
+          ? typeof err.blockCount === 'number' ? `[Block ${err.blockIndex}/${err.blockCount}] ` : `[Block ${err.blockIndex}] `
+          : '';
+      const cleanMessage = stripTargetSnippetTail(err.message || '');
+      const hintLine = err.matchHint ? `\n     Hint: ${err.matchHint}` : '';
+      const compact = compactSingleSnippet(err.codeSnippet);
+      const snippetLine = compact && !cleanMessage.includes(compact) ? `\n     Snippet: ${compact}` : '';
+      lines.push(`  ${idx + 1}. [${err.stage}] ${blockLabel}${file}${loc} — ${cleanMessage}${hintLine}${snippetLine}`);
+    });
+    sections.push(lines.join('\n'));
+  }
+  return { groupedText: sections.join('\n'), errorsByFile };
+}
+
+function buildGroundTruthSection(
+  fileContexts: PatchFileContext[],
+  effectiveBranch: string,
+  effectiveHeadOid: string,
+  remainingBudget: number
+): string {
+  if (fileContexts.length === 0 || remainingBudget < 160) return '';
+  const header = `\nLIVE FILE GROUND TRUTH (branch "${effectiveBranch}" @ ${effectiveHeadOid}, copy-paste verbatim):\n`;
+  if (header.length >= remainingBudget) return '';
+
+  const parts: string[] = [header];
+  let used = header.length;
+
+  for (const ctx of fileContexts) {
+    const scopeLabel = !ctx.truncated
+      ? `(full file, ${ctx.totalLines} lines)`
+      : `(excerpt lines ${ctx.lineStart ?? 1}-${ctx.lineEnd ?? ctx.totalLines} of ${ctx.totalLines})`;
+    const title = `### ${ctx.path} ${scopeLabel}\n`;
+    const fence = chooseMarkdownFence(ctx.content);
+    const openFence = `${fence}${guessCodeLang(ctx.path)}\n`;
+    const closeFence = `\n${fence}\n`;
+    const avail = remainingBudget - used - (title.length + openFence.length + closeFence.length);
+    if (avail < 80) break;
+
+    const body = ctx.content.length <= avail ? ctx.content : trimContentToBudget(ctx.content, avail);
+    if (!body) break;
+    const finalTitle =
+      body.length < ctx.content.length && !ctx.truncated
+        ? `### ${ctx.path} (trimmed to prompt budget, ${ctx.totalLines} total lines)\n`
+        : title;
+    const block = `${finalTitle}${openFence}${body}${closeFence}`;
+    if (used + block.length > remainingBudget) break;
+    parts.push(block);
+    used += block.length;
+  }
+  return parts.length > 1 ? parts.join('') : '';
+}
+
+/** Builds a structured manual #solve repair prompt with live ground truth and batch retention info. */
 export function buildSelfHealingPrompt(
   errors: LinterError[],
   repo: string,
@@ -27,36 +154,53 @@ export function buildSelfHealingPrompt(
   retryAttempt: number,
   options?: SelfHealingPromptOptions
 ): string {
-  const formattedErrors = errors
-    .map((err, idx) => {
-      const loc = err.line ? (err.column ? `:${err.line}:${err.column}` : `:${err.line}`) : '';
-      const snippet = err.codeSnippet ? `\n   > ${err.codeSnippet}` : '';
-      return `${idx + 1}. [Stage: ${err.stage}] ${err.file}${loc} — ${err.message}${snippet}`;
-    })
-    .join('\n');
+  const effectiveBranch = options?.evaluatedBranch?.trim() || options?.targetBranch?.trim() || branch;
+  const effectiveHeadOid = options?.evaluatedHeadOid?.trim() || headOid || '(unknown)';
+  const targetFiles = (options?.targetFiles || []).filter(Boolean);
+  const targetFilesStr = targetFiles.length > 0 ? targetFiles.join(', ') : '(resolve all affected files from errors below)';
 
-  const targetBranch = options?.targetBranch?.trim() || branch;
-  const targetFilesStr = options?.targetFiles && options.targetFiles.length > 0
-    ? options.targetFiles.join(', ')
-    : '(resolve all affected files from errors below)';
+  const { groupedText, errorsByFile } = formatGroupedErrors(errors);
+  const errorFiles = Array.from(errorsByFile.keys());
+  const errorFileSet = new Set(errorFiles);
+  const validFiles = targetFiles.filter((file) => !errorFileSet.has(file));
 
-  return `#solve Linter & Preflight Self-Healing Loop (Retry ${retryAttempt}/${MAX_SELF_HEALING_RETRIES})
+  const batchBreakdownSection =
+    validFiles.length > 0
+      ? `\nWhole-Batch Status Breakdown:\n- Files With Errors (${errorFiles.length}): ${errorFiles.join(', ')}\n- Already Valid Files (keep intact in your single consolidated replacement JSON — nothing was committed) (${validFiles.length}): ${validFiles.join(', ')}\n`
+      : '';
 
-The previous patch for repository "${repo}" on branch "${targetBranch}" was rejected during preflight validation.
-Expected HEAD commit: "${headOid}".
+  const contexts = options?.fileContexts || [];
+  const fullContextPaths = new Set(contexts.filter((ctx) => !ctx.truncated).map((ctx) => ctx.path));
+  const fullContentEligible = errorFiles.filter((file) => {
+    if (!fullContextPaths.has(file)) return false;
+    const searchErrCount = (errorsByFile.get(file) || []).filter((e) => e.stage === 'SEARCH_REPLACE').length;
+    return searchErrCount >= 3 || retryAttempt >= 2;
+  });
+  const escalationInstruction =
+    fullContentEligible.length > 0
+      ? `\n5. Escalation Permitted: For ${fullContentEligible.join(', ')} (full live file provided below), you may use "action": "modify" with complete "fullContent" (100% verbatim file with fixes, zero placeholders) instead of fragile search/replace blocks.`
+      : '';
+
+  const commitMessage =
+    options?.originalCommitMessage?.trim() || `fix: resolve preflight linter errors (repair #${retryAttempt})`;
+
+  const corePrompt = `#solve Linter & Preflight Repair Prompt (Repair #${retryAttempt})
+
+The previous patch for repository "${repo}" on branch "${effectiveBranch}" was rejected during preflight validation.
+Evaluated HEAD commit: "${effectiveHeadOid}".
 Target Files in Scope: ${targetFilesStr}
-
+${batchBreakdownSection}
 Aggregated Preflight & Snippet Errors (${errors.length}):
-${formattedErrors}
+${groupedText}
 
 Fix Instructions:
-1. Fix ALL listed syntax, missing-path, and rule errors across all affected files in a single cohesive response.
+1. Fix ALL listed syntax, missing-path, and rule errors across all affected files in a single cohesive response, keeping any already-valid files intact in the consolidated batch.
 2. Hard Guardrail: NEVER use placeholder comments like "// ... existing code ...", "/* remaining code */", or "# ... existing code ...". Always provide complete search/replace blocks or full file content.
-3. Anchor Context: Provide 2–4 lines of verbatim surrounding context in each search block so patches match unambiguously. Never reorder or alter union types in unmodified signature anchors.
+3. Anchor Context: Provide 2–4 lines of verbatim surrounding context in each search block copied directly from LIVE FILE GROUND TRUTH below so patches match unambiguously. Never reorder or alter union types in unmodified signature anchors.
 4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object. Every patch in "patches" MUST include an exact repo-relative "path" (e.g. "src/App.tsx") and at most one entry per file:
 \`\`\`json
 {
-  "commitMessage": "fix: resolve preflight linter errors (retry ${retryAttempt})",
+  "commitMessage": ${JSON.stringify(commitMessage)},
   "patches": [
     {
       "path": "path/to/file.ext",
@@ -70,104 +214,65 @@ Fix Instructions:
     }
   ]
 }
-\`\`\`
+\`\`\`${escalationInstruction}
 `;
+
+  const maxChars =
+    options?.maxPromptChars && options.maxPromptChars > 0 ? options.maxPromptChars : MAX_SELF_HEALING_PROMPT_CHARS;
+  const groundTruth = buildGroundTruthSection(contexts, effectiveBranch, effectiveHeadOid, maxChars - corePrompt.length);
+  const fullPrompt = `${corePrompt}${groundTruth}`;
+  return fullPrompt.length <= maxChars ? fullPrompt : fullPrompt.slice(0, maxChars);
 }
 
-/**
- * Evaluates whether the self-healing auto-retry loop should trigger.
- */
+/** Manual confirmation is always required; never auto-triggers self-healing. */
 export function shouldTriggerSelfHealing(
   response: WorkerPatchResponse,
-  autoPilot: boolean,
+  _autoPilot: boolean,
   currentRetryCount: number
 ): { trigger: boolean; nextRetryCount: number; reason: string } {
   if (response.status === 'COMMITTED') {
-    return {
-      trigger: false,
-      nextRetryCount: 0,
-      reason: 'COMMITTED_SUCCESS'
-    };
+    return { trigger: false, nextRetryCount: 0, reason: 'COMMITTED_SUCCESS' };
   }
-
-  if (response.status !== 'PREFLIGHT_FAILED') {
-    return {
-      trigger: false,
-      nextRetryCount: currentRetryCount,
-      reason: 'STATUS_NOT_PREFLIGHT_FAILED'
-    };
-  }
-
-  if (!Array.isArray(response.errors) || response.errors.length === 0) {
-    return {
-      trigger: false,
-      nextRetryCount: currentRetryCount,
-      reason: 'NO_ERRORS_REPORTED'
-    };
-  }
-
-  if (currentRetryCount >= MAX_SELF_HEALING_RETRIES) {
-    return {
-      trigger: false,
-      nextRetryCount: currentRetryCount,
-      reason: 'MAX_RETRIES_EXCEEDED'
-    };
-  }
-
-  if (!autoPilot) {
-    return {
-      trigger: false,
-      nextRetryCount: currentRetryCount,
-      reason: 'AUTOPILOT_DISABLED'
-    };
-  }
-
-  return {
-    trigger: true,
-    nextRetryCount: currentRetryCount + 1,
-    reason: 'PREFLIGHT_FAILED_AUTO_RETRY'
-  };
+  return { trigger: false, nextRetryCount: currentRetryCount, reason: 'MANUAL_CONFIRMATION_REQUIRED' };
 }
 
-/**
- * Executes a single turn of the automated self-healing loop:
- * checks conditions, constructs the structured prompt, and injects it into the LLM chat.
- */
+/** Legacy automatic hook disabled: never auto-injects or auto-submits repair prompts. */
 export function executeSelfHealingTurn(
   response: WorkerPatchResponse,
   cfg: HudConfig,
   state: HudState,
-  autoSubmit = true,
-  targetFiles?: string[]
+  _autoSubmit = false,
+  _targetFiles?: string[]
 ): { triggered: boolean; nextRetryCount: number; prompt?: string; reason: string } {
   const evalResult = shouldTriggerSelfHealing(response, cfg.autoPilot, state.retryCount);
+  return { triggered: false, nextRetryCount: evalResult.nextRetryCount, reason: evalResult.reason };
+}
 
-  if (!evalResult.trigger) {
-    return {
-      triggered: false,
-      nextRetryCount: evalResult.nextRetryCount,
-      reason: evalResult.reason
-    };
+/** Builds and inserts a manual-only repair prompt into the chat composer (never auto-submits). */
+export function injectManualRepairPrompt(
+  errors: LinterError[],
+  cfg: HudConfig,
+  state: HudState,
+  options?: SelfHealingPromptOptions
+): ManualRepairInjectionResult {
+  if (!Array.isArray(errors) || errors.length === 0) {
+    return { injected: false, nextRepairCount: state.retryCount || 0, reason: 'NO_ERRORS_REPORTED' };
   }
 
-  const prompt = buildSelfHealingPrompt(
-    response.errors || [],
-    cfg.repo,
-    cfg.branch,
-    state.headOid,
-    evalResult.nextRetryCount,
-    {
-      targetFiles,
-      targetBranch: cfg.targetBranch?.trim() || undefined
-    }
-  );
+  const nextRepairCount = (state.retryCount || 0) + 1;
+  const prompt = buildSelfHealingPrompt(errors, cfg.repo, cfg.branch, state.headOid, nextRepairCount, {
+    targetFiles: options?.targetFiles ?? state.lastRepairMeta?.targetFiles,
+    targetBranch: options?.targetBranch ?? (cfg.targetBranch?.trim() || undefined),
+    originalCommitMessage: options?.originalCommitMessage ?? state.lastRepairMeta?.commitMessage,
+    evaluatedBranch: options?.evaluatedBranch ?? state.lastRepairMeta?.evaluatedBranch,
+    evaluatedHeadOid: options?.evaluatedHeadOid ?? state.lastRepairMeta?.evaluatedHeadOid,
+    fileContexts: options?.fileContexts ?? state.lastFileContexts,
+    maxPromptChars: options?.maxPromptChars
+  });
 
-  injectPromptText(prompt, autoSubmit);
-
-  return {
-    triggered: true,
-    nextRetryCount: evalResult.nextRetryCount,
-    prompt,
-    reason: evalResult.reason
-  };
+  // Explicit === false check supports void test stubs while failing cleanly when prompt input is missing.
+  if (injectPromptText(prompt, false) === false) {
+    return { injected: false, nextRepairCount: state.retryCount || 0, prompt, reason: 'PROMPT_INPUT_NOT_FOUND' };
+  }
+  return { injected: true, nextRepairCount, prompt, reason: 'MANUAL_REPAIR_INJECTED' };
 }

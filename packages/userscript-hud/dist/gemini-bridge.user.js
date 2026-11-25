@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.32
+// @version      0.80.33
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -41,7 +41,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
 
 "use strict";
 (() => {
-  // shared/platformLimits.ts
+  // ../../shared/platformLimits.ts
   var PLATFORM_MIX_LIMITS = {
     gemini: {
       platform: "gemini",
@@ -68,7 +68,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return platform === "aistudio" ? PLATFORM_MIX_LIMITS.aistudio : PLATFORM_MIX_LIMITS.gemini;
   }
 
-  // packages/userscript-hud/src/services/platform.ts
+  // src/services/platform.ts
   function detectClientPlatform(hostname) {
     const host = (hostname ?? (typeof location !== "undefined" ? location.hostname : "")).trim().toLowerCase();
     return host === "aistudio.google.com" ? "aistudio" : "gemini";
@@ -81,7 +81,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return active === "aistudio" ? "aistudio_max_chunk_chars" : "max_chunk_chars";
   }
 
-  // packages/userscript-hud/src/services/storage.ts
+  // src/services/storage.ts
   var PAT_REGEX = /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{30,}|gho_[a-zA-Z0-9]{20,}|ghs_[a-zA-Z0-9]{20,})/;
   function sanitizeNoGithubPat(value, fieldName = "value") {
     if (!value) return "";
@@ -314,7 +314,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return updated;
   }
 
-  // packages/userscript-hud/src/services/runtimeInfo.ts
+  // src/services/runtimeInfo.ts
   var INIT_FAILURE_ID = "gemini-edge-hud-init-error";
   function getRunningScriptVersion() {
     if (typeof GM_info === "undefined" || !GM_info || !GM_info.script) {
@@ -350,7 +350,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     mountParent.appendChild(box);
   }
 
-  // packages/userscript-hud/src/services/patchOidState.ts
+  // src/services/patchOidState.ts
   var OID_REGEX = /^[0-9a-f]{40}$/i;
   function normalizeBranch(branch) {
     return (branch || "").trim().replace(/^refs\/heads\//, "");
@@ -422,7 +422,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/services/patchOidStore.ts
+  // src/services/patchOidStore.ts
   function loadPatchOidState(config) {
     return resolvePatchOidState(config, {
       headOidScope: getStoredValue("head_oid_scope", ""),
@@ -466,7 +466,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     }
   }
 
-  // shared/repoPaths.ts
+  // ../../shared/repoPaths.ts
   function normalizeRepoPath(input) {
     return (input || "").trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
   }
@@ -488,7 +488,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return null;
   }
 
-  // packages/userscript-hud/src/services/patchIdentity.ts
+  // src/services/patchIdentity.ts
   function canonicalize(value) {
     if (Array.isArray(value)) {
       return value.map((entry) => canonicalize(entry));
@@ -519,7 +519,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return "patch-" + djb2Hash(computePatchSignature(mode, payload)).toString(36);
   }
 
-  // packages/userscript-hud/src/services/patchQueue.ts
+  // src/services/patchQueue.ts
   var MAX_QUEUED_PATCHES = 20;
   function findDuplicatePatchId(queue, candidate) {
     const signature = computePatchSignature(candidate.mode, candidate.payload);
@@ -715,7 +715,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/dom/spaMountGuard.ts
+  // src/dom/spaMountGuard.ts
   function resolveHudMountParent() {
     if (typeof document === "undefined") return null;
     const docEl = document.documentElement;
@@ -985,7 +985,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/ui/hudStylesAndDom.ts
+  // src/ui/hudStylesAndDom.ts
   var HUD_HOST_CSS_TEXT = "all: initial !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; display: block !important; visibility: visible !important; opacity: 1 !important; pointer-events: none !important; z-index: 2147483647 !important;";
   var HUD_STYLES = `
   :host {
@@ -1218,7 +1218,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return el;
   }
 
-  // packages/userscript-hud/src/ui/hudDomTree.ts
+  // src/ui/hudDomTree.ts
   function buildHudDomTree(config, state) {
     const existing = document.getElementById("gemini-edge-hud-root");
     if (existing) {
@@ -1418,19 +1418,6 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     actionRow.appendChild(batchFormulaBtn);
     body.appendChild(actionRow);
     const togglesRow = createHudElement("div", "hud-toggles-row");
-    const autoPilotGroup = createHudElement("div");
-    autoPilotGroup.style.cssText = "display: flex; align-items: center; gap: 6px;";
-    const autoPilotLabel = createHudElement("label", "hud-toggle-label");
-    autoPilotLabel.title = 'Auto-Pilot: automatically injects focused self-healing prompts (max 3 retries) when a single-patch preflight fails. Manual "Send Self-Healing Prompt to Chat" available below.';
-    const autoPilotCheck = createHudElement("input");
-    autoPilotCheck.type = "checkbox";
-    autoPilotCheck.checked = config.autoPilot;
-    const autoPilotText = createHudElement("span", void 0, "\u{1F916} Auto-Pilot");
-    autoPilotLabel.appendChild(autoPilotCheck);
-    autoPilotLabel.appendChild(autoPilotText);
-    const retryIndicator = createHudElement("span", "hud-retry-pill", "(" + state.retryCount + "/3)");
-    autoPilotGroup.appendChild(autoPilotLabel);
-    autoPilotGroup.appendChild(retryIndicator);
     const recentCommitsLabel = createHudElement("label", "hud-toggle-label");
     recentCommitsLabel.title = "Volatile Dateien & Letzte Commits in RepoMix einbeziehen";
     const recentCommitsCheck = createHudElement("input");
@@ -1439,8 +1426,14 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const recentCommitsText = createHudElement("span", void 0, "\u{1F552} Letzte Commits");
     recentCommitsLabel.appendChild(recentCommitsCheck);
     recentCommitsLabel.appendChild(recentCommitsText);
-    togglesRow.appendChild(autoPilotGroup);
+    const retryIndicator = createHudElement(
+      "span",
+      "hud-retry-pill",
+      state.retryCount > 0 ? `Repair #${state.retryCount}` : ""
+    );
+    retryIndicator.style.display = state.retryCount > 0 ? "inline-block" : "none";
     togglesRow.appendChild(recentCommitsLabel);
+    togglesRow.appendChild(retryIndicator);
     body.appendChild(togglesRow);
     const ignoreTogglesRow = createHudElement("div", "hud-ignore-toggles-row");
     const disableRepomixIgnoreLabel = createHudElement("label", "hud-toggle-label");
@@ -1524,7 +1517,6 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       mixBtn,
       batchFormulaBtn,
       continueMixBtn,
-      autoPilotCheck,
       recentCommitsCheck,
       disableRepomixIgnoreCheck,
       disableRepomixIgnoreCfCheck,
@@ -1538,7 +1530,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/services/updateChecker.ts
+  // src/services/updateChecker.ts
   var SCRIPT_SOURCE_URL = "https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js";
   var LAST_EXECUTED_VERSION_KEY = "last_executed_version";
   var LAST_CHECK_KEY = "script_update_last_check";
@@ -1644,7 +1636,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return evaluateUpdateState(getRunningScriptVersion(), latestVersion);
   }
 
-  // packages/userscript-hud/src/ui/updateBanner.ts
+  // src/ui/updateBanner.ts
   var TRANSIENT_MESSAGE_MS = 6e3;
   function initHudUpdateBanner(dom, deps = {}) {
     const check = deps.check ?? checkForScriptUpdate;
@@ -1805,7 +1797,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     void runCheck(false);
   }
 
-  // packages/userscript-hud/src/ui/hudConfigBindings.ts
+  // src/ui/hudConfigBindings.ts
   var refreshRepoHistorySelect = null;
   function setRepoHistorySelectRefresher(fn) {
     refreshRepoHistorySelect = fn;
@@ -1933,10 +1925,6 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
         dom.secretInput.value = config.workerSecret;
       }
     };
-    dom.autoPilotCheck.onchange = () => {
-      config.autoPilot = dom.autoPilotCheck.checked;
-      saveHudConfig({ autoPilot: config.autoPilot });
-    };
     dom.recentCommitsCheck.onchange = () => {
       config.includeRecentCommits = dom.recentCommitsCheck.checked;
       saveHudConfig({ includeRecentCommits: config.includeRecentCommits });
@@ -1951,7 +1939,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/services/repoHistory.ts
+  // src/services/repoHistory.ts
   var HISTORY_KEY = "repo_history_v1";
   var MAX_ENTRIES = 4;
   function historyKey() {
@@ -2025,7 +2013,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     });
   }
 
-  // packages/userscript-hud/src/ui/hudRepoHistoryDropdown.ts
+  // src/ui/hudRepoHistoryDropdown.ts
   var activeDocumentClickHandler = null;
   var activeDocumentKeydownHandler = null;
   function formatRepoHistoryLabel(entry) {
@@ -2164,7 +2152,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return refresher;
   }
 
-  // packages/userscript-hud/src/services/accountProfiles.ts
+  // src/services/accountProfiles.ts
   var ACCOUNT_PROFILES = [
     { id: "account1", label: "Account 1", workerName: "gemini-git-bridge" },
     { id: "account2", label: "Account 2", workerName: "gemini-git-bridge-account2" }
@@ -2202,7 +2190,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return "foreign";
   }
 
-  // packages/userscript-hud/src/ui/hudAccountSwitch.ts
+  // src/ui/hudAccountSwitch.ts
   var activeDeps = null;
   function profileInfo(id) {
     return ACCOUNT_PROFILES.find((p) => p.id === id) ?? ACCOUNT_PROFILES[0];
@@ -2311,7 +2299,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/dom/injector.ts
+  // src/dom/injector.ts
   function findFirstVisible(selectors) {
     for (const sel of selectors) {
       if (typeof document.querySelectorAll === "function") {
@@ -2504,34 +2492,155 @@ ${promptText}` : promptText).replace(/\u200B/g, "");
     return true;
   }
 
-  // packages/userscript-hud/src/services/selfHealing.ts
+  // src/services/selfHealing.ts
   var MAX_SELF_HEALING_RETRIES = 3;
+  var MAX_SELF_HEALING_PROMPT_CHARS = 24e3;
+  function stripTargetSnippetTail(message) {
+    return message.replace(/\s*Target snippet:(?:\r?\n| )[\s\S]*?(?=\s*\(Note: target branch\b|$)/i, "").trim();
+  }
+  function compactSingleSnippet(snippet, maxChars = 140) {
+    if (!snippet) return "";
+    const nonEmpty = snippet.replace(/\r\n/g, "\n").split("\n").map((l) => l.trim()).filter(Boolean);
+    const preview = (nonEmpty.length > 0 ? nonEmpty.slice(0, 2) : [snippet.trim()]).join(" / ");
+    if (preview.length <= maxChars) return preview;
+    return maxChars <= 3 ? preview.slice(0, maxChars) : `${preview.slice(0, maxChars - 3)}...`;
+  }
+  function chooseMarkdownFence(content) {
+    let maxRun = 2;
+    for (const run of content.match(/`+/g) || []) {
+      if (run.length > maxRun) maxRun = run.length;
+    }
+    return "`".repeat(maxRun + 1);
+  }
+  function guessCodeLang(filePath) {
+    const ext = filePath.split(".").pop()?.toLowerCase() || "";
+    const map = {
+      ts: "ts",
+      tsx: "tsx",
+      js: "js",
+      jsx: "jsx",
+      mjs: "js",
+      cjs: "js",
+      json: "json",
+      md: "md",
+      css: "css",
+      html: "html",
+      yml: "yaml",
+      yaml: "yaml"
+    };
+    return map[ext] || "";
+  }
+  function trimContentToBudget(content, maxChars) {
+    if (content.length <= maxChars) return content;
+    const kept = [];
+    let used = 0;
+    for (const line of content.split("\n")) {
+      const add = (kept.length > 0 ? 1 : 0) + line.length;
+      if (used + add > maxChars) break;
+      kept.push(line);
+      used += add;
+    }
+    return kept.length > 0 ? kept.join("\n") : content.slice(0, maxChars);
+  }
+  function formatGroupedErrors(errors) {
+    const errorsByFile = /* @__PURE__ */ new Map();
+    for (const err of errors) {
+      const key = err.file || "(unknown)";
+      const list = errorsByFile.get(key);
+      if (list) list.push(err);
+      else errorsByFile.set(key, [err]);
+    }
+    if (errorsByFile.size === 0) return { groupedText: "(none reported)", errorsByFile };
+    const sections = [];
+    for (const [file, fileErrors] of errorsByFile.entries()) {
+      const lines = [`- ${file} (${fileErrors.length}):`];
+      fileErrors.forEach((err, idx) => {
+        const loc = err.line ? err.column ? `:${err.line}:${err.column}` : `:${err.line}` : "";
+        const blockLabel = typeof err.blockIndex === "number" ? typeof err.blockCount === "number" ? `[Block ${err.blockIndex}/${err.blockCount}] ` : `[Block ${err.blockIndex}] ` : "";
+        const cleanMessage = stripTargetSnippetTail(err.message || "");
+        const hintLine = err.matchHint ? `
+     Hint: ${err.matchHint}` : "";
+        const compact = compactSingleSnippet(err.codeSnippet);
+        const snippetLine = compact && !cleanMessage.includes(compact) ? `
+     Snippet: ${compact}` : "";
+        lines.push(`  ${idx + 1}. [${err.stage}] ${blockLabel}${file}${loc} \u2014 ${cleanMessage}${hintLine}${snippetLine}`);
+      });
+      sections.push(lines.join("\n"));
+    }
+    return { groupedText: sections.join("\n"), errorsByFile };
+  }
+  function buildGroundTruthSection(fileContexts, effectiveBranch, effectiveHeadOid, remainingBudget) {
+    if (fileContexts.length === 0 || remainingBudget < 160) return "";
+    const header = `
+LIVE FILE GROUND TRUTH (branch "${effectiveBranch}" @ ${effectiveHeadOid}, copy-paste verbatim):
+`;
+    if (header.length >= remainingBudget) return "";
+    const parts = [header];
+    let used = header.length;
+    for (const ctx of fileContexts) {
+      const scopeLabel = !ctx.truncated ? `(full file, ${ctx.totalLines} lines)` : `(excerpt lines ${ctx.lineStart ?? 1}-${ctx.lineEnd ?? ctx.totalLines} of ${ctx.totalLines})`;
+      const title = `### ${ctx.path} ${scopeLabel}
+`;
+      const fence = chooseMarkdownFence(ctx.content);
+      const openFence = `${fence}${guessCodeLang(ctx.path)}
+`;
+      const closeFence = `
+${fence}
+`;
+      const avail = remainingBudget - used - (title.length + openFence.length + closeFence.length);
+      if (avail < 80) break;
+      const body = ctx.content.length <= avail ? ctx.content : trimContentToBudget(ctx.content, avail);
+      if (!body) break;
+      const finalTitle = body.length < ctx.content.length && !ctx.truncated ? `### ${ctx.path} (trimmed to prompt budget, ${ctx.totalLines} total lines)
+` : title;
+      const block = `${finalTitle}${openFence}${body}${closeFence}`;
+      if (used + block.length > remainingBudget) break;
+      parts.push(block);
+      used += block.length;
+    }
+    return parts.length > 1 ? parts.join("") : "";
+  }
   function buildSelfHealingPrompt(errors, repo, branch, headOid, retryAttempt, options) {
-    const formattedErrors = errors.map((err, idx) => {
-      const loc = err.line ? err.column ? `:${err.line}:${err.column}` : `:${err.line}` : "";
-      const snippet = err.codeSnippet ? `
-   > ${err.codeSnippet}` : "";
-      return `${idx + 1}. [Stage: ${err.stage}] ${err.file}${loc} \u2014 ${err.message}${snippet}`;
-    }).join("\n");
-    const targetBranch = options?.targetBranch?.trim() || branch;
-    const targetFilesStr = options?.targetFiles && options.targetFiles.length > 0 ? options.targetFiles.join(", ") : "(resolve all affected files from errors below)";
-    return `#solve Linter & Preflight Self-Healing Loop (Retry ${retryAttempt}/${MAX_SELF_HEALING_RETRIES})
+    const effectiveBranch = options?.evaluatedBranch?.trim() || options?.targetBranch?.trim() || branch;
+    const effectiveHeadOid = options?.evaluatedHeadOid?.trim() || headOid || "(unknown)";
+    const targetFiles = (options?.targetFiles || []).filter(Boolean);
+    const targetFilesStr = targetFiles.length > 0 ? targetFiles.join(", ") : "(resolve all affected files from errors below)";
+    const { groupedText, errorsByFile } = formatGroupedErrors(errors);
+    const errorFiles = Array.from(errorsByFile.keys());
+    const errorFileSet = new Set(errorFiles);
+    const validFiles = targetFiles.filter((file) => !errorFileSet.has(file));
+    const batchBreakdownSection = validFiles.length > 0 ? `
+Whole-Batch Status Breakdown:
+- Files With Errors (${errorFiles.length}): ${errorFiles.join(", ")}
+- Already Valid Files (keep intact in your single consolidated replacement JSON \u2014 nothing was committed) (${validFiles.length}): ${validFiles.join(", ")}
+` : "";
+    const contexts = options?.fileContexts || [];
+    const fullContextPaths = new Set(contexts.filter((ctx) => !ctx.truncated).map((ctx) => ctx.path));
+    const fullContentEligible = errorFiles.filter((file) => {
+      if (!fullContextPaths.has(file)) return false;
+      const searchErrCount = (errorsByFile.get(file) || []).filter((e) => e.stage === "SEARCH_REPLACE").length;
+      return searchErrCount >= 3 || retryAttempt >= 2;
+    });
+    const escalationInstruction = fullContentEligible.length > 0 ? `
+5. Escalation Permitted: For ${fullContentEligible.join(", ")} (full live file provided below), you may use "action": "modify" with complete "fullContent" (100% verbatim file with fixes, zero placeholders) instead of fragile search/replace blocks.` : "";
+    const commitMessage = options?.originalCommitMessage?.trim() || `fix: resolve preflight linter errors (repair #${retryAttempt})`;
+    const corePrompt = `#solve Linter & Preflight Repair Prompt (Repair #${retryAttempt})
 
-The previous patch for repository "${repo}" on branch "${targetBranch}" was rejected during preflight validation.
-Expected HEAD commit: "${headOid}".
+The previous patch for repository "${repo}" on branch "${effectiveBranch}" was rejected during preflight validation.
+Evaluated HEAD commit: "${effectiveHeadOid}".
 Target Files in Scope: ${targetFilesStr}
-
+${batchBreakdownSection}
 Aggregated Preflight & Snippet Errors (${errors.length}):
-${formattedErrors}
+${groupedText}
 
 Fix Instructions:
-1. Fix ALL listed syntax, missing-path, and rule errors across all affected files in a single cohesive response.
+1. Fix ALL listed syntax, missing-path, and rule errors across all affected files in a single cohesive response, keeping any already-valid files intact in the consolidated batch.
 2. Hard Guardrail: NEVER use placeholder comments like "// ... existing code ...", "/* remaining code */", or "# ... existing code ...". Always provide complete search/replace blocks or full file content.
-3. Anchor Context: Provide 2\u20134 lines of verbatim surrounding context in each search block so patches match unambiguously. Never reorder or alter union types in unmodified signature anchors.
+3. Anchor Context: Provide 2\u20134 lines of verbatim surrounding context in each search block copied directly from LIVE FILE GROUND TRUTH below so patches match unambiguously. Never reorder or alter union types in unmodified signature anchors.
 4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object. Every patch in "patches" MUST include an exact repo-relative "path" (e.g. "src/App.tsx") and at most one entry per file:
 \`\`\`json
 {
-  "commitMessage": "fix: resolve preflight linter errors (retry ${retryAttempt})",
+  "commitMessage": ${JSON.stringify(commitMessage)},
   "patches": [
     {
       "path": "path/to/file.ext",
@@ -2545,81 +2654,44 @@ Fix Instructions:
     }
   ]
 }
-\`\`\`
+\`\`\`${escalationInstruction}
 `;
+    const maxChars = options?.maxPromptChars && options.maxPromptChars > 0 ? options.maxPromptChars : MAX_SELF_HEALING_PROMPT_CHARS;
+    const groundTruth = buildGroundTruthSection(contexts, effectiveBranch, effectiveHeadOid, maxChars - corePrompt.length);
+    const fullPrompt = `${corePrompt}${groundTruth}`;
+    return fullPrompt.length <= maxChars ? fullPrompt : fullPrompt.slice(0, maxChars);
   }
-  function shouldTriggerSelfHealing(response, autoPilot, currentRetryCount) {
+  function shouldTriggerSelfHealing(response, _autoPilot, currentRetryCount) {
     if (response.status === "COMMITTED") {
-      return {
-        trigger: false,
-        nextRetryCount: 0,
-        reason: "COMMITTED_SUCCESS"
-      };
+      return { trigger: false, nextRetryCount: 0, reason: "COMMITTED_SUCCESS" };
     }
-    if (response.status !== "PREFLIGHT_FAILED") {
-      return {
-        trigger: false,
-        nextRetryCount: currentRetryCount,
-        reason: "STATUS_NOT_PREFLIGHT_FAILED"
-      };
-    }
-    if (!Array.isArray(response.errors) || response.errors.length === 0) {
-      return {
-        trigger: false,
-        nextRetryCount: currentRetryCount,
-        reason: "NO_ERRORS_REPORTED"
-      };
-    }
-    if (currentRetryCount >= MAX_SELF_HEALING_RETRIES) {
-      return {
-        trigger: false,
-        nextRetryCount: currentRetryCount,
-        reason: "MAX_RETRIES_EXCEEDED"
-      };
-    }
-    if (!autoPilot) {
-      return {
-        trigger: false,
-        nextRetryCount: currentRetryCount,
-        reason: "AUTOPILOT_DISABLED"
-      };
-    }
-    return {
-      trigger: true,
-      nextRetryCount: currentRetryCount + 1,
-      reason: "PREFLIGHT_FAILED_AUTO_RETRY"
-    };
+    return { trigger: false, nextRetryCount: currentRetryCount, reason: "MANUAL_CONFIRMATION_REQUIRED" };
   }
-  function executeSelfHealingTurn(response, cfg, state, autoSubmit = true, targetFiles) {
+  function executeSelfHealingTurn(response, cfg, state, _autoSubmit = false, _targetFiles) {
     const evalResult = shouldTriggerSelfHealing(response, cfg.autoPilot, state.retryCount);
-    if (!evalResult.trigger) {
-      return {
-        triggered: false,
-        nextRetryCount: evalResult.nextRetryCount,
-        reason: evalResult.reason
-      };
+    return { triggered: false, nextRetryCount: evalResult.nextRetryCount, reason: evalResult.reason };
+  }
+  function injectManualRepairPrompt(errors, cfg, state, options) {
+    if (!Array.isArray(errors) || errors.length === 0) {
+      return { injected: false, nextRepairCount: state.retryCount || 0, reason: "NO_ERRORS_REPORTED" };
     }
-    const prompt = buildSelfHealingPrompt(
-      response.errors || [],
-      cfg.repo,
-      cfg.branch,
-      state.headOid,
-      evalResult.nextRetryCount,
-      {
-        targetFiles,
-        targetBranch: cfg.targetBranch?.trim() || void 0
-      }
-    );
-    injectPromptText(prompt, autoSubmit);
-    return {
-      triggered: true,
-      nextRetryCount: evalResult.nextRetryCount,
-      prompt,
-      reason: evalResult.reason
-    };
+    const nextRepairCount = (state.retryCount || 0) + 1;
+    const prompt = buildSelfHealingPrompt(errors, cfg.repo, cfg.branch, state.headOid, nextRepairCount, {
+      targetFiles: options?.targetFiles ?? state.lastRepairMeta?.targetFiles,
+      targetBranch: options?.targetBranch ?? (cfg.targetBranch?.trim() || void 0),
+      originalCommitMessage: options?.originalCommitMessage ?? state.lastRepairMeta?.commitMessage,
+      evaluatedBranch: options?.evaluatedBranch ?? state.lastRepairMeta?.evaluatedBranch,
+      evaluatedHeadOid: options?.evaluatedHeadOid ?? state.lastRepairMeta?.evaluatedHeadOid,
+      fileContexts: options?.fileContexts ?? state.lastFileContexts,
+      maxPromptChars: options?.maxPromptChars
+    });
+    if (injectPromptText(prompt, false) === false) {
+      return { injected: false, nextRepairCount: state.retryCount || 0, prompt, reason: "PROMPT_INPUT_NOT_FOUND" };
+    }
+    return { injected: true, nextRepairCount, prompt, reason: "MANUAL_REPAIR_INJECTED" };
   }
 
-  // packages/userscript-hud/src/services/patchReviewStore.ts
+  // src/services/patchReviewStore.ts
   var REVIEW_STORE_KEY = "patch_review_store_v1";
   var MAX_RECORDS_PER_SCOPE = 50;
   var MAX_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
@@ -2735,7 +2807,7 @@ Fix Instructions:
     return false;
   }
 
-  // packages/userscript-hud/src/ui/hudRender.ts
+  // src/ui/hudRender.ts
   function buildReviewScopeKeyLocal(config) {
     try {
       return buildReviewScopeKey({
@@ -2748,6 +2820,13 @@ Fix Instructions:
     } catch {
       return "";
     }
+  }
+  function formatCompactErrorText(err) {
+    const loc = err.line ? err.column ? `:${err.line}:${err.column}` : `:${err.line}` : "";
+    const blockLabel = typeof err.blockIndex === "number" ? ` (Block ${err.blockIndex}${typeof err.blockCount === "number" ? `/${err.blockCount}` : ""})` : "";
+    const cleanMessage = (err.message || "").replace(/\s*Target snippet:(?:\r?\n| )[\s\S]*?(?=\s*\(Note: target branch\b|$)/i, "").trim();
+    const hintSuffix = err.matchHint ? ` \u2014 ${err.matchHint}` : "";
+    return `[${err.stage}] ${err.file}${loc}${blockLabel}: ${cleanMessage}${hintSuffix}`;
   }
   function renderHudState({
     dom,
@@ -2780,8 +2859,15 @@ Fix Instructions:
       dom.oidBadge.textContent = "(Not mixed yet)";
       dom.oidBadge.style.color = "#94a3b8";
     }
-    dom.retryIndicator.textContent = `(${state.retryCount}/3)`;
-    dom.retryIndicator.title = `Self-Healing Retries: ${state.retryCount}/3`;
+    if (state.retryCount > 0) {
+      dom.retryIndicator.style.display = "inline-block";
+      dom.retryIndicator.textContent = `Repair #${state.retryCount}`;
+      dom.retryIndicator.title = `Manual repair prompts sent: ${state.retryCount}`;
+    } else {
+      dom.retryIndicator.style.display = "none";
+      dom.retryIndicator.textContent = "";
+      dom.retryIndicator.title = "";
+    }
     const statusClasses = {
       ERROR: "error",
       PREFLIGHT_FAILED: "error",
@@ -2798,40 +2884,37 @@ Fix Instructions:
       const errList = createHudElement("ul");
       errList.style.cssText = "margin: 6px 0 0 16px; padding: 0; font-size: 11px;";
       state.lastErrors.forEach((err) => {
-        const li = createHudElement("li", void 0, `[${err.stage}] ${err.file}: ${err.message}`);
+        const li = createHudElement("li", void 0, formatCompactErrorText(err));
         errList.appendChild(li);
       });
       dom.statusBox.appendChild(errList);
-      const healBtn = createHudElement("button", "hud-btn hud-btn-secondary", "\u{1F527} Send Self-Healing Prompt to Chat");
-      healBtn.title = "Send repair prompt for current errors (manual; does not auto-submit)";
+      const healBtn = createHudElement("button", "hud-btn hud-btn-secondary", "\u{1F527} Send Repair Prompt to Chat");
+      healBtn.title = "Insert ground-truth repair prompt into chat composer (manual review & Send required)";
       healBtn.style.cssText = "margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;";
       healBtn.onclick = () => {
-        const nextRetry = (state.retryCount || 0) + 1;
-        const targetFiles = [];
+        const queueTargetFiles = [];
         for (const p of state.harvestedPatches) {
           for (const op of p.payload?.patches || []) {
-            if (op.path && !targetFiles.includes(op.path)) targetFiles.push(op.path);
+            if (op.path && !queueTargetFiles.includes(op.path)) queueTargetFiles.push(op.path);
           }
         }
-        const prompt = buildSelfHealingPrompt(
-          state.lastErrors,
-          config.repo,
-          config.branch,
-          state.headOid,
-          nextRetry,
-          {
-            targetFiles,
-            targetBranch: config.targetBranch?.trim() || void 0
-          }
-        );
-        injectPromptText(prompt, false);
+        const targetFiles = state.lastRepairMeta?.targetFiles && state.lastRepairMeta.targetFiles.length > 0 ? state.lastRepairMeta.targetFiles : queueTargetFiles;
+        const result = injectManualRepairPrompt(state.lastErrors, config, state, {
+          targetFiles
+        });
+        if (!result.injected) {
+          updateState({
+            statusMessage: `\u26A0\uFE0F Could not insert repair prompt (${result.reason}): open/focus the chat input and click "\u{1F527} Send Repair Prompt to Chat" again.`
+          });
+          return;
+        }
         const supersedeIds = state.harvestedPatches.filter((p) => p.reviewStatus !== "revision-pending").map((p) => p.id);
         if (supersedeIds.length > 0) {
           onMarkQueueSuperseded?.(supersedeIds);
         }
         updateState({
-          retryCount: nextRetry,
-          statusMessage: `\u{1F527} Injected self-healing prompt (Turn ${nextRetry}/${MAX_SELF_HEALING_RETRIES}) into chat.`
+          retryCount: result.nextRepairCount,
+          statusMessage: `\u{1F527} Repair prompt #${result.nextRepairCount} inserted into chat \u2014 review & press Send to confirm.`
         });
       };
       dom.statusBox.appendChild(healBtn);
@@ -2949,7 +3032,7 @@ Fix Instructions:
     }
   }
 
-  // packages/userscript-hud/src/services/batchFormula.ts
+  // src/services/batchFormula.ts
   function buildBatchFormulaPrompt(config, state) {
     const branchLabel = config.targetBranch?.trim() || config.branch || "main";
     const headLabel = state.headOid ? ` (base headOid: ${state.headOid.slice(0, 7)})` : "";
@@ -2969,7 +3052,7 @@ Fix Instructions:
     ].join("\n");
   }
 
-  // packages/userscript-hud/src/services/workerClient.ts
+  // src/services/workerClient.ts
   function isV2ErrorPayload(data) {
     if (!data || typeof data !== "object") {
       return false;
@@ -3149,7 +3232,7 @@ Fix Instructions:
     return gmRequestJson(url, "POST", cfg.workerSecret, req, { resolveV2Errors: false });
   }
 
-  // packages/userscript-hud/src/ui/hudMixAction.ts
+  // src/ui/hudMixAction.ts
   function bindMixAction({ dom, config, state, updateState }) {
     dom.mixBtn.onclick = async () => {
       try {
@@ -3301,7 +3384,7 @@ Fix Instructions:
     };
   }
 
-  // packages/userscript-hud/src/services/patchPaths.ts
+  // src/services/patchPaths.ts
   function resolvePatchPaths(payload, prompt) {
     const patches = (payload.patches || []).map((patch) => ({
       ...patch,
@@ -3327,7 +3410,7 @@ Fix Instructions:
     return { payload: { ...payload, patches }, cancelled: false };
   }
 
-  // packages/userscript-hud/src/ui/hudApplyPatch.ts
+  // src/ui/hudApplyPatch.ts
   function checkForeignOwnerBlocked(config, updateState) {
     if (classifyRepoOwner(config) !== "foreign") return false;
     updateState({
@@ -3354,28 +3437,30 @@ Fix Instructions:
     });
     return false;
   }
-  function handlePreflightFailure(res, config, state, updateState, prefixLabel, targetFiles) {
-    const selfHealingResult = executeSelfHealingTurn(res, config, state, true, targetFiles);
+  function buildRepairMeta(res, config, state, targetFiles, commitMessage) {
+    const evaluatedBranch = res?.evaluatedBranch?.trim() || res?.targetBranch?.trim() || config.targetBranch?.trim() || config.branch;
+    const evaluatedHeadOid = res?.evaluatedHeadOid?.trim() || (state.targetHeadOid && state.targetHeadBranch === evaluatedBranch ? state.targetHeadOid : state.headOid) || void 0;
+    const cleanFiles = targetFiles?.filter(Boolean);
+    return {
+      commitMessage: commitMessage?.trim() || void 0,
+      targetFiles: cleanFiles && cleanFiles.length > 0 ? cleanFiles : void 0,
+      evaluatedBranch,
+      evaluatedHeadOid
+    };
+  }
+  function handlePreflightFailure(res, config, state, updateState, prefixLabel, targetFiles, commitMessage) {
     const errors = res.errors || [];
-    if (selfHealingResult.triggered) {
-      updateState({
-        status: "PREFLIGHT_FAILED",
-        statusMessage: `\u26A0\uFE0F ${prefixLabel} \u{1F916} Auto-Pilot self-healing prompt injected (Turn ${selfHealingResult.nextRetryCount}/${MAX_SELF_HEALING_RETRIES}).`,
-        retryCount: selfHealingResult.nextRetryCount,
-        lastErrors: errors
-      });
-    } else {
-      const reasonMsg = selfHealingResult.reason === "MAX_RETRIES_EXCEEDED" ? `Max retries (${MAX_SELF_HEALING_RETRIES}) reached.` : "Auto-pilot disabled.";
-      updateState({
-        status: "PREFLIGHT_FAILED",
-        statusMessage: `\u274C ${prefixLabel} ${reasonMsg} Review errors below or trigger manual retry.`,
-        retryCount: selfHealingResult.nextRetryCount,
-        lastErrors: errors
-      });
-    }
+    updateState({
+      status: "PREFLIGHT_FAILED",
+      statusMessage: `\u26A0\uFE0F ${prefixLabel} Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+      retryCount: state.retryCount,
+      lastErrors: errors,
+      lastFileContexts: res.fileContexts || [],
+      lastRepairMeta: buildRepairMeta(res, config, state, targetFiles, commitMessage)
+    });
     return false;
   }
-  async function applyHudPatch(patch, { config, state, openPanel, updateState, onApplyPatchCustom, onMarkQueueSuperseded }) {
+  async function applyHudPatch(patch, { config, state, openPanel, updateState, onApplyPatchCustom }) {
     if (onApplyPatchCustom) {
       return onApplyPatchCustom(patch);
     }
@@ -3443,12 +3528,13 @@ Fix Instructions:
             status: "COMMITTED",
             statusMessage: `\u2705 Committed to ${branchLabel}: ${res.newHeadOid ? res.newHeadOid.slice(0, 7) : "OK"} (${patch.commitMessage})${prMsg}`,
             retryCount: 0,
-            lastErrors: []
+            lastErrors: [],
+            lastFileContexts: [],
+            lastRepairMeta: void 0
           });
           return true;
         }
         if (res.status === "PREFLIGHT_FAILED") {
-          onMarkQueueSuperseded?.([patch.id]);
           const patchTargetFiles = Array.from(
             new Set(effectivePayload.patches.map((p) => p.path).filter(Boolean))
           );
@@ -3458,7 +3544,8 @@ Fix Instructions:
             state,
             updateState,
             "Preflight failed.",
-            patchTargetFiles
+            patchTargetFiles,
+            effectivePayload.commitMessage || patch.commitMessage
           );
         }
         if (res.status === "GIT_CONFLICT" || res.status === "ERROR") {
@@ -3474,7 +3561,10 @@ Fix Instructions:
           applyPatchResponseOids(config, state, res);
           updateState({
             status: "IDLE",
-            statusMessage: `\u2139\uFE0F No changes needed (idempotent patch).`
+            statusMessage: `\u2139\uFE0F No changes needed (idempotent patch).`,
+            lastErrors: [],
+            lastFileContexts: [],
+            lastRepairMeta: void 0
           });
           return true;
         }
@@ -3555,9 +3645,7 @@ Fix Instructions:
         ...workerRes?.errors || []
       ];
       if (allErrors.length > 0) {
-        if (!deps.dryRun) {
-          deps.onMarkQueueSuperseded?.(queue.filter((p) => p.reviewStatus !== "revision-pending").map((p) => p.id));
-        }
+        const batchCommitMessage = partition.validBatch?.commitMessage || queue[0]?.commitMessage;
         if (deps.dryRun) {
           if (focusedPatch) {
             focusedPatch.reviewStatus = "revision-pending";
@@ -3569,19 +3657,29 @@ Fix Instructions:
           }
           deps.updateState({
             status: "PREFLIGHT_FAILED",
-            statusMessage: focusedPatch ? `\u26A0\uFE0F Check failed for this patch (${allErrors.length} error(s)). No commit was made; review the errors or click "Revise" to regenerate.` : `\u26A0\uFE0F Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s)). Batch checked as a whole - use "Send Batch Repair Prompt" to get guidance.`,
+            statusMessage: focusedPatch ? `\u26A0\uFE0F Check failed for this patch (${allErrors.length} error(s)). No commit was made; review errors below or click "\u{1F527} Send Repair Prompt to Chat".` : `\u26A0\uFE0F Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s)). Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
             retryCount: deps.state.retryCount,
-            lastErrors: allErrors
+            lastErrors: allErrors,
+            lastFileContexts: workerRes?.fileContexts || [],
+            lastRepairMeta: buildRepairMeta(workerRes, deps.config, deps.state, targetFiles, batchCommitMessage)
           });
           return false;
         }
         return handlePreflightFailure(
-          { status: "PREFLIGHT_FAILED", errors: allErrors },
+          {
+            status: "PREFLIGHT_FAILED",
+            errors: allErrors,
+            fileContexts: workerRes?.fileContexts,
+            evaluatedBranch: workerRes?.evaluatedBranch,
+            evaluatedHeadOid: workerRes?.evaluatedHeadOid,
+            targetBranch: workerRes?.targetBranch
+          },
           deps.config,
           deps.state,
           deps.updateState,
           `Holistic validation failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s)).`,
-          targetFiles
+          targetFiles,
+          batchCommitMessage
         );
       }
       if (deps.dryRun) {
@@ -3590,6 +3688,8 @@ Fix Instructions:
             status: "IDLE",
             statusMessage: focusedPatch ? `\u2705 This patch passed preflight & syntax validation (dry-run).` : `\u2705 All ${totalSnippets} snippet(s) across ${targetFiles.length} file(s) passed preflight & syntax validation! Click "\u26A1 Apply All" to commit.`,
             lastErrors: [],
+            lastFileContexts: [],
+            lastRepairMeta: void 0,
             retryCount: 0
           });
           return true;
@@ -3615,6 +3715,8 @@ Fix Instructions:
           status: workerRes.status === "NO_CHANGES_NEEDED" ? "IDLE" : "COMMITTED",
           statusMessage: commitMsg,
           lastErrors: [],
+          lastFileContexts: [],
+          lastRepairMeta: void 0,
           retryCount: 0
         });
         return true;
@@ -3633,7 +3735,7 @@ Fix Instructions:
     }
   }
 
-  // packages/userscript-hud/src/ui/hudTriggerDrag.ts
+  // src/ui/hudTriggerDrag.ts
   var DRAG_THRESHOLD_PX = 5;
   var HUD_TRIGGER_POS_KEY = "hud_trigger_pos";
   var DEFAULT_MARGIN_PX = 8;
@@ -3917,7 +4019,7 @@ Fix Instructions:
     };
   }
 
-  // packages/userscript-hud/src/ui/shadowHud.ts
+  // src/ui/shadowHud.ts
   function mountShadowHud(onApplyPatchCustom) {
     if (typeof document === "undefined") {
       throw new Error("mountShadowHud requires a DOM environment");
@@ -3930,6 +4032,7 @@ Fix Instructions:
       statusMessage: config.workerSecret ? "Ready. Load Repo Mix or commit patches." : "Set your Worker Secret (WORKER_SECRET) in the panel before using the bridge.",
       retryCount: 0,
       lastErrors: [],
+      lastFileContexts: [],
       harvestedPatches: [],
       continuationQueue: []
     };
@@ -4008,6 +4111,8 @@ Fix Instructions:
         statusMessage: `\u{1F504} ${reason} Snapshot OID reset \u2014 click "Load Repo Mix" before applying patches.`,
         retryCount: 0,
         lastErrors: [],
+        lastFileContexts: [],
+        lastRepairMeta: void 0,
         continuationQueue: []
       });
     }
@@ -4217,7 +4322,7 @@ Fix Instructions:
     return controller;
   }
 
-  // packages/userscript-hud/src/dom/pathHints.ts
+  // src/dom/pathHints.ts
   var FILE_PATH_TOKEN = /^[A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+$/;
   var LABELED_HEADER_PATH = /(?:filepath|file[\s_-]?path|filename|dateiname|file|datei|pfad|path)\s*[:=]\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)/i;
   var PATH_COMMENT_LINE = /^(?:\/\/|#|\/\*+)\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)\s*\*?\/?$/;
@@ -4332,7 +4437,7 @@ Fix Instructions:
     fillMissingPatchPaths(patch, extractPathFromCode(codeText, element));
   }
 
-  // shared/patchPayloadParser.ts
+  // ../../shared/patchPayloadParser.ts
   function isValidPatchBlock(b) {
     return Boolean(b && typeof b === "object" && typeof b.search === "string" && typeof b.replace === "string");
   }
@@ -4416,7 +4521,7 @@ Fix Instructions:
     return null;
   }
 
-  // packages/userscript-hud/src/dom/patchParser.ts
+  // src/dom/patchParser.ts
   function isSearchReplace(text) {
     return text.includes("<<<<<<<") && text.includes("=======") && text.includes(">>>>>>>");
   }
@@ -4535,7 +4640,7 @@ Fix Instructions:
     return { payload, legacyPayload };
   }
 
-  // packages/userscript-hud/src/dom/harvester.ts
+  // src/dom/harvester.ts
   function hasInlineBtn(root) {
     if (!root || typeof root.querySelector !== "function") return false;
     return Boolean(root.querySelector(".ggb-inline-btn"));
@@ -4927,7 +5032,7 @@ Fix Instructions:
     return observer;
   }
 
-  // packages/userscript-hud/src/index.ts
+  // src/index.ts
   var controllerInstance = null;
   var stopMountGuard = null;
   var pendingBootListener = false;

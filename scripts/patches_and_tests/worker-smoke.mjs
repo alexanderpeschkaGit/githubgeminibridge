@@ -286,83 +286,120 @@ async function main() {
     };
   }));
 
-  // Probe 9: Stage 4 Pre-Flight Linter (linter.ts) & HUD Self-Healing Loop (retryCount < 3) Contracts
-  results.push(await runProbe(9, 'Stage 4 Pre-Flight Linter (linter.ts) & HUD Self-Healing Loop (retryCount < 3) Contracts', async () => {
+  // Probe 9: Stage 4 Pre-Flight Linter (linter.ts), Ground-Truth Diagnostics & Manual-Only Repair Contracts
+  results.push(await runProbe(9, 'Stage 4 Pre-Flight Linter (linter.ts), Ground-Truth Diagnostics & Manual-Only Repair Contracts', async () => {
     const linterPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/linter.ts');
     const patcherPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/patcher.ts');
+    const diagnosticsPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/patchDiagnostics.ts');
     const selfHealingPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/services/selfHealing.ts');
+    const hudApplyPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudApplyPatch.ts');
+    const hudRenderPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudRender.ts');
+    const hudDomTreePath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudDomTree.ts');
     const rootUserScriptPath = path.join(ROOT_DIR, 'gemini-bridge.user.js');
 
     const linterExists = fs.existsSync(linterPath);
     const patcherExists = fs.existsSync(patcherPath);
+    const diagnosticsExists = fs.existsSync(diagnosticsPath);
     const selfHealingExists = fs.existsSync(selfHealingPath);
+    const hudApplyExists = fs.existsSync(hudApplyPath);
+    const hudRenderExists = fs.existsSync(hudRenderPath);
+    const hudDomTreeExists = fs.existsSync(hudDomTreePath);
     const rootUserScriptExists = fs.existsSync(rootUserScriptPath);
 
-    if (!linterExists || !patcherExists || !selfHealingExists || !rootUserScriptExists) {
+    if (!linterExists || !patcherExists || !diagnosticsExists || !selfHealingExists || !hudApplyExists || !hudRenderExists || !hudDomTreeExists || !rootUserScriptExists) {
       return {
         pass: false,
         error: 'One or more required Stage 4 files are missing',
         linterExists,
         patcherExists,
+        diagnosticsExists,
         selfHealingExists,
+        hudApplyExists,
+        hudRenderExists,
+        hudDomTreeExists,
         rootUserScriptExists
       };
     }
 
     const linterContent = fs.readFileSync(linterPath, 'utf-8');
     const patcherContent = fs.readFileSync(patcherPath, 'utf-8');
+    const diagnosticsContent = fs.readFileSync(diagnosticsPath, 'utf-8');
     const selfHealingContent = fs.readFileSync(selfHealingPath, 'utf-8');
+    const hudApplyContent = fs.readFileSync(hudApplyPath, 'utf-8');
+    const hudRenderContent = fs.readFileSync(hudRenderPath, 'utf-8');
+    const hudDomTreeContent = fs.readFileSync(hudDomTreePath, 'utf-8');
     const rootUserScriptContent = fs.readFileSync(rootUserScriptPath, 'utf-8');
 
-    // 1. Verify linter.ts exports
+    // 1. Verify linter.ts & patchDiagnostics.ts exports
     const hasValidateSyntax = linterContent.includes('export async function validateSyntaxInWorker');
     const hasRunCustomRules = linterContent.includes('export function runCustomPreflightRules');
     const hasRunPreflightLinter = linterContent.includes('export async function runPreflightLinter');
+    const hasDiagnosticsHelpers =
+      diagnosticsContent.includes('export function findClosestSearchMatch') &&
+      diagnosticsContent.includes('export function buildFailedFileContexts');
 
     // 2. Verify patcher.ts wiring
     const patcherImportsLinter = patcherContent.includes("from './linter'") && patcherContent.includes('runPreflightLinter');
     const patcherWiresDefaultHook = patcherContent.includes('preflightHook: PreflightLinterHook = runPreflightLinter');
+    const patcherBuildsFileContexts = patcherContent.includes('buildFailedFileContexts') && patcherContent.includes('evaluatedHeadOid');
 
-    // 3. Verify selfHealing.ts exports
+    // 3. Verify selfHealing.ts exports & manual-only enforcement
     const hasMaxRetries = selfHealingContent.includes('export const MAX_SELF_HEALING_RETRIES = 3');
     const hasBuildPrompt = selfHealingContent.includes('export function buildSelfHealingPrompt');
     const hasShouldTrigger = selfHealingContent.includes('export function shouldTriggerSelfHealing');
     const hasExecuteTurn = selfHealingContent.includes('export function executeSelfHealingTurn');
+    const hasInjectManual = selfHealingContent.includes('export function injectManualRepairPrompt');
+    const enforcesManualOnly =
+      selfHealingContent.includes('MANUAL_CONFIRMATION_REQUIRED') &&
+      selfHealingContent.includes('injectPromptText(prompt, false)') &&
+      !selfHealingContent.includes('injectPromptText(prompt, true)');
 
-    // 4. Verify root userscript bundle includes Stage 4 self-healing
+    // 4. Verify HUD apply/render/DOM enforce manual-only (zero autoSubmit=true, zero Auto-Pilot toggle)
+    const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    const applyNoAutoHeal =
+      !stripComments(hudApplyContent).includes('executeSelfHealingTurn') &&
+      !stripComments(hudApplyContent).includes('injectPromptText');
+    const renderUsesManualRepair =
+      hudRenderContent.includes('injectManualRepairPrompt') &&
+      !stripComments(hudRenderContent).includes('autoSubmit = true') &&
+      !stripComments(hudRenderContent).includes('injectPromptText(');
+    const domNoAutoPilotToggle = !stripComments(hudDomTreeContent).includes('autoPilotCheck');
+
+    // 5. Verify root userscript bundle parity for manual repair contracts
     const bundleHasPrompt = rootUserScriptContent.includes('buildSelfHealingPrompt');
     const bundleHasTrigger = rootUserScriptContent.includes('shouldTriggerSelfHealing');
-    const bundleHasMaxRetries = rootUserScriptContent.includes('MAX_SELF_HEALING_RETRIES');
+    const bundleHasInjectManual = rootUserScriptContent.includes('injectManualRepairPrompt');
+    const bundleHasManualReason = rootUserScriptContent.includes('MANUAL_CONFIRMATION_REQUIRED');
 
-    // 5. Functional logic verification: self-healing retry evaluation
-    const testTriggerEval = (status, autoPilot, retryCount, errors = [{ file: 'test.ts', stage: 'OXC_SYNTAX', message: 'err' }]) => {
+    // 6. Functional logic verification: manual confirmation required even if autoPilot=true
+    const testTriggerEval = (status, _autoPilot, retryCount) => {
       if (status === 'COMMITTED') return { trigger: false, nextRetryCount: 0, reason: 'COMMITTED_SUCCESS' };
-      if (status !== 'PREFLIGHT_FAILED') return { trigger: false, nextRetryCount: retryCount, reason: 'STATUS_NOT_PREFLIGHT_FAILED' };
-      if (!Array.isArray(errors) || errors.length === 0) return { trigger: false, nextRetryCount: retryCount, reason: 'NO_ERRORS_REPORTED' };
-      if (retryCount >= 3) return { trigger: false, nextRetryCount: retryCount, reason: 'MAX_RETRIES_EXCEEDED' };
-      if (!autoPilot) return { trigger: false, nextRetryCount: retryCount, reason: 'AUTOPILOT_DISABLED' };
-      return { trigger: true, nextRetryCount: retryCount + 1, reason: 'PREFLIGHT_FAILED_AUTO_RETRY' };
+      return { trigger: false, nextRetryCount: retryCount, reason: 'MANUAL_CONFIRMATION_REQUIRED' };
     };
 
     const case1 = testTriggerEval('PREFLIGHT_FAILED', true, 0);
-    const case1Pass = case1.trigger === true && case1.nextRetryCount === 1;
+    const case1Pass = case1.trigger === false && case1.nextRetryCount === 0 && case1.reason === 'MANUAL_CONFIRMATION_REQUIRED';
 
-    const case2 = testTriggerEval('PREFLIGHT_FAILED', true, 3);
-    const case2Pass = case2.trigger === false && case2.reason === 'MAX_RETRIES_EXCEEDED';
+    const case2 = testTriggerEval('PREFLIGHT_FAILED', true, 5);
+    const case2Pass = case2.trigger === false && case2.nextRetryCount === 5 && case2.reason === 'MANUAL_CONFIRMATION_REQUIRED';
 
     const case3 = testTriggerEval('COMMITTED', true, 2);
-    const case3Pass = case3.trigger === false && case3.nextRetryCount === 0;
+    const case3Pass = case3.trigger === false && case3.nextRetryCount === 0 && case3.reason === 'COMMITTED_SUCCESS';
 
-    const pass = hasValidateSyntax && hasRunCustomRules && hasRunPreflightLinter &&
-                 patcherImportsLinter && patcherWiresDefaultHook && hasMaxRetries &&
-                 hasBuildPrompt && hasShouldTrigger && hasExecuteTurn && bundleHasPrompt &&
-                 bundleHasTrigger && bundleHasMaxRetries && case1Pass && case2Pass && case3Pass;
+    const pass = hasValidateSyntax && hasRunCustomRules && hasRunPreflightLinter && hasDiagnosticsHelpers &&
+                 patcherImportsLinter && patcherWiresDefaultHook && patcherBuildsFileContexts &&
+                 hasMaxRetries && hasBuildPrompt && hasShouldTrigger && hasExecuteTurn && hasInjectManual &&
+                 enforcesManualOnly && applyNoAutoHeal && renderUsesManualRepair && domNoAutoPilotToggle &&
+                 bundleHasPrompt && bundleHasTrigger && bundleHasInjectManual && bundleHasManualReason &&
+                 case1Pass && case2Pass && case3Pass;
 
     return {
-      pass, hasValidateSyntax, hasRunCustomRules, hasRunPreflightLinter,
-      patcherImportsLinter, patcherWiresDefaultHook, hasMaxRetries, hasBuildPrompt,
-      hasShouldTrigger, hasExecuteTurn, bundleHasPrompt, bundleHasTrigger,
-      bundleHasMaxRetries, functionalLogicPass: case1Pass && case2Pass && case3Pass
+      pass, hasValidateSyntax, hasRunCustomRules, hasRunPreflightLinter, hasDiagnosticsHelpers,
+      patcherImportsLinter, patcherWiresDefaultHook, patcherBuildsFileContexts,
+      hasMaxRetries, hasBuildPrompt, hasShouldTrigger, hasExecuteTurn, hasInjectManual,
+      enforcesManualOnly, applyNoAutoHeal, renderUsesManualRepair, domNoAutoPilotToggle,
+      bundleHasPrompt, bundleHasTrigger, bundleHasInjectManual, bundleHasManualReason,
+      functionalLogicPass: case1Pass && case2Pass && case3Pass
     };
   }));
 
