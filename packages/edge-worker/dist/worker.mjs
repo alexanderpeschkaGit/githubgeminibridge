@@ -48,6 +48,24 @@ function parseRepoOwner(repoInput, ownerInput) {
 }
 
 // src/utils/githubError.ts
+var ClientValidationError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ClientValidationError";
+  }
+};
+var UpstreamRequestError = class extends Error {
+  httpStatus;
+  errorCode;
+  retryable;
+  constructor(message, httpStatus = 502, errorCode = "UPSTREAM_ERROR", retryable = false) {
+    super(message);
+    this.name = "UpstreamRequestError";
+    this.httpStatus = httpStatus;
+    this.errorCode = errorCode;
+    this.retryable = retryable;
+  }
+};
 var GitHubApiError = class extends Error {
   code;
   httpStatus;
@@ -553,6 +571,190 @@ async function resolveOrCreateTarget(params) {
   }
 }
 
+// src/modules/gitOrchestrator.ts
+function toUpstreamError(err, repoSlug, branch, messagePrefix, options) {
+  const classified = classifyGitHubError(err, {
+    repo: repoSlug,
+    branch,
+    ...options?.operation ? { operation: options.operation } : {}
+  });
+  const prefixedMessage = `${messagePrefix}${classified.message}`;
+  return {
+    kind: "UPSTREAM_ERROR",
+    httpStatus: classified.httpStatus,
+    errorCode: classified.code,
+    retryable: classified.retryable,
+    ...options?.includeTargetBranch ? { targetBranch: branch } : {},
+    errorMessage: prefixedMessage,
+    rawMessage: options?.preservePrefixInRaw ? prefixedMessage : classified.message
+  };
+}
+async function executeGitPatchPipeline(params) {
+  const { owner, repo, baseBranch, effectiveTargetBranch, githubToken } = params;
+  const repoSlug = `${owner}/${repo}`;
+  const isDistinctTarget = normalizeBranch(effectiveTargetBranch) !== normalizeBranch(baseBranch);
+  const allTargetPaths = params.pathsToFetch;
+  const canPrefetchSameBranch = !isDistinctTarget && Boolean(params.expectedHeadOid) && allTargetPaths.length > 0;
+  const headPromise = getBranchHeadOid(owner, repo, baseBranch, githubToken);
+  const filesPromise = canPrefetchSameBranch ? fetchMultipleFilesViaGraphQL(owner, repo, params.expectedHeadOid, allTargetPaths, githubToken) : void 0;
+  filesPromise?.catch(() => void 0);
+  let sourceInfo;
+  try {
+    sourceInfo = await headPromise;
+  } catch (err) {
+    return toUpstreamError(err, repoSlug, baseBranch, `Failed to resolve branch "${baseBranch}": `);
+  }
+  if (params.expectedHeadOid && sourceInfo.headOid !== params.expectedHeadOid) {
+    return {
+      kind: "GIT_CONFLICT",
+      errorCode: "GIT_CONFLICT",
+      retryable: true,
+      newHeadOid: sourceInfo.headOid,
+      errorMessage: `Expected HEAD "${params.expectedHeadOid}" but branch "${sourceInfo.resolvedBranch}" is at "${sourceInfo.headOid}". Fetch the latest repo mix and retry.`
+    };
+  }
+  let prefetchedFiles;
+  if (filesPromise) {
+    try {
+      prefetchedFiles = await filesPromise;
+    } catch (err) {
+      return toUpstreamError(err, repoSlug, baseBranch, "Batch fetch failed for target files: ");
+    }
+  }
+  let targetInfo = sourceInfo;
+  let createdBranch = false;
+  if (isDistinctTarget) {
+    try {
+      const resolved = await resolveOrCreateTarget({
+        owner,
+        repo,
+        baseBranch,
+        effectiveTargetBranch,
+        sourceInfo,
+        expectedTargetHeadOid: params.expectedTargetHeadOid,
+        createBranchIfNeeded: params.createBranchIfNeeded,
+        dryRun: params.dryRun,
+        githubToken,
+        baseOidForCreate: params.expectedHeadOid || sourceInfo.headOid
+      });
+      targetInfo = resolved.targetInfo;
+      createdBranch = resolved.createdBranch;
+    } catch (err) {
+      if (!(err instanceof BranchNotFoundError)) {
+        return toUpstreamError(err, repoSlug, effectiveTargetBranch, `Failed to resolve target branch "${effectiveTargetBranch}": `);
+      }
+      if (params.expectedTargetHeadOid) {
+        return {
+          kind: "GIT_CONFLICT",
+          errorCode: "GIT_CONFLICT",
+          retryable: true,
+          targetBranch: normalizeBranch(effectiveTargetBranch),
+          errorMessage: `Target branch "${effectiveTargetBranch}" no longer exists at expected HEAD "${params.expectedTargetHeadOid}".`
+        };
+      }
+      if (params.createBranchIfNeeded === false) {
+        return {
+          kind: "BRANCH_NOT_FOUND_DISALLOWED",
+          errorMessage: `Target branch "${effectiveTargetBranch}" does not exist and createBranchIfNeeded is false.`
+        };
+      }
+      return toUpstreamError(
+        err,
+        repoSlug,
+        effectiveTargetBranch,
+        `Target branch "${effectiveTargetBranch}" does not exist and could not be created: `
+      );
+    }
+    if (params.expectedTargetHeadOid && targetInfo.headOid !== params.expectedTargetHeadOid) {
+      return {
+        kind: "GIT_CONFLICT",
+        errorCode: "GIT_CONFLICT",
+        retryable: true,
+        newHeadOid: targetInfo.headOid,
+        targetBranch: targetInfo.resolvedBranch,
+        errorMessage: `Expected target HEAD "${params.expectedTargetHeadOid}" but branch "${targetInfo.resolvedBranch}" is at "${targetInfo.headOid}".`
+      };
+    }
+  }
+  const commitBranch = targetInfo.resolvedBranch;
+  const commitExpectedHeadOid = targetInfo.headOid;
+  let existingFiles;
+  if (prefetchedFiles !== void 0) {
+    existingFiles = prefetchedFiles;
+  } else if (allTargetPaths.length === 0) {
+    existingFiles = {};
+  } else {
+    try {
+      existingFiles = await fetchMultipleFilesViaGraphQL(
+        owner,
+        repo,
+        commitExpectedHeadOid,
+        allTargetPaths,
+        githubToken
+      );
+    } catch (err) {
+      return toUpstreamError(err, repoSlug, commitBranch, "Batch fetch failed for target files: ");
+    }
+  }
+  const decision = await params.onApply({
+    existingFiles,
+    sourceInfo,
+    targetInfo,
+    commitBranch,
+    commitExpectedHeadOid,
+    createdBranch,
+    isDistinctTarget
+  });
+  if (decision.kind === "EARLY_RETURN") {
+    return { kind: "EARLY_RETURN", response: decision.response };
+  }
+  try {
+    const commitResult = await createCommitOnBranch(
+      owner,
+      repo,
+      commitBranch,
+      commitExpectedHeadOid,
+      decision.commitMessage,
+      decision.additions,
+      decision.deletions,
+      githubToken
+    );
+    const compareUrl = `https://github.com/${repoSlug}/compare/${sourceInfo.resolvedBranch}...${commitBranch}?expand=1`;
+    return {
+      kind: "COMMITTED",
+      commit: commitResult,
+      newHeadOid: commitResult.oid,
+      commitUrl: commitResult.url,
+      sourceBranch: sourceInfo.resolvedBranch,
+      targetBranch: commitBranch,
+      createdBranch,
+      isDistinctTarget,
+      pullRequestUrl: isDistinctTarget ? compareUrl : void 0,
+      filesChanged: decision.additions.length + decision.deletions.length
+    };
+  } catch (err) {
+    const classified = classifyGitHubError(err, { repo: repoSlug, branch: commitBranch, operation: "commit" });
+    if (classified.code === "GIT_CONFLICT") {
+      const latestHead = classified.actualHeadOid ? { headOid: classified.actualHeadOid } : await getBranchHeadOid(owner, repo, commitBranch, githubToken).catch(() => ({
+        headOid: commitExpectedHeadOid
+      }));
+      return {
+        kind: "GIT_CONFLICT",
+        errorCode: "GIT_CONFLICT",
+        retryable: true,
+        newHeadOid: latestHead.headOid,
+        ...isDistinctTarget ? { targetBranch: commitBranch } : {},
+        errorMessage: classified.message
+      };
+    }
+    return toUpstreamError(err, repoSlug, commitBranch, "Commit execution failed: ", {
+      operation: "commit",
+      includeTargetBranch: isDistinctTarget,
+      preservePrefixInRaw: true
+    });
+  }
+}
+
 // src/modules/searchReplace.ts
 var LLM_PLACEHOLDER_PATTERNS = [
   /\/\/\s*\.{3,}\s*(?:existing|rest of|remaining|other)?\s*code\s*\.{0,3}/i,
@@ -649,290 +851,299 @@ function applySearchReplace(original, search, replace, filePath = "") {
 ${snippet}`);
 }
 
-// src/modules/commitLegacy.ts
-var ClientValidationError = class extends Error {
-  constructor(message) {
-    super(message);
-    this.name = "ClientValidationError";
-  }
-};
-var UpstreamRequestError = class extends Error {
-  httpStatus;
-  errorCode;
-  retryable;
-  constructor(message, httpStatus = 502, errorCode = "UPSTREAM_ERROR", retryable = false) {
-    super(message);
-    this.name = "UpstreamRequestError";
-    this.httpStatus = httpStatus;
-    this.errorCode = errorCode;
-    this.retryable = retryable;
-  }
-};
-function fileChangeNeedsExistingContent(fileInput) {
-  if (typeof fileInput.search === "string" && typeof fileInput.replace === "string") return true;
-  if (Array.isArray(fileInput.patches) && fileInput.patches.length > 0) return true;
-  const diffToCheck = fileInput.diff || fileInput.content || "";
-  return diffToCheck.includes("<<<<<<<") || diffToCheck.includes("=====");
+// src/modules/patchDiagnostics.ts
+var FULL_FILE_MAX_LINES = 140;
+var FULL_FILE_MAX_CHARS = 4500;
+var MAX_FILE_CONTEXT_CHARS = 4800;
+var MAX_TOTAL_CONTEXT_CHARS = 16e3;
+var CONTEXT_PADDING_LINES = 8;
+var FALLBACK_HEAD_LINES = 60;
+var MAX_CANDIDATE_STARTS = 320;
+function stripTargetSnippetTail(message) {
+  return message.replace(/\s*Target snippet:\r?\n[\s\S]*?(?=\s*\(Note: target branch\b|$)/i, "").trim();
 }
-async function resolveFileContent(fileInput, existingContentFetcher) {
-  const patchesToApply = [];
-  if (typeof fileInput.search === "string" && typeof fileInput.replace === "string") {
-    patchesToApply.push({ search: fileInput.search, replace: fileInput.replace });
-  }
-  if (Array.isArray(fileInput.patches)) {
-    for (const p of fileInput.patches) {
-      if (typeof p.search === "string" && typeof p.replace === "string") {
-        patchesToApply.push(p);
-      }
+function compactSnippetPreview(text, maxChars = 140) {
+  const normalized = text.replace(/\r\n/g, "\n");
+  const nonEmpty = normalized.split("\n").map((l) => l.trim()).filter(Boolean);
+  const preview = (nonEmpty.length > 0 ? nonEmpty.slice(0, 2) : [normalized.trim()]).join("\n");
+  if (preview.length <= maxChars) return preview;
+  return maxChars <= 3 ? preview.slice(0, maxChars) : `${preview.slice(0, maxChars - 3)}...`;
+}
+var normLine = (line) => line.trim().replace(/\s+/g, " ");
+var tokenize = (text) => text.match(/[A-Za-z0-9_$]+/g) ?? [];
+function jaccardSimilarity(a, b) {
+  if (a.length === 0 && b.length === 0) return 1;
+  if (a.length === 0 || b.length === 0) return 0;
+  const setA = new Set(a);
+  const setB = new Set(b);
+  let intersection = 0;
+  for (const item of setA) if (setB.has(item)) intersection++;
+  const union = setA.size + setB.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+function collectCandidateStarts(normFileLines, fileLineTokens, normSearchLines, searchTokens, windowLen) {
+  const maxStart = Math.max(0, normFileLines.length - windowLen);
+  if (maxStart <= MAX_CANDIDATE_STARTS) return Array.from({ length: maxStart + 1 }, (_, i) => i);
+  const lineIndex = /* @__PURE__ */ new Map();
+  for (let i = 0; i < normFileLines.length; i++) {
+    const key = normFileLines[i];
+    if (key) {
+      const list = lineIndex.get(key);
+      if (list) list.push(i);
+      else lineIndex.set(key, [i]);
     }
   }
-  const diffToCheck = fileInput.diff || fileInput.content || "";
-  if (diffToCheck.includes("<<<<<<<") || diffToCheck.includes("=====")) {
-    const parsed = parseSearchReplaceBlocks(diffToCheck);
-    patchesToApply.push(...parsed);
-  }
-  if (patchesToApply.length === 0) {
-    if (typeof fileInput.content === "string") {
-      validateNoPlaceholders(fileInput.content, fileInput.path);
-      return fileInput.content;
+  const candidates = /* @__PURE__ */ new Set();
+  for (let j = 0; j < normSearchLines.length && candidates.size < MAX_CANDIDATE_STARTS; j++) {
+    for (const hit of lineIndex.get(normSearchLines[j]) ?? []) {
+      candidates.add(Math.max(0, Math.min(maxStart, hit - j)));
+      if (candidates.size >= MAX_CANDIDATE_STARTS) break;
     }
-    throw new Error(`File change for "${fileInput.path}" must provide either "content" or search/replace patches.`);
   }
-  for (const patch of patchesToApply) {
-    validateNoPlaceholders(patch.replace, fileInput.path);
+  if (candidates.size < 24 && searchTokens.length > 0) {
+    const searchSet = new Set(searchTokens.filter((t) => t.length >= 3));
+    const half = Math.floor(windowLen / 2);
+    for (let i = 0; i < fileLineTokens.length && candidates.size < MAX_CANDIDATE_STARTS; i++) {
+      if (fileLineTokens[i].some((t) => searchSet.has(t))) candidates.add(Math.max(0, Math.min(maxStart, i - half)));
+    }
   }
-  const existingContent = await existingContentFetcher(fileInput.path);
-  let resolved = existingContent;
-  for (const patch of patchesToApply) {
-    resolved = applySearchReplace(resolved, patch.search, patch.replace, fileInput.path);
+  if (candidates.size === 0) {
+    const step = Math.max(1, Math.floor(maxStart / MAX_CANDIDATE_STARTS));
+    for (let i = 0; i <= maxStart; i += step) candidates.add(i);
   }
-  validateNoPlaceholders(resolved, fileInput.path);
-  return resolved;
+  return Array.from(candidates);
 }
-async function handleCommitRequest(body, githubToken) {
-  let owner = "";
-  let repo = "";
-  try {
-    const parsed = parseRepoOwner(body.repo || "", body.owner);
-    owner = parsed.owner;
-    repo = parsed.repo;
-  } catch {
-    throw new ClientValidationError(
-      'Missing required fields: Repository must be specified as "owner/repo" or separate "owner" and "repo".'
-    );
+function findClosestSearchMatch(fileContent, search) {
+  const normFile = fileContent.replace(/\r\n/g, "\n");
+  const normSearch = search.replace(/\r\n/g, "\n");
+  const searchLines = normSearch.split("\n");
+  const normSearchLines = searchLines.map(normLine);
+  const searchTokens = tokenize(normSearch);
+  if (!normFile || searchTokens.length === 0 && normSearchLines.every((l) => !l)) {
+    return { overlapPct: 0 };
   }
-  const commitMessage = (body.commitMessage || body.message || "").trim();
-  if (!commitMessage) {
-    throw new ClientValidationError('Missing required field: "commitMessage" (or "message") must be specified.');
+  const fileLines = normFile.split("\n");
+  const normFileLines = fileLines.map(normLine);
+  const fileLineTokens = fileLines.map(tokenize);
+  const windowLen = Math.min(searchLines.length, fileLines.length);
+  const searchLineTokens = searchLines.map(tokenize);
+  const starts = collectCandidateStarts(normFileLines, fileLineTokens, normSearchLines, searchTokens, windowLen);
+  let bestStart = 0;
+  let bestScore = -1;
+  for (const start of starts) {
+    let lineSum = 0;
+    const windowTokens = [];
+    for (let j = 0; j < windowLen; j++) {
+      const fTokens = fileLineTokens[start + j];
+      windowTokens.push(...fTokens);
+      lineSum += normFileLines[start + j] === normSearchLines[j] ? normSearchLines[j] ? 1 : 0.4 : jaccardSimilarity(searchLineTokens[j], fTokens) * 0.85;
+    }
+    const score = 0.65 * (windowLen > 0 ? lineSum / windowLen : 0) + 0.35 * jaccardSimilarity(searchTokens, windowTokens);
+    if (score > bestScore) {
+      bestScore = score;
+      bestStart = start;
+    }
   }
-  const fileChanges = body.changes || body.files || [];
-  const deletions = body.deletions || [];
-  if (fileChanges.length === 0 && deletions.length === 0) {
-    throw new ClientValidationError('Commit must include at least one entry in "changes" or "files" or "deletions".');
+  const overlapPct = Math.max(0, Math.min(100, Math.round(bestScore * 100)));
+  if (overlapPct === 0) return { overlapPct: 0, matchHint: "No similar block found in current file." };
+  const actualLineStart = bestStart + 1;
+  const actualLineEnd = bestStart + windowLen;
+  let diffDetail = "";
+  for (let j = 0; j < windowLen; j++) {
+    if (normFileLines[bestStart + j] !== normSearchLines[j]) {
+      const exp = compactSnippetPreview(searchLines[j] || "(blank)", 45);
+      const act = compactSnippetPreview(fileLines[bestStart + j] || "(blank)", 45);
+      diffDetail = `; first diff at line ${bestStart + j + 1}: expected "${exp}" vs actual "${act}"`;
+      break;
+    }
   }
-  if (body.expectedTargetHeadOid !== void 0 && (typeof body.expectedTargetHeadOid !== "string" || !/^[0-9a-f]{40}$/i.test(body.expectedTargetHeadOid))) {
-    throw new ClientValidationError("expectedTargetHeadOid must be a 40-character Git commit OID.");
+  return {
+    actualLineStart,
+    actualLineEnd,
+    overlapPct,
+    matchHint: `Closest match at lines ${actualLineStart}-${actualLineEnd} (${overlapPct}% overlap)${diffDetail}`
+  };
+}
+function mergeLineWindows(windows, totalLines) {
+  if (windows.length === 0) return [{ start: 1, end: Math.min(FALLBACK_HEAD_LINES, totalLines) }];
+  const clamped = windows.map((w) => ({ start: Math.max(1, w.start), end: Math.min(totalLines, w.end) })).filter((w) => w.start <= w.end).sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged = [];
+  for (const w of clamped) {
+    const prev = merged[merged.length - 1];
+    if (prev && w.start <= prev.end + 2) prev.end = Math.max(prev.end, w.end);
+    else merged.push({ ...w });
   }
-  const normalizedChanges = fileChanges.map((fileInput) => {
-    const pathIssue = findRepoPathIssue(fileInput.path);
-    if (pathIssue) throw new ClientValidationError(pathIssue);
-    return { ...fileInput, path: normalizeRepoPath(fileInput.path) };
-  });
-  const formattedDeletions = deletions.map((del) => {
-    const rawPath = typeof del === "string" ? del : del.path;
-    const pathIssue = findRepoPathIssue(rawPath);
-    if (pathIssue) throw new ClientValidationError(pathIssue);
-    return { path: normalizeRepoPath(rawPath) };
-  });
-  const normalizeBranch2 = (branch) => branch.replace(/^refs\/heads\//, "");
-  const effectiveTargetBranch = (body.targetBranch || body.branch || "main").trim();
-  const baseBranch = (body.baseBranch || body.branch || effectiveTargetBranch).trim();
-  const isDistinctTarget = normalizeBranch2(effectiveTargetBranch) !== normalizeBranch2(baseBranch);
-  let sourceInfo;
-  try {
-    sourceInfo = await getBranchHeadOid(owner, repo, baseBranch, githubToken);
-  } catch (err) {
-    const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: baseBranch });
-    throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
-  }
-  if (body.expectedHeadOid && sourceInfo.headOid !== body.expectedHeadOid) {
-    const errorMessage = `Expected HEAD "${body.expectedHeadOid}" but branch "${sourceInfo.resolvedBranch}" is at "${sourceInfo.headOid}". Fetch the latest repo mix and retry.`;
-    return {
-      httpStatus: 409,
-      body: {
-        success: false,
-        error: errorMessage,
-        status: "GIT_CONFLICT",
-        errorCode: "GIT_CONFLICT",
-        retryable: true,
-        newHeadOid: sourceInfo.headOid,
-        errorMessage
+  return merged;
+}
+function renderBoundedWindows(lines, windows, maxChars) {
+  const totalLines = lines.length;
+  const chunks = [];
+  let usedChars = 0;
+  const lineStart = windows[0]?.start ?? 1;
+  let lineEnd = lineStart;
+  for (const win of windows) {
+    const prefix = chunks.length > 0 ? "\n\n" : "";
+    const block = `${prefix}--- [lines ${win.start}-${win.end} of ${totalLines}] ---
+${lines.slice(win.start - 1, win.end).join("\n")}`;
+    if (usedChars + block.length <= maxChars) {
+      chunks.push(block);
+      usedChars += block.length;
+      lineEnd = win.end;
+      continue;
+    }
+    const available = maxChars - usedChars - prefix.length;
+    if (available <= 48) break;
+    const fitted = [];
+    let endLine = win.start - 1;
+    let bodyChars = 0;
+    for (let ln = win.start; ln <= win.end; ln++) {
+      const lineText = lines[ln - 1];
+      const sep = fitted.length > 0 ? 1 : 0;
+      const hdrLen = `--- [lines ${win.start}-${ln} of ${totalLines}] ---
+`.length;
+      if (hdrLen + bodyChars + sep + lineText.length > available) break;
+      fitted.push(lineText);
+      bodyChars += sep + lineText.length;
+      endLine = ln;
+    }
+    if (fitted.length > 0) {
+      chunks.push(`${prefix}--- [lines ${win.start}-${endLine} of ${totalLines}] ---
+${fitted.join("\n")}`);
+      lineEnd = endLine;
+    } else if (chunks.length === 0) {
+      const hdr = `--- [lines ${win.start}-${win.start} of ${totalLines}] ---
+`;
+      if (available > hdr.length) {
+        chunks.push(`${hdr}${lines[win.start - 1].slice(0, available - hdr.length)}`);
+        lineEnd = win.start;
       }
-    };
+    }
+    break;
   }
-  let targetInfo = sourceInfo;
-  let createdBranch = false;
-  if (isDistinctTarget) {
-    try {
-      const resolved = await resolveOrCreateTarget({
-        owner,
-        repo,
-        baseBranch,
-        effectiveTargetBranch,
-        sourceInfo,
-        expectedTargetHeadOid: body.expectedTargetHeadOid,
-        createBranchIfNeeded: body.createBranchIfNeeded,
-        dryRun: false,
-        githubToken,
-        baseOidForCreate: body.expectedHeadOid || sourceInfo.headOid
+  return { content: chunks.join("").slice(0, maxChars), lineStart, lineEnd };
+}
+function collectErrorLineWindows(fileErrors) {
+  const windows = [];
+  for (const err of fileErrors) {
+    if (typeof err.actualLineStart === "number" && typeof err.actualLineEnd === "number") {
+      windows.push({
+        start: err.actualLineStart - CONTEXT_PADDING_LINES,
+        end: err.actualLineEnd + CONTEXT_PADDING_LINES
       });
-      targetInfo = resolved.targetInfo;
-      createdBranch = resolved.createdBranch;
-    } catch (err) {
-      if (!(err instanceof BranchNotFoundError)) {
-        const classified2 = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
-        throw new UpstreamRequestError(classified2.message, classified2.httpStatus, classified2.code, classified2.retryable);
-      }
-      if (body.expectedTargetHeadOid) {
-        const errorMessage = `Target branch "${effectiveTargetBranch}" no longer exists at expected HEAD "${body.expectedTargetHeadOid}".`;
-        return {
-          httpStatus: 409,
-          body: {
-            success: false,
-            error: errorMessage,
-            status: "GIT_CONFLICT",
-            errorCode: "GIT_CONFLICT",
-            retryable: true,
-            targetBranch: normalizeBranch2(effectiveTargetBranch),
-            errorMessage
-          }
-        };
-      }
-      if (body.createBranchIfNeeded === false) {
-        throw new ClientValidationError(
-          `Target branch "${effectiveTargetBranch}" does not exist and createBranchIfNeeded is false.`
-        );
-      }
-      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
-      throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
-    }
-    if (body.expectedTargetHeadOid && targetInfo.headOid !== body.expectedTargetHeadOid) {
-      const errorMessage = `Expected target HEAD "${body.expectedTargetHeadOid}" but branch "${targetInfo.resolvedBranch}" is at "${targetInfo.headOid}".`;
-      return {
-        httpStatus: 409,
-        body: {
-          success: false,
-          error: errorMessage,
-          status: "GIT_CONFLICT",
-          errorCode: "GIT_CONFLICT",
-          retryable: true,
-          newHeadOid: targetInfo.headOid,
-          targetBranch: targetInfo.resolvedBranch,
-          errorMessage
+    } else if (typeof err.line === "number" && err.line > 0) {
+      const openedMatch = (err.message || "").match(/\bopened\s+at\s+line\s+(\d+)/i);
+      const openedLine = openedMatch ? parseInt(openedMatch[1], 10) : 0;
+      if (openedLine > 0) {
+        if (err.line >= openedLine && err.line - openedLine <= 65) {
+          windows.push({ start: openedLine - CONTEXT_PADDING_LINES, end: err.line + CONTEXT_PADDING_LINES });
+        } else {
+          windows.push({ start: openedLine - CONTEXT_PADDING_LINES, end: openedLine + CONTEXT_PADDING_LINES });
+          windows.push({ start: err.line - CONTEXT_PADDING_LINES, end: err.line + CONTEXT_PADDING_LINES });
         }
-      };
+      } else {
+        windows.push({ start: err.line - CONTEXT_PADDING_LINES, end: err.line + CONTEXT_PADDING_LINES });
+      }
     }
   }
-  const commitBranch = targetInfo.resolvedBranch;
-  const commitExpectedHeadOid = targetInfo.headOid;
-  const pathsNeedingFetch = Array.from(
-    new Set(normalizedChanges.filter(fileChangeNeedsExistingContent).map((c) => c.path))
-  );
-  let existingFiles = {};
-  if (pathsNeedingFetch.length > 0) {
-    try {
-      existingFiles = await fetchMultipleFilesViaGraphQL(
-        owner,
-        repo,
-        commitExpectedHeadOid,
-        pathsNeedingFetch,
-        githubToken
-      );
-    } catch (err) {
-      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: commitBranch });
-      throw new UpstreamRequestError(classified.message, classified.httpStatus, classified.code, classified.retryable);
-    }
+  return windows;
+}
+function computeDiffWindows(liveLines, postLines) {
+  const minLen = Math.min(liveLines.length, postLines.length);
+  let start = 0;
+  while (start < minLen && liveLines[start] === postLines[start]) {
+    start++;
   }
-  const workingFiles = { ...existingFiles };
-  const additionsMap = /* @__PURE__ */ new Map();
-  for (const fileInput of normalizedChanges) {
-    const contentFetcher = async (requestedPath) => {
-      const norm = normalizeRepoPath(requestedPath);
-      const current = workingFiles[norm];
-      if (typeof current === "string") return current;
-      throw new ClientValidationError(
-        `Target file "${norm}" does not exist on branch "${commitBranch}" at revision ${commitExpectedHeadOid.slice(0, 7)}.`
-      );
-    };
-    let resolvedText;
-    try {
-      resolvedText = await resolveFileContent(fileInput, contentFetcher);
-    } catch (err) {
-      if (err instanceof ClientValidationError || err instanceof UpstreamRequestError) throw err;
-      throw new ClientValidationError(err?.message || "Invalid file change payload");
-    }
-    workingFiles[fileInput.path] = resolvedText;
-    additionsMap.set(fileInput.path, utf8ToBase64(resolvedText));
+  if (start === liveLines.length && start === postLines.length) {
+    return [];
   }
-  for (const del of formattedDeletions) {
-    additionsMap.delete(del.path);
+  let suffix = 0;
+  while (start + suffix < liveLines.length && start + suffix < postLines.length && liveLines[liveLines.length - 1 - suffix] === postLines[postLines.length - 1 - suffix]) {
+    suffix++;
   }
-  const additions = Array.from(additionsMap, ([path, contents]) => ({ path, contents }));
-  try {
-    const commitResult = await createCommitOnBranch(
-      owner,
-      repo,
-      commitBranch,
-      commitExpectedHeadOid,
-      commitMessage,
-      additions,
-      formattedDeletions,
-      githubToken
-    );
-    const compareUrl = `https://github.com/${owner}/${repo}/compare/${sourceInfo.resolvedBranch}...${commitBranch}?expand=1`;
+  const liveEnd = Math.max(start, liveLines.length - suffix - 1);
+  return [{ start: start + 1 - CONTEXT_PADDING_LINES, end: liveEnd + 1 + CONTEXT_PADDING_LINES }];
+}
+function buildSingleContext(path, content, rawWindows, fileBudget, source) {
+  const lines = content.split("\n");
+  const totalLines = lines.length;
+  if (totalLines <= FULL_FILE_MAX_LINES && content.length <= FULL_FILE_MAX_CHARS && content.length <= fileBudget) {
     return {
-      httpStatus: 200,
-      body: {
-        success: true,
-        status: "COMMITTED",
-        commit: commitResult,
-        newHeadOid: commitResult.oid,
-        commitUrl: commitResult.url,
-        branch: commitBranch,
-        targetBranch: commitBranch,
-        createdBranch,
-        ...isDistinctTarget ? { pullRequestUrl: compareUrl } : {},
-        repository: `${owner}/${repo}`,
-        filesChanged: additions.length + formattedDeletions.length
-      }
+      ctx: { path, content, truncated: false, totalLines, lineStart: 1, lineEnd: totalLines, source },
+      used: content.length
     };
-  } catch (err) {
-    const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: commitBranch, operation: "commit" });
-    if (classified.code === "GIT_CONFLICT") {
-      const latestHead = classified.actualHeadOid ? { headOid: classified.actualHeadOid } : await getBranchHeadOid(owner, repo, commitBranch, githubToken).catch(() => ({
-        headOid: commitExpectedHeadOid
-      }));
-      return {
-        httpStatus: 409,
-        body: {
-          success: false,
-          error: classified.message,
-          status: "GIT_CONFLICT",
-          errorCode: "GIT_CONFLICT",
-          retryable: true,
-          newHeadOid: latestHead.headOid,
-          ...isDistinctTarget ? { targetBranch: commitBranch } : {},
-          errorMessage: classified.message
-        }
-      };
-    }
-    throw new UpstreamRequestError(
-      `Commit execution failed: ${classified.message}`,
-      classified.httpStatus,
-      classified.code,
-      classified.retryable
-    );
   }
+  const windows = mergeLineWindows(rawWindows, totalLines);
+  const rendered = renderBoundedWindows(lines, windows, fileBudget);
+  if (!rendered.content) return null;
+  const coversAll = rendered.lineStart === 1 && rendered.lineEnd === totalLines && windows.length === 1;
+  return {
+    ctx: {
+      path,
+      content: rendered.content,
+      truncated: !coversAll,
+      totalLines,
+      lineStart: rendered.lineStart,
+      lineEnd: rendered.lineEnd,
+      source
+    },
+    used: rendered.content.length
+  };
+}
+function buildFailedFileContexts(errors, existingFiles, resultingFiles, _branch, _revision) {
+  const errorsByFile = /* @__PURE__ */ new Map();
+  for (const err of errors) {
+    if (!err.file) continue;
+    const list = errorsByFile.get(err.file);
+    if (list) list.push(err);
+    else errorsByFile.set(err.file, [err]);
+  }
+  const entries = Array.from(errorsByFile, ([path, fileErrors]) => {
+    const rawLive = existingFiles[path];
+    const liveRaw = typeof rawLive === "string" && rawLive.length > 0 ? rawLive.replace(/\r\n/g, "\n") : void 0;
+    const rawPost = resultingFiles?.[path];
+    const postRaw = typeof rawPost === "string" && rawPost.length > 0 ? rawPost.replace(/\r\n/g, "\n") : void 0;
+    if (!liveRaw && !postRaw) return null;
+    const hasNonSearchError = fileErrors.some((e) => e.stage !== "SEARCH_REPLACE");
+    return { path, fileErrors, liveRaw, postRaw, hasNonSearchError };
+  }).filter((e) => e !== null);
+  const contexts = [];
+  let totalUsed = 0;
+  for (let idx = 0; idx < entries.length; idx++) {
+    const remainingTotal = MAX_TOTAL_CONTEXT_CHARS - totalUsed;
+    if (remainingTotal < 80) break;
+    const fairBudget = Math.max(1200, Math.floor(remainingTotal / (entries.length - idx)));
+    const fileBudget = Math.min(MAX_FILE_CONTEXT_CHARS, remainingTotal, fairBudget);
+    const { path, fileErrors, liveRaw, postRaw, hasNonSearchError } = entries[idx];
+    if (liveRaw) {
+      const errorWindows = collectErrorLineWindows(fileErrors);
+      const rawWindows = hasNonSearchError && postRaw && postRaw !== liveRaw ? [...errorWindows, ...computeDiffWindows(liveRaw.split("\n"), postRaw.split("\n"))] : errorWindows;
+      const built = buildSingleContext(path, liveRaw, rawWindows, fileBudget, "live");
+      if (built) {
+        contexts.push(built.ctx);
+        totalUsed += built.used;
+      }
+    } else if (postRaw) {
+      const built = buildSingleContext(path, postRaw, collectErrorLineWindows(fileErrors), fileBudget, "post_patch");
+      if (built) {
+        contexts.push(built.ctx);
+        totalUsed += built.used;
+      }
+    }
+  }
+  const secondaryEntries = entries.filter((e) => e.hasNonSearchError && e.liveRaw && e.postRaw && e.postRaw !== e.liveRaw);
+  for (let idx = 0; idx < secondaryEntries.length; idx++) {
+    const remainingTotal = MAX_TOTAL_CONTEXT_CHARS - totalUsed;
+    if (remainingTotal < 160) break;
+    const fairBudget = Math.max(1200, Math.floor(remainingTotal / (secondaryEntries.length - idx)));
+    const fileBudget = Math.min(MAX_FILE_CONTEXT_CHARS, remainingTotal, fairBudget);
+    const { path, postRaw, fileErrors } = secondaryEntries[idx];
+    const built = buildSingleContext(path, postRaw, collectErrorLineWindows(fileErrors), fileBudget, "post_patch");
+    if (built) {
+      contexts.push(built.ctx);
+      totalUsed += built.used;
+    }
+  }
+  return contexts;
 }
 
 // src/modules/patchInMemory.ts
@@ -1072,11 +1283,16 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
       }
       let currentContent = existing;
       let hasError = false;
-      for (const block of op.blocks) {
+      for (let blockIdx = 0; blockIdx < op.blocks.length; blockIdx++) {
+        const block = op.blocks[blockIdx];
+        const blockIndex = blockIdx + 1;
+        const blockCount = op.blocks.length;
         if (typeof block.search !== "string" || block.search.trim().length === 0) {
           errors.push({
             file: op.path,
             stage: "SEARCH_REPLACE",
+            blockIndex,
+            blockCount,
             message: 'Patch block "search" must be a non-empty string.'
           });
           hasError = true;
@@ -1086,6 +1302,8 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
           errors.push({
             file: op.path,
             stage: "SEARCH_REPLACE",
+            blockIndex,
+            blockCount,
             message: 'Patch block "replace" must be a string.'
           });
           hasError = true;
@@ -1105,11 +1323,20 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
           if (isAlreadyAppliedReplacement(currentContent, block.replace)) {
             continue;
           }
+          const closest = findClosestSearchMatch(currentContent, block.search);
           errors.push({
             file: op.path,
             stage: "SEARCH_REPLACE",
-            message: err.message,
-            codeSnippet: block.search.slice(0, 200)
+            ...closest.overlapPct >= 35 && closest.actualLineStart !== void 0 ? { line: closest.actualLineStart } : {},
+            message: stripTargetSnippetTail(
+              err?.message || `Search block could not be resolved for file "${op.path}".`
+            ),
+            codeSnippet: compactSnippetPreview(block.search),
+            blockIndex,
+            blockCount,
+            ...closest.matchHint ? { matchHint: closest.matchHint } : {},
+            ...closest.actualLineStart !== void 0 ? { actualLineStart: closest.actualLineStart } : {},
+            ...closest.actualLineEnd !== void 0 ? { actualLineEnd: closest.actualLineEnd } : {}
           });
           hasError = true;
         }
@@ -1155,7 +1382,7 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
   const seenErrors = /* @__PURE__ */ new Set();
   const uniqueErrors = [];
   for (const err of errors) {
-    const key = `${err.file}:${err.stage}:${err.line ?? 0}:${err.column ?? 0}:${err.message}`;
+    const key = `${err.file}:${err.stage}:${err.blockIndex ?? 0}:${err.line ?? 0}:${err.column ?? 0}:${err.message}`;
     if (!seenErrors.has(key)) {
       seenErrors.add(key);
       uniqueErrors.push(err);
@@ -1165,13 +1392,29 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
     additions,
     deletions,
     errors: uniqueErrors,
-    hasEffectiveChanges
+    hasEffectiveChanges,
+    resultingFiles: Object.fromEntries(resultingFiles)
   };
 }
 
 // src/modules/syntaxScanner.ts
 var registeredOxcParser = null;
 var SUPPORTED_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json"];
+var REGEX_PRECEDING_KEYWORDS = /* @__PURE__ */ new Set([
+  "return",
+  "throw",
+  "case",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "await",
+  "yield",
+  "else",
+  "do",
+  "new"
+]);
 function validateJson(filePath, content, getSnippet) {
   try {
     JSON.parse(content);
@@ -1258,6 +1501,19 @@ async function validateSyntaxInWorker(filePath, content) {
   let inRegexCharClass = false;
   let lastTokenWasString = false;
   let lastStringLine = 0;
+  let lastWord = "";
+  let lastWordPrecededByDot = false;
+  let inIdentifier = false;
+  let lastBangWasPostfix = false;
+  let lastWasArrow = false;
+  const clearWordAndFlags = (nextChar) => {
+    lastNonWhitespaceChar = nextChar;
+    lastWord = "";
+    lastWordPrecededByDot = false;
+    inIdentifier = false;
+    lastBangWasPostfix = false;
+    lastWasArrow = false;
+  };
   const len = content.length;
   let i = 0;
   while (i < len) {
@@ -1313,7 +1569,7 @@ async function validateSyntaxInWorker(filePath, content) {
       }
       if (ch === quoteChar) {
         state = "CODE";
-        lastNonWhitespaceChar = quoteChar;
+        clearWordAndFlags(quoteChar);
         lastTokenWasString = true;
         lastStringLine = currentLine;
         i++;
@@ -1330,6 +1586,7 @@ async function validateSyntaxInWorker(filePath, content) {
           codeSnippet: getSnippet(stringStartLine)
         });
         state = "CODE";
+        inIdentifier = false;
         currentLine++;
         currentCol = 1;
         i++;
@@ -1347,6 +1604,7 @@ async function validateSyntaxInWorker(filePath, content) {
       }
       if (ch === "$" && nextCh === "{") {
         bracketStack.push({ char: "${", line: currentLine, col: currentCol });
+        clearWordAndFlags("{");
         state = "CODE";
         i += 2;
         currentCol += 2;
@@ -1354,7 +1612,7 @@ async function validateSyntaxInWorker(filePath, content) {
       }
       if (ch === "`") {
         state = "CODE";
-        lastNonWhitespaceChar = "`";
+        clearWordAndFlags("`");
         i++;
         currentCol++;
         continue;
@@ -1388,7 +1646,7 @@ async function validateSyntaxInWorker(filePath, content) {
       }
       if (ch === "/" && !inRegexCharClass) {
         state = "CODE";
-        lastNonWhitespaceChar = "/";
+        clearWordAndFlags("/");
         i++;
         currentCol++;
         while (i < len && /[a-z]/i.test(content[i])) {
@@ -1407,6 +1665,7 @@ async function validateSyntaxInWorker(filePath, content) {
           codeSnippet: getSnippet(stringStartLine)
         });
         state = "CODE";
+        inIdentifier = false;
         currentLine++;
         currentCol = 1;
         i++;
@@ -1418,12 +1677,14 @@ async function validateSyntaxInWorker(filePath, content) {
     }
     if (ch === "/" && nextCh === "/") {
       state = "LINE_COMMENT";
+      inIdentifier = false;
       i += 2;
       currentCol += 2;
       continue;
     }
     if (ch === "/" && nextCh === "*") {
       state = "BLOCK_COMMENT";
+      inIdentifier = false;
       stringStartLine = currentLine;
       stringStartCol = currentCol;
       i += 2;
@@ -1432,17 +1693,21 @@ async function validateSyntaxInWorker(filePath, content) {
     }
     if (ch === "/") {
       if (allowsJsx && lastNonWhitespaceChar === "<") {
-        lastNonWhitespaceChar = ch;
+        clearWordAndFlags(ch);
         lastTokenWasString = false;
         i++;
         currentCol++;
         continue;
       }
       const regexPreceders = "=([{:;,?!&|+-*^~<%";
-      const isRegex = lastNonWhitespaceChar === "" || regexPreceders.includes(lastNonWhitespaceChar);
+      const isBangRegex = lastNonWhitespaceChar === "!" && !lastBangWasPostfix;
+      const isPrecederRegex = lastNonWhitespaceChar !== "" && (lastNonWhitespaceChar === "!" ? isBangRegex : regexPreceders.includes(lastNonWhitespaceChar));
+      const isKeywordRegex = /[A-Za-z0-9_$]/.test(lastNonWhitespaceChar) && REGEX_PRECEDING_KEYWORDS.has(lastWord) && !lastWordPrecededByDot;
+      const isRegex = lastNonWhitespaceChar === "" || isPrecederRegex || lastWasArrow || isKeywordRegex;
       if (isRegex) {
         state = "REGEX";
         inRegexCharClass = false;
+        inIdentifier = false;
         stringStartLine = currentLine;
         stringStartCol = currentCol;
         i++;
@@ -1453,7 +1718,7 @@ async function validateSyntaxInWorker(filePath, content) {
     if (allowsJsx && (ch === "'" || ch === '"')) {
       const prevChar = i > 0 ? content[i - 1] : "";
       if (/[A-Za-z0-9]/.test(prevChar) && /[A-Za-z0-9]/.test(nextCh)) {
-        lastNonWhitespaceChar = ch;
+        clearWordAndFlags(ch);
         lastTokenWasString = false;
         i++;
         currentCol++;
@@ -1472,6 +1737,7 @@ async function validateSyntaxInWorker(filePath, content) {
         });
       }
       lastTokenWasString = false;
+      inIdentifier = false;
       state = ch === "'" ? "SINGLE_QUOTE" : "DOUBLE_QUOTE";
       stringStartLine = currentLine;
       stringStartCol = currentCol;
@@ -1481,6 +1747,7 @@ async function validateSyntaxInWorker(filePath, content) {
     }
     if (ch === "`") {
       lastTokenWasString = false;
+      inIdentifier = false;
       state = "TEMPLATE";
       stringStartLine = currentLine;
       stringStartCol = currentCol;
@@ -1501,7 +1768,7 @@ async function validateSyntaxInWorker(filePath, content) {
     if (ch === "(" || ch === "[" || ch === "{") {
       bracketStack.push({ char: ch, line: currentLine, col: currentCol });
       lastTokenWasString = false;
-      lastNonWhitespaceChar = ch;
+      clearWordAndFlags(ch);
       i++;
       currentCol++;
       continue;
@@ -1527,7 +1794,7 @@ async function validateSyntaxInWorker(filePath, content) {
           codeSnippet: getSnippet(currentLine)
         });
       }
-      lastNonWhitespaceChar = ch;
+      clearWordAndFlags(ch);
       lastTokenWasString = false;
       i++;
       currentCol++;
@@ -1554,7 +1821,7 @@ async function validateSyntaxInWorker(filePath, content) {
           codeSnippet: getSnippet(currentLine)
         });
       }
-      lastNonWhitespaceChar = ch;
+      clearWordAndFlags(ch);
       lastTokenWasString = false;
       i++;
       currentCol++;
@@ -1583,22 +1850,52 @@ async function validateSyntaxInWorker(filePath, content) {
           codeSnippet: getSnippet(currentLine)
         });
       }
-      lastNonWhitespaceChar = ch;
+      clearWordAndFlags(ch);
       lastTokenWasString = false;
       i++;
       currentCol++;
       continue;
     }
     if (ch === "\n") {
+      inIdentifier = false;
       currentLine++;
       currentCol = 1;
       i++;
       continue;
     }
-    if (!/\s/.test(ch)) {
+    if (/\s/.test(ch)) {
+      inIdentifier = false;
+      currentCol++;
+      i++;
+      continue;
+    }
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      if (!inIdentifier) {
+        lastWordPrecededByDot = lastNonWhitespaceChar === ".";
+        lastWord = ch;
+        inIdentifier = true;
+      } else {
+        lastWord += ch;
+      }
       lastNonWhitespaceChar = ch;
       lastTokenWasString = false;
+      lastBangWasPostfix = false;
+      lastWasArrow = false;
+      currentCol++;
+      i++;
+      continue;
     }
+    inIdentifier = false;
+    if (ch === "!") {
+      lastBangWasPostfix = /[A-Za-z0-9_$)\]]/.test(lastNonWhitespaceChar) && !(REGEX_PRECEDING_KEYWORDS.has(lastWord) && !lastWordPrecededByDot);
+    } else {
+      lastBangWasPostfix = false;
+    }
+    lastWasArrow = ch === ">" && i > 0 && content[i - 1] === "=";
+    lastWord = "";
+    lastWordPrecededByDot = false;
+    lastNonWhitespaceChar = ch;
+    lastTokenWasString = false;
     currentCol++;
     i++;
   }
@@ -1687,9 +1984,228 @@ async function runPreflightLinter(files, preflight) {
   return deduplicated;
 }
 
+// src/modules/v1PatchAdapter.ts
+function fileChangeNeedsExistingContent(fileInput) {
+  if (typeof fileInput.search === "string" && typeof fileInput.replace === "string") return true;
+  if (Array.isArray(fileInput.patches) && fileInput.patches.length > 0) return true;
+  const diffToCheck = fileInput.diff || fileInput.content || "";
+  return diffToCheck.includes("<<<<<<<") || diffToCheck.includes("=====");
+}
+async function resolveFileContent(fileInput, existingContentFetcher) {
+  const patchesToApply = [];
+  if (typeof fileInput.search === "string" && typeof fileInput.replace === "string") {
+    patchesToApply.push({ search: fileInput.search, replace: fileInput.replace });
+  }
+  if (Array.isArray(fileInput.patches)) {
+    for (const p of fileInput.patches) {
+      if (typeof p.search === "string" && typeof p.replace === "string") {
+        patchesToApply.push(p);
+      }
+    }
+  }
+  const diffToCheck = fileInput.diff || fileInput.content || "";
+  if (diffToCheck.includes("<<<<<<<") || diffToCheck.includes("=====")) {
+    const parsed = parseSearchReplaceBlocks(diffToCheck);
+    patchesToApply.push(...parsed);
+  }
+  if (patchesToApply.length === 0) {
+    if (typeof fileInput.content === "string") {
+      validateNoPlaceholders(fileInput.content, fileInput.path);
+      return fileInput.content;
+    }
+    throw new Error(`File change for "${fileInput.path}" must provide either "content" or search/replace patches.`);
+  }
+  for (const patch of patchesToApply) {
+    validateNoPlaceholders(patch.replace, fileInput.path);
+  }
+  const existingContent = await existingContentFetcher(fileInput.path);
+  let resolved = existingContent;
+  for (const patch of patchesToApply) {
+    resolved = applySearchReplace(resolved, patch.search, patch.replace, fileInput.path);
+  }
+  validateNoPlaceholders(resolved, fileInput.path);
+  return resolved;
+}
+async function applyV1ChangesInMemory(params) {
+  const workingFiles = { ...params.existingFiles };
+  const additionsMap = /* @__PURE__ */ new Map();
+  for (const fileInput of params.normalizedChanges) {
+    const contentFetcher = async (requestedPath) => {
+      const norm = normalizeRepoPath(requestedPath);
+      const current = workingFiles[norm];
+      if (typeof current === "string") return current;
+      throw new ClientValidationError(
+        `Target file "${norm}" does not exist on branch "${params.commitBranch}" at revision ${params.commitExpectedHeadOid.slice(0, 7)}.`
+      );
+    };
+    let resolvedText;
+    try {
+      resolvedText = await resolveFileContent(fileInput, contentFetcher);
+    } catch (err) {
+      if (err instanceof ClientValidationError || err instanceof UpstreamRequestError) throw err;
+      throw new ClientValidationError(err?.message || "Invalid file change payload");
+    }
+    workingFiles[fileInput.path] = resolvedText;
+    additionsMap.set(fileInput.path, utf8ToBase64(resolvedText));
+  }
+  for (const del of params.formattedDeletions) {
+    additionsMap.delete(del.path);
+  }
+  const additions = Array.from(additionsMap, ([path, contents]) => ({ path, contents }));
+  return { additions, deletions: params.formattedDeletions };
+}
+
+// src/modules/commitLegacy.ts
+async function handleCommitRequest(body, githubToken) {
+  let owner = "";
+  let repo = "";
+  try {
+    const parsed = parseRepoOwner(body.repo || "", body.owner);
+    owner = parsed.owner;
+    repo = parsed.repo;
+  } catch {
+    throw new ClientValidationError(
+      'Missing required fields: Repository must be specified as "owner/repo" or separate "owner" and "repo".'
+    );
+  }
+  const commitMessage = (body.commitMessage || body.message || "").trim();
+  if (!commitMessage) {
+    throw new ClientValidationError('Missing required field: "commitMessage" (or "message") must be specified.');
+  }
+  const fileChanges = body.changes || body.files || [];
+  const deletions = body.deletions || [];
+  if (fileChanges.length === 0 && deletions.length === 0) {
+    throw new ClientValidationError('Commit must include at least one entry in "changes" or "files" or "deletions".');
+  }
+  if (body.expectedTargetHeadOid !== void 0 && (typeof body.expectedTargetHeadOid !== "string" || !/^[0-9a-f]{40}$/i.test(body.expectedTargetHeadOid))) {
+    throw new ClientValidationError("expectedTargetHeadOid must be a 40-character Git commit OID.");
+  }
+  const normalizedChanges = fileChanges.map((fileInput) => {
+    const pathIssue = findRepoPathIssue(fileInput.path);
+    if (pathIssue) throw new ClientValidationError(pathIssue);
+    return { ...fileInput, path: normalizeRepoPath(fileInput.path) };
+  });
+  const formattedDeletions = deletions.map((del) => {
+    const rawPath = typeof del === "string" ? del : del.path;
+    const pathIssue = findRepoPathIssue(rawPath);
+    if (pathIssue) throw new ClientValidationError(pathIssue);
+    return { path: normalizeRepoPath(rawPath) };
+  });
+  const effectiveTargetBranch = (body.targetBranch || body.branch || "main").trim();
+  const baseBranch = (body.baseBranch || body.branch || effectiveTargetBranch).trim();
+  const pathsToFetch = Array.from(
+    new Set(normalizedChanges.filter(fileChangeNeedsExistingContent).map((c) => c.path))
+  );
+  const outcome = await executeGitPatchPipeline({
+    owner,
+    repo,
+    baseBranch,
+    effectiveTargetBranch,
+    expectedHeadOid: body.expectedHeadOid,
+    expectedTargetHeadOid: body.expectedTargetHeadOid,
+    createBranchIfNeeded: body.createBranchIfNeeded,
+    dryRun: false,
+    pathsToFetch,
+    githubToken,
+    onApply: async (ctx) => {
+      const { additions, deletions: resolvedDeletions } = await applyV1ChangesInMemory({
+        normalizedChanges,
+        formattedDeletions,
+        existingFiles: ctx.existingFiles,
+        commitBranch: ctx.commitBranch,
+        commitExpectedHeadOid: ctx.commitExpectedHeadOid
+      });
+      return {
+        kind: "COMMIT",
+        additions,
+        deletions: resolvedDeletions,
+        commitMessage
+      };
+    }
+  });
+  switch (outcome.kind) {
+    case "COMMITTED":
+      return {
+        httpStatus: 200,
+        body: {
+          success: true,
+          status: "COMMITTED",
+          commit: outcome.commit,
+          newHeadOid: outcome.newHeadOid,
+          commitUrl: outcome.commitUrl,
+          branch: outcome.targetBranch,
+          targetBranch: outcome.targetBranch,
+          createdBranch: outcome.createdBranch,
+          ...outcome.pullRequestUrl ? { pullRequestUrl: outcome.pullRequestUrl } : {},
+          repository: `${owner}/${repo}`,
+          filesChanged: outcome.filesChanged
+        }
+      };
+    case "GIT_CONFLICT":
+      return {
+        httpStatus: 409,
+        body: {
+          success: false,
+          error: outcome.errorMessage,
+          status: "GIT_CONFLICT",
+          errorCode: "GIT_CONFLICT",
+          retryable: true,
+          ...outcome.newHeadOid ? { newHeadOid: outcome.newHeadOid } : {},
+          ...outcome.targetBranch ? { targetBranch: outcome.targetBranch } : {},
+          errorMessage: outcome.errorMessage
+        }
+      };
+    case "BRANCH_NOT_FOUND_DISALLOWED":
+      throw new ClientValidationError(outcome.errorMessage);
+    case "UPSTREAM_ERROR":
+      throw new UpstreamRequestError(
+        outcome.rawMessage,
+        outcome.httpStatus,
+        outcome.errorCode,
+        outcome.retryable
+      );
+    case "EARLY_RETURN":
+      throw new UpstreamRequestError("Unexpected early return in V1 commit pipeline");
+  }
+}
+
 // src/modules/patcher.ts
 async function applyPatchesInMemory2(patches, existingFiles, preflight, preflightHook = runPreflightLinter) {
   return applyPatchesInMemory(patches, existingFiles, preflight, preflightHook);
+}
+function mapPipelineOutcome(outcome) {
+  switch (outcome.kind) {
+    case "EARLY_RETURN":
+      return outcome.response;
+    case "COMMITTED":
+      return {
+        status: "COMMITTED",
+        newHeadOid: outcome.newHeadOid,
+        commitUrl: outcome.commitUrl,
+        targetBranch: outcome.targetBranch,
+        createdBranch: outcome.createdBranch,
+        pullRequestUrl: outcome.pullRequestUrl
+      };
+    case "GIT_CONFLICT":
+      return {
+        status: "GIT_CONFLICT",
+        errorCode: "GIT_CONFLICT",
+        retryable: true,
+        ...outcome.newHeadOid ? { newHeadOid: outcome.newHeadOid } : {},
+        ...outcome.targetBranch ? { targetBranch: outcome.targetBranch } : {},
+        errorMessage: outcome.errorMessage
+      };
+    case "BRANCH_NOT_FOUND_DISALLOWED":
+      return { status: "ERROR", errorCode: "BRANCH_NOT_FOUND", retryable: false, errorMessage: outcome.errorMessage };
+    case "UPSTREAM_ERROR":
+      return {
+        status: "ERROR",
+        errorCode: outcome.errorCode,
+        retryable: outcome.retryable,
+        ...outcome.targetBranch ? { targetBranch: outcome.targetBranch } : {},
+        errorMessage: outcome.errorMessage
+      };
+  }
 }
 async function handlePatchRequest(req, githubToken, preflightHook = runPreflightLinter) {
   if (!req.repo || !req.branch || !req.expectedHeadOid || !req.payload?.patches) {
@@ -1701,19 +2217,12 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
   let owner = "";
   let repo = "";
   try {
-    const parsed = parseRepoOwner(req.repo);
-    owner = parsed.owner;
-    repo = parsed.repo;
+    ({ owner, repo } = parseRepoOwner(req.repo));
   } catch (err) {
-    return {
-      status: "ERROR",
-      errorMessage: err.message || "Invalid repository format"
-    };
+    return { status: "ERROR", errorMessage: err.message || "Invalid repository format" };
   }
   const baseBranch = req.branch.trim();
   const effectiveTargetBranch = (req.targetBranch || req.branch).trim();
-  const normalizeBranch2 = (branch) => branch.replace(/^refs\/heads\//, "");
-  const isDistinctTarget = normalizeBranch2(effectiveTargetBranch) !== normalizeBranch2(baseBranch);
   if (req.expectedTargetHeadOid !== void 0 && (typeof req.expectedTargetHeadOid !== "string" || !/^[0-9a-f]{40}$/i.test(req.expectedTargetHeadOid))) {
     return { status: "ERROR", errorMessage: "expectedTargetHeadOid must be a 40-character Git commit OID." };
   }
@@ -1722,11 +2231,7 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
   for (const patch of req.payload.patches) {
     const issue = findRepoPathIssue(patch.path);
     if (issue) {
-      pathErrors.push({
-        file: patch.path || "(missing path)",
-        stage: "SEARCH_REPLACE",
-        message: issue
-      });
+      pathErrors.push({ file: patch.path || "(missing path)", stage: "SEARCH_REPLACE", message: issue });
       continue;
     }
     patches.push({ ...patch, path: normalizeRepoPath(patch.path) });
@@ -1738,14 +2243,14 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
     const local = req.localHeadOid.trim().toLowerCase();
     const expected = req.expectedHeadOid.trim().toLowerCase();
     if (/^[0-9a-f]{40}$/.test(local) && local !== expected) {
-      const isDistinctTarget2 = (req.targetBranch || req.branch).trim().replace(/^refs\/heads\//, "") !== req.branch.trim().replace(/^refs\/heads\//, "");
+      const isDistinctTarget = normalizeBranch(effectiveTargetBranch) !== normalizeBranch(baseBranch);
       return {
         status: "LOCAL_HEAD_MISMATCH",
         errorCode: "GIT_CONFLICT",
         retryable: true,
         localHeadOid: req.localHeadOid.trim(),
         expectedHeadOid: req.expectedHeadOid,
-        targetBranch: isDistinctTarget2 ? (req.targetBranch || req.branch).trim() : void 0,
+        targetBranch: isDistinctTarget ? effectiveTargetBranch : void 0,
         errorMessage: `Local HEAD "${req.localHeadOid.trim()}" does not match expected HEAD "${req.expectedHeadOid}" for branch "${req.branch}".`,
         suggestions: [
           `Fetch latest: git fetch origin ${req.branch}`,
@@ -1756,239 +2261,91 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
       };
     }
   }
-  const allTargetPaths = Array.from(new Set(patches.map((p) => p.path)));
-  let sourceInfo;
-  let prefetchedFiles;
-  if (!isDistinctTarget) {
-    const headPromise = getBranchHeadOid(owner, repo, baseBranch, githubToken);
-    const filesPromise = fetchMultipleFilesViaGraphQL(
-      owner,
-      repo,
-      req.expectedHeadOid,
-      allTargetPaths,
-      githubToken
-    );
-    filesPromise.catch(() => void 0);
-    try {
-      sourceInfo = await headPromise;
-    } catch (err) {
-      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: baseBranch });
-      return {
-        status: "ERROR",
-        errorCode: classified.code,
-        retryable: classified.retryable,
-        errorMessage: `Failed to resolve branch "${baseBranch}": ${classified.message}`
-      };
-    }
-    if (sourceInfo.headOid !== req.expectedHeadOid) {
-      return {
-        status: "GIT_CONFLICT",
-        errorCode: "GIT_CONFLICT",
-        retryable: true,
-        newHeadOid: sourceInfo.headOid,
-        errorMessage: `Expected HEAD "${req.expectedHeadOid}" but branch "${sourceInfo.resolvedBranch}" is at "${sourceInfo.headOid}". Fetch the latest repo mix and retry.`
-      };
-    }
-    try {
-      prefetchedFiles = await filesPromise;
-    } catch (err) {
-      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: baseBranch });
-      return {
-        status: "ERROR",
-        errorCode: classified.code,
-        retryable: classified.retryable,
-        errorMessage: `Batch fetch failed for target files: ${classified.message}`
-      };
-    }
-  } else {
-    try {
-      sourceInfo = await getBranchHeadOid(owner, repo, baseBranch, githubToken);
-    } catch (err) {
-      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: baseBranch });
-      return {
-        status: "ERROR",
-        errorCode: classified.code,
-        retryable: classified.retryable,
-        errorMessage: `Failed to resolve branch "${baseBranch}": ${classified.message}`
-      };
-    }
-    if (sourceInfo.headOid !== req.expectedHeadOid) {
-      return {
-        status: "GIT_CONFLICT",
-        errorCode: "GIT_CONFLICT",
-        retryable: true,
-        newHeadOid: sourceInfo.headOid,
-        errorMessage: `Expected HEAD "${req.expectedHeadOid}" but branch "${sourceInfo.resolvedBranch}" is at "${sourceInfo.headOid}". Fetch the latest repo mix and retry.`
-      };
-    }
-  }
-  let targetInfo = sourceInfo;
-  let createdBranch = false;
-  if (isDistinctTarget) {
-    try {
-      const resolved = await resolveOrCreateTarget({
-        owner,
-        repo,
-        baseBranch,
-        effectiveTargetBranch,
-        sourceInfo,
-        expectedTargetHeadOid: req.expectedTargetHeadOid,
-        createBranchIfNeeded: req.createBranchIfNeeded,
-        dryRun: req.dryRun,
-        githubToken,
-        baseOidForCreate: req.expectedHeadOid
-      });
-      targetInfo = resolved.targetInfo;
-      createdBranch = resolved.createdBranch;
-    } catch (err) {
-      if (!(err instanceof BranchNotFoundError)) {
-        const classified2 = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
+  const outcome = await executeGitPatchPipeline({
+    owner,
+    repo,
+    baseBranch,
+    effectiveTargetBranch,
+    expectedHeadOid: req.expectedHeadOid,
+    expectedTargetHeadOid: req.expectedTargetHeadOid,
+    createBranchIfNeeded: req.createBranchIfNeeded,
+    dryRun: req.dryRun,
+    pathsToFetch: Array.from(new Set(patches.map((p) => p.path))),
+    githubToken,
+    onApply: async (ctx) => {
+      const patchResult = await applyPatchesInMemory2(patches, ctx.existingFiles, req.payload.preflight, preflightHook);
+      if (patchResult.errors.length > 0) {
+        const targetDiverged = ctx.isDistinctTarget && !ctx.createdBranch && ctx.commitExpectedHeadOid !== req.expectedHeadOid;
+        const errors = targetDiverged ? patchResult.errors.map(
+          (err) => err.stage === "SEARCH_REPLACE" ? { ...err, message: `${err.message} (Note: target branch "${ctx.commitBranch}" is at ${ctx.commitExpectedHeadOid.slice(0, 7)} while source "${baseBranch}" is at ${req.expectedHeadOid.slice(0, 7)}; "${ctx.commitBranch}" may be stale relative to "${baseBranch}".)` } : err
+        ) : patchResult.errors;
+        const fileContexts = buildFailedFileContexts(
+          errors,
+          ctx.existingFiles,
+          patchResult.resultingFiles,
+          ctx.commitBranch,
+          ctx.commitExpectedHeadOid
+        );
         return {
-          status: "ERROR",
-          errorCode: classified2.code,
-          retryable: classified2.retryable,
-          errorMessage: `Failed to resolve target branch "${effectiveTargetBranch}": ${classified2.message}`
+          kind: "EARLY_RETURN",
+          response: {
+            status: "PREFLIGHT_FAILED",
+            errors,
+            evaluatedBranch: ctx.commitBranch,
+            evaluatedHeadOid: ctx.commitExpectedHeadOid,
+            ...ctx.isDistinctTarget ? { targetBranch: ctx.commitBranch } : {},
+            fileContexts
+          }
         };
       }
-      if (req.expectedTargetHeadOid) {
+      if (!patchResult.hasEffectiveChanges) {
         return {
-          status: "GIT_CONFLICT",
-          errorCode: "GIT_CONFLICT",
-          retryable: true,
-          targetBranch: normalizeBranch2(effectiveTargetBranch),
-          errorMessage: `Target branch "${effectiveTargetBranch}" no longer exists at expected HEAD "${req.expectedTargetHeadOid}".`
+          kind: "EARLY_RETURN",
+          response: { status: "NO_CHANGES_NEEDED", newHeadOid: ctx.commitExpectedHeadOid, targetBranch: ctx.commitBranch, createdBranch: req.dryRun ? false : ctx.createdBranch }
         };
       }
-      if (req.createBranchIfNeeded === false) {
+      if (req.dryRun) {
         return {
-          status: "ERROR",
-          errorCode: "BRANCH_NOT_FOUND",
-          retryable: false,
-          errorMessage: `Target branch "${effectiveTargetBranch}" does not exist and createBranchIfNeeded is false.`
+          kind: "EARLY_RETURN",
+          response: { status: "VALIDATED", newHeadOid: ctx.commitExpectedHeadOid, targetBranch: ctx.commitBranch, createdBranch: false }
         };
       }
-      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: effectiveTargetBranch });
       return {
-        status: "ERROR",
-        errorCode: classified.code,
-        retryable: classified.retryable,
-        errorMessage: `Target branch "${effectiveTargetBranch}" does not exist and could not be created: ${classified.message}`
+        kind: "COMMIT",
+        additions: patchResult.additions.map((a) => ({ path: a.path, contents: utf8ToBase64(a.content) })),
+        deletions: patchResult.deletions,
+        commitMessage: req.payload.commitMessage || "chore: apply patches via gemini-git-bridge"
       };
     }
-    if (req.expectedTargetHeadOid && targetInfo.headOid !== req.expectedTargetHeadOid) {
-      return {
-        status: "GIT_CONFLICT",
-        errorCode: "GIT_CONFLICT",
-        retryable: true,
-        newHeadOid: targetInfo.headOid,
-        targetBranch: targetInfo.resolvedBranch,
-        errorMessage: `Expected target HEAD "${req.expectedTargetHeadOid}" but branch "${targetInfo.resolvedBranch}" is at "${targetInfo.headOid}".`
-      };
-    }
+  });
+  return mapPipelineOutcome(outcome);
+}
+
+// ../../shared/platformLimits.ts
+var PLATFORM_MIX_LIMITS = {
+  gemini: {
+    platform: "gemini",
+    label: "Gemini",
+    defaultChars: 85e3,
+    escalateChars: 95e3,
+    hardLimit: 1e5,
+    maxParts: 10,
+    maxContinuationParts: 40,
+    maxTreeChars: 14e3
+  },
+  aistudio: {
+    platform: "aistudio",
+    label: "AI Studio",
+    defaultChars: 95e4,
+    escalateChars: 98e4,
+    hardLimit: 1e6,
+    maxParts: 50,
+    maxContinuationParts: 100,
+    maxTreeChars: 4e4
   }
-  const commitBranch = targetInfo.resolvedBranch;
-  const commitExpectedHeadOid = targetInfo.headOid;
-  let existingFiles;
-  if (prefetchedFiles !== void 0) {
-    existingFiles = prefetchedFiles;
-  } else {
-    try {
-      existingFiles = await fetchMultipleFilesViaGraphQL(
-        owner,
-        repo,
-        commitExpectedHeadOid,
-        allTargetPaths,
-        githubToken
-      );
-    } catch (err) {
-      const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: commitBranch });
-      return {
-        status: "ERROR",
-        errorCode: classified.code,
-        retryable: classified.retryable,
-        errorMessage: `Batch fetch failed for target files: ${classified.message}`
-      };
-    }
-  }
-  const patchResult = await applyPatchesInMemory2(
-    patches,
-    existingFiles,
-    req.payload.preflight,
-    preflightHook
-  );
-  if (patchResult.errors.length > 0) {
-    const targetDiverged = isDistinctTarget && !createdBranch && commitExpectedHeadOid !== req.expectedHeadOid;
-    const enrichedErrors = targetDiverged ? patchResult.errors.map(
-      (err) => err.stage === "SEARCH_REPLACE" ? {
-        ...err,
-        message: `${err.message} (Note: target branch "${commitBranch}" is at ${commitExpectedHeadOid.slice(0, 7)} while source "${baseBranch}" is at ${req.expectedHeadOid.slice(0, 7)}; "${commitBranch}" may be stale relative to "${baseBranch}".)`
-      } : err
-    ) : patchResult.errors;
-    return { status: "PREFLIGHT_FAILED", errors: enrichedErrors };
-  }
-  if (!patchResult.hasEffectiveChanges) {
-    return {
-      status: "NO_CHANGES_NEEDED",
-      newHeadOid: commitExpectedHeadOid,
-      targetBranch: commitBranch,
-      createdBranch: req.dryRun ? false : createdBranch
-    };
-  }
-  if (req.dryRun) {
-    return {
-      status: "VALIDATED",
-      newHeadOid: commitExpectedHeadOid,
-      targetBranch: commitBranch,
-      createdBranch: false
-    };
-  }
-  const encodedAdditions = patchResult.additions.map((a) => ({
-    path: a.path,
-    contents: utf8ToBase64(a.content)
-  }));
-  try {
-    const commitResult = await createCommitOnBranch(
-      owner,
-      repo,
-      commitBranch,
-      commitExpectedHeadOid,
-      req.payload.commitMessage || "chore: apply patches via gemini-git-bridge",
-      encodedAdditions,
-      patchResult.deletions,
-      githubToken
-    );
-    const compareUrl = `https://github.com/${owner}/${repo}/compare/${sourceInfo.resolvedBranch}...${commitBranch}?expand=1`;
-    return {
-      status: "COMMITTED",
-      newHeadOid: commitResult.oid,
-      commitUrl: commitResult.url,
-      targetBranch: commitBranch,
-      createdBranch,
-      pullRequestUrl: isDistinctTarget ? compareUrl : void 0
-    };
-  } catch (err) {
-    const classified = classifyGitHubError(err, { repo: `${owner}/${repo}`, branch: commitBranch, operation: "commit" });
-    if (classified.code === "GIT_CONFLICT") {
-      const latestHead = classified.actualHeadOid ? { headOid: classified.actualHeadOid } : await getBranchHeadOid(owner, repo, commitBranch, githubToken).catch(() => ({
-        headOid: commitExpectedHeadOid
-      }));
-      return {
-        status: "GIT_CONFLICT",
-        errorCode: "GIT_CONFLICT",
-        retryable: true,
-        newHeadOid: latestHead.headOid,
-        ...isDistinctTarget ? { targetBranch: commitBranch } : {},
-        errorMessage: classified.message
-      };
-    }
-    return {
-      status: "ERROR",
-      errorCode: classified.code,
-      retryable: classified.retryable,
-      ...isDistinctTarget ? { targetBranch: commitBranch } : {},
-      errorMessage: `Commit execution failed: ${classified.message}`
-    };
-  }
+};
+function getPlatformMixLimits(platform) {
+  return platform === "aistudio" ? PLATFORM_MIX_LIMITS.aistudio : PLATFORM_MIX_LIMITS.gemini;
 }
 
 // src/modules/mixSelection.ts
@@ -2101,10 +2458,11 @@ function buildTruncationNotice(summary) {
   const reasons = [...new Set(summary.omittedFiles.map((entry) => entry.reason))].join(", ");
   const firstCont = summary.firstContinuationPart ?? 11;
   const lastCont = firstCont + (summary.continuationPartsCount ?? 0) - 1;
+  const platformLabel = summary.platformLabel || "Gemini";
   const continuationNotice = summary.continuationFilesCount && summary.continuationFilesCount > 0 ? `${summary.continuationFilesCount} omitted file(s) are pre-packed into ${summary.continuationPartsCount ?? 0} continuation part(s) (Parts ${firstCont}-${lastCont}) for follow-up prompt attachment.` : "";
   return [
     "<truncation_notice>",
-    `RepoMix is TRUNCATED to fit Gemini's ${summary.availableParts}-file attachment limit.`,
+    `RepoMix is TRUNCATED to fit ${platformLabel}'s ${summary.availableParts}-file attachment limit.`,
     `Included: ${summary.includedFiles} of ${summary.totalFiles} files. Omitted: ${summary.omittedFiles.length} file(s) (${reasons}).`,
     `The complete file set would need at least ${summary.requiredParts} parts; available: ${summary.availableParts}.`,
     sample ? `Sample omitted paths: ${sample}${suffix}` : "",
@@ -2345,7 +2703,7 @@ function escapeCdata(content) {
 }
 var MINIFIED_ASSET_PATTERN = /\.min\.(?:js|mjs|cjs|css|json)$/i;
 var MAX_TOTAL_TAR_BYTES = 24 * 1024 * 1024;
-function shouldSkipTarEntry(relPath, size, typeflag, includePaths) {
+function shouldSkipTarEntry(relPath, size, typeflag, includePaths, onlyPaths) {
   if (typeflag === "5" || typeflag === "g" || typeflag === "x" || relPath.endsWith("/") || typeflag !== "0" && typeflag !== "" && typeflag !== "\0") {
     return { skip: true, reason: "DIR_OR_NON_FILE" };
   }
@@ -2386,6 +2744,13 @@ function shouldSkipTarEntry(relPath, size, typeflag, includePaths) {
       }
     }
   }
+  if (onlyPaths && onlyPaths.size > 0) {
+    if (normalized !== ".repomixignore.cf" && normalized !== ".repomixignore") {
+      if (!onlyPaths.has(normalized)) {
+        return { skip: true, reason: "NOT_INCLUDED" };
+      }
+    }
+  }
   if (size > 524288) {
     return { skip: true, reason: "OVERSIZED" };
   }
@@ -2395,7 +2760,8 @@ function extractHeadOidFromPaxHeader(paxText) {
   const match = paxText.match(/(?:^|\n)(?:\d+\s+)?comment=([0-9a-fA-F]{40})(?:\r?\n|$)/) || paxText.match(/\b([0-9a-fA-F]{40})\b/);
   return match ? match[1].toLowerCase() : null;
 }
-async function scanTarGzipStream(stream, includePaths) {
+async function scanTarGzipStream(stream, includePaths, options) {
+  const isActiveIgnoreConfig = (path) => path === ".repomixignore" && options?.disableRepomixIgnore !== true || path === ".repomixignore.cf" && options?.disableRepomixIgnoreCf !== true;
   const decompressedStream = stream.pipeThrough(new DecompressionStream("gzip"));
   const reader = decompressedStream.getReader();
   let buffer = new Uint8Array(0);
@@ -2512,11 +2878,11 @@ async function scanTarGzipStream(stream, includePaths) {
         await discardBytes(paddedSize);
         continue;
       }
-      if (dynamicIgnorePatterns.length > 0 && relPath !== ".repomixignore.cf" && relPath !== ".repomixignore" && matchesIgnorePattern(relPath, dynamicIgnorePatterns)) {
+      if (dynamicIgnorePatterns.length > 0 && !isActiveIgnoreConfig(relPath) && matchesIgnorePattern(relPath, dynamicIgnorePatterns)) {
         await discardBytes(paddedSize);
         continue;
       }
-      const filterDecision = shouldSkipTarEntry(relPath, size, typeflag, includePaths);
+      const filterDecision = shouldSkipTarEntry(relPath, size, typeflag, includePaths, options?.onlyPaths);
       if (filterDecision.skip) {
         if (filterDecision.reason === "OVERSIZED") {
           fileTreeEntries.push(`${relPath} [SKIPPED: >512KB]`);
@@ -2527,7 +2893,7 @@ async function scanTarGzipStream(stream, includePaths) {
         await discardBytes(paddedSize);
         continue;
       }
-      const isIgnoreConfig = relPath === ".repomixignore.cf" || relPath === ".repomixignore";
+      const isIgnoreConfig = isActiveIgnoreConfig(relPath);
       if (!isIgnoreConfig && totalCollectedBytes + size > MAX_TOTAL_TAR_BYTES) {
         fileTreeEntries.push(`${relPath} [SKIPPED: total mix >24MB]`);
         skippedFiles.push({ path: relPath, reason: "stream_cap", bytes: size });
@@ -2541,7 +2907,7 @@ async function scanTarGzipStream(stream, includePaths) {
       if (content.includes("\0")) {
         continue;
       }
-      if (relPath === ".repomixignore.cf" || relPath === ".repomixignore") {
+      if (isActiveIgnoreConfig(relPath)) {
         const newPatterns = parseIgnoreLines(content);
         if (newPatterns.length > 0) {
           dynamicIgnorePatterns.push(...newPatterns);
@@ -2753,7 +3119,7 @@ function packFilesIntoBuckets(params) {
 }
 
 // src/modules/mixContinuation.ts
-var MAX_CONTINUATION_PARTS = 40;
+var MAX_CONTINUATION_PARTS = PLATFORM_MIX_LIMITS.gemini.maxContinuationParts;
 function packContinuationBuckets(params) {
   if (params.partBudget <= 0 || params.files.length === 0) {
     return {
@@ -2836,9 +3202,11 @@ function buildContinuationParts(params) {
     effectiveMaxChars,
     maxPackBudget,
     canEscalateBudget,
-    hardLimit
+    hardLimit,
+    escalateChars
   } = params;
-  if (!omittedEntries || omittedEntries.length === 0) {
+  const maxContParts = Math.max(0, Math.floor(params.maxContinuationParts ?? MAX_CONTINUATION_PARTS));
+  if (!omittedEntries || omittedEntries.length === 0 || maxContParts <= 0) {
     return { continuationParts: [], coveredFilesCount: 0 };
   }
   const entries = omittedEntries.map((f) => ({
@@ -2853,30 +3221,31 @@ function buildContinuationParts(params) {
       branch,
       headOid,
       basePartCount,
-      maxContinuationParts: MAX_CONTINUATION_PARTS,
+      maxContinuationParts: maxContParts,
       partBudget,
       files: source
     });
   }
   const initialPack = partitionContinuation(maxPackBudget, entries);
   let keptFiles = entries;
-  if (!initialPack.allWithinBudget || initialPack.buckets.length > MAX_CONTINUATION_PARTS) {
+  if (!initialPack.allWithinBudget || initialPack.buckets.length > maxContParts) {
     const selection = selectFilesWithinPartLimit(
       entries,
       (subset) => {
         const res = partitionContinuation(maxPackBudget, subset);
-        return res.allWithinBudget ? res.buckets.length : MAX_CONTINUATION_PARTS + 1;
+        return res.allWithinBudget ? res.buckets.length : maxContParts + 1;
       },
-      MAX_CONTINUATION_PARTS
+      maxContParts
     );
     keptFiles = selection.kept;
   }
   if (keptFiles.length === 0) {
     return { continuationParts: [], coveredFilesCount: 0 };
   }
+  const candidateEscalate = escalateChars ?? PLATFORM_MIX_LIMITS.gemini.escalateChars;
   const budgetLadder = canEscalateBudget ? [
     effectiveMaxChars,
-    Math.min(95e3, hardLimit),
+    ...candidateEscalate > effectiveMaxChars && candidateEscalate < hardLimit ? [candidateEscalate] : [],
     hardLimit
   ] : [effectiveMaxChars];
   const triedBudgets = [];
@@ -2886,13 +3255,13 @@ function buildContinuationParts(params) {
     const packed = partitionContinuation(budget, keptFiles);
     chunkBuckets = packed.buckets;
     triedBudgets.push(budget);
-    if (packed.allWithinBudget && chunkBuckets.length <= MAX_CONTINUATION_PARTS) {
+    if (packed.allWithinBudget && chunkBuckets.length <= maxContParts) {
       break;
     }
   }
-  if (chunkBuckets.length > MAX_CONTINUATION_PARTS) {
+  if (chunkBuckets.length > maxContParts) {
     throw new Error(
-      `RepoMix continuation invariant failed: ${chunkBuckets.length} parts after selecting within ${MAX_CONTINUATION_PARTS}.`
+      `RepoMix continuation invariant failed: ${chunkBuckets.length} parts after selecting within ${maxContParts}.`
     );
   }
   const totalParts = basePartCount + chunkBuckets.length;
@@ -2942,12 +3311,12 @@ function buildContinuationParts(params) {
 }
 
 // src/modules/mixChunker.ts
-var DEFAULT_MAX_CHUNK_CHARS = 85e3;
-var HARD_GEMINI_CHAR_LIMIT = 1e5;
-var MAX_GEMINI_PARTS = 10;
+var DEFAULT_MAX_CHUNK_CHARS = PLATFORM_MIX_LIMITS.gemini.defaultChars;
+var HARD_GEMINI_CHAR_LIMIT = PLATFORM_MIX_LIMITS.gemini.hardLimit;
+var MAX_GEMINI_PARTS = PLATFORM_MIX_LIMITS.gemini.maxParts;
 var DEFAULT_MAX_CHUNK_BYTES = 512 * 1024;
-var DEFAULT_MAX_CHUNK_TOKENS = 125e3;
 var MAX_RECENT_COMMITS_CHARS = 8e3;
+var ONLY_LAST_COMMITS_METADATA_CHARS = 24e3;
 var RECENT_COMMITS_TRUNCATION_MARKER = "... [recent_commits truncated to preserve character budget]";
 function capRecentCommitsText(text, maxChars = MAX_RECENT_COMMITS_CHARS) {
   if (!text || text.trim().length === 0) return "";
@@ -3007,6 +3376,7 @@ var DEFAULT_MIX_INSTRUCTIONS = [
   "</instructions>"
 ].join("\n");
 function buildChunkedMixXml(input) {
+  const limits = getPlatformMixLimits(input.clientPlatform);
   const {
     owner,
     repo,
@@ -3014,19 +3384,19 @@ function buildChunkedMixXml(input) {
     headOid,
     fileTreeEntries,
     files,
-    maxChunkChars = DEFAULT_MAX_CHUNK_CHARS,
-    maxChunkBytes = DEFAULT_MAX_CHUNK_BYTES,
-    maxChunkTokens = DEFAULT_MAX_CHUNK_TOKENS,
+    maxChunkChars = limits.defaultChars,
+    maxChunkBytes = limits.hardLimit,
+    maxChunkTokens = Math.ceil(limits.hardLimit / 4),
     splitOutput
   } = input;
-  const canEscalateBudget = (input.maxChunkChars === void 0 || input.maxChunkChars === DEFAULT_MAX_CHUNK_CHARS) && input.maxChunkBytes === void 0 && input.maxChunkTokens === void 0;
+  const canEscalateBudget = (input.maxChunkChars === void 0 || input.maxChunkChars === limits.defaultChars) && input.maxChunkBytes === void 0 && input.maxChunkTokens === void 0;
   const effectiveMaxChars = Math.min(
     maxChunkChars,
     maxChunkBytes,
     maxChunkTokens * 4,
-    HARD_GEMINI_CHAR_LIMIT
+    limits.hardLimit
   );
-  const maxPackBudget = canEscalateBudget ? HARD_GEMINI_CHAR_LIMIT : effectiveMaxChars;
+  const maxPackBudget = canEscalateBudget ? limits.hardLimit : effectiveMaxChars;
   const treeEntries = [...fileTreeEntries];
   const validFiles = [];
   const omitted = [];
@@ -3037,7 +3407,7 @@ function buildChunkedMixXml(input) {
       repo,
       branch,
       headOid,
-      maxParts: MAX_GEMINI_PARTS,
+      maxParts: limits.maxParts,
       file: { path: f.path, content: f.content, fileXml },
       maxPartChars: maxPackBudget
     });
@@ -3054,7 +3424,7 @@ function buildChunkedMixXml(input) {
       `RepoMix cannot include any file: all ${files.length} file(s) exceed the ${maxPackBudget}-character limit (${sample}${suffix}).`
     );
   }
-  const maxTreeChars = Math.min(Math.floor(effectiveMaxChars * 0.45), 14e3);
+  const maxTreeChars = Math.min(Math.floor(effectiveMaxChars * 0.45), limits.maxTreeChars);
   let fullTreeXml = capFileTree(treeEntries, maxTreeChars);
   const part1OverheadChars = buildPartXml({
     owner,
@@ -3062,12 +3432,12 @@ function buildChunkedMixXml(input) {
     branch,
     headOid,
     partNum: 1,
-    totalParts: MAX_GEMINI_PARTS,
+    totalParts: limits.maxParts,
     instructionsText: DEFAULT_MIX_INSTRUCTIONS,
     treeText: fullTreeXml,
     fileXmlList: []
   }).length;
-  const metadataBudget = Math.max(0, Math.min(MAX_RECENT_COMMITS_CHARS, maxPackBudget - part1OverheadChars));
+  const metadataBudget = Math.max(0, Math.min(input.recentCommitsMaxChars ?? MAX_RECENT_COMMITS_CHARS, maxPackBudget - part1OverheadChars));
   const cappedRecentCommitsText = capRecentCommitsText(input.recentCommitsText, metadataBudget);
   function fitPart(params) {
     return fitPartXml({
@@ -3083,12 +3453,12 @@ function buildChunkedMixXml(input) {
       treeText: params.treeText,
       omittedManifestText: params.omittedManifestText,
       fileEntries: params.fileEntries,
-      hardLimit: HARD_GEMINI_CHAR_LIMIT,
+      hardLimit: limits.hardLimit,
       capMetadataFn: capRecentCommitsText
     });
   }
   const rawFilesChars = validFiles.reduce((sum, f) => sum + f.fileXml.length + 1, 0);
-  if (splitOutput !== true && omitted.length === 0 && part1OverheadChars + rawFilesChars <= HARD_GEMINI_CHAR_LIMIT) {
+  if (splitOutput !== true && omitted.length === 0 && part1OverheadChars + rawFilesChars <= limits.hardLimit) {
     const singleRawXml = buildPartXml({
       owner,
       repo,
@@ -3105,7 +3475,7 @@ function buildChunkedMixXml(input) {
       treeText: fullTreeXml,
       fileEntries: validFiles
     });
-    const shouldSplit = single.xml.length > HARD_GEMINI_CHAR_LIMIT || single.xml.length > maxPackBudget || splitOutput !== false && validFiles.length > 1 && singleRawXml.length > effectiveMaxChars;
+    const shouldSplit = (limits.platform === "gemini" ? single.xml.length > HARD_GEMINI_CHAR_LIMIT : single.xml.length > limits.hardLimit) || single.xml.length > maxPackBudget || splitOutput !== false && validFiles.length > 1 && singleRawXml.length > effectiveMaxChars;
     if (!shouldSplit) {
       return {
         xmlContent: single.xml,
@@ -3121,13 +3491,13 @@ function buildChunkedMixXml(input) {
   }
   let part1Extras = { notice: "", manifest: "" };
   function partitionFiles(budgetChars, source = validFiles, part1ReserveChars2 = 0) {
-    const partBudget = Math.min(budgetChars, maxPackBudget, HARD_GEMINI_CHAR_LIMIT);
+    const partBudget = Math.min(budgetChars, maxPackBudget, limits.hardLimit);
     return packFilesIntoBuckets({
       owner,
       repo,
       branch,
       headOid,
-      maxParts: MAX_GEMINI_PARTS,
+      maxParts: limits.maxParts,
       partBudget,
       part1Instructions: DEFAULT_MIX_INSTRUCTIONS,
       part1Notice: part1Extras.notice || void 0,
@@ -3146,28 +3516,28 @@ function buildChunkedMixXml(input) {
   let continuationPartsCount = 0;
   let manifestMaxChars = 0;
   let part1ReserveChars = 0;
-  if (!initialPack.allWithinBudget || requiredParts > MAX_GEMINI_PARTS || omitted.length > 0) {
+  if (!initialPack.allWithinBudget || requiredParts > limits.maxParts || omitted.length > 0) {
     const part1WithMetaChars = part1OverheadChars + (cappedRecentCommitsText ? cappedRecentCommitsText.length + 1 : 0);
     manifestMaxChars = Math.max(0, Math.min(8e3, Math.floor((maxPackBudget - part1WithMetaChars - 1500) * 0.5)));
-    const expectsUnrecoverable = input.enableContinuation !== true || omitted.length > 0 || requiredParts > MAX_GEMINI_PARTS + MAX_CONTINUATION_PARTS;
+    const expectsUnrecoverable = input.enableContinuation !== true || omitted.length > 0 || requiredParts > limits.maxParts + limits.maxContinuationParts;
     part1ReserveChars = expectsUnrecoverable ? manifestMaxChars + 1200 : 1200;
     const selection = selectFilesWithinPartLimit(
       validFiles,
       (subset) => {
         const res = partitionFiles(maxPackBudget, subset, part1ReserveChars);
-        return res.allWithinBudget ? res.buckets.length : MAX_GEMINI_PARTS + 1;
+        return res.allWithinBudget ? res.buckets.length : limits.maxParts + 1;
       },
-      MAX_GEMINI_PARTS
+      limits.maxParts
     );
     keptFiles = selection.kept;
     omitted.push(...selection.omitted);
     if (keptFiles.length === 0) {
-      throw new Error(`RepoMix cannot include any file within ${MAX_GEMINI_PARTS} parts and the ${HARD_GEMINI_CHAR_LIMIT}-character limit.`);
+      throw new Error(`RepoMix cannot include any file within ${limits.maxParts} parts and the ${limits.hardLimit}-character limit.`);
     }
     const keptPaths = new Set(keptFiles.map((file) => file.path));
     fullTreeXml = capFileTree(treeEntries.filter((entry) => keptPaths.has(entry)), maxTreeChars);
   }
-  const budgetLadder = canEscalateBudget ? [effectiveMaxChars, Math.min(95e3, HARD_GEMINI_CHAR_LIMIT), HARD_GEMINI_CHAR_LIMIT] : [effectiveMaxChars];
+  const budgetLadder = canEscalateBudget ? [effectiveMaxChars, Math.min(limits.escalateChars, limits.hardLimit), limits.hardLimit].filter((step, idx, arr) => step >= effectiveMaxChars && arr.indexOf(step) === idx) : [effectiveMaxChars];
   const triedBudgets = [];
   let chunkBuckets = [];
   for (const budget of budgetLadder) {
@@ -3175,10 +3545,10 @@ function buildChunkedMixXml(input) {
     const packed = partitionFiles(budget, keptFiles, part1ReserveChars);
     chunkBuckets = packed.buckets;
     triedBudgets.push(budget);
-    if (packed.allWithinBudget && chunkBuckets.length <= MAX_GEMINI_PARTS) break;
+    if (packed.allWithinBudget && chunkBuckets.length <= limits.maxParts) break;
   }
-  if (chunkBuckets.length > MAX_GEMINI_PARTS) {
-    throw new Error(`RepoMix truncation invariant failed: ${chunkBuckets.length} parts after selecting within ${MAX_GEMINI_PARTS}.`);
+  if (chunkBuckets.length > limits.maxParts) {
+    throw new Error(`RepoMix truncation invariant failed: ${chunkBuckets.length} parts after selecting within ${limits.maxParts}.`);
   }
   if (omitted.length > 0) {
     const keptPaths = new Set(keptFiles.map((file) => file.path));
@@ -3195,7 +3565,9 @@ function buildChunkedMixXml(input) {
           effectiveMaxChars,
           maxPackBudget,
           canEscalateBudget,
-          hardLimit: HARD_GEMINI_CHAR_LIMIT
+          hardLimit: limits.hardLimit,
+          maxContinuationParts: limits.maxContinuationParts,
+          escalateChars: limits.escalateChars
         });
         continuationParts = contRes.continuationParts;
         continuationFilesCount = contRes.coveredFilesCount;
@@ -3209,8 +3581,9 @@ function buildChunkedMixXml(input) {
       totalFiles: files.length,
       omittedFiles: omitted,
       requiredParts,
-      availableParts: MAX_GEMINI_PARTS,
+      availableParts: limits.maxParts,
       firstContinuationPart: chunkBuckets.length + 1,
+      platformLabel: limits.label,
       ...input.enableContinuation === true ? { continuationPartsCount, continuationFilesCount } : {}
     });
     let manifestBudget = manifestMaxChars;
@@ -3251,8 +3624,11 @@ function buildChunkedMixXml(input) {
       fileEntries: bucket
     });
     const partXml = fitted.xml;
-    if (partXml.length > HARD_GEMINI_CHAR_LIMIT) {
+    if (limits.platform === "gemini" && partXml.length > HARD_GEMINI_CHAR_LIMIT) {
       throw new Error(`RepoMix part ${partNum} serialized to ${partXml.length} characters, exceeding the ${HARD_GEMINI_CHAR_LIMIT}-character limit.`);
+    }
+    if (partXml.length > limits.hardLimit) {
+      throw new Error(`RepoMix part ${partNum} serialized to ${partXml.length} characters, exceeding the ${limits.hardLimit}-character limit.`);
     }
     if (partXml.length > maxPackBudget) {
       throw new Error(`RepoMix part ${partNum} serialized to ${partXml.length} characters, exceeding the ${maxPackBudget}-character budget.`);
@@ -3271,13 +3647,13 @@ function buildChunkedMixXml(input) {
       }
     });
   }
-  if (parts.length > MAX_GEMINI_PARTS || emittedFileCount + omitted.length !== files.length) {
-    throw new Error(`RepoMix output could not preserve the file accounting within ${MAX_GEMINI_PARTS} conforming parts.`);
+  if (parts.length > limits.maxParts || emittedFileCount + omitted.length !== files.length) {
+    throw new Error(`RepoMix output could not preserve the file accounting within ${limits.maxParts} conforming parts.`);
   }
   const truncation = buildMixTruncation({
     omitted,
     requiredParts,
-    maxParts: MAX_GEMINI_PARTS,
+    maxParts: limits.maxParts,
     includedFiles: emittedFileCount,
     totalFiles: files.length,
     enableContinuation: input.enableContinuation,
@@ -3337,9 +3713,36 @@ function formatRecentCommitsXml(commits, volatileFiles) {
   }
   return sections.join("\n");
 }
-async function fetchRecentCommitsAndVolatileFiles(owner, repo, branch, token, count = 3) {
-  const safeCount = Math.min(5, Math.max(1, count));
-  const fallback = { commits: [], volatileFiles: [], xmlContent: "" };
+function collectChangedFilePaths(commits) {
+  const seen = /* @__PURE__ */ new Set();
+  const paths = [];
+  if (!Array.isArray(commits)) {
+    return paths;
+  }
+  for (const commit of commits) {
+    if (!commit || !Array.isArray(commit.files)) {
+      continue;
+    }
+    for (const file of commit.files) {
+      const normalized = normalizeRepoPath(file?.path);
+      if (!normalized) {
+        continue;
+      }
+      const cleaned = normalized.split("/").filter((segment) => segment !== "" && segment !== "." && segment !== "..").join("/");
+      if (!cleaned || seen.has(cleaned)) {
+        continue;
+      }
+      seen.add(cleaned);
+      paths.push(cleaned);
+    }
+  }
+  return paths;
+}
+async function fetchRecentCommitsAndVolatileFiles(owner, repo, branch, token, count = 3, options) {
+  const maxAllowed = Math.max(1, options?.maxCount ?? 5);
+  const safeCount = Math.min(maxAllowed, Math.max(1, count));
+  const failure = { commits: [], volatileFiles: [], xmlContent: "", failed: true };
+  const empty = { commits: [], volatileFiles: [], xmlContent: "", failed: false };
   try {
     const listUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?sha=${encodeURIComponent(branch)}&per_page=${safeCount}`;
     const listRes = await fetch(listUrl, {
@@ -3350,11 +3753,11 @@ async function fetchRecentCommitsAndVolatileFiles(owner, repo, branch, token, co
       }
     });
     if (!listRes.ok) {
-      return fallback;
+      return failure;
     }
     const listData = await listRes.json();
     if (!Array.isArray(listData) || listData.length === 0) {
-      return fallback;
+      return empty;
     }
     const detailPromises = listData.slice(0, safeCount).map(async (c) => {
       const sha = c.sha || "";
@@ -3428,10 +3831,11 @@ async function fetchRecentCommitsAndVolatileFiles(owner, repo, branch, token, co
     return {
       commits,
       volatileFiles,
-      xmlContent
+      xmlContent,
+      failed: false
     };
   } catch {
-    return fallback;
+    return failure;
   }
 }
 
@@ -3478,6 +3882,9 @@ async function handleMixRequest(req, githubToken) {
   }
   const resolvedBranch = (req.branch || "").trim().replace(/^refs\/heads\//, "") || "main";
   const tarUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tarball/${encodeURIComponent(resolvedBranch)}`;
+  const onlyLastCommits = req.onlyLastCommits === true;
+  const requestedOnlyCount = Math.min(50, Math.max(1, req.recentCommitsCount ?? 30));
+  const onlyCommitsPromise = onlyLastCommits ? fetchRecentCommitsAndVolatileFiles(owner, repo, resolvedBranch, githubToken, requestedOnlyCount, { maxCount: 50 }) : void 0;
   const res = await fetch(tarUrl, {
     headers: {
       Authorization: `Bearer ${githubToken}`,
@@ -3505,9 +3912,50 @@ async function handleMixRequest(req, githubToken) {
       errorMessage: "GitHub tarball response body is empty"
     };
   }
+  let onlyPaths;
+  let onlyCommitsText = "";
+  let onlyCommitsCount = 0;
+  if (onlyLastCommits && onlyCommitsPromise) {
+    const commitsResult = await onlyCommitsPromise;
+    if (commitsResult.failed) {
+      return {
+        status: "ERROR",
+        headOid: "",
+        xmlContent: "",
+        stats: { fileCount: 0, estimatedTokens: 0 },
+        errorMessage: `Only Last Commits mode could not load the commit history for ${owner}/${repo}@${resolvedBranch}. Verify the branch and the worker's GitHub token permissions, then retry.`
+      };
+    }
+    if (commitsResult.commits.length === 0) {
+      return {
+        status: "ERROR",
+        headOid: "",
+        xmlContent: "",
+        stats: { fileCount: 0, estimatedTokens: 0 },
+        errorMessage: `Only Last Commits mode found no commits on ${owner}/${repo}@${resolvedBranch}. Choose a branch with commit history or disable "Only Last Commits".`
+      };
+    }
+    const changedPaths = collectChangedFilePaths(commitsResult.commits);
+    if (changedPaths.length === 0) {
+      return {
+        status: "ERROR",
+        headOid: "",
+        xmlContent: "",
+        stats: { fileCount: 0, estimatedTokens: 0 },
+        errorMessage: `Only Last Commits mode found no changed file paths in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}. Increase the commit count or disable "Only Last Commits".`
+      };
+    }
+    onlyPaths = new Set(changedPaths);
+    onlyCommitsText = commitsResult.xmlContent.replace(/\n?<volatile_files>[\s\S]*?<\/volatile_files>/, "");
+    onlyCommitsCount = commitsResult.commits.length;
+  }
   let scan;
   try {
-    scan = await scanTarGzipStream(res.body, req.includePaths);
+    scan = await scanTarGzipStream(res.body, req.includePaths, {
+      disableRepomixIgnore: req.disableRepomixIgnore === true,
+      disableRepomixIgnoreCf: req.disableRepomixIgnoreCf === true,
+      onlyPaths
+    });
   } catch (err) {
     if (err instanceof TarScanError) {
       return {
@@ -3537,22 +3985,24 @@ async function handleMixRequest(req, githubToken) {
       };
     }
   }
-  let recentCommitsText = "";
-  let recentCommitsCount = 0;
+  let recentCommitsText = onlyCommitsText;
+  let recentCommitsCount = onlyCommitsCount;
   let volatileFilesCount = 0;
   if (req.includeRecentCommits === true) {
-    try {
-      const commitsResult = await fetchRecentCommitsAndVolatileFiles(
-        owner,
-        repo,
-        resolvedBranch,
-        githubToken,
-        req.recentCommitsCount || 3
-      );
-      recentCommitsText = commitsResult.xmlContent;
-      recentCommitsCount = commitsResult.commits.length;
-      volatileFilesCount = commitsResult.volatileFiles.length;
-    } catch {
+    if (!onlyLastCommits) {
+      try {
+        const commitsResult = await fetchRecentCommitsAndVolatileFiles(
+          owner,
+          repo,
+          resolvedBranch,
+          githubToken,
+          req.recentCommitsCount || 3
+        );
+        recentCommitsText = commitsResult.xmlContent;
+        recentCommitsCount = commitsResult.commits.length;
+        volatileFilesCount = commitsResult.volatileFiles.length;
+      } catch {
+      }
     }
   }
   let mixResult;
@@ -3565,6 +4015,8 @@ async function handleMixRequest(req, githubToken) {
       fileTreeEntries,
       files,
       recentCommitsText,
+      recentCommitsMaxChars: onlyLastCommits ? ONLY_LAST_COMMITS_METADATA_CHARS : void 0,
+      clientPlatform: req.clientPlatform,
       maxChunkChars: req.maxChunkChars,
       maxChunkBytes: req.maxChunkBytes,
       maxChunkTokens: req.maxChunkTokens,
@@ -3607,7 +4059,8 @@ async function handleMixRequest(req, githubToken) {
         ...mixResult.truncation ? { truncation: mixResult.truncation } : {},
         stats: {
           ...mixResult.stats,
-          ...recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {}
+          ...recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {},
+          ...onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size } : {}
         },
         errorMessage: `Failed to persist repo-mix.xml snapshot to GitHub: ${err.message}`,
         ...skippedFiles2 ? { skippedFiles: skippedFiles2 } : {}
@@ -3625,7 +4078,8 @@ async function handleMixRequest(req, githubToken) {
     ...mixResult.truncation ? { truncation: mixResult.truncation } : {},
     stats: {
       ...mixResult.stats,
-      ...recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {}
+      ...recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {},
+      ...onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size } : {}
     },
     ...persistedCommitOid ? { persistedCommitOid } : {},
     ...skippedFiles ? { skippedFiles } : {}
@@ -4040,7 +4494,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "0.80.27",
+        version: "0.80.35",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))

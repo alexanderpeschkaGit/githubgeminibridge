@@ -13,6 +13,7 @@ import {
 export interface TarScanOptions {
   disableRepomixIgnore?: boolean;
   disableRepomixIgnoreCf?: boolean;
+  onlyPaths?: ReadonlySet<string>;
 }
 
 export interface TarScanResult {
@@ -55,7 +56,8 @@ export function shouldSkipTarEntry(
   relPath: string,
   size: number,
   typeflag: string,
-  includePaths?: string[]
+  includePaths?: string[],
+  onlyPaths?: ReadonlySet<string>
 ): { skip: boolean; reason?: 'DIR_OR_NON_FILE' | 'IGNORED_PATH' | 'OVERSIZED' | 'NOT_INCLUDED' | 'GENERATED_BUNDLE' } {
   // 1. Directories, extended headers or non-regular files
   // In POSIX/USTAR tar: '0', '', '\0' are regular files. '5' is directory, 'g' PAX global, 'x' PAX extended.
@@ -121,6 +123,14 @@ export function shouldSkipTarEntry(
         if (!isIncluded) {
           return { skip: true, reason: 'NOT_INCLUDED' };
         }
+      }
+    }
+  }
+
+  if (onlyPaths && onlyPaths.size > 0) {
+    if (normalized !== '.repomixignore.cf' && normalized !== '.repomixignore') {
+      if (!onlyPaths.has(normalized)) {
+        return { skip: true, reason: 'NOT_INCLUDED' };
       }
     }
   }
@@ -313,7 +323,7 @@ export async function scanTarGzipStream(
       }
 
       // Filter check at header level
-      const filterDecision = shouldSkipTarEntry(relPath, size, typeflag, includePaths);
+      const filterDecision = shouldSkipTarEntry(relPath, size, typeflag, includePaths, options?.onlyPaths);
 
       if (filterDecision.skip) {
         if (filterDecision.reason === 'OVERSIZED') {

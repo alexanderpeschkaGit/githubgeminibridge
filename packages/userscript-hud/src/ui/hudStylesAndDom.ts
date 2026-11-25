@@ -157,6 +157,10 @@ export const HUD_STYLES = `
   .hud-account-btns { display: flex; gap: 6px; }
   .hud-account-btns .hud-btn { padding: 7px 9px; font-size: 11px; white-space: nowrap; }
   .hud-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
+  .hud-toggle-cluster { display: inline-flex; align-items: center; gap: 8px; }
+  .hud-commits-count {
+    width: 56px; min-width: 56px; padding: 4px 6px; font-size: 11px;
+  }
   .hud-ignore-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
   .hud-retry-pill { font-size: 10px; color: #94a3b8; white-space: nowrap; }
   .hud-label {
@@ -259,6 +263,8 @@ export interface HudDomElements {
   batchFormulaBtn: HTMLButtonElement;
   continueMixBtn: HTMLButtonElement;
   recentCommitsCheck: HTMLInputElement;
+  onlyLastCommitsCheck: HTMLInputElement;
+  lastCommitsCountInput: HTMLInputElement;
   disableRepomixIgnoreCheck: HTMLInputElement;
   disableRepomixIgnoreCfCheck: HTMLInputElement;
   retryIndicator: HTMLSpanElement;

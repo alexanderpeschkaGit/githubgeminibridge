@@ -1,7 +1,7 @@
 import type { MixRequest, MixResponse } from '../types';
 import { parseRepoOwner, getBranchHeadOid, commitSingleFileViaGraphQL, BranchNotFoundError } from '../utils/github';
-import { buildChunkedMixXml } from './mixChunker';
-import { fetchRecentCommitsAndVolatileFiles } from './recentCommits';
+import { buildChunkedMixXml, ONLY_LAST_COMMITS_METADATA_CHARS } from './mixChunker';
+import { collectChangedFilePaths, fetchRecentCommitsAndVolatileFiles } from './recentCommits';
 import { scanTarGzipStream, TarScanError, type TarScanResult } from './mixerTarScan';
 
 // Preserve the historical module surface for existing importers.
@@ -73,6 +73,11 @@ export async function handleMixRequest(
   const resolvedBranch =
     (req.branch || '').trim().replace(/^refs\/heads\//, '') || 'main';
   const tarUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tarball/${encodeURIComponent(resolvedBranch)}`;
+  const onlyLastCommits = req.onlyLastCommits === true;
+  const requestedOnlyCount = Math.min(50, Math.max(1, req.recentCommitsCount ?? 30));
+  const onlyCommitsPromise = onlyLastCommits
+    ? fetchRecentCommitsAndVolatileFiles(owner, repo, resolvedBranch, githubToken, requestedOnlyCount, { maxCount: 50 })
+    : undefined;
 
   const res = await fetch(tarUrl, {
     headers: {
@@ -106,11 +111,50 @@ export async function handleMixRequest(
     };
   }
 
+  let onlyPaths: ReadonlySet<string> | undefined;
+  let onlyCommitsText = '';
+  let onlyCommitsCount = 0;
+  if (onlyLastCommits && onlyCommitsPromise) {
+    const commitsResult = await onlyCommitsPromise;
+    if (commitsResult.failed) {
+      return {
+        status: 'ERROR',
+        headOid: '',
+        xmlContent: '',
+        stats: { fileCount: 0, estimatedTokens: 0 },
+        errorMessage: `Only Last Commits mode could not load the commit history for ${owner}/${repo}@${resolvedBranch}. Verify the branch and the worker's GitHub token permissions, then retry.`
+      };
+    }
+    if (commitsResult.commits.length === 0) {
+      return {
+        status: 'ERROR',
+        headOid: '',
+        xmlContent: '',
+        stats: { fileCount: 0, estimatedTokens: 0 },
+        errorMessage: `Only Last Commits mode found no commits on ${owner}/${repo}@${resolvedBranch}. Choose a branch with commit history or disable "Only Last Commits".`
+      };
+    }
+    const changedPaths = collectChangedFilePaths(commitsResult.commits);
+    if (changedPaths.length === 0) {
+      return {
+        status: 'ERROR',
+        headOid: '',
+        xmlContent: '',
+        stats: { fileCount: 0, estimatedTokens: 0 },
+        errorMessage: `Only Last Commits mode found no changed file paths in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}. Increase the commit count or disable "Only Last Commits".`
+      };
+    }
+    onlyPaths = new Set(changedPaths);
+    onlyCommitsText = commitsResult.xmlContent.replace(/\n?<volatile_files>[\s\S]*?<\/volatile_files>/, '');
+    onlyCommitsCount = commitsResult.commits.length;
+  }
+
   let scan: TarScanResult;
   try {
     scan = await scanTarGzipStream(res.body, req.includePaths, {
       disableRepomixIgnore: req.disableRepomixIgnore === true,
       disableRepomixIgnoreCf: req.disableRepomixIgnoreCf === true,
+      onlyPaths,
     });
   } catch (err: any) {
     if (err instanceof TarScanError) {
@@ -146,23 +190,25 @@ export async function handleMixRequest(
   }
 
   // Fetch recent commits & volatile files only on explicit opt-in (default: false)
-  let recentCommitsText = '';
-  let recentCommitsCount = 0;
+  let recentCommitsText = onlyCommitsText;
+  let recentCommitsCount = onlyCommitsCount;
   let volatileFilesCount = 0;
   if (req.includeRecentCommits === true) {
-    try {
-      const commitsResult = await fetchRecentCommitsAndVolatileFiles(
-        owner,
-        repo,
-        resolvedBranch,
-        githubToken,
-        req.recentCommitsCount || 3
-      );
-      recentCommitsText = commitsResult.xmlContent;
-      recentCommitsCount = commitsResult.commits.length;
-      volatileFilesCount = commitsResult.volatileFiles.length;
-    } catch {
-      // Graceful fallback
+    if (!onlyLastCommits) {
+      try {
+        const commitsResult = await fetchRecentCommitsAndVolatileFiles(
+          owner,
+          repo,
+          resolvedBranch,
+          githubToken,
+          req.recentCommitsCount || 3
+        );
+        recentCommitsText = commitsResult.xmlContent;
+        recentCommitsCount = commitsResult.commits.length;
+        volatileFilesCount = commitsResult.volatileFiles.length;
+      } catch {
+        // Graceful fallback
+      }
     }
   }
 
@@ -177,6 +223,7 @@ export async function handleMixRequest(
       fileTreeEntries,
       files,
       recentCommitsText,
+      recentCommitsMaxChars: onlyLastCommits ? ONLY_LAST_COMMITS_METADATA_CHARS : undefined,
       clientPlatform: req.clientPlatform,
       maxChunkChars: req.maxChunkChars,
       maxChunkBytes: req.maxChunkBytes,
@@ -223,7 +270,8 @@ export async function handleMixRequest(
         ...(mixResult.truncation ? { truncation: mixResult.truncation } : {}),
         stats: {
           ...mixResult.stats,
-          ...(recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {})
+          ...(recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {}),
+          ...(onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size } : {})
         },
         errorMessage: `Failed to persist repo-mix.xml snapshot to GitHub: ${err.message}`,
         ...(skippedFiles ? { skippedFiles } : {})
@@ -243,7 +291,8 @@ export async function handleMixRequest(
     ...(mixResult.truncation ? { truncation: mixResult.truncation } : {}),
     stats: {
       ...mixResult.stats,
-      ...(recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {})
+      ...(recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {}),
+      ...(onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size } : {})
     },
     ...(persistedCommitOid ? { persistedCommitOid } : {}),
     ...(skippedFiles ? { skippedFiles } : {})

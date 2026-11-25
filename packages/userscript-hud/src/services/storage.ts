@@ -95,6 +95,16 @@ export function getActiveProfileId(): AccountProfileId {
   return getStoredValue('active_profile', 'account1') === 'account2' ? 'account2' : 'account1';
 }
 
+export const DEFAULT_LAST_COMMITS_COUNT = 30;
+export const MIN_LAST_COMMITS_COUNT = 1;
+export const MAX_LAST_COMMITS_COUNT = 50;
+
+export function clampLastCommitsCount(value: unknown): number {
+  const parsed = typeof value === 'number' ? value : parseInt(String(value ?? ''), 10);
+  if (!Number.isFinite(parsed)) return DEFAULT_LAST_COMMITS_COUNT;
+  return Math.min(MAX_LAST_COMMITS_COUNT, Math.max(MIN_LAST_COMMITS_COUNT, Math.trunc(parsed)));
+}
+
 export const DEFAULT_HUD_CONFIG: HudConfig = {
   workerUrl: 'https://gemini-git-bridge.sikanda.workers.dev',
   // No bundled credential: the WORKER_SECRET is entered once in the HUD panel and kept
@@ -110,6 +120,8 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
   maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
   includeRecentCommits: false,
+  onlyLastCommits: false,
+  lastCommitsCount: DEFAULT_LAST_COMMITS_COUNT,
   disableRepomixIgnore: false,
   disableRepomixIgnoreCf: false,
 };
@@ -190,6 +202,8 @@ export function loadHudConfig(): HudConfig {
   const persistStr = getStoredValue('persist_to_github', 'false');
   const includePathsStr = getStoredValue('include_paths', '');
   const includeRecentCommitsStr = getStoredValue('include_recent_commits', 'false');
+  const onlyLastCommitsStr = getStoredValue('only_last_commits', 'false');
+  const lastCommitsCountStr = getStoredValue('last_commits_count', String(DEFAULT_LAST_COMMITS_COUNT));
   const disableRepomixIgnoreStr = getStoredValue('disable_repomixignore', 'false');
   const disableRepomixIgnoreCfStr = getStoredValue('disable_repomixignore_cf', 'false');
 
@@ -212,6 +226,9 @@ export function loadHudConfig(): HudConfig {
     Number.isFinite(parsedChars) && parsedChars >= 10_000 && parsedChars <= maxAllowedChars
       ? parsedChars
       : limits.defaultChars;
+  const onlyLastCommits = onlyLastCommitsStr === 'true';
+  const includeRecentCommits = includeRecentCommitsStr === 'true' && !onlyLastCommits;
+  const lastCommitsCount = clampLastCommitsCount(lastCommitsCountStr);
 
   return {
     workerUrl: workerUrl.replace(/\/+$/, ''),
@@ -224,7 +241,9 @@ export function loadHudConfig(): HudConfig {
     autoPilot: autoPilotStr === 'true',
     persistToGitHub: persistStr === 'true',
     maxChunkChars,
-    includeRecentCommits: includeRecentCommitsStr === 'true',
+    includeRecentCommits,
+    onlyLastCommits,
+    lastCommitsCount,
     disableRepomixIgnore: disableRepomixIgnoreStr === 'true',
     disableRepomixIgnoreCf: disableRepomixIgnoreCfStr === 'true',
   };
@@ -271,8 +290,20 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
   if (cfg.maxChunkChars !== undefined) {
     setStoredValue(getMaxChunkCharsStorageKey(detectClientPlatform()), String(updated.maxChunkChars));
   }
-  if (cfg.includeRecentCommits !== undefined) {
-    setStoredValue('include_recent_commits', updated.includeRecentCommits ? 'true' : 'false');
+  if (cfg.includeRecentCommits !== undefined || cfg.onlyLastCommits !== undefined) {
+    const onlyLastCommits = cfg.onlyLastCommits ?? current.onlyLastCommits;
+    const includeRecentCommits = onlyLastCommits
+      ? false
+      : cfg.includeRecentCommits ?? current.includeRecentCommits;
+    updated.onlyLastCommits = onlyLastCommits;
+    updated.includeRecentCommits = includeRecentCommits;
+    setStoredValue('include_recent_commits', includeRecentCommits ? 'true' : 'false');
+    setStoredValue('only_last_commits', onlyLastCommits ? 'true' : 'false');
+  }
+  if (cfg.lastCommitsCount !== undefined) {
+    const lastCommitsCount = clampLastCommitsCount(cfg.lastCommitsCount);
+    updated.lastCommitsCount = lastCommitsCount;
+    setStoredValue('last_commits_count', String(lastCommitsCount));
   }
   if (cfg.disableRepomixIgnore !== undefined) {
     setStoredValue('disable_repomixignore', updated.disableRepomixIgnore ? 'true' : 'false');

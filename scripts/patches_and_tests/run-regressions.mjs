@@ -88,6 +88,11 @@ const LOCAL_SUITES = [
     finding: 'Recent commits opt-in with one-time migration and persisted user choice',
   },
   {
+    id: 'only-last-commits',
+    script: 'test-only-last-commits.mjs',
+    finding: 'Only-last-commits changed-file allowlist, hard-error contract, 24k metadata cap, 1..50 clamping and HUD wiring',
+  },
+  {
     id: 'metadata-budget-hard-limit',
     script: 'test-metadata-budget-hard-limit.mjs',
     finding: 'Capped metadata and absolute 100k part ceiling',

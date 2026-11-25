@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.34
+// @version      0.80.35
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -41,7 +41,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
 
 "use strict";
 (() => {
-  // shared/platformLimits.ts
+  // ../../shared/platformLimits.ts
   var PLATFORM_MIX_LIMITS = {
     gemini: {
       platform: "gemini",
@@ -68,7 +68,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return platform === "aistudio" ? PLATFORM_MIX_LIMITS.aistudio : PLATFORM_MIX_LIMITS.gemini;
   }
 
-  // packages/userscript-hud/src/services/platform.ts
+  // src/services/platform.ts
   function detectClientPlatform(hostname) {
     const host = (hostname ?? (typeof location !== "undefined" ? location.hostname : "")).trim().toLowerCase();
     return host === "aistudio.google.com" ? "aistudio" : "gemini";
@@ -81,7 +81,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return active === "aistudio" ? "aistudio_max_chunk_chars" : "max_chunk_chars";
   }
 
-  // packages/userscript-hud/src/services/storage.ts
+  // src/services/storage.ts
   var PAT_REGEX = /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{30,}|gho_[a-zA-Z0-9]{20,}|ghs_[a-zA-Z0-9]{20,})/;
   function sanitizeNoGithubPat(value, fieldName = "value") {
     if (!value) return "";
@@ -153,6 +153,14 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   function getActiveProfileId() {
     return getStoredValue("active_profile", "account1") === "account2" ? "account2" : "account1";
   }
+  var DEFAULT_LAST_COMMITS_COUNT = 30;
+  var MIN_LAST_COMMITS_COUNT = 1;
+  var MAX_LAST_COMMITS_COUNT = 50;
+  function clampLastCommitsCount(value) {
+    const parsed = typeof value === "number" ? value : parseInt(String(value ?? ""), 10);
+    if (!Number.isFinite(parsed)) return DEFAULT_LAST_COMMITS_COUNT;
+    return Math.min(MAX_LAST_COMMITS_COUNT, Math.max(MIN_LAST_COMMITS_COUNT, Math.trunc(parsed)));
+  }
   var DEFAULT_HUD_CONFIG = {
     workerUrl: "https://gemini-git-bridge.sikanda.workers.dev",
     // No bundled credential: the WORKER_SECRET is entered once in the HUD panel and kept
@@ -168,6 +176,8 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
     maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
     includeRecentCommits: false,
+    onlyLastCommits: false,
+    lastCommitsCount: DEFAULT_LAST_COMMITS_COUNT,
     disableRepomixIgnore: false,
     disableRepomixIgnoreCf: false
   };
@@ -229,6 +239,8 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const persistStr = getStoredValue("persist_to_github", "false");
     const includePathsStr = getStoredValue("include_paths", "");
     const includeRecentCommitsStr = getStoredValue("include_recent_commits", "false");
+    const onlyLastCommitsStr = getStoredValue("only_last_commits", "false");
+    const lastCommitsCountStr = getStoredValue("last_commits_count", String(DEFAULT_LAST_COMMITS_COUNT));
     const disableRepomixIgnoreStr = getStoredValue("disable_repomixignore", "false");
     const disableRepomixIgnoreCfStr = getStoredValue("disable_repomixignore_cf", "false");
     let includePaths = [];
@@ -246,6 +258,9 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const parsedChars = parseInt(maxChunkCharsStr, 10);
     const maxAllowedChars = Math.min(2e6, limits.hardLimit);
     const maxChunkChars = Number.isFinite(parsedChars) && parsedChars >= 1e4 && parsedChars <= maxAllowedChars ? parsedChars : limits.defaultChars;
+    const onlyLastCommits = onlyLastCommitsStr === "true";
+    const includeRecentCommits = includeRecentCommitsStr === "true" && !onlyLastCommits;
+    const lastCommitsCount = clampLastCommitsCount(lastCommitsCountStr);
     return {
       workerUrl: workerUrl.replace(/\/+$/, ""),
       workerSecret,
@@ -257,7 +272,9 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       autoPilot: autoPilotStr === "true",
       persistToGitHub: persistStr === "true",
       maxChunkChars,
-      includeRecentCommits: includeRecentCommitsStr === "true",
+      includeRecentCommits,
+      onlyLastCommits,
+      lastCommitsCount,
       disableRepomixIgnore: disableRepomixIgnoreStr === "true",
       disableRepomixIgnoreCf: disableRepomixIgnoreCfStr === "true"
     };
@@ -302,8 +319,18 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     if (cfg.maxChunkChars !== void 0) {
       setStoredValue(getMaxChunkCharsStorageKey(detectClientPlatform()), String(updated.maxChunkChars));
     }
-    if (cfg.includeRecentCommits !== void 0) {
-      setStoredValue("include_recent_commits", updated.includeRecentCommits ? "true" : "false");
+    if (cfg.includeRecentCommits !== void 0 || cfg.onlyLastCommits !== void 0) {
+      const onlyLastCommits = cfg.onlyLastCommits ?? current.onlyLastCommits;
+      const includeRecentCommits = onlyLastCommits ? false : cfg.includeRecentCommits ?? current.includeRecentCommits;
+      updated.onlyLastCommits = onlyLastCommits;
+      updated.includeRecentCommits = includeRecentCommits;
+      setStoredValue("include_recent_commits", includeRecentCommits ? "true" : "false");
+      setStoredValue("only_last_commits", onlyLastCommits ? "true" : "false");
+    }
+    if (cfg.lastCommitsCount !== void 0) {
+      const lastCommitsCount = clampLastCommitsCount(cfg.lastCommitsCount);
+      updated.lastCommitsCount = lastCommitsCount;
+      setStoredValue("last_commits_count", String(lastCommitsCount));
     }
     if (cfg.disableRepomixIgnore !== void 0) {
       setStoredValue("disable_repomixignore", updated.disableRepomixIgnore ? "true" : "false");
@@ -314,7 +341,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return updated;
   }
 
-  // packages/userscript-hud/src/services/runtimeInfo.ts
+  // src/services/runtimeInfo.ts
   var INIT_FAILURE_ID = "gemini-edge-hud-init-error";
   function getRunningScriptVersion() {
     if (typeof GM_info === "undefined" || !GM_info || !GM_info.script) {
@@ -350,7 +377,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     mountParent.appendChild(box);
   }
 
-  // packages/userscript-hud/src/services/patchOidState.ts
+  // src/services/patchOidState.ts
   var OID_REGEX = /^[0-9a-f]{40}$/i;
   function normalizeBranch(branch) {
     return (branch || "").trim().replace(/^refs\/heads\//, "");
@@ -422,7 +449,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/services/patchOidStore.ts
+  // src/services/patchOidStore.ts
   function loadPatchOidState(config) {
     return resolvePatchOidState(config, {
       headOidScope: getStoredValue("head_oid_scope", ""),
@@ -466,7 +493,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     }
   }
 
-  // shared/repoPaths.ts
+  // ../../shared/repoPaths.ts
   function normalizeRepoPath(input) {
     return (input || "").trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
   }
@@ -488,7 +515,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return null;
   }
 
-  // packages/userscript-hud/src/services/patchIdentity.ts
+  // src/services/patchIdentity.ts
   function canonicalize(value) {
     if (Array.isArray(value)) {
       return value.map((entry) => canonicalize(entry));
@@ -519,7 +546,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return "patch-" + djb2Hash(computePatchSignature(mode, payload)).toString(36);
   }
 
-  // packages/userscript-hud/src/services/patchQueue.ts
+  // src/services/patchQueue.ts
   var MAX_QUEUED_PATCHES = 20;
   function findDuplicatePatchId(queue, candidate) {
     const signature = computePatchSignature(candidate.mode, candidate.payload);
@@ -715,7 +742,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/dom/spaMountGuard.ts
+  // src/dom/spaMountGuard.ts
   function resolveHudMountParent() {
     if (typeof document === "undefined") return null;
     const docEl = document.documentElement;
@@ -985,7 +1012,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/ui/hudStylesAndDom.ts
+  // src/ui/hudStylesAndDom.ts
   var HUD_HOST_CSS_TEXT = "all: initial !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; display: block !important; visibility: visible !important; opacity: 1 !important; pointer-events: none !important; z-index: 2147483647 !important;";
   var HUD_STYLES = `
   :host {
@@ -1143,6 +1170,10 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   .hud-account-btns { display: flex; gap: 6px; }
   .hud-account-btns .hud-btn { padding: 7px 9px; font-size: 11px; white-space: nowrap; }
   .hud-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
+  .hud-toggle-cluster { display: inline-flex; align-items: center; gap: 8px; }
+  .hud-commits-count {
+    width: 56px; min-width: 56px; padding: 4px 6px; font-size: 11px;
+  }
   .hud-ignore-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
   .hud-retry-pill { font-size: 10px; color: #94a3b8; white-space: nowrap; }
   .hud-label {
@@ -1218,7 +1249,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return el;
   }
 
-  // packages/userscript-hud/src/ui/hudDomTree.ts
+  // src/ui/hudDomTree.ts
   function buildHudDomTree(config, state) {
     const existing = document.getElementById("gemini-edge-hud-root");
     if (existing) {
@@ -1418,21 +1449,39 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     actionRow.appendChild(batchFormulaBtn);
     body.appendChild(actionRow);
     const togglesRow = createHudElement("div", "hud-toggles-row");
+    const togglesCluster = createHudElement("div", "hud-toggle-cluster");
     const recentCommitsLabel = createHudElement("label", "hud-toggle-label");
-    recentCommitsLabel.title = "Volatile Dateien & Letzte Commits in RepoMix einbeziehen";
+    recentCommitsLabel.title = "Include volatile files & last commits in RepoMix";
     const recentCommitsCheck = createHudElement("input");
     recentCommitsCheck.type = "checkbox";
     recentCommitsCheck.checked = config.includeRecentCommits === true;
-    const recentCommitsText = createHudElement("span", void 0, "\u{1F552} Letzte Commits");
+    const recentCommitsText = createHudElement("span", void 0, "\u{1F552} Last Commits");
     recentCommitsLabel.appendChild(recentCommitsCheck);
     recentCommitsLabel.appendChild(recentCommitsText);
+    const onlyLastCommitsLabel = createHudElement("label", "hud-toggle-label");
+    onlyLastCommitsLabel.title = "Include only files changed by the last N commits in RepoMix";
+    const onlyLastCommitsCheck = createHudElement("input");
+    onlyLastCommitsCheck.type = "checkbox";
+    onlyLastCommitsCheck.checked = config.onlyLastCommits === true;
+    const onlyLastCommitsText = createHudElement("span", void 0, "\u{1F552} Only Last Commits");
+    onlyLastCommitsLabel.appendChild(onlyLastCommitsCheck);
+    onlyLastCommitsLabel.appendChild(onlyLastCommitsText);
+    const lastCommitsCountInput = createHudElement("input", "hud-input hud-commits-count");
+    lastCommitsCountInput.type = "number";
+    lastCommitsCountInput.min = "1";
+    lastCommitsCountInput.max = "50";
+    lastCommitsCountInput.value = String(config.lastCommitsCount);
+    lastCommitsCountInput.disabled = config.onlyLastCommits !== true;
+    togglesCluster.appendChild(recentCommitsLabel);
+    togglesCluster.appendChild(onlyLastCommitsLabel);
+    togglesCluster.appendChild(lastCommitsCountInput);
     const retryIndicator = createHudElement(
       "span",
       "hud-retry-pill",
       state.retryCount > 0 ? `Repair #${state.retryCount}` : ""
     );
     retryIndicator.style.display = state.retryCount > 0 ? "inline-block" : "none";
-    togglesRow.appendChild(recentCommitsLabel);
+    togglesRow.appendChild(togglesCluster);
     togglesRow.appendChild(retryIndicator);
     body.appendChild(togglesRow);
     const ignoreTogglesRow = createHudElement("div", "hud-ignore-toggles-row");
@@ -1518,6 +1567,8 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       batchFormulaBtn,
       continueMixBtn,
       recentCommitsCheck,
+      onlyLastCommitsCheck,
+      lastCommitsCountInput,
       disableRepomixIgnoreCheck,
       disableRepomixIgnoreCfCheck,
       retryIndicator,
@@ -1530,7 +1581,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/services/updateChecker.ts
+  // src/services/updateChecker.ts
   var SCRIPT_SOURCE_URL = "https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js";
   var LAST_EXECUTED_VERSION_KEY = "last_executed_version";
   var LAST_CHECK_KEY = "script_update_last_check";
@@ -1636,7 +1687,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return evaluateUpdateState(getRunningScriptVersion(), latestVersion);
   }
 
-  // packages/userscript-hud/src/ui/updateBanner.ts
+  // src/ui/updateBanner.ts
   var TRANSIENT_MESSAGE_MS = 6e3;
   function initHudUpdateBanner(dom, deps = {}) {
     const check = deps.check ?? checkForScriptUpdate;
@@ -1797,7 +1848,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     void runCheck(false);
   }
 
-  // packages/userscript-hud/src/ui/hudConfigBindings.ts
+  // src/ui/hudConfigBindings.ts
   var refreshRepoHistorySelect = null;
   function setRepoHistorySelectRefresher(fn) {
     refreshRepoHistorySelect = fn;
@@ -1925,10 +1976,40 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
         dom.secretInput.value = config.workerSecret;
       }
     };
+    const syncOnlyLastCommitsUi = () => {
+      dom.lastCommitsCountInput.disabled = !config.onlyLastCommits;
+    };
     dom.recentCommitsCheck.onchange = () => {
       config.includeRecentCommits = dom.recentCommitsCheck.checked;
-      saveHudConfig({ includeRecentCommits: config.includeRecentCommits });
+      if (config.includeRecentCommits) {
+        config.onlyLastCommits = false;
+        dom.onlyLastCommitsCheck.checked = false;
+      }
+      syncOnlyLastCommitsUi();
+      saveHudConfig({
+        includeRecentCommits: config.includeRecentCommits,
+        onlyLastCommits: config.onlyLastCommits
+      });
     };
+    dom.onlyLastCommitsCheck.onchange = () => {
+      config.onlyLastCommits = dom.onlyLastCommitsCheck.checked;
+      if (config.onlyLastCommits) {
+        config.includeRecentCommits = false;
+        dom.recentCommitsCheck.checked = false;
+      }
+      syncOnlyLastCommitsUi();
+      saveHudConfig({
+        onlyLastCommits: config.onlyLastCommits,
+        includeRecentCommits: config.includeRecentCommits
+      });
+    };
+    dom.lastCommitsCountInput.onchange = () => {
+      const safe = clampLastCommitsCount(dom.lastCommitsCountInput.value);
+      config.lastCommitsCount = safe;
+      dom.lastCommitsCountInput.value = String(safe);
+      saveHudConfig({ lastCommitsCount: safe });
+    };
+    syncOnlyLastCommitsUi();
     dom.disableRepomixIgnoreCheck.onchange = () => {
       config.disableRepomixIgnore = dom.disableRepomixIgnoreCheck.checked;
       saveHudConfig({ disableRepomixIgnore: config.disableRepomixIgnore });
@@ -1939,7 +2020,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/services/repoHistory.ts
+  // src/services/repoHistory.ts
   var HISTORY_KEY = "repo_history_v1";
   var MAX_ENTRIES = 4;
   function historyKey() {
@@ -2013,7 +2094,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     });
   }
 
-  // packages/userscript-hud/src/ui/hudRepoHistoryDropdown.ts
+  // src/ui/hudRepoHistoryDropdown.ts
   var activeDocumentClickHandler = null;
   var activeDocumentKeydownHandler = null;
   function formatRepoHistoryLabel(entry) {
@@ -2152,7 +2233,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return refresher;
   }
 
-  // packages/userscript-hud/src/services/accountProfiles.ts
+  // src/services/accountProfiles.ts
   var ACCOUNT_PROFILES = [
     { id: "account1", label: "Account 1", workerName: "gemini-git-bridge" },
     { id: "account2", label: "Account 2", workerName: "gemini-git-bridge-account2" }
@@ -2190,7 +2271,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return "foreign";
   }
 
-  // packages/userscript-hud/src/ui/hudAccountSwitch.ts
+  // src/ui/hudAccountSwitch.ts
   var activeDeps = null;
   function profileInfo(id) {
     return ACCOUNT_PROFILES.find((p) => p.id === id) ?? ACCOUNT_PROFILES[0];
@@ -2299,7 +2380,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     };
   }
 
-  // packages/userscript-hud/src/dom/injector.ts
+  // src/dom/injector.ts
   function findFirstVisible(selectors) {
     for (const sel of selectors) {
       if (typeof document.querySelectorAll === "function") {
@@ -2492,7 +2573,7 @@ ${promptText}` : promptText).replace(/\u200B/g, "");
     return true;
   }
 
-  // packages/userscript-hud/src/services/selfHealing.ts
+  // src/services/selfHealing.ts
   var MAX_SELF_HEALING_RETRIES = 3;
   var MAX_SELF_HEALING_PROMPT_CHARS = 24e3;
   function stripTargetSnippetTail(message) {
@@ -2713,7 +2794,7 @@ Fix Instructions:
     return { injected: true, nextRepairCount, prompt, reason: "MANUAL_REPAIR_INJECTED" };
   }
 
-  // packages/userscript-hud/src/services/patchReviewStore.ts
+  // src/services/patchReviewStore.ts
   var REVIEW_STORE_KEY = "patch_review_store_v1";
   var MAX_RECORDS_PER_SCOPE = 50;
   var MAX_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
@@ -2829,7 +2910,7 @@ Fix Instructions:
     return false;
   }
 
-  // packages/userscript-hud/src/ui/hudRender.ts
+  // src/ui/hudRender.ts
   function buildReviewScopeKeyLocal(config) {
     try {
       return buildReviewScopeKey({
@@ -3054,7 +3135,7 @@ Fix Instructions:
     }
   }
 
-  // packages/userscript-hud/src/services/batchFormula.ts
+  // src/services/batchFormula.ts
   function buildBatchFormulaPrompt(config, state) {
     const branchLabel = config.targetBranch?.trim() || config.branch || "main";
     const headLabel = state.headOid ? ` (base headOid: ${state.headOid.slice(0, 7)})` : "";
@@ -3074,7 +3155,7 @@ Fix Instructions:
     ].join("\n");
   }
 
-  // packages/userscript-hud/src/services/workerClient.ts
+  // src/services/workerClient.ts
   function isV2ErrorPayload(data) {
     if (!data || typeof data !== "object") {
       return false;
@@ -3200,6 +3281,8 @@ Fix Instructions:
       maxChunkTokens: req?.maxChunkTokens,
       splitOutput: req?.splitOutput,
       includeRecentCommits: req?.includeRecentCommits ?? cfg.includeRecentCommits,
+      onlyLastCommits: req?.onlyLastCommits ?? cfg.onlyLastCommits,
+      recentCommitsCount: req?.onlyLastCommits ?? cfg.onlyLastCommits ? req?.recentCommitsCount ?? cfg.lastCommitsCount : req?.recentCommitsCount,
       enableContinuation: req?.enableContinuation ?? true,
       disableRepomixIgnore: req?.disableRepomixIgnore ?? cfg.disableRepomixIgnore,
       disableRepomixIgnoreCf: req?.disableRepomixIgnoreCf ?? cfg.disableRepomixIgnoreCf
@@ -3254,7 +3337,7 @@ Fix Instructions:
     return gmRequestJson(url, "POST", cfg.workerSecret, req, { resolveV2Errors: false });
   }
 
-  // packages/userscript-hud/src/ui/hudMixAction.ts
+  // src/ui/hudMixAction.ts
   function bindMixAction({ dom, config, state, updateState }) {
     dom.mixBtn.onclick = async () => {
       try {
@@ -3276,7 +3359,7 @@ Fix Instructions:
           }
           state.lastMixStats = res.stats;
           let injected = false;
-          const metaCommits = res.stats.recentCommitsCount ? ` (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)` : "";
+          const metaCommits = res.stats.changedFileCount !== void 0 ? ` (only last ${res.stats.recentCommitsCount ?? config.lastCommitsCount} commits: ${res.stats.changedFileCount} changed files)` : res.stats.recentCommitsCount ? ` (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)` : "";
           const skipped = res.skippedFiles || [];
           const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s)${skipped.length <= 3 ? ": " + skipped.slice(0, 3).map((s) => s.path.split("/").pop()).join(", ") + (skipped.length > 3 ? "..." : "") : ""} \u2014 see details (add to .repomixignore.cf or narrow includePaths)` : "";
           const limits = getActivePlatformLimits();
@@ -3406,7 +3489,7 @@ Fix Instructions:
     };
   }
 
-  // packages/userscript-hud/src/services/patchPaths.ts
+  // src/services/patchPaths.ts
   function resolvePatchPaths(payload, prompt) {
     const patches = (payload.patches || []).map((patch) => ({
       ...patch,
@@ -3432,7 +3515,7 @@ Fix Instructions:
     return { payload: { ...payload, patches }, cancelled: false };
   }
 
-  // packages/userscript-hud/src/ui/hudApplyPatch.ts
+  // src/ui/hudApplyPatch.ts
   function checkForeignOwnerBlocked(config, updateState) {
     if (classifyRepoOwner(config) !== "foreign") return false;
     updateState({
@@ -3757,7 +3840,7 @@ Fix Instructions:
     }
   }
 
-  // packages/userscript-hud/src/ui/hudTriggerDrag.ts
+  // src/ui/hudTriggerDrag.ts
   var DRAG_THRESHOLD_PX = 5;
   var HUD_TRIGGER_POS_KEY = "hud_trigger_pos";
   var DEFAULT_MARGIN_PX = 8;
@@ -4041,7 +4124,7 @@ Fix Instructions:
     };
   }
 
-  // packages/userscript-hud/src/ui/shadowHud.ts
+  // src/ui/shadowHud.ts
   function mountShadowHud(onApplyPatchCustom) {
     if (typeof document === "undefined") {
       throw new Error("mountShadowHud requires a DOM environment");
@@ -4344,7 +4427,7 @@ Fix Instructions:
     return controller;
   }
 
-  // packages/userscript-hud/src/dom/pathHints.ts
+  // src/dom/pathHints.ts
   var FILE_PATH_TOKEN = /^[A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+$/;
   var LABELED_HEADER_PATH = /(?:filepath|file[\s_-]?path|filename|dateiname|file|datei|pfad|path)\s*[:=]\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)/i;
   var PATH_COMMENT_LINE = /^(?:\/\/|#|\/\*+)\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)\s*\*?\/?$/;
@@ -4459,7 +4542,7 @@ Fix Instructions:
     fillMissingPatchPaths(patch, extractPathFromCode(codeText, element));
   }
 
-  // shared/patchPayloadParser.ts
+  // ../../shared/patchPayloadParser.ts
   function isValidPatchBlock(b) {
     return Boolean(b && typeof b === "object" && typeof b.search === "string" && typeof b.replace === "string");
   }
@@ -4543,7 +4626,7 @@ Fix Instructions:
     return null;
   }
 
-  // packages/userscript-hud/src/dom/patchParser.ts
+  // src/dom/patchParser.ts
   function isSearchReplace(text) {
     return text.includes("<<<<<<<") && text.includes("=======") && text.includes(">>>>>>>");
   }
@@ -4662,7 +4745,7 @@ Fix Instructions:
     return { payload, legacyPayload };
   }
 
-  // packages/userscript-hud/src/dom/harvester.ts
+  // src/dom/harvester.ts
   function hasInlineBtn(root) {
     if (!root || typeof root.querySelector !== "function") return false;
     return Boolean(root.querySelector(".ggb-inline-btn"));
@@ -5054,7 +5137,7 @@ Fix Instructions:
     return observer;
   }
 
-  // packages/userscript-hud/src/index.ts
+  // src/index.ts
   var controllerInstance = null;
   var stopMountGuard = null;
   var pendingBootListener = false;

@@ -65,7 +65,8 @@ export interface MixRequest {
   maxChunkTokens?: number;   // Maximale geschätzte Tokens pro Part (optionales Ceiling; Standard: hardLimit / 4)
   splitOutput?: boolean;     // Ob Chunking aktiviert werden soll (Standard: true wenn Budget überschritten)
   includeRecentCommits?: boolean; // Opt-in (default: false): fetch & include recent commit metadata and volatile file summaries
-  recentCommitsCount?: number;   // Number of recent commits to analyze (default: 3, max: 5)
+  recentCommitsCount?: number;   // Number of recent commits to analyze (default: 3, max: 5 normal mode, max: 50 onlyLastCommits mode)
+  onlyLastCommits?: boolean;     // Opt-in (default: false): include only files changed by the last N commits, without volatile files
   enableContinuation?: boolean;  // Opt-in (default: false): pre-pack continuation parts (Gemini 11..50, AI Studio 51..150) for omitted files
   disableRepomixIgnore?: boolean; // Opt-in (default: false): skip loading .repomixignore rules
   disableRepomixIgnoreCf?: boolean; // Opt-in (default: false): skip loading .repomixignore.cf rules
@@ -94,6 +95,7 @@ export interface MixResponse {
     charCount?: number;
     recentCommitsCount?: number;
     volatileFilesCount?: number;
+    changedFileCount?: number;
   };
   persistedCommitOid?: string; // Falls persistToGitHub === true ausgeführt wurde
   errorMessage?: string;       // Fehlerbeschreibung bei status === "ERROR"

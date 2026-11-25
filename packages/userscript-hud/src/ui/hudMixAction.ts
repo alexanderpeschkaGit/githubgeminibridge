@@ -42,9 +42,11 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
         state.lastMixStats = res.stats;
 
         let injected = false;
-        const metaCommits = res.stats.recentCommitsCount
-          ? ` (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)`
-          : '';
+        const metaCommits = res.stats.changedFileCount !== undefined
+          ? ` (only last ${res.stats.recentCommitsCount ?? config.lastCommitsCount} commits: ${res.stats.changedFileCount} changed files)`
+          : res.stats.recentCommitsCount
+            ? ` (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)`
+            : '';
 
         const skipped = res.skippedFiles || [];
         const skippedNotice = skipped.length > 0

@@ -851,6 +851,15 @@ async function main() {
     const mixerPassesTextToChunker = mixerContent.includes('recentCommitsText') && mixerContent.includes('recentCommitsCount');
     const mixerOptInOnly = mixerContent.includes('req.includeRecentCommits === true') &&
       !mixerContent.includes('req.includeRecentCommits !== false');
+    const mixerOnlyLastCommits = mixerContent.includes('req.onlyLastCommits === true') &&
+      mixerContent.includes('collectChangedFilePaths') &&
+      mixerContent.includes('onlyPaths');
+
+    // 3b. Verify header-level onlyPaths allowlist wiring
+    const tarScanContent = fs.readFileSync(path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixerTarScan.ts'), 'utf-8');
+    const tarOnlyPaths = tarScanContent.includes('onlyPaths?: ReadonlySet<string>') &&
+      tarScanContent.includes('NOT_INCLUDED') &&
+      tarScanContent.includes('options?.onlyPaths');
 
     // 4. Verify HUD storage defaults to opt-out with a one-time migration
     const storagePath = path.join(ROOT_DIR, 'packages/userscript-hud/src/services/storage.ts');
@@ -869,6 +878,8 @@ async function main() {
       'const cappedRecentCommitsText = capRecentCommitsText(input.recentCommitsText, metadataBudget)'
     ) &&
       !/recentCommitsText:\s*input\.recentCommitsText/.test(chunkerContent);
+    const chunkerOnlyLastCap = chunkerContent.includes('ONLY_LAST_COMMITS_METADATA_CHARS = 24_000') &&
+      chunkerContent.includes('recentCommitsMaxChars');
     const chunkerEnforcesHardLimit = chunkerContent.includes('partXml.length > HARD_GEMINI_CHAR_LIMIT') &&
       chunkerContent.includes('xml.length > HARD_GEMINI_CHAR_LIMIT') &&
       chunkerContent.includes('exceeding the ${HARD_GEMINI_CHAR_LIMIT}-character limit');
@@ -879,10 +890,21 @@ async function main() {
     // 6. Verify Userscript bundle wiring
     const bundleHasRecentCommitsCheck = rootUserScript.includes('recentCommitsCheck') && rootUserScript.includes('includeRecentCommits');
 
+    // 6b. Verify only-last-commits HUD wiring in source
+    const hudDomTreePath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudDomTree.ts');
+    const hudDomTreeContent = fs.existsSync(hudDomTreePath) ? fs.readFileSync(hudDomTreePath, 'utf-8') : '';
+    const onlyLastCommitsCheck = hudDomTreeContent.includes('onlyLastCommitsCheck') &&
+      hudDomTreeContent.includes('🕒 Only Last Commits') &&
+      hudDomTreeContent.includes("lastCommitsCountInput.min = '1'") &&
+      hudDomTreeContent.includes("lastCommitsCountInput.max = '50'") &&
+      hudDomTreeContent.includes('lastCommitsCountInput.disabled = config.onlyLastCommits !== true');
+
     const pass = hasFetchFn && hasFormatXml && hasEscapeXml && xmlValid &&
                  mixerImportsRecent && mixerPassesTextToChunker && mixerOptInOnly &&
-                 hudDefaultOff && hudMigration &&
+                 mixerOnlyLastCommits && tarOnlyPaths &&
+                 hudDefaultOff && hudMigration && onlyLastCommitsCheck &&
                  chunkerHasInputProp && chunkerCapsMetadata && chunkerUsesCappedMetadata &&
+                 chunkerOnlyLastCap &&
                  chunkerEnforcesHardLimit && chunkerEnforcesPartCount &&
                  bundleHasRecentCommitsCheck;
 
@@ -895,11 +917,15 @@ async function main() {
       mixerImportsRecent,
       mixerPassesTextToChunker,
       mixerOptInOnly,
+      mixerOnlyLastCommits,
+      tarOnlyPaths,
       hudDefaultOff,
       hudMigration,
+      onlyLastCommitsCheck,
       chunkerHasInputProp,
       chunkerCapsMetadata,
       chunkerUsesCappedMetadata,
+      chunkerOnlyLastCap,
       chunkerEnforcesHardLimit,
       chunkerEnforcesPartCount,
       bundleHasRecentCommitsCheck

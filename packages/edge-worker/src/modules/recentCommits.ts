@@ -4,6 +4,8 @@
  * Formats structured XML metadata embedded into Part 1 of the RepoMix snapshot.
  */
 
+import { normalizeRepoPath } from '../../../../shared/repoPaths';
+
 export interface CommitFileChange {
   path: string;
   status: 'modified' | 'added' | 'removed' | 'renamed' | string;
@@ -27,6 +29,7 @@ export interface RecentCommitsResult {
   commits: RecentCommitInfo[];
   volatileFiles: VolatileFileInfo[];
   xmlContent: string;
+  failed: boolean;
 }
 
 /**
@@ -86,6 +89,35 @@ export function formatRecentCommitsXml(
   return sections.join('\n');
 }
 
+export function collectChangedFilePaths(commits: RecentCommitInfo[]): string[] {
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  if (!Array.isArray(commits)) {
+    return paths;
+  }
+  for (const commit of commits) {
+    if (!commit || !Array.isArray(commit.files)) {
+      continue;
+    }
+    for (const file of commit.files) {
+      const normalized = normalizeRepoPath(file?.path);
+      if (!normalized) {
+        continue;
+      }
+      const cleaned = normalized
+        .split('/')
+        .filter((segment) => segment !== '' && segment !== '.' && segment !== '..')
+        .join('/');
+      if (!cleaned || seen.has(cleaned)) {
+        continue;
+      }
+      seen.add(cleaned);
+      paths.push(cleaned);
+    }
+  }
+  return paths;
+}
+
 /**
  * Fetches recent commit metadata and file changes from GitHub REST API in parallel.
  * Aggregates touch frequencies to discover volatile files.
@@ -96,10 +128,13 @@ export async function fetchRecentCommitsAndVolatileFiles(
   repo: string,
   branch: string,
   token: string,
-  count = 3
+  count = 3,
+  options?: { maxCount?: number }
 ): Promise<RecentCommitsResult> {
-  const safeCount = Math.min(5, Math.max(1, count));
-  const fallback: RecentCommitsResult = { commits: [], volatileFiles: [], xmlContent: '' };
+  const maxAllowed = Math.max(1, options?.maxCount ?? 5);
+  const safeCount = Math.min(maxAllowed, Math.max(1, count));
+  const failure: RecentCommitsResult = { commits: [], volatileFiles: [], xmlContent: '', failed: true };
+  const empty: RecentCommitsResult = { commits: [], volatileFiles: [], xmlContent: '', failed: false };
 
   try {
     const listUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?sha=${encodeURIComponent(branch)}&per_page=${safeCount}`;
@@ -112,12 +147,12 @@ export async function fetchRecentCommitsAndVolatileFiles(
     });
 
     if (!listRes.ok) {
-      return fallback;
+      return failure;
     }
 
     const listData: any = await listRes.json();
     if (!Array.isArray(listData) || listData.length === 0) {
-      return fallback;
+      return empty;
     }
 
     const detailPromises = listData.slice(0, safeCount).map(async (c: any): Promise<RecentCommitInfo> => {
@@ -208,8 +243,9 @@ export async function fetchRecentCommitsAndVolatileFiles(
       commits,
       volatileFiles,
       xmlContent,
+      failed: false,
     };
   } catch {
-    return fallback;
+    return failure;
   }
 }

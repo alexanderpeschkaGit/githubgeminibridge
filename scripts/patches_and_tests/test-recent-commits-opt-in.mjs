@@ -71,7 +71,11 @@ globalThis.__mixMocks = {
       commits: [{ hash: HEAD_OID, date: '2026-10-20', author: 'Dev', title: 'feat: x', files: [] }],
       volatileFiles: [{ path: 'src/a.ts', touchCount: 2, latestStatus: 'modified' }],
       xmlContent: '<recent_commits><commit hash="x" /></recent_commits>',
+      failed: false,
     };
+  },
+  collectChangedFilePaths() {
+    return [];
   },
 };
 
@@ -99,6 +103,8 @@ const mixerBuild = await esbuild.build({
         contents: `
           export const fetchRecentCommitsAndVolatileFiles = (...args) =>
             globalThis.__mixMocks.fetchRecentCommitsAndVolatileFiles(...args);
+          export const collectChangedFilePaths = (...args) =>
+            globalThis.__mixMocks.collectChangedFilePaths(...args);
         `,
         loader: 'js',
       }));
@@ -216,8 +222,14 @@ function installStorage(initial = {}) {
     'utf8'
   );
   assert.ok(
-    hudSource.includes('saveHudConfig({ includeRecentCommits: config.includeRecentCommits })'),
-    'HUD checkbox change handler persists the value'
+    hudSource.includes('config.includeRecentCommits = false') &&
+      hudSource.includes('config.onlyLastCommits = false'),
+    'HUD toggles enforce mutual exclusion in both directions'
+  );
+  const recentHandler = hudSource.slice(hudSource.indexOf('dom.recentCommitsCheck.onchange'));
+  assert.ok(
+    /saveHudConfig\(\{\s*includeRecentCommits: config\.includeRecentCommits,\s*onlyLastCommits: config\.onlyLastCommits,?\s*\}\)/.test(recentHandler),
+    'HUD checkbox change handler persists both mutually exclusive flags'
   );
   console.log('PASS: HUD checkbox wiring is preserved');
 }

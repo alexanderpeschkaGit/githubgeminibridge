@@ -179,6 +179,10 @@ export async function requestRepoMix(
     maxChunkTokens: req?.maxChunkTokens,
     splitOutput: req?.splitOutput,
     includeRecentCommits: req?.includeRecentCommits ?? cfg.includeRecentCommits,
+    onlyLastCommits: req?.onlyLastCommits ?? cfg.onlyLastCommits,
+    recentCommitsCount: (req?.onlyLastCommits ?? cfg.onlyLastCommits)
+      ? req?.recentCommitsCount ?? cfg.lastCommitsCount
+      : req?.recentCommitsCount,
     enableContinuation: req?.enableContinuation ?? true,
     disableRepomixIgnore: req?.disableRepomixIgnore ?? cfg.disableRepomixIgnore,
     disableRepomixIgnoreCf: req?.disableRepomixIgnoreCf ?? cfg.disableRepomixIgnoreCf,

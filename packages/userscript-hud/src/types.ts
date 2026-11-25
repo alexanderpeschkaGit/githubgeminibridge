@@ -13,6 +13,8 @@ export interface HudConfig {
   persistToGitHub: boolean;
   maxChunkChars: number;
   includeRecentCommits: boolean;
+  onlyLastCommits: boolean;
+  lastCommitsCount: number;
   disableRepomixIgnore: boolean;
   disableRepomixIgnoreCf: boolean;
 }
@@ -46,6 +48,7 @@ export interface HudState {
     estimatedTokens: number;
     recentCommitsCount?: number;
     volatileFilesCount?: number;
+    changedFileCount?: number;
   } | null;
   status: HudStatus;
   statusMessage: string;

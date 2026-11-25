@@ -1,6 +1,6 @@
 import type { HudConfig, HudState } from '../types';
 import { getActivePlatformLimits } from '../services/platform';
-import { formatFullRepoName, saveHudConfig, sanitizeNoGithubPat, sanitizeRepo } from '../services/storage';
+import { clampLastCommitsCount, formatFullRepoName, saveHudConfig, sanitizeNoGithubPat, sanitizeRepo } from '../services/storage';
 
 import type { HudDomElements } from './hudStylesAndDom';
 
@@ -161,10 +161,44 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     }
   };
 
+  const syncOnlyLastCommitsUi = () => {
+    dom.lastCommitsCountInput.disabled = !config.onlyLastCommits;
+  };
+
   dom.recentCommitsCheck.onchange = () => {
     config.includeRecentCommits = dom.recentCommitsCheck.checked;
-    saveHudConfig({ includeRecentCommits: config.includeRecentCommits });
+    if (config.includeRecentCommits) {
+      config.onlyLastCommits = false;
+      dom.onlyLastCommitsCheck.checked = false;
+    }
+    syncOnlyLastCommitsUi();
+    saveHudConfig({
+      includeRecentCommits: config.includeRecentCommits,
+      onlyLastCommits: config.onlyLastCommits,
+    });
   };
+
+  dom.onlyLastCommitsCheck.onchange = () => {
+    config.onlyLastCommits = dom.onlyLastCommitsCheck.checked;
+    if (config.onlyLastCommits) {
+      config.includeRecentCommits = false;
+      dom.recentCommitsCheck.checked = false;
+    }
+    syncOnlyLastCommitsUi();
+    saveHudConfig({
+      onlyLastCommits: config.onlyLastCommits,
+      includeRecentCommits: config.includeRecentCommits,
+    });
+  };
+
+  dom.lastCommitsCountInput.onchange = () => {
+    const safe = clampLastCommitsCount(dom.lastCommitsCountInput.value);
+    config.lastCommitsCount = safe;
+    dom.lastCommitsCountInput.value = String(safe);
+    saveHudConfig({ lastCommitsCount: safe });
+  };
+
+  syncOnlyLastCommitsUi();
 
   dom.disableRepomixIgnoreCheck.onchange = () => {
     config.disableRepomixIgnore = dom.disableRepomixIgnoreCheck.checked;

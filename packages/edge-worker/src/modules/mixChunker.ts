@@ -18,6 +18,7 @@ export const MAX_GEMINI_PARTS = PLATFORM_MIX_LIMITS.gemini.maxParts;            
 export const DEFAULT_MAX_CHUNK_BYTES = 512 * 1024; // Legacy byte ceiling
 export const DEFAULT_MAX_CHUNK_TOKENS = 125_000;   // Legacy token ceiling
 export const MAX_RECENT_COMMITS_CHARS = 8_000;     // Metadata cap before partitioning (Part 1 only)
+export const ONLY_LAST_COMMITS_METADATA_CHARS = 24_000;
 export const RECENT_COMMITS_TRUNCATION_MARKER = '... [recent_commits truncated to preserve character budget]';
 
 /**
@@ -97,6 +98,7 @@ export interface ChunkMixInput {
   fileTreeEntries: string[];
   files: Array<{ path: string; content: string }>;
   recentCommitsText?: string;
+  recentCommitsMaxChars?: number;
   clientPlatform?: ClientPlatform;
   maxChunkChars?: number;
   maxChunkBytes?: number;
@@ -190,7 +192,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
     treeText: fullTreeXml,
     fileXmlList: [],
   }).length;
-  const metadataBudget = Math.max(0, Math.min(MAX_RECENT_COMMITS_CHARS, maxPackBudget - part1OverheadChars));
+  const metadataBudget = Math.max(0, Math.min(input.recentCommitsMaxChars ?? MAX_RECENT_COMMITS_CHARS, maxPackBudget - part1OverheadChars));
   const cappedRecentCommitsText = capRecentCommitsText(input.recentCommitsText, metadataBudget);
 
   // 2c. Builds a part and measures the final serialized size against the absolute ceiling.

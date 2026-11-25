@@ -255,15 +255,36 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
 
   // Toggles Row: Recent Commits (left) & Manual Repair Counter Pill (right)
   const togglesRow = createHudElement('div', 'hud-toggles-row');
+  const togglesCluster = createHudElement('div', 'hud-toggle-cluster');
 
   const recentCommitsLabel = createHudElement('label', 'hud-toggle-label');
-  recentCommitsLabel.title = 'Volatile Dateien & Letzte Commits in RepoMix einbeziehen';
+  recentCommitsLabel.title = 'Include volatile files & last commits in RepoMix';
   const recentCommitsCheck = createHudElement('input');
   recentCommitsCheck.type = 'checkbox';
   recentCommitsCheck.checked = config.includeRecentCommits === true;
-  const recentCommitsText = createHudElement('span', undefined, '🕒 Letzte Commits');
+  const recentCommitsText = createHudElement('span', undefined, '🕒 Last Commits');
   recentCommitsLabel.appendChild(recentCommitsCheck);
   recentCommitsLabel.appendChild(recentCommitsText);
+
+  const onlyLastCommitsLabel = createHudElement('label', 'hud-toggle-label');
+  onlyLastCommitsLabel.title = 'Include only files changed by the last N commits in RepoMix';
+  const onlyLastCommitsCheck = createHudElement('input');
+  onlyLastCommitsCheck.type = 'checkbox';
+  onlyLastCommitsCheck.checked = config.onlyLastCommits === true;
+  const onlyLastCommitsText = createHudElement('span', undefined, '🕒 Only Last Commits');
+  onlyLastCommitsLabel.appendChild(onlyLastCommitsCheck);
+  onlyLastCommitsLabel.appendChild(onlyLastCommitsText);
+
+  const lastCommitsCountInput = createHudElement('input', 'hud-input hud-commits-count');
+  lastCommitsCountInput.type = 'number';
+  lastCommitsCountInput.min = '1';
+  lastCommitsCountInput.max = '50';
+  lastCommitsCountInput.value = String(config.lastCommitsCount);
+  lastCommitsCountInput.disabled = config.onlyLastCommits !== true;
+
+  togglesCluster.appendChild(recentCommitsLabel);
+  togglesCluster.appendChild(onlyLastCommitsLabel);
+  togglesCluster.appendChild(lastCommitsCountInput);
 
   const retryIndicator = createHudElement(
     'span',
@@ -272,7 +293,7 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
   );
   retryIndicator.style.display = state.retryCount > 0 ? 'inline-block' : 'none';
 
-  togglesRow.appendChild(recentCommitsLabel);
+  togglesRow.appendChild(togglesCluster);
   togglesRow.appendChild(retryIndicator);
   body.appendChild(togglesRow);
 
@@ -375,6 +396,8 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     batchFormulaBtn,
     continueMixBtn,
     recentCommitsCheck,
+    onlyLastCommitsCheck,
+    lastCommitsCountInput,
     disableRepomixIgnoreCheck,
     disableRepomixIgnoreCfCheck,
     retryIndicator,

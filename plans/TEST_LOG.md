@@ -715,3 +715,11 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261125015344-wfn1 / release v0.80.33] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed; Probe 9 updated for manual-only repair & Probe 10 < 500 lines + bundle identity verified)
 [plan-20261125015344-wfn1 / release v0.80.33] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [plan-20261125015344-wfn1 / release v0.80.33] GESAMTSTATUS: PASS
+
+[plan-20261125214239-gkma / release v0.80.35] npm --prefix packages/userscript-hud run release:patch: PASS (0.80.34 -> 0.80.35 lockstep; dist/ & root gemini-bridge.user.js synced at 213.5 KB; edge-worker package.json & src/index.ts synced)
+[plan-20261125214239-gkma / release v0.80.35] typecheck (edge-worker, userscript-hud, local-cli): PASS (0 errors)
+[plan-20261125214239-gkma / release v0.80.35] npm --prefix packages/edge-worker run build: PASS (packages/edge-worker/dist/worker.mjs rebuilt)
+[plan-20261125214239-gkma / release v0.80.35] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed; Probe 13 only-mode checks, Probe 10 < 500 lines & bundle identity verified)
+[plan-20261125214239-gkma / release v0.80.35] node scripts/patches_and_tests/run-regressions.mjs: PASS (23/23 suites passed incl. only-last-commits, exit 0)
+[plan-20261125214239-gkma / release v0.80.35] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261125214239-gkma / release v0.80.35] GESAMTSTATUS: PASS
