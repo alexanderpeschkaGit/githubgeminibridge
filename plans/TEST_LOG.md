@@ -741,3 +741,14 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261126001144-qbv4 / release v0.80.37] node scripts/patches_and_tests/run-regressions.mjs: PASS (23/23 suites passed, exit 0)
 [plan-20261126001144-qbv4 / release v0.80.37] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [plan-20261126001144-qbv4 / release v0.80.37] GESAMTSTATUS: PASS
+
+[solve-20261126-review-fixes / release v0.80.38] node scripts/patches_and_tests/test-self-healing-diagnostics.mjs: PASS (overflow prompt keeps Fix Instructions + importable contract at 24k and 3.2k)
+[solve-20261126-review-fixes / release v0.80.38] node scripts/patches_and_tests/test-only-last-commits.mjs: PASS (empty post-scan inclusion returns ERROR; 300-file cap retained)
+[solve-20261126-review-fixes / release v0.80.38] npm --prefix packages/userscript-hud run release:patch: PASS (0.80.37 -> 0.80.38 lockstep; dist/ & root gemini-bridge.user.js synced at 213.8 KB; edge-worker package.json & src/index.ts synced)
+[solve-20261126-review-fixes / release v0.80.38] typecheck (edge-worker, userscript-hud, local-cli): PASS (0 errors)
+[solve-20261126-review-fixes / release v0.80.38] npm --prefix packages/edge-worker run build: PASS (packages/edge-worker/dist/worker.mjs rebuilt)
+[solve-20261126-review-fixes / release v0.80.38] npm --prefix packages/local-cli run build: PASS (packages/local-cli/dist/cli.mjs rebuilt with diagnostics/regex parity)
+[solve-20261126-review-fixes / release v0.80.38] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed; Probe 10 local-CLI parity markers verified)
+[solve-20261126-review-fixes / release v0.80.38] node scripts/patches_and_tests/run-regressions.mjs: PASS (23/23 suites passed, exit 0)
+[solve-20261126-review-fixes / release v0.80.38] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[solve-20261126-review-fixes / release v0.80.38] GESAMTSTATUS: PASS

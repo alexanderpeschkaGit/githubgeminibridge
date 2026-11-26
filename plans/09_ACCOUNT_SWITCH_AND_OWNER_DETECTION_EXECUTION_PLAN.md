@@ -105,6 +105,8 @@ const targetBranch = readProfile('target_branch', a2 ? '' : DEFAULT_HUD_CONFIG.t
 
 Nicht-Profilfelder (`include_paths`, `auto_pilot`, `persist_to_github`, `max_chunk_chars`, `include_recent_commits`) bleiben global/flat. Rückgabe-Objekt enthält zusätzlich `owner`.
 
+> [!NOTE] 2026-11-26: `auto_pilot` wurde inzwischen aus `storage.ts`/`HudConfig` entfernt. Die aktuellen globalen Keys sind `only_last_commits` und `last_commits_count`. Der historische Plan-Text oben bleibt unverändert.
+
 5. `saveHudConfig()`: bestehende Flat-Writes **unverändert lassen** (Legacy-Spiegel) und in jedem der 6 Profilfeld-Blöcke zusätzlich den Profil-Key schreiben:
 
 ```ts

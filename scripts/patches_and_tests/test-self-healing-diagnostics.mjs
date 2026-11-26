@@ -429,6 +429,44 @@ const cappedPrompt = buildSelfHealingPrompt(
 );
 assert.ok(cappedPrompt.length <= 3_200, `enforces maxPromptChars budget (got ${cappedPrompt.length})`);
 
+// 3b. Overflow prompt budgeting: 400 long errors must keep the output contract intact
+const overflowErrors = Array.from({ length: 400 }, (_, idx) => ({
+  file: `src/File${idx % 40}.ts`,
+  stage: 'SEARCH_REPLACE',
+  message: `Search block could not be resolved for file "src/File${idx % 40}.ts". ${'x'.repeat(220)}`,
+  blockIndex: (idx % 4) + 1,
+  blockCount: 4,
+  matchHint: 'No similar block found; verify the anchor context and retry.',
+}));
+
+const defaultOverflowPrompt = buildSelfHealingPrompt(overflowErrors, 'owner/repo', 'main', OID_MAIN, 1);
+assert.ok(defaultOverflowPrompt.length <= 24_000, `overflow prompt stays within 24k (got ${defaultOverflowPrompt.length})`);
+assert.ok(defaultOverflowPrompt.includes('Fix Instructions:'), 'overflow prompt keeps Fix Instructions');
+assert.ok(
+  defaultOverflowPrompt.includes('directly importable Markdown/JSON patch block'),
+  'overflow prompt keeps importable JSON/Markdown contract'
+);
+assert.match(
+  defaultOverflowPrompt,
+  /more error\(s\) omitted to preserve prompt budget/,
+  'overflow prompt carries the omission marker'
+);
+
+const narrowOverflowPrompt = buildSelfHealingPrompt(overflowErrors, 'owner/repo', 'main', OID_MAIN, 1, {
+  maxPromptChars: 3_200,
+});
+assert.ok(narrowOverflowPrompt.length <= 3_200, `narrow overflow prompt stays within 3200 (got ${narrowOverflowPrompt.length})`);
+assert.ok(narrowOverflowPrompt.includes('Fix Instructions:'), 'narrow overflow prompt keeps Fix Instructions');
+assert.ok(
+  narrowOverflowPrompt.includes('directly importable Markdown/JSON patch block'),
+  'narrow overflow prompt keeps importable JSON/Markdown contract'
+);
+assert.match(
+  narrowOverflowPrompt,
+  /more error\(s\) omitted to preserve prompt budget/,
+  'narrow overflow prompt carries the omission marker'
+);
+
 // 4. Manual-only invariant verification
 const mockConfig = {
   workerUrl: 'https://example.workers.dev',

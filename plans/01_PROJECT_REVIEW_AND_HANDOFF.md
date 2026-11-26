@@ -35,7 +35,7 @@ sequenceDiagram
     User->>LLM: Sendet Aufgabe / #solve Prompt
     LLM-->>Inj: Generiert Antwort mit JSON-Patchblock oder SEARCH/REPLACE
     Inj->>HUD: MutationObserver (harvester.ts + enhanceCanvasCards) meldet HarvestedPatch
-    User->>HUD: Klick auf "Apply Patch" (oder automatisch via Auto-Pilot)
+    User->>HUD: Klick auf "Apply Patch" (manuell, kein Auto-Pilot)
     HUD->>WClient: requestWorkerPatch({ repo, branch, expectedHeadOid, payload })
     WClient->>Router: POST /api/patch
     Router->>Patcher: handlePatchRequest(body, githubToken)
@@ -51,9 +51,9 @@ sequenceDiagram
         Note over HUD: Aktualisiert headOid = newHeadOid & setzt retryCount = 0
     else >= 1 Fehler in errors: LinterError[] (Kein Commit!)
         Patcher-->>HUD: { status: "PREFLIGHT_FAILED", errors: LinterError[] }
-        Note over HUD: selfHealing.ts prüft autoPilot && retryCount < 3
-        HUD->>Inj: executeSelfHealingTurn() -> injectPromptText(buildSelfHealingPrompt)
-        Inj->>LLM: Sendet aggregierten #solve Korrektur-Prompt (Retry 1..3)
+        Note over HUD: selfHealing.ts wartet auf expliziten Klick "Send Repair Prompt to Chat"
+        HUD->>Inj: injectManualRepairPrompt() -> injectPromptText(buildSelfHealingPrompt, false)
+        Inj->>LLM: Fügt aggregierten #solve Korrektur-Prompt ein (autoSubmit = false)
     end
 ```
 
@@ -76,7 +76,7 @@ sequenceDiagram
 | **HUD** | [packages/userscript-hud/src/types.ts](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/userscript-hud/src/types.ts) (`95 Z.`) | Re-Export aus `shared/types.ts` + `HudConfig`, `HudState`, `HarvestedPatch`, Ambient `GM_*` & `trustedTypes`. | `shared/types.ts` |
 | **HUD** | [packages/userscript-hud/src/services/storage.ts](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/userscript-hud/src/services/storage.ts) (`132 Z.`) | `sanitizeNoGithubPat` (blockiert `ghp_*` / `github_pat_*` im Browser), `getStoredValue`, `setStoredValue`, `loadHudConfig`, `saveHudConfig`. | `GM_getValue` / `GM_setValue` / `localStorage` |
 | **HUD** | [packages/userscript-hud/src/services/workerClient.ts](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/userscript-hud/src/services/workerClient.ts) (`151 Z.`) | CSP-Bypass über `GM_xmlhttpRequest`: `gmRequestJson`, `checkWorkerHealth`, `requestRepoMix`, `requestWorkerPatch`, `requestLegacyCommit`. | `types.ts` |
-| **HUD** | [packages/userscript-hud/src/services/selfHealing.ts](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/userscript-hud/src/services/selfHealing.ts) (`156 Z.`) | Self-Healing Engine: `MAX_SELF_HEALING_RETRIES = 3`, `buildSelfHealingPrompt`, `shouldTriggerSelfHealing`, `executeSelfHealingTurn`. | `injector.ts` (`injectPromptText`) |
+| **HUD** | [packages/userscript-hud/src/services/selfHealing.ts](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/userscript-hud/src/services/selfHealing.ts) | Manuelles Self-Healing: `buildSelfHealingPrompt` (Budget-Cap `MAX_SELF_HEALING_PROMPT_CHARS`), `injectManualRepairPrompt` (nur auf expliziten Klick, `autoSubmit = false`). | `injector.ts` (`injectPromptText`) |
 | **HUD** | [packages/userscript-hud/src/dom/injector.ts](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/userscript-hud/src/dom/injector.ts) (`129 Z.`) | `findPromptInputElement` (Gemini & AI Studio), `injectRepoMixFile` (`File` + `DataTransfer` + `ClipboardEvent('paste')`), `injectPromptText`. | Browser DOM |
 | **HUD** | [packages/userscript-hud/src/dom/harvester.ts](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/userscript-hud/src/dom/harvester.ts) (`370 Z.`) | `startDomHarvester` (`MutationObserver`), `parseV2PatchPayloadFromCode`, `convertLegacyBlocksToV2Payload`, `enhanceCanvasCards` (Gemini Canvas). | `hudStylesAndDom.ts` (Trusted-Types DOM) |
 | **HUD** | [packages/userscript-hud/src/ui/shadowHud.ts](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/userscript-hud/src/ui/shadowHud.ts) (`382 Z.`) | `mountShadowHud` Controller: verwaltet `HudState` (`headOid`, `retryCount`, `harvestedPatches`), steuert Mix-, Patch- und Self-Healing-Workflows. | `hudStylesAndDom.ts`, `storage.ts`, `workerClient.ts`, `injector.ts`, `selfHealing.ts` |
@@ -97,6 +97,6 @@ Wenn du im neuen Chat **Prompt B** aus [plans/00_STARTCHAT_ORCHESTRATOR.md](file
 2. **Prüfpaket 2 – Userscript Shadow-DOM HUD & Subroutinen (`packages/userscript-hud/src/`):**
    - [ ] Ist im gesamten gebauten [gemini-bridge.user.js](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/gemini-bridge.user.js) sichergestellt, dass keine ungeschützte `innerHTML`-Zuweisung einen Trusted-Types-Fehler auf `gemini.google.com` oder `aistudio.google.com` auslöst?
    - [ ] Verhindert `sanitizeNoGithubPat` in `storage.ts` zuverlässig jede Speicherung eines GitHub-Tokens im Browser?
-   - [ ] Stoppt `selfHealing.ts` garantiert bei `retryCount >= 3` (`MAX_SELF_HEALING_RETRIES`)?
+   - [ ] Hält `selfHealing.ts` das feste Zeichenbudget (`MAX_SELF_HEALING_PROMPT_CHARS`) ein und fügt Reparatur-Prompts ausschließlich mit `autoSubmit = false` ein?
 3. **Prüfpaket 3 – Übergabe an den Live-Deployment-Plan:**
    - [ ] Nach `PASS` aller Review-Kriterien direkte Freigabe für [plans/02_LIVE_DEPLOYMENT_AND_E2E_PLAN.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/plans/02_LIVE_DEPLOYMENT_AND_E2E_PLAN.md).

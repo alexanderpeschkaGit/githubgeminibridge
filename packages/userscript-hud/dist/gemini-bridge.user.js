@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.37
+// @version      0.80.38
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -2618,6 +2618,28 @@ ${promptText}` : promptText).replace(/\u200B/g, "");
     }
     return kept.length > 0 ? kept.join("\n") : content.slice(0, maxChars);
   }
+  function capGroupedErrorText(text, budget, totalErrors) {
+    if (text.length <= budget) return text;
+    const lines = text.split("\n");
+    const kept = [];
+    let used = 0;
+    for (const line of lines) {
+      const add = (kept.length > 0 ? 1 : 0) + line.length;
+      if (used + add > budget) break;
+      kept.push(line);
+      used += add;
+    }
+    const countKeptErrors = (list) => list.filter((line) => /^ {2}\d+\.\s/.test(line)).length;
+    const markerFor = (keptErrors2) => `
+... [${Math.max(0, totalErrors - keptErrors2)} more error(s) omitted to preserve prompt budget]`;
+    if (markerFor(0).length > budget) return "";
+    let keptErrors = countKeptErrors(kept);
+    while (kept.length > 0 && kept.join("\n").length + markerFor(keptErrors).length > budget) {
+      kept.pop();
+      keptErrors = countKeptErrors(kept);
+    }
+    return `${kept.join("\n")}${markerFor(keptErrors)}`;
+  }
   function formatGroupedErrors(errors) {
     const errorsByFile = /* @__PURE__ */ new Map();
     for (const err of errors) {
@@ -2716,14 +2738,16 @@ Whole-Batch Status Breakdown:
     const syntaxInstruction = hasSyntaxOrPostPatch ? `
 ${fullContentEligible.length > 0 ? "6" : "5"}. Syntax & Ground-Truth Rule: Nothing was committed; "search" anchors for existing files MUST come verbatim from LIVE FILE GROUND TRUTH (never from REJECTED POST-PATCH RESULT). For any "(Opened at line X, col Y)" bracket mismatch, inspect the full opening-to-closing span.` : "";
     const commitMessage = options?.originalCommitMessage?.trim() || `fix: resolve preflight linter errors (repair #${retryAttempt})`;
-    const corePrompt = `#solve Linter & Preflight Repair Prompt (Repair #${retryAttempt})
+    const maxChars = options?.maxPromptChars && options.maxPromptChars > 0 ? options.maxPromptChars : MAX_SELF_HEALING_PROMPT_CHARS;
+    const promptHeader = `#solve Linter & Preflight Repair Prompt (Repair #${retryAttempt})
 
 The previous patch for repository "${repo}" on branch "${effectiveBranch}" was rejected during preflight validation.
 Evaluated HEAD commit: "${effectiveHeadOid}".
 Target Files in Scope: ${targetFilesStr}
 ${batchBreakdownSection}
 Aggregated Preflight & Snippet Errors (${errors.length}):
-${groupedText}
+`;
+    const promptInstructions = `
 
 Fix Instructions:
 1. Fix ALL listed syntax, missing-path, and rule errors across all affected files in a single cohesive response, keeping any already-valid files intact in the consolidated batch.
@@ -2748,7 +2772,9 @@ Fix Instructions:
 }
 \`\`\`${escalationInstruction}${syntaxInstruction}
 `;
-    const maxChars = options?.maxPromptChars && options.maxPromptChars > 0 ? options.maxPromptChars : MAX_SELF_HEALING_PROMPT_CHARS;
+    const errorBudget = Math.max(0, maxChars - promptHeader.length - promptInstructions.length);
+    const budgetedErrors = capGroupedErrorText(groupedText, errorBudget, errors.length);
+    const corePrompt = `${promptHeader}${budgetedErrors}${promptInstructions}`;
     const groundTruth = buildGroundTruthSection(
       liveContexts,
       postPatchContexts,

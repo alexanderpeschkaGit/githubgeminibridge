@@ -99,9 +99,132 @@ function findRepoPathIssue(input) {
   return null;
 }
 
+// ../edge-worker/src/modules/patchDiagnostics.ts
+var MAX_CANDIDATE_STARTS = 320;
+function stripTargetSnippetTail(message) {
+  return message.replace(/\s*Target snippet:\r?\n[\s\S]*?(?=\s*\(Note: target branch\b|$)/i, "").trim();
+}
+function compactSnippetPreview(text, maxChars = 140) {
+  const normalized = text.replace(/\r\n/g, "\n");
+  const nonEmpty = normalized.split("\n").map((l) => l.trim()).filter(Boolean);
+  const preview = (nonEmpty.length > 0 ? nonEmpty.slice(0, 2) : [normalized.trim()]).join("\n");
+  if (preview.length <= maxChars) return preview;
+  return maxChars <= 3 ? preview.slice(0, maxChars) : `${preview.slice(0, maxChars - 3)}...`;
+}
+var normLine = (line) => line.trim().replace(/\s+/g, " ");
+var tokenize = (text) => text.match(/[A-Za-z0-9_$]+/g) ?? [];
+function jaccardSimilarity(a, b) {
+  if (a.length === 0 && b.length === 0) return 1;
+  if (a.length === 0 || b.length === 0) return 0;
+  const setA = new Set(a);
+  const setB = new Set(b);
+  let intersection = 0;
+  for (const item of setA) if (setB.has(item)) intersection++;
+  const union = setA.size + setB.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+function collectCandidateStarts(normFileLines, fileLineTokens, normSearchLines, searchTokens, windowLen) {
+  const maxStart = Math.max(0, normFileLines.length - windowLen);
+  if (maxStart <= MAX_CANDIDATE_STARTS) return Array.from({ length: maxStart + 1 }, (_, i) => i);
+  const lineIndex = /* @__PURE__ */ new Map();
+  for (let i = 0; i < normFileLines.length; i++) {
+    const key = normFileLines[i];
+    if (key) {
+      const list = lineIndex.get(key);
+      if (list) list.push(i);
+      else lineIndex.set(key, [i]);
+    }
+  }
+  const candidates = /* @__PURE__ */ new Set();
+  for (let j = 0; j < normSearchLines.length && candidates.size < MAX_CANDIDATE_STARTS; j++) {
+    for (const hit of lineIndex.get(normSearchLines[j]) ?? []) {
+      candidates.add(Math.max(0, Math.min(maxStart, hit - j)));
+      if (candidates.size >= MAX_CANDIDATE_STARTS) break;
+    }
+  }
+  if (candidates.size < 24 && searchTokens.length > 0) {
+    const searchSet = new Set(searchTokens.filter((t) => t.length >= 3));
+    const half = Math.floor(windowLen / 2);
+    for (let i = 0; i < fileLineTokens.length && candidates.size < MAX_CANDIDATE_STARTS; i++) {
+      if (fileLineTokens[i].some((t) => searchSet.has(t))) candidates.add(Math.max(0, Math.min(maxStart, i - half)));
+    }
+  }
+  if (candidates.size === 0) {
+    const step = Math.max(1, Math.floor(maxStart / MAX_CANDIDATE_STARTS));
+    for (let i = 0; i <= maxStart; i += step) candidates.add(i);
+  }
+  return Array.from(candidates);
+}
+function findClosestSearchMatch(fileContent, search) {
+  const normFile = fileContent.replace(/\r\n/g, "\n");
+  const normSearch = search.replace(/\r\n/g, "\n");
+  const searchLines = normSearch.split("\n");
+  const normSearchLines = searchLines.map(normLine);
+  const searchTokens = tokenize(normSearch);
+  if (!normFile || searchTokens.length === 0 && normSearchLines.every((l) => !l)) {
+    return { overlapPct: 0 };
+  }
+  const fileLines = normFile.split("\n");
+  const normFileLines = fileLines.map(normLine);
+  const fileLineTokens = fileLines.map(tokenize);
+  const windowLen = Math.min(searchLines.length, fileLines.length);
+  const searchLineTokens = searchLines.map(tokenize);
+  const starts = collectCandidateStarts(normFileLines, fileLineTokens, normSearchLines, searchTokens, windowLen);
+  let bestStart = 0;
+  let bestScore = -1;
+  for (const start of starts) {
+    let lineSum = 0;
+    const windowTokens = [];
+    for (let j = 0; j < windowLen; j++) {
+      const fTokens = fileLineTokens[start + j];
+      windowTokens.push(...fTokens);
+      lineSum += normFileLines[start + j] === normSearchLines[j] ? normSearchLines[j] ? 1 : 0.4 : jaccardSimilarity(searchLineTokens[j], fTokens) * 0.85;
+    }
+    const score = 0.65 * (windowLen > 0 ? lineSum / windowLen : 0) + 0.35 * jaccardSimilarity(searchTokens, windowTokens);
+    if (score > bestScore) {
+      bestScore = score;
+      bestStart = start;
+    }
+  }
+  const overlapPct = Math.max(0, Math.min(100, Math.round(bestScore * 100)));
+  if (overlapPct === 0) return { overlapPct: 0, matchHint: "No similar block found in current file." };
+  const actualLineStart = bestStart + 1;
+  const actualLineEnd = bestStart + windowLen;
+  let diffDetail = "";
+  for (let j = 0; j < windowLen; j++) {
+    if (normFileLines[bestStart + j] !== normSearchLines[j]) {
+      const exp = compactSnippetPreview(searchLines[j] || "(blank)", 45);
+      const act = compactSnippetPreview(fileLines[bestStart + j] || "(blank)", 45);
+      diffDetail = `; first diff at line ${bestStart + j + 1}: expected "${exp}" vs actual "${act}"`;
+      break;
+    }
+  }
+  return {
+    actualLineStart,
+    actualLineEnd,
+    overlapPct,
+    matchHint: `Closest match at lines ${actualLineStart}-${actualLineEnd} (${overlapPct}% overlap)${diffDetail}`
+  };
+}
+
 // ../edge-worker/src/modules/syntaxScanner.ts
 var registeredOxcParser = null;
 var SUPPORTED_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json"];
+var REGEX_PRECEDING_KEYWORDS = /* @__PURE__ */ new Set([
+  "return",
+  "throw",
+  "case",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "await",
+  "yield",
+  "else",
+  "do",
+  "new"
+]);
 function validateJson(filePath, content, getSnippet) {
   try {
     JSON.parse(content);
@@ -188,6 +311,19 @@ async function validateSyntaxInWorker(filePath, content) {
   let inRegexCharClass = false;
   let lastTokenWasString = false;
   let lastStringLine = 0;
+  let lastWord = "";
+  let lastWordPrecededByDot = false;
+  let inIdentifier = false;
+  let lastBangWasPostfix = false;
+  let lastWasArrow = false;
+  const clearWordAndFlags = (nextChar) => {
+    lastNonWhitespaceChar = nextChar;
+    lastWord = "";
+    lastWordPrecededByDot = false;
+    inIdentifier = false;
+    lastBangWasPostfix = false;
+    lastWasArrow = false;
+  };
   const len = content.length;
   let i = 0;
   while (i < len) {
@@ -243,7 +379,7 @@ async function validateSyntaxInWorker(filePath, content) {
       }
       if (ch === quoteChar) {
         state = "CODE";
-        lastNonWhitespaceChar = quoteChar;
+        clearWordAndFlags(quoteChar);
         lastTokenWasString = true;
         lastStringLine = currentLine;
         i++;
@@ -260,6 +396,7 @@ async function validateSyntaxInWorker(filePath, content) {
           codeSnippet: getSnippet(stringStartLine)
         });
         state = "CODE";
+        inIdentifier = false;
         currentLine++;
         currentCol = 1;
         i++;
@@ -277,6 +414,7 @@ async function validateSyntaxInWorker(filePath, content) {
       }
       if (ch === "$" && nextCh === "{") {
         bracketStack.push({ char: "${", line: currentLine, col: currentCol });
+        clearWordAndFlags("{");
         state = "CODE";
         i += 2;
         currentCol += 2;
@@ -284,7 +422,7 @@ async function validateSyntaxInWorker(filePath, content) {
       }
       if (ch === "`") {
         state = "CODE";
-        lastNonWhitespaceChar = "`";
+        clearWordAndFlags("`");
         i++;
         currentCol++;
         continue;
@@ -318,7 +456,7 @@ async function validateSyntaxInWorker(filePath, content) {
       }
       if (ch === "/" && !inRegexCharClass) {
         state = "CODE";
-        lastNonWhitespaceChar = "/";
+        clearWordAndFlags("/");
         i++;
         currentCol++;
         while (i < len && /[a-z]/i.test(content[i])) {
@@ -337,6 +475,7 @@ async function validateSyntaxInWorker(filePath, content) {
           codeSnippet: getSnippet(stringStartLine)
         });
         state = "CODE";
+        inIdentifier = false;
         currentLine++;
         currentCol = 1;
         i++;
@@ -348,12 +487,14 @@ async function validateSyntaxInWorker(filePath, content) {
     }
     if (ch === "/" && nextCh === "/") {
       state = "LINE_COMMENT";
+      inIdentifier = false;
       i += 2;
       currentCol += 2;
       continue;
     }
     if (ch === "/" && nextCh === "*") {
       state = "BLOCK_COMMENT";
+      inIdentifier = false;
       stringStartLine = currentLine;
       stringStartCol = currentCol;
       i += 2;
@@ -362,17 +503,21 @@ async function validateSyntaxInWorker(filePath, content) {
     }
     if (ch === "/") {
       if (allowsJsx && lastNonWhitespaceChar === "<") {
-        lastNonWhitespaceChar = ch;
+        clearWordAndFlags(ch);
         lastTokenWasString = false;
         i++;
         currentCol++;
         continue;
       }
       const regexPreceders = "=([{:;,?!&|+-*^~<%";
-      const isRegex = lastNonWhitespaceChar === "" || regexPreceders.includes(lastNonWhitespaceChar);
+      const isBangRegex = lastNonWhitespaceChar === "!" && !lastBangWasPostfix;
+      const isPrecederRegex = lastNonWhitespaceChar !== "" && (lastNonWhitespaceChar === "!" ? isBangRegex : regexPreceders.includes(lastNonWhitespaceChar));
+      const isKeywordRegex = /[A-Za-z0-9_$]/.test(lastNonWhitespaceChar) && REGEX_PRECEDING_KEYWORDS.has(lastWord) && !lastWordPrecededByDot;
+      const isRegex = lastNonWhitespaceChar === "" || isPrecederRegex || lastWasArrow || isKeywordRegex;
       if (isRegex) {
         state = "REGEX";
         inRegexCharClass = false;
+        inIdentifier = false;
         stringStartLine = currentLine;
         stringStartCol = currentCol;
         i++;
@@ -383,7 +528,7 @@ async function validateSyntaxInWorker(filePath, content) {
     if (allowsJsx && (ch === "'" || ch === '"')) {
       const prevChar = i > 0 ? content[i - 1] : "";
       if (/[A-Za-z0-9]/.test(prevChar) && /[A-Za-z0-9]/.test(nextCh)) {
-        lastNonWhitespaceChar = ch;
+        clearWordAndFlags(ch);
         lastTokenWasString = false;
         i++;
         currentCol++;
@@ -402,6 +547,7 @@ async function validateSyntaxInWorker(filePath, content) {
         });
       }
       lastTokenWasString = false;
+      inIdentifier = false;
       state = ch === "'" ? "SINGLE_QUOTE" : "DOUBLE_QUOTE";
       stringStartLine = currentLine;
       stringStartCol = currentCol;
@@ -411,6 +557,7 @@ async function validateSyntaxInWorker(filePath, content) {
     }
     if (ch === "`") {
       lastTokenWasString = false;
+      inIdentifier = false;
       state = "TEMPLATE";
       stringStartLine = currentLine;
       stringStartCol = currentCol;
@@ -431,7 +578,7 @@ async function validateSyntaxInWorker(filePath, content) {
     if (ch === "(" || ch === "[" || ch === "{") {
       bracketStack.push({ char: ch, line: currentLine, col: currentCol });
       lastTokenWasString = false;
-      lastNonWhitespaceChar = ch;
+      clearWordAndFlags(ch);
       i++;
       currentCol++;
       continue;
@@ -457,7 +604,7 @@ async function validateSyntaxInWorker(filePath, content) {
           codeSnippet: getSnippet(currentLine)
         });
       }
-      lastNonWhitespaceChar = ch;
+      clearWordAndFlags(ch);
       lastTokenWasString = false;
       i++;
       currentCol++;
@@ -484,7 +631,7 @@ async function validateSyntaxInWorker(filePath, content) {
           codeSnippet: getSnippet(currentLine)
         });
       }
-      lastNonWhitespaceChar = ch;
+      clearWordAndFlags(ch);
       lastTokenWasString = false;
       i++;
       currentCol++;
@@ -513,22 +660,52 @@ async function validateSyntaxInWorker(filePath, content) {
           codeSnippet: getSnippet(currentLine)
         });
       }
-      lastNonWhitespaceChar = ch;
+      clearWordAndFlags(ch);
       lastTokenWasString = false;
       i++;
       currentCol++;
       continue;
     }
     if (ch === "\n") {
+      inIdentifier = false;
       currentLine++;
       currentCol = 1;
       i++;
       continue;
     }
-    if (!/\s/.test(ch)) {
+    if (/\s/.test(ch)) {
+      inIdentifier = false;
+      currentCol++;
+      i++;
+      continue;
+    }
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      if (!inIdentifier) {
+        lastWordPrecededByDot = lastNonWhitespaceChar === ".";
+        lastWord = ch;
+        inIdentifier = true;
+      } else {
+        lastWord += ch;
+      }
       lastNonWhitespaceChar = ch;
       lastTokenWasString = false;
+      lastBangWasPostfix = false;
+      lastWasArrow = false;
+      currentCol++;
+      i++;
+      continue;
     }
+    inIdentifier = false;
+    if (ch === "!") {
+      lastBangWasPostfix = /[A-Za-z0-9_$)\]]/.test(lastNonWhitespaceChar) && !(REGEX_PRECEDING_KEYWORDS.has(lastWord) && !lastWordPrecededByDot);
+    } else {
+      lastBangWasPostfix = false;
+    }
+    lastWasArrow = ch === ">" && i > 0 && content[i - 1] === "=";
+    lastWord = "";
+    lastWordPrecededByDot = false;
+    lastNonWhitespaceChar = ch;
+    lastTokenWasString = false;
     currentCol++;
     i++;
   }
@@ -752,13 +929,20 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
         });
         continue;
       }
+      const rawCommittedBaseline = Object.prototype.hasOwnProperty.call(existingFiles, op.path) ? existingFiles[op.path] : null;
+      const baselineContent = typeof rawCommittedBaseline === "string" && rawCommittedBaseline.length > 0 ? rawCommittedBaseline : existing;
       let currentContent = existing;
       let hasError = false;
-      for (const block of op.blocks) {
+      for (let blockIdx = 0; blockIdx < op.blocks.length; blockIdx++) {
+        const block = op.blocks[blockIdx];
+        const blockIndex = blockIdx + 1;
+        const blockCount = op.blocks.length;
         if (typeof block.search !== "string" || block.search.trim().length === 0) {
           errors.push({
             file: op.path,
             stage: "SEARCH_REPLACE",
+            blockIndex,
+            blockCount,
             message: 'Patch block "search" must be a non-empty string.'
           });
           hasError = true;
@@ -768,6 +952,8 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
           errors.push({
             file: op.path,
             stage: "SEARCH_REPLACE",
+            blockIndex,
+            blockCount,
             message: 'Patch block "replace" must be a string.'
           });
           hasError = true;
@@ -787,11 +973,20 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
           if (isAlreadyAppliedReplacement(currentContent, block.replace)) {
             continue;
           }
+          const closest = findClosestSearchMatch(baselineContent, block.search);
           errors.push({
             file: op.path,
             stage: "SEARCH_REPLACE",
-            message: err.message,
-            codeSnippet: block.search.slice(0, 200)
+            ...closest.overlapPct >= 35 && closest.actualLineStart !== void 0 ? { line: closest.actualLineStart } : {},
+            message: stripTargetSnippetTail(
+              err?.message || `Search block could not be resolved for file "${op.path}".`
+            ),
+            codeSnippet: compactSnippetPreview(block.search),
+            blockIndex,
+            blockCount,
+            ...closest.matchHint ? { matchHint: closest.matchHint } : {},
+            ...closest.actualLineStart !== void 0 ? { actualLineStart: closest.actualLineStart } : {},
+            ...closest.actualLineEnd !== void 0 ? { actualLineEnd: closest.actualLineEnd } : {}
           });
           hasError = true;
         }
@@ -837,7 +1032,7 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
   const seenErrors = /* @__PURE__ */ new Set();
   const uniqueErrors = [];
   for (const err of errors) {
-    const key = `${err.file}:${err.stage}:${err.line ?? 0}:${err.column ?? 0}:${err.message}`;
+    const key = `${err.file}:${err.stage}:${err.blockIndex ?? 0}:${err.line ?? 0}:${err.column ?? 0}:${err.message}`;
     if (!seenErrors.has(key)) {
       seenErrors.add(key);
       uniqueErrors.push(err);
@@ -847,7 +1042,8 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
     additions,
     deletions,
     errors: uniqueErrors,
-    hasEffectiveChanges
+    hasEffectiveChanges,
+    resultingFiles: Object.fromEntries(resultingFiles)
   };
 }
 

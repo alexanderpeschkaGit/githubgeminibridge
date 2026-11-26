@@ -192,6 +192,25 @@ export async function handleMixRequest(
     }
   }
 
+  // Only-mode inclusion guard: a successful scan that keeps zero non-ignore files is useless.
+  if (onlyLastCommits && onlyPaths) {
+    const includedFileCount = files.filter(
+      (file) => file.path !== '.repomixignore' && file.path !== '.repomixignore.cf'
+    ).length;
+    if (includedFileCount === 0) {
+      const emptyScanSkippedFiles =
+        scan.skippedFiles && scan.skippedFiles.length > 0 ? scan.skippedFiles : undefined;
+      return {
+        status: 'ERROR',
+        headOid,
+        xmlContent: '',
+        stats: { fileCount: 0, estimatedTokens: 0 },
+        errorMessage: `Only Last Commits mode matched ${onlyPaths.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,
+        ...(emptyScanSkippedFiles ? { skippedFiles: emptyScanSkippedFiles } : {})
+      };
+    }
+  }
+
   // Fetch recent commits & volatile files only on explicit opt-in (default: false)
   let recentCommitsText = onlyCommitsText;
   let recentCommitsCount = onlyCommitsCount;

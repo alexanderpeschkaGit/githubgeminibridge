@@ -11,8 +11,9 @@
  *    present, <volatile_files> absent, Link rel=next ignored (first-page-only compare),
  *    300-file cap flag, rename (previous_filename), root-commit detail union,
  *    24,000-char metadata cap and changedFileCount.
- * 3. Hard errors: failed commit list fetch, non-OK compare fetch, zero commits and zero
- *    resolved paths => status ERROR; count clamping 1 / 50 / 999 (999 => 50) and default 30.
+ * 3. Hard errors: failed commit list fetch, non-OK compare fetch, zero commits, zero
+ *    resolved paths and an empty post-scan inclusion (only ignore files survive) => status
+ *    ERROR; count clamping 1 / 50 / 999 (999 => 50) and default 30.
  * 4. HUD storage defaults (false / 30), shared clamping and persisted mutual exclusion.
  * 5. HUD source wiring: labels, shared min/max bounds, disabled state and persistence keys.
  */
@@ -377,7 +378,10 @@ const contentFiles = (xml) =>
 }
 
 {
-  const bulkFiles = Array.from({ length: 300 }, (_, index) => `src/bulk-${index}.ts`);
+  const bulkFiles = [
+    CHANGED_ONE,
+    ...Array.from({ length: 299 }, (_, index) => `src/bulk-${index}.ts`),
+  ];
   const result = await runMix(
     { onlyLastCommits: true },
     { compareFiles: bulkFiles }
@@ -387,6 +391,7 @@ const contentFiles = (xml) =>
   assert.equal(detailCalls.length, 0);
   assert.equal(result.stats.changedFileCount, 300);
   assert.equal(result.stats.changedFilesCapped, true, 'a 300-entry compare is flagged as possibly truncated');
+  assert.ok(contentFiles(result.xmlContent).includes(CHANGED_ONE), 'the surviving changed file is emitted alongside the cap flag');
   console.log('PASS: 300-file compare cap is surfaced via stats.changedFilesCapped');
 }
 
@@ -416,6 +421,15 @@ const contentFiles = (xml) =>
   assert.equal(compareCalls.length, 1);
   assert.equal(detailCalls.length, 0);
   console.log('PASS: failed list, non-OK compare, zero commits and zero paths return ERROR without full-repo fallback');
+}
+
+{
+  const emptyScan = await runMix({ onlyLastCommits: true }, { compareFiles: ['src/deleted-only.ts'] });
+  assert.equal(emptyScan.status, 'ERROR', 'zero surviving non-ignore files is a hard error');
+  assert.match(emptyScan.errorMessage, /none are included/, 'empty-inclusion message is actionable');
+  assert.equal(emptyScan.stats.fileCount, 0, 'empty-inclusion failure reports zero files');
+  assert.equal(emptyScan.xmlContent, '', 'empty-inclusion failure never returns a useless mix');
+  console.log('PASS: only-mode with an empty post-scan inclusion returns ERROR');
 }
 
 {

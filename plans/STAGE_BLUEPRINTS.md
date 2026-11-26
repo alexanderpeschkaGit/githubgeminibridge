@@ -121,10 +121,10 @@ Voraussetzung: `GESAMTSTATUS: PASS` in `plans/TEST_LOG.md`. Falls dort `BLOCKED_
      - **AST-/Syntax-Check (`stage: "OXC_SYNTAX"`):** Prüft alle geänderten `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.json`-Dateien im RAM (unterstützt `oxc-parser` WASM + deterministischen Worker-AST/Delimiter/String/JSON-Syntax-Verifier mit exakter `line`, `column` und `codeSnippet`).
      - **Custom Rules (`stage: "CUSTOM_RULE"`):** Prüft `validateNoPlaceholders`, `preflight.forbidPatterns` (RegExp mit Zeilen-/Spaltenberechnung) und `preflight.requireExports` (Symbol-Export-Nachweis).
      - **Non-Fail-Fast (`P1` Komponente 4):** Sammelt sämtliche Fehler über alle geänderten Dateien hinweg im Array `errors: LinterError[]` und bindet `runPreflightLinter` als Standard-Hook in `patcher.ts` (`handlePatchRequest`) ein.
-- **Arbeitspaket 7 (Self-Healing Auto-Retry Loop im HUD & End-to-End Smoke-Probes 8–9 | Complexity: `4/10` | `Model: 'flash'`):**
+- **Arbeitspaket 7 (Self-Healing Manual-Repair Loop im HUD & End-to-End Smoke-Probes 8–9 | Complexity: `4/10` | `Model: 'flash'`):**
   1. Implementiere `packages/userscript-hud/src/services/selfHealing.ts` und binde es in `shadowHud.ts` ein:
      - Erzeugt bei `status === "PREFLIGHT_FAILED"` aus `errors: LinterError[]` einen kompakten `#solve`-Korrektur-Prompt mit Datei, Zeile, Spalte, Fehlermeldung und Snippet.
-     - Führt bei aktiviertem Auto-Pilot bis zu `retryCount < 3` automatische Korrektur-Turns aus und setzt `retryCount = 0` bei `status === "COMMITTED"` zurück.
+      - Manuelle Ground-Truth-Reparatur: `injectManualRepairPrompt` baut aus `errors` und den `fileContexts` (Live-Baseline + Post-Patch-Diff) einen `#solve`-Prompt und fügt ihn nur auf expliziten Klick mit `autoSubmit = false` ein (kein automatischer Versand); `retryCount` wird bei `status === "COMMITTED"` auf `0` zurückgesetzt.
   2. Erweitere `scripts/patches_and_tests/worker-smoke.mjs` um **Probe 8 (`linter.ts` Syntax & Custom Rules Aggregation)** und **Probe 9 (`userscript-hud` Bundle, Trusted-Types Shadow-DOM & Self-Healing Loop)** und führe den vollständigen End-to-End-Verifikationslauf (`tsc --noEmit` + `worker-smoke.mjs` `9/9 PASS`) durch.
 
 

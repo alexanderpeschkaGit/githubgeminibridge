@@ -4108,6 +4108,22 @@ async function handleMixRequest(req, githubToken) {
       };
     }
   }
+  if (onlyLastCommits && onlyPaths) {
+    const includedFileCount = files.filter(
+      (file) => file.path !== ".repomixignore" && file.path !== ".repomixignore.cf"
+    ).length;
+    if (includedFileCount === 0) {
+      const emptyScanSkippedFiles = scan.skippedFiles && scan.skippedFiles.length > 0 ? scan.skippedFiles : void 0;
+      return {
+        status: "ERROR",
+        headOid,
+        xmlContent: "",
+        stats: { fileCount: 0, estimatedTokens: 0 },
+        errorMessage: `Only Last Commits mode matched ${onlyPaths.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,
+        ...emptyScanSkippedFiles ? { skippedFiles: emptyScanSkippedFiles } : {}
+      };
+    }
+  }
   let recentCommitsText = onlyCommitsText;
   let recentCommitsCount = onlyCommitsCount;
   let volatileFilesCount = 0;
@@ -4617,7 +4633,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "0.80.37",
+        version: "0.80.38",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))

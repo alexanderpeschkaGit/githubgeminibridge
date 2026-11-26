@@ -70,6 +70,31 @@ function trimContentToBudget(content: string, maxChars: number): string {
   return kept.length > 0 ? kept.join('\n') : content.slice(0, maxChars);
 }
 
+function capGroupedErrorText(text: string, budget: number, totalErrors: number): string {
+  if (text.length <= budget) return text;
+  const lines = text.split('\n');
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    const add = (kept.length > 0 ? 1 : 0) + line.length;
+    if (used + add > budget) break;
+    kept.push(line);
+    used += add;
+  }
+  const countKeptErrors = (list: string[]): number =>
+    list.filter((line) => /^ {2}\d+\.\s/.test(line)).length;
+  const markerFor = (keptErrors: number): string =>
+    `\n... [${Math.max(0, totalErrors - keptErrors)} more error(s) omitted to preserve prompt budget]`;
+
+  if (markerFor(0).length > budget) return '';
+  let keptErrors = countKeptErrors(kept);
+  while (kept.length > 0 && kept.join('\n').length + markerFor(keptErrors).length > budget) {
+    kept.pop();
+    keptErrors = countKeptErrors(kept);
+  }
+  return `${kept.join('\n')}${markerFor(keptErrors)}`;
+}
+
 function formatGroupedErrors(errors: LinterError[]): {
   groupedText: string;
   errorsByFile: Map<string, LinterError[]>;
@@ -202,14 +227,18 @@ export function buildSelfHealingPrompt(
   const commitMessage =
     options?.originalCommitMessage?.trim() || `fix: resolve preflight linter errors (repair #${retryAttempt})`;
 
-  const corePrompt = `#solve Linter & Preflight Repair Prompt (Repair #${retryAttempt})
+  const maxChars =
+    options?.maxPromptChars && options.maxPromptChars > 0 ? options.maxPromptChars : MAX_SELF_HEALING_PROMPT_CHARS;
+
+  const promptHeader = `#solve Linter & Preflight Repair Prompt (Repair #${retryAttempt})
 
 The previous patch for repository "${repo}" on branch "${effectiveBranch}" was rejected during preflight validation.
 Evaluated HEAD commit: "${effectiveHeadOid}".
 Target Files in Scope: ${targetFilesStr}
 ${batchBreakdownSection}
 Aggregated Preflight & Snippet Errors (${errors.length}):
-${groupedText}
+`;
+  const promptInstructions = `
 
 Fix Instructions:
 1. Fix ALL listed syntax, missing-path, and rule errors across all affected files in a single cohesive response, keeping any already-valid files intact in the consolidated batch.
@@ -235,8 +264,10 @@ Fix Instructions:
 \`\`\`${escalationInstruction}${syntaxInstruction}
 `;
 
-  const maxChars =
-    options?.maxPromptChars && options.maxPromptChars > 0 ? options.maxPromptChars : MAX_SELF_HEALING_PROMPT_CHARS;
+  const errorBudget = Math.max(0, maxChars - promptHeader.length - promptInstructions.length);
+  const budgetedErrors = capGroupedErrorText(groupedText, errorBudget, errors.length);
+  const corePrompt = `${promptHeader}${budgetedErrors}${promptInstructions}`;
+
   const groundTruth = buildGroundTruthSection(
     liveContexts,
     postPatchContexts,

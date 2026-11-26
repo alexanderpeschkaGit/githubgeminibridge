@@ -474,7 +474,16 @@ async function main() {
       bundleStalenessDetails = e?.message || String(e);
     }
 
-    const pass = allTsFiles.length > 0 && overLimitZone.length === 0 && distExists && rootExists && bundleContentIdentical && bundleSize > 0 && bundleFresh;
+    // local-CLI preflight parity marker: the rebuilt dist must bundle the current diagnostics helpers.
+    const localCliBundlePath = path.join(ROOT_DIR, 'packages/local-cli/dist/cli.mjs');
+    const localCliBundleExists = fs.existsSync(localCliBundlePath);
+    const localCliBundleText = localCliBundleExists ? fs.readFileSync(localCliBundlePath, 'utf-8') : '';
+    const localCliBundleParity =
+      localCliBundleExists &&
+      localCliBundleText.includes('findClosestSearchMatch') &&
+      localCliBundleText.includes('REGEX_PRECEDING_KEYWORDS');
+
+    const pass = allTsFiles.length > 0 && overLimitZone.length === 0 && distExists && rootExists && bundleContentIdentical && bundleSize > 0 && bundleFresh && localCliBundleParity;
 
     return {
       pass,
@@ -484,6 +493,7 @@ async function main() {
       bundleContentIdentical,
       bundleSize,
       bundleFresh,
+      localCliBundleParity,
       bundleStalenessDetails,
       warningZone,
       overLimitZone,
