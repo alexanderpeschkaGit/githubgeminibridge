@@ -39,3 +39,34 @@ export function findRepoPathIssue(input: string | null | undefined): string | nu
   }
   return null;
 }
+
+/**
+ * Normalizes an array or comma-separated string of additional file paths,
+ * filtering out invalid entries (absolute drive paths, `.` or `..` segments, empty strings)
+ * and deduplicating while preserving insertion order.
+ */
+export function normalizeIncludeFileList(input: unknown): string[] {
+  let rawList: string[] = [];
+  if (Array.isArray(input)) {
+    rawList = input.map((item) => String(item ?? ''));
+  } else if (typeof input === 'string') {
+    rawList = input.split(',');
+  }
+
+  const results: string[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of rawList) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (findRepoPathIssue(trimmed) !== null) continue;
+    const canonical = normalizeRepoPath(trimmed);
+    if (!canonical) continue;
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
+      results.push(canonical);
+    }
+  }
+
+  return results;
+}

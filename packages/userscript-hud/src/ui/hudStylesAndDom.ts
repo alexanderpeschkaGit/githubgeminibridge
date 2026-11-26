@@ -257,6 +257,7 @@ export interface HudDomElements {
   workerUrlInput: HTMLInputElement;
   secretInput: HTMLInputElement;
   includePathsInput: HTMLInputElement;
+  includeFilesInput: HTMLInputElement;
   maxChunkCharsInput: HTMLInputElement;
   oidBadge: HTMLDivElement;
   mixBtn: HTMLButtonElement;

@@ -1,4 +1,5 @@
 import type { HudConfig, HudState } from '../types';
+import { normalizeIncludeFileList } from '../../../../shared/repoPaths';
 import { getActivePlatformLimits } from '../services/platform';
 import { clampLastCommitsCount, formatFullRepoName, saveHudConfig, sanitizeNoGithubPat, sanitizeRepo } from '../services/storage';
 
@@ -120,6 +121,18 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     } catch (e: any) {
       alert(e.message);
       dom.includePathsInput.value = (config.includePaths || []).join(', ');
+    }
+  };
+
+  dom.includeFilesInput.onchange = () => {
+    try {
+      const normalized = normalizeIncludeFileList(dom.includeFilesInput.value);
+      const saved = saveHudConfig({ includeFiles: normalized });
+      config.includeFiles = saved.includeFiles;
+      dom.includeFilesInput.value = saved.includeFiles.join(', ');
+    } catch (e: any) {
+      alert(e.message);
+      dom.includeFilesInput.value = (config.includeFiles || []).join(', ');
     }
   };
 

@@ -168,10 +168,13 @@ export async function requestRepoMix(
   const url = `${cfg.workerUrl}/api/mix`;
   const clientPlatform = req?.clientPlatform ?? detectClientPlatform();
   const limits = getPlatformMixLimits(clientPlatform);
+  const effectiveIncludeFiles = req?.includeFiles ?? cfg.includeFiles;
   const payload: MixRequest = {
     repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
     branch: req?.branch || cfg.branch,
     includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : undefined),
+    includeFiles:
+      effectiveIncludeFiles && effectiveIncludeFiles.length > 0 ? effectiveIncludeFiles : undefined,
     persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
     clientPlatform,
     maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== limits.defaultChars ? cfg.maxChunkChars : undefined),

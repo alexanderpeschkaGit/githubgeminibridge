@@ -31,8 +31,12 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
 
       const res = await requestRepoMix(config);
       const missingIncludes = res.missingIncludePaths || [];
+      const missingIncludeFiles = res.missingIncludeFiles || [];
       const missingIncludesNotice = missingIncludes.length > 0
         ? ` | ⚠️ Include path(s) not found: ${missingIncludes.join(', ')} — check the Include Paths field`
+        : '';
+      const missingIncludeFilesNotice = missingIncludeFiles.length > 0
+        ? ` | ⚠️ Additional file(s) not included: ${missingIncludeFiles.slice(0, 3).join(', ')}${missingIncludeFiles.length > 3 ? `, ... (+${missingIncludeFiles.length - 3} more)` : ''}`
         : '';
       const includedFileCount = res.parts && res.parts.length > 0
         ? res.parts.reduce((total, part) => total + (part.stats?.fileCount ?? 0), 0)
@@ -93,7 +97,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
           updateState({
             status: 'IDLE',
             continuationQueue: nextContinuation,
-            statusMessage: `✅ Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}`,
+            statusMessage: `✅ Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`,
           });
         } else {
           injected = await injectRepoMixFile(res.xmlContent);
@@ -101,7 +105,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
           updateState({
             status: 'IDLE',
             continuationQueue: nextContinuation,
-            statusMessage: `✅ Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}`,
+            statusMessage: `✅ Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`,
           });
         }
       } else if (res.status === 'OK') {
@@ -111,7 +115,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
           : '';
         updateState({
           status: 'ERROR',
-          statusMessage: `⚠️ RepoMix produced 0 files — nothing was injected.${missingIncludesNotice}${skippedNotice} Check Include Paths, .repomixignore and the branch.`,
+          statusMessage: `⚠️ RepoMix produced 0 files — nothing was injected.${missingIncludesNotice}${missingIncludeFilesNotice}${skippedNotice} Check Include Paths, .repomixignore and the branch.`,
         });
       } else {
         const skipped = res.skippedFiles || [];
@@ -120,7 +124,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
           : '';
         updateState({
           status: 'ERROR',
-          statusMessage: `❌ Mix error: ${res.errorMessage || 'Unknown error'}${skippedNotice}${missingIncludesNotice}`,
+          statusMessage: `❌ Mix error: ${res.errorMessage || 'Unknown error'}${skippedNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`,
         });
       }
     } catch (err: any) {

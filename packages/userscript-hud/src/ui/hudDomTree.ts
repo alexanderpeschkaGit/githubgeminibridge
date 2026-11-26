@@ -184,6 +184,16 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
   scopeGrid.appendChild(maxChunkRow);
   body.appendChild(scopeGrid);
 
+  // Full-width row: Additional Files (exact repo-relative paths)
+  const includeFilesRow = createHudElement('div', 'hud-form-row');
+  const includeFilesLabel = createHudElement('span', 'hud-label', 'Additional Files (comma-separated, exact paths)');
+  const includeFilesInput = createHudElement('input', 'hud-input');
+  includeFilesInput.placeholder = 'e.g. README.md, shared/types.ts';
+  includeFilesInput.value = (config.includeFiles || []).join(', ');
+  includeFilesRow.appendChild(includeFilesLabel);
+  includeFilesRow.appendChild(includeFilesInput);
+  body.appendChild(includeFilesRow);
+
   // Compact grid: Account | Worker URL
   const accountWorkerGrid = createHudElement('div', 'hud-account-worker-grid');
 
@@ -391,6 +401,7 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     accountBtn2,
     secretInput,
     includePathsInput,
+    includeFilesInput,
     maxChunkCharsInput,
     oidBadge,
     mixBtn,

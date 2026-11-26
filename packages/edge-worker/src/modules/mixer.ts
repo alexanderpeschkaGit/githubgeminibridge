@@ -1,5 +1,6 @@
 import type { MixRequest, MixResponse } from '../types';
 import { clampLastCommitsCount } from '../../../../shared/mixLimits';
+import { normalizeIncludeFileList, normalizeRepoPath } from '../../../../shared/repoPaths';
 import { parseRepoOwner, getBranchHeadOid, commitSingleFileViaGraphQL, BranchNotFoundError } from '../utils/github';
 import { buildChunkedMixXml, ONLY_LAST_COMMITS_METADATA_CHARS } from './mixChunker';
 import { fetchOnlyLastCommits, fetchRecentCommitsAndVolatileFiles } from './recentCommits';
@@ -74,6 +75,8 @@ export async function handleMixRequest(
   const resolvedBranch =
     (req.branch || '').trim().replace(/^refs\/heads\//, '') || 'main';
   const tarUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tarball/${encodeURIComponent(resolvedBranch)}`;
+  const requestedIncludeFiles = normalizeIncludeFileList(req.includeFiles);
+  const includeFileSet = requestedIncludeFiles.length > 0 ? new Set(requestedIncludeFiles) : undefined;
   const onlyLastCommits = req.onlyLastCommits === true;
   const requestedOnlyCount = clampLastCommitsCount(req.recentCommitsCount);
   const onlyCommitsPromise = onlyLastCommits
@@ -158,6 +161,7 @@ export async function handleMixRequest(
       disableRepomixIgnore: req.disableRepomixIgnore === true,
       disableRepomixIgnoreCf: req.disableRepomixIgnoreCf === true,
       onlyPaths,
+      includeFiles: includeFileSet,
     });
   } catch (err: any) {
     if (err instanceof TarScanError) {
@@ -176,6 +180,18 @@ export async function handleMixRequest(
   const fileTreeEntries = scan.fileTreeEntries;
   const files = scan.files;
   const missingIncludePaths = scan.missingIncludePaths;
+  const includedPaths = new Set(files.map((f) => normalizeRepoPath(f.path)));
+  const skippedPaths = new Set((scan.skippedFiles || []).map((s) => normalizeRepoPath(s.path)));
+  const missingIncludeFiles = requestedIncludeFiles.filter(
+    (p) => !includedPaths.has(p) && !skippedPaths.has(p)
+  );
+  const isIncludableFile = (filePath: string): boolean => {
+    const canonical = normalizeRepoPath(filePath);
+    return (
+      (canonical !== '.repomixignore' && canonical !== '.repomixignore.cf') ||
+      includeFileSet?.has(canonical) === true
+    );
+  };
 
   // Guarantee 40-character headOid
   if (!headOid || !/^[0-9a-fA-F]{40}$/.test(headOid)) {
@@ -195,9 +211,7 @@ export async function handleMixRequest(
 
   // Only-mode inclusion guard: a successful scan that keeps zero non-ignore files is useless.
   if (onlyLastCommits && onlyPaths) {
-    const includedFileCount = files.filter(
-      (file) => file.path !== '.repomixignore' && file.path !== '.repomixignore.cf'
-    ).length;
+    const includedFileCount = files.filter((file) => isIncludableFile(file.path)).length;
     if (includedFileCount === 0) {
       const emptyScanSkippedFiles =
         scan.skippedFiles && scan.skippedFiles.length > 0 ? scan.skippedFiles : undefined;
@@ -207,27 +221,31 @@ export async function handleMixRequest(
         xmlContent: '',
         stats: { fileCount: 0, estimatedTokens: 0 },
         errorMessage: `Only Last Commits mode matched ${onlyPaths.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,
+        ...(missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {}),
         ...(emptyScanSkippedFiles ? { skippedFiles: emptyScanSkippedFiles } : {})
       };
     }
   }
 
   // Normal-mode inclusion guard: a scan that keeps zero includable files is never a usable mix.
-  const includableFiles = files.filter(
-    (file) => file.path !== '.repomixignore' && file.path !== '.repomixignore.cf'
-  );
+  const includableFiles = files.filter((file) => isIncludableFile(file.path));
   if (includableFiles.length === 0) {
     const missingIncludesClause =
       missingIncludePaths && missingIncludePaths.length > 0
         ? ` Include path(s) not found in ${owner}/${repo}@${resolvedBranch}: ${missingIncludePaths.join(', ')}.`
+        : '';
+    const missingFilesClause =
+      missingIncludeFiles.length > 0
+        ? ` Additional file(s) not included: ${missingIncludeFiles.join(', ')}.`
         : '';
     return {
       status: 'ERROR',
       headOid,
       xmlContent: '',
       stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: `RepoMix produced 0 includable files for ${owner}/${repo}@${resolvedBranch}.${missingIncludesClause} The repository may be empty, or all matching files are filtered out by built-in noise rules, .repomixignore, the 512 KB/file limit, or binary detection. Adjust Include Paths, .repomixignore, or choose another branch.`,
+      errorMessage: `RepoMix produced 0 includable files for ${owner}/${repo}@${resolvedBranch}.${missingIncludesClause}${missingFilesClause} The repository may be empty, or all matching files are filtered out by built-in noise rules, .repomixignore, the 512 KB/file limit, or binary detection. Adjust Include Paths, .repomixignore, or choose another branch.`,
       ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
+      ...(missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {}),
       ...(scan.skippedFiles && scan.skippedFiles.length > 0 ? { skippedFiles: scan.skippedFiles } : {})
     };
   }
@@ -265,6 +283,7 @@ export async function handleMixRequest(
       headOid,
       fileTreeEntries,
       files,
+      priorityPaths: includeFileSet,
       recentCommitsText,
       recentCommitsMaxChars: onlyLastCommits ? ONLY_LAST_COMMITS_METADATA_CHARS : undefined,
       clientPlatform: req.clientPlatform,
@@ -282,6 +301,7 @@ export async function handleMixRequest(
       stats: { fileCount: 0, estimatedTokens: 0 },
       errorMessage: err.message || 'Failed to build chunked mix XML',
       ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
+      ...(missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {}),
       ...(scan.skippedFiles && scan.skippedFiles.length > 0 ? { skippedFiles: scan.skippedFiles } : {})
     };
   }
@@ -319,6 +339,7 @@ export async function handleMixRequest(
         },
         errorMessage: `Failed to persist repo-mix.xml snapshot to GitHub: ${err.message}`,
         ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
+        ...(missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {}),
         ...(skippedFiles ? { skippedFiles } : {})
       };
     }
@@ -341,6 +362,7 @@ export async function handleMixRequest(
     },
     ...(persistedCommitOid ? { persistedCommitOid } : {}),
     ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
+    ...(missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {}),
     ...(skippedFiles ? { skippedFiles } : {})
   };
 }

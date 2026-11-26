@@ -10,6 +10,7 @@ import {
   getActivePlatformLimits,
   getMaxChunkCharsStorageKey,
 } from './platform';
+import { normalizeIncludeFileList } from '../../../../shared/repoPaths';
 
 const PAT_REGEX = /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{30,}|gho_[a-zA-Z0-9]{20,}|ghs_[a-zA-Z0-9]{20,})/;
 
@@ -118,6 +119,7 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   branch: 'main',
   targetBranch: '',
   includePaths: [],
+  includeFiles: [],
   persistToGitHub: false,
   // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
   maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
@@ -202,6 +204,7 @@ export function loadHudConfig(): HudConfig {
   const targetBranch = readProfile('target_branch', a2 ? '' : DEFAULT_HUD_CONFIG.targetBranch ?? '');
   const persistStr = getStoredValue('persist_to_github', 'false');
   const includePathsStr = getStoredValue('include_paths', '');
+  const includeFilesStr = getStoredValue('include_files', '');
   const includeRecentCommitsStr = getStoredValue('include_recent_commits', 'false');
   const onlyLastCommitsStr = getStoredValue('only_last_commits', 'false');
   const lastCommitsCountStr = getStoredValue('last_commits_count', String(DEFAULT_LAST_COMMITS_COUNT));
@@ -215,6 +218,16 @@ export function loadHudConfig(): HudConfig {
       if (!Array.isArray(includePaths)) includePaths = [];
     } catch {
       includePaths = includePathsStr.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+  }
+
+  let includeFiles: string[] = [];
+  if (includeFilesStr) {
+    try {
+      const parsed = JSON.parse(includeFilesStr);
+      includeFiles = normalizeIncludeFileList(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      includeFiles = normalizeIncludeFileList(includeFilesStr);
     }
   }
 
@@ -239,6 +252,7 @@ export function loadHudConfig(): HudConfig {
     branch,
     targetBranch,
     includePaths,
+    includeFiles,
     persistToGitHub: persistStr === 'true',
     maxChunkChars,
     includeRecentCommits,
@@ -283,6 +297,11 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
   }
   if (cfg.includePaths !== undefined) {
     setStoredValue('include_paths', JSON.stringify(updated.includePaths));
+  }
+  if (cfg.includeFiles !== undefined) {
+    const normalized = normalizeIncludeFileList(updated.includeFiles);
+    setStoredValue('include_files', JSON.stringify(normalized));
+    updated.includeFiles = normalized;
   }
   if (cfg.maxChunkChars !== undefined) {
     setStoredValue(getMaxChunkCharsStorageKey(detectClientPlatform()), String(updated.maxChunkChars));

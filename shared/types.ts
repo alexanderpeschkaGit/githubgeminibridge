@@ -58,6 +58,7 @@ export interface MixRequest {
   branch: string;            // z.B. "main"
   targetBranch?: string;     // Optionaler Zielbranch für den Commit (Standard: wie branch)
   includePaths?: string[];   // Optionaler Subpfad-Filter (z.B. ["src/", "shared/"])
+  includeFiles?: string[];   // Exact repo-relative paths force-included despite includePaths/onlyLastCommits/.repomixignore (hard guards still apply)
   persistToGitHub?: boolean; // Speichert Mix optional nach /_context/repo-mix.xml
   clientPlatform?: ClientPlatform; // Ziel-Client ('gemini' Standard, 'aistudio' für AI Studio Limits)
   maxChunkChars?: number;    // Maximale Zeichenanzahl pro Part (Standard: plattformabhängig — Gemini 85_000 / AI Studio 950_000)
@@ -102,6 +103,7 @@ export interface MixResponse {
   errorMessage?: string;       // Fehlerbeschreibung bei status === "ERROR"
   skippedFiles?: SkippedFile[];
   missingIncludePaths?: string[];
+  missingIncludeFiles?: string[]; // Requested explicit files neither collected nor reported in skippedFiles
 }
 
 // ==========================================

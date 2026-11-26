@@ -97,6 +97,7 @@ export interface ChunkMixInput {
   headOid: string;
   fileTreeEntries: string[];
   files: Array<{ path: string; content: string }>;
+  priorityPaths?: ReadonlySet<string>;
   recentCommitsText?: string;
   recentCommitsMaxChars?: number;
   clientPlatform?: ClientPlatform;
@@ -293,7 +294,8 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
         const res = partitionFiles(maxPackBudget, subset, part1ReserveChars);
         return res.allWithinBudget ? res.buckets.length : limits.maxParts + 1;
       },
-      limits.maxParts
+      limits.maxParts,
+      input.priorityPaths
     );
     keptFiles = selection.kept;
     omitted.push(...selection.omitted);
@@ -325,7 +327,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   if (omitted.length > 0) {
     const keptPaths = new Set(keptFiles.map((file) => file.path));
     if (input.enableContinuation === true) {
-      const partLimitOmittedEntries = rankFilesForOmission(validFiles.filter((file) => !keptPaths.has(file.path)));
+      const partLimitOmittedEntries = rankFilesForOmission(validFiles.filter((file) => !keptPaths.has(file.path)), input.priorityPaths);
       if (partLimitOmittedEntries.length > 0) {
         const contRes = buildContinuationParts({
           owner, repo, branch, headOid,

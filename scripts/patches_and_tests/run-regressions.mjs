@@ -93,6 +93,11 @@ const LOCAL_SUITES = [
     finding: 'Only-last-commits changed-file allowlist, hard-error contract, 24k metadata cap, 1..50 clamping and HUD wiring',
   },
   {
+    id: 'mix-include-files',
+    script: 'test-mix-extra-files.mjs',
+    finding: 'Explicit additional files bypass soft mix filters, survive ignore parsing, get truncation priority, and report missing paths',
+  },
+  {
     id: 'metadata-budget-hard-limit',
     script: 'test-metadata-budget-hard-limit.mjs',
     finding: 'Capped metadata and absolute 100k part ceiling',

@@ -31,6 +31,28 @@ function findRepoPathIssue(input) {
   }
   return null;
 }
+function normalizeIncludeFileList(input) {
+  let rawList = [];
+  if (Array.isArray(input)) {
+    rawList = input.map((item) => String(item ?? ""));
+  } else if (typeof input === "string") {
+    rawList = input.split(",");
+  }
+  const results = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const raw of rawList) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (findRepoPathIssue(trimmed) !== null) continue;
+    const canonical = normalizeRepoPath(trimmed);
+    if (!canonical) continue;
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
+      results.push(canonical);
+    }
+  }
+  return results;
+}
 
 // src/utils/githubRepo.ts
 function parseRepoOwner(repoInput, ownerInput) {
@@ -2404,7 +2426,8 @@ function capFileTree(entries, maxChars) {
   }
   return tree;
 }
-function priorityTier(filePath) {
+function priorityTier(filePath, priorityPaths) {
+  if (priorityPaths?.has(filePath)) return -1;
   const segments = filePath.split("/");
   const baseName = segments[segments.length - 1] ?? "";
   if (segments.length === 1 && ROOT_CONFIG_FILES.has(baseName)) return 0;
@@ -2419,17 +2442,17 @@ function priorityTier(filePath) {
   }
   return 4;
 }
-function rankFilesForOmission(files) {
+function rankFilesForOmission(files, priorityPaths) {
   return [...files].sort(
-    (a, b) => priorityTier(a.path) - priorityTier(b.path) || a.fileXml.length - b.fileXml.length || a.path.localeCompare(b.path)
+    (a, b) => priorityTier(a.path, priorityPaths) - priorityTier(b.path, priorityPaths) || a.fileXml.length - b.fileXml.length || a.path.localeCompare(b.path)
   );
 }
-function selectFilesWithinPartLimit(files, countParts, maxParts) {
+function selectFilesWithinPartLimit(files, countParts, maxParts, priorityPaths) {
   const requiredParts = countParts(files);
   if (requiredParts <= maxParts) {
     return { kept: [...files], omitted: [], requiredParts };
   }
-  const ranked = rankFilesForOmission(files);
+  const ranked = rankFilesForOmission(files, priorityPaths);
   let low = 0;
   let high = ranked.length;
   while (low < high) {
@@ -2735,7 +2758,7 @@ function escapeCdata(content) {
 }
 var MINIFIED_ASSET_PATTERN = /\.min\.(?:js|mjs|cjs|css|json)$/i;
 var MAX_TOTAL_TAR_BYTES = 24 * 1024 * 1024;
-function shouldSkipTarEntry(relPath, size, typeflag, includePaths, onlyPaths) {
+function shouldSkipTarEntry(relPath, size, typeflag, includePaths, onlyPaths, includeFiles) {
   if (typeflag === "5" || typeflag === "g" || typeflag === "x" || relPath.endsWith("/") || typeflag !== "0" && typeflag !== "" && typeflag !== "\0") {
     return { skip: true, reason: "DIR_OR_NON_FILE" };
   }
@@ -2743,43 +2766,47 @@ function shouldSkipTarEntry(relPath, size, typeflag, includePaths, onlyPaths) {
   if (!normalized) {
     return { skip: true, reason: "DIR_OR_NON_FILE" };
   }
+  const canonicalPath = normalizeRepoPath(normalized);
+  const explicitlyIncluded = includeFiles?.has(canonicalPath) === true;
   const segments = normalized.split("/");
   const filename = segments[segments.length - 1];
   if (filename === "gemini-bridge.user.js") {
     console.log(`[RepoMix] Skipping generated bundle: ${normalized} (path: ${normalized}, filename: ${filename})`);
     return { skip: true, reason: "GENERATED_BUNDLE" };
   }
-  for (let i = 0; i < segments.length - 1; i++) {
-    const seg = segments[i];
-    if (DEFAULT_IGNORED_DIR_NAMES.has(seg) || seg.startsWith("repomix_")) {
-      return { skip: true, reason: "IGNORED_PATH" };
-    }
-  }
-  if (DEFAULT_IGNORED_FILES.has(filename) || filename.endsWith(".bundle") || filename.startsWith("repomix-output") || /.*-bundle.*\.txt$/i.test(filename) || MINIFIED_ASSET_PATTERN.test(filename)) {
-    return { skip: true, reason: "IGNORED_PATH" };
-  }
-  const extMatch = filename.match(/\.[a-zA-Z0-9]+$/);
-  if (extMatch && DEFAULT_IGNORED_EXTENSIONS.has(extMatch[0].toLowerCase())) {
-    return { skip: true, reason: "IGNORED_PATH" };
-  }
-  if (includePaths && includePaths.length > 0) {
-    if (normalized !== ".repomixignore.cf" && normalized !== ".repomixignore") {
-      const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
-      if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
+  if (!explicitlyIncluded) {
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i];
+      if (DEFAULT_IGNORED_DIR_NAMES.has(seg) || seg.startsWith("repomix_")) {
         return { skip: true, reason: "IGNORED_PATH" };
       }
-      if (positiveIncludes.length > 0) {
-        const isIncluded = positiveIncludes.some((prefix) => normalized.startsWith(prefix));
-        if (!isIncluded) {
-          return { skip: true, reason: "NOT_INCLUDED" };
+    }
+    if (DEFAULT_IGNORED_FILES.has(filename) || filename.endsWith(".bundle") || filename.startsWith("repomix-output") || /.*-bundle.*\.txt$/i.test(filename) || MINIFIED_ASSET_PATTERN.test(filename)) {
+      return { skip: true, reason: "IGNORED_PATH" };
+    }
+    const extMatch = filename.match(/\.[a-zA-Z0-9]+$/);
+    if (extMatch && DEFAULT_IGNORED_EXTENSIONS.has(extMatch[0].toLowerCase())) {
+      return { skip: true, reason: "IGNORED_PATH" };
+    }
+    if (includePaths && includePaths.length > 0) {
+      if (normalized !== ".repomixignore.cf" && normalized !== ".repomixignore") {
+        const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
+        if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
+          return { skip: true, reason: "IGNORED_PATH" };
+        }
+        if (positiveIncludes.length > 0) {
+          const isIncluded = positiveIncludes.some((prefix) => normalized.startsWith(prefix));
+          if (!isIncluded) {
+            return { skip: true, reason: "NOT_INCLUDED" };
+          }
         }
       }
     }
-  }
-  if (onlyPaths && onlyPaths.size > 0) {
-    if (normalized !== ".repomixignore.cf" && normalized !== ".repomixignore") {
-      if (!onlyPaths.has(normalized)) {
-        return { skip: true, reason: "NOT_INCLUDED" };
+    if (onlyPaths && onlyPaths.size > 0) {
+      if (normalized !== ".repomixignore.cf" && normalized !== ".repomixignore") {
+        if (!onlyPaths.has(normalized)) {
+          return { skip: true, reason: "NOT_INCLUDED" };
+        }
       }
     }
   }
@@ -2794,6 +2821,7 @@ function extractHeadOidFromPaxHeader(paxText) {
 }
 async function scanTarGzipStream(stream, includePaths, options) {
   const isActiveIgnoreConfig = (path) => path === ".repomixignore" && options?.disableRepomixIgnore !== true || path === ".repomixignore.cf" && options?.disableRepomixIgnoreCf !== true;
+  const isExplicitlyIncluded = (path) => options?.includeFiles?.has(normalizeRepoPath(path)) === true;
   const decompressedStream = stream.pipeThrough(new DecompressionStream("gzip"));
   const reader = decompressedStream.getReader();
   let buffer = new Uint8Array(0);
@@ -2807,6 +2835,8 @@ async function scanTarGzipStream(stream, includePaths, options) {
   const textDecoder = new TextDecoder();
   const skippedFiles = [];
   let totalCollectedBytes = 0;
+  const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
+  const pendingIncludes = new Set(positiveIncludes);
   async function ensureBytes(count) {
     while (buffer.length < count) {
       const { value, done } = await reader.read();
@@ -2910,11 +2940,26 @@ async function scanTarGzipStream(stream, includePaths, options) {
         await discardBytes(paddedSize);
         continue;
       }
-      if (dynamicIgnorePatterns.length > 0 && !isActiveIgnoreConfig(relPath) && matchesIgnorePattern(relPath, dynamicIgnorePatterns)) {
+      if (pendingIncludes.size > 0) {
+        const normalizedEntryPath = relPath.replace(/^\.?\/+/, "");
+        for (const includePrefix of pendingIncludes) {
+          if (normalizedEntryPath.startsWith(includePrefix)) {
+            pendingIncludes.delete(includePrefix);
+          }
+        }
+      }
+      if (dynamicIgnorePatterns.length > 0 && !isActiveIgnoreConfig(relPath) && !isExplicitlyIncluded(relPath) && matchesIgnorePattern(relPath, dynamicIgnorePatterns)) {
         await discardBytes(paddedSize);
         continue;
       }
-      const filterDecision = shouldSkipTarEntry(relPath, size, typeflag, includePaths, options?.onlyPaths);
+      const filterDecision = shouldSkipTarEntry(
+        relPath,
+        size,
+        typeflag,
+        includePaths,
+        options?.onlyPaths,
+        options?.includeFiles
+      );
       if (filterDecision.skip) {
         if (filterDecision.reason === "OVERSIZED") {
           fileTreeEntries.push(`${relPath} [SKIPPED: >512KB]`);
@@ -2944,20 +2989,20 @@ async function scanTarGzipStream(stream, includePaths, options) {
         if (newPatterns.length > 0) {
           dynamicIgnorePatterns.push(...newPatterns);
           for (let i = files.length - 1; i >= 0; i--) {
-            if (matchesIgnorePattern(files[i].path, dynamicIgnorePatterns)) {
+            if (!isExplicitlyIncluded(files[i].path) && matchesIgnorePattern(files[i].path, dynamicIgnorePatterns)) {
               totalCollectedBytes = Math.max(0, totalCollectedBytes - (files[i].bytes ?? new TextEncoder().encode(files[i].content).length));
               files.splice(i, 1);
             }
           }
           for (let i = fileTreeEntries.length - 1; i >= 0; i--) {
             const entryPath = fileTreeEntries[i].replace(/\s+\[SKIPPED:.*\]$/, "");
-            if (matchesIgnorePattern(entryPath, dynamicIgnorePatterns)) {
+            if (!isExplicitlyIncluded(entryPath) && matchesIgnorePattern(entryPath, dynamicIgnorePatterns)) {
               fileTreeEntries.splice(i, 1);
             }
           }
         }
       }
-      if (dynamicIgnorePatterns.length > 0 && matchesIgnorePattern(relPath, dynamicIgnorePatterns)) {
+      if (dynamicIgnorePatterns.length > 0 && !isExplicitlyIncluded(relPath) && matchesIgnorePattern(relPath, dynamicIgnorePatterns)) {
         continue;
       }
       totalCollectedBytes += size;
@@ -2972,7 +3017,13 @@ async function scanTarGzipStream(stream, includePaths, options) {
     } catch {
     }
   }
-  return { headOid, fileTreeEntries, files, skippedFiles: skippedFiles.length > 0 ? skippedFiles : void 0 };
+  return {
+    headOid,
+    fileTreeEntries,
+    files,
+    skippedFiles: skippedFiles.length > 0 ? skippedFiles : void 0,
+    ...pendingIncludes.size > 0 ? { missingIncludePaths: [...pendingIncludes] } : {}
+  };
 }
 
 // src/modules/mixSerializer.ts
@@ -3559,7 +3610,8 @@ function buildChunkedMixXml(input) {
         const res = partitionFiles(maxPackBudget, subset, part1ReserveChars);
         return res.allWithinBudget ? res.buckets.length : limits.maxParts + 1;
       },
-      limits.maxParts
+      limits.maxParts,
+      input.priorityPaths
     );
     keptFiles = selection.kept;
     omitted.push(...selection.omitted);
@@ -3585,7 +3637,7 @@ function buildChunkedMixXml(input) {
   if (omitted.length > 0) {
     const keptPaths = new Set(keptFiles.map((file) => file.path));
     if (input.enableContinuation === true) {
-      const partLimitOmittedEntries = rankFilesForOmission(validFiles.filter((file) => !keptPaths.has(file.path)));
+      const partLimitOmittedEntries = rankFilesForOmission(validFiles.filter((file) => !keptPaths.has(file.path)), input.priorityPaths);
       if (partLimitOmittedEntries.length > 0) {
         const contRes = buildContinuationParts({
           owner,
@@ -4023,6 +4075,8 @@ async function handleMixRequest(req, githubToken) {
   }
   const resolvedBranch = (req.branch || "").trim().replace(/^refs\/heads\//, "") || "main";
   const tarUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tarball/${encodeURIComponent(resolvedBranch)}`;
+  const requestedIncludeFiles = normalizeIncludeFileList(req.includeFiles);
+  const includeFileSet = requestedIncludeFiles.length > 0 ? new Set(requestedIncludeFiles) : void 0;
   const onlyLastCommits = req.onlyLastCommits === true;
   const requestedOnlyCount = clampLastCommitsCount(req.recentCommitsCount);
   const onlyCommitsPromise = onlyLastCommits ? fetchOnlyLastCommits(owner, repo, resolvedBranch, githubToken, requestedOnlyCount) : void 0;
@@ -4097,7 +4151,8 @@ async function handleMixRequest(req, githubToken) {
     scan = await scanTarGzipStream(res.body, req.includePaths, {
       disableRepomixIgnore: req.disableRepomixIgnore === true,
       disableRepomixIgnoreCf: req.disableRepomixIgnoreCf === true,
-      onlyPaths
+      onlyPaths,
+      includeFiles: includeFileSet
     });
   } catch (err) {
     if (err instanceof TarScanError) {
@@ -4114,6 +4169,16 @@ async function handleMixRequest(req, githubToken) {
   let headOid = scan.headOid;
   const fileTreeEntries = scan.fileTreeEntries;
   const files = scan.files;
+  const missingIncludePaths = scan.missingIncludePaths;
+  const includedPaths = new Set(files.map((f) => normalizeRepoPath(f.path)));
+  const skippedPaths = new Set((scan.skippedFiles || []).map((s) => normalizeRepoPath(s.path)));
+  const missingIncludeFiles = requestedIncludeFiles.filter(
+    (p) => !includedPaths.has(p) && !skippedPaths.has(p)
+  );
+  const isIncludableFile = (filePath) => {
+    const canonical = normalizeRepoPath(filePath);
+    return canonical !== ".repomixignore" && canonical !== ".repomixignore.cf" || includeFileSet?.has(canonical) === true;
+  };
   if (!headOid || !/^[0-9a-fA-F]{40}$/.test(headOid)) {
     try {
       const branchInfo = await getBranchHeadOid(owner, repo, resolvedBranch, githubToken);
@@ -4129,9 +4194,7 @@ async function handleMixRequest(req, githubToken) {
     }
   }
   if (onlyLastCommits && onlyPaths) {
-    const includedFileCount = files.filter(
-      (file) => file.path !== ".repomixignore" && file.path !== ".repomixignore.cf"
-    ).length;
+    const includedFileCount = files.filter((file) => isIncludableFile(file.path)).length;
     if (includedFileCount === 0) {
       const emptyScanSkippedFiles = scan.skippedFiles && scan.skippedFiles.length > 0 ? scan.skippedFiles : void 0;
       return {
@@ -4140,9 +4203,25 @@ async function handleMixRequest(req, githubToken) {
         xmlContent: "",
         stats: { fileCount: 0, estimatedTokens: 0 },
         errorMessage: `Only Last Commits mode matched ${onlyPaths.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,
+        ...missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {},
         ...emptyScanSkippedFiles ? { skippedFiles: emptyScanSkippedFiles } : {}
       };
     }
+  }
+  const includableFiles = files.filter((file) => isIncludableFile(file.path));
+  if (includableFiles.length === 0) {
+    const missingIncludesClause = missingIncludePaths && missingIncludePaths.length > 0 ? ` Include path(s) not found in ${owner}/${repo}@${resolvedBranch}: ${missingIncludePaths.join(", ")}.` : "";
+    const missingFilesClause = missingIncludeFiles.length > 0 ? ` Additional file(s) not included: ${missingIncludeFiles.join(", ")}.` : "";
+    return {
+      status: "ERROR",
+      headOid,
+      xmlContent: "",
+      stats: { fileCount: 0, estimatedTokens: 0 },
+      errorMessage: `RepoMix produced 0 includable files for ${owner}/${repo}@${resolvedBranch}.${missingIncludesClause}${missingFilesClause} The repository may be empty, or all matching files are filtered out by built-in noise rules, .repomixignore, the 512 KB/file limit, or binary detection. Adjust Include Paths, .repomixignore, or choose another branch.`,
+      ...missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {},
+      ...missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {},
+      ...scan.skippedFiles && scan.skippedFiles.length > 0 ? { skippedFiles: scan.skippedFiles } : {}
+    };
   }
   let recentCommitsText = onlyCommitsText;
   let recentCommitsCount = onlyCommitsCount;
@@ -4173,6 +4252,7 @@ async function handleMixRequest(req, githubToken) {
       headOid,
       fileTreeEntries,
       files,
+      priorityPaths: includeFileSet,
       recentCommitsText,
       recentCommitsMaxChars: onlyLastCommits ? ONLY_LAST_COMMITS_METADATA_CHARS : void 0,
       clientPlatform: req.clientPlatform,
@@ -4189,6 +4269,8 @@ async function handleMixRequest(req, githubToken) {
       xmlContent: "",
       stats: { fileCount: 0, estimatedTokens: 0 },
       errorMessage: err.message || "Failed to build chunked mix XML",
+      ...missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {},
+      ...missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {},
       ...scan.skippedFiles && scan.skippedFiles.length > 0 ? { skippedFiles: scan.skippedFiles } : {}
     };
   }
@@ -4222,6 +4304,8 @@ async function handleMixRequest(req, githubToken) {
           ...onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size, ...changedFilesCapped ? { changedFilesCapped: true } : {} } : {}
         },
         errorMessage: `Failed to persist repo-mix.xml snapshot to GitHub: ${err.message}`,
+        ...missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {},
+        ...missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {},
         ...skippedFiles2 ? { skippedFiles: skippedFiles2 } : {}
       };
     }
@@ -4241,6 +4325,8 @@ async function handleMixRequest(req, githubToken) {
       ...onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size, ...changedFilesCapped ? { changedFilesCapped: true } : {} } : {}
     },
     ...persistedCommitOid ? { persistedCommitOid } : {},
+    ...missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {},
+    ...missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {},
     ...skippedFiles ? { skippedFiles } : {}
   };
 }
@@ -4653,7 +4739,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "0.80.39",
+        version: "0.80.41",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))

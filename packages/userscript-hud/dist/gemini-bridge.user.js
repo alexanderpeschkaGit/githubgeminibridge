@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.40
+// @version      0.80.41
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -91,6 +91,50 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     return active === "aistudio" ? "aistudio_max_chunk_chars" : "max_chunk_chars";
   }
 
+  // ../../shared/repoPaths.ts
+  function normalizeRepoPath(input) {
+    return (input || "").trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
+  }
+  function findRepoPathIssue(input) {
+    const raw = (input || "").trim();
+    if (!raw) {
+      return 'Patch has no file path. Add a "// filepath: <repo/relative/path>" hint above the code block.';
+    }
+    const normalized = normalizeRepoPath(raw);
+    if (!normalized) {
+      return `Patch path "${raw}" does not point to a file inside the repository.`;
+    }
+    if (/^[a-zA-Z]:\//.test(normalized)) {
+      return `Patch path "${raw}" must be repo-relative (absolute drive paths are not allowed).`;
+    }
+    if (normalized.split("/").some((segment) => segment === ".." || segment === ".")) {
+      return `Patch path "${raw}" must be repo-relative and must not contain "." or ".." segments.`;
+    }
+    return null;
+  }
+  function normalizeIncludeFileList(input) {
+    let rawList = [];
+    if (Array.isArray(input)) {
+      rawList = input.map((item) => String(item ?? ""));
+    } else if (typeof input === "string") {
+      rawList = input.split(",");
+    }
+    const results = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const raw of rawList) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      if (findRepoPathIssue(trimmed) !== null) continue;
+      const canonical = normalizeRepoPath(trimmed);
+      if (!canonical) continue;
+      if (!seen.has(canonical)) {
+        seen.add(canonical);
+        results.push(canonical);
+      }
+    }
+    return results;
+  }
+
   // src/services/storage.ts
   var PAT_REGEX = /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{30,}|gho_[a-zA-Z0-9]{20,}|ghs_[a-zA-Z0-9]{20,})/;
   function sanitizeNoGithubPat(value, fieldName = "value") {
@@ -173,6 +217,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     branch: "main",
     targetBranch: "",
     includePaths: [],
+    includeFiles: [],
     persistToGitHub: false,
     // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
     maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
@@ -238,6 +283,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const targetBranch = readProfile("target_branch", a2 ? "" : DEFAULT_HUD_CONFIG.targetBranch ?? "");
     const persistStr = getStoredValue("persist_to_github", "false");
     const includePathsStr = getStoredValue("include_paths", "");
+    const includeFilesStr = getStoredValue("include_files", "");
     const includeRecentCommitsStr = getStoredValue("include_recent_commits", "false");
     const onlyLastCommitsStr = getStoredValue("only_last_commits", "false");
     const lastCommitsCountStr = getStoredValue("last_commits_count", String(DEFAULT_LAST_COMMITS_COUNT));
@@ -250,6 +296,15 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
         if (!Array.isArray(includePaths)) includePaths = [];
       } catch {
         includePaths = includePathsStr.split(",").map((s) => s.trim()).filter(Boolean);
+      }
+    }
+    let includeFiles = [];
+    if (includeFilesStr) {
+      try {
+        const parsed = JSON.parse(includeFilesStr);
+        includeFiles = normalizeIncludeFileList(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        includeFiles = normalizeIncludeFileList(includeFilesStr);
       }
     }
     const limits = getActivePlatformLimits();
@@ -269,6 +324,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       branch,
       targetBranch,
       includePaths,
+      includeFiles,
       persistToGitHub: persistStr === "true",
       maxChunkChars,
       includeRecentCommits,
@@ -311,6 +367,11 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     }
     if (cfg.includePaths !== void 0) {
       setStoredValue("include_paths", JSON.stringify(updated.includePaths));
+    }
+    if (cfg.includeFiles !== void 0) {
+      const normalized = normalizeIncludeFileList(updated.includeFiles);
+      setStoredValue("include_files", JSON.stringify(normalized));
+      updated.includeFiles = normalized;
     }
     if (cfg.maxChunkChars !== void 0) {
       setStoredValue(getMaxChunkCharsStorageKey(detectClientPlatform()), String(updated.maxChunkChars));
@@ -487,28 +548,6 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       setStoredValue("target_head_oid", updates.targetHeadOid);
       setStoredValue("target_head_branch", branch);
     }
-  }
-
-  // ../../shared/repoPaths.ts
-  function normalizeRepoPath(input) {
-    return (input || "").trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
-  }
-  function findRepoPathIssue(input) {
-    const raw = (input || "").trim();
-    if (!raw) {
-      return 'Patch has no file path. Add a "// filepath: <repo/relative/path>" hint above the code block.';
-    }
-    const normalized = normalizeRepoPath(raw);
-    if (!normalized) {
-      return `Patch path "${raw}" does not point to a file inside the repository.`;
-    }
-    if (/^[a-zA-Z]:\//.test(normalized)) {
-      return `Patch path "${raw}" must be repo-relative (absolute drive paths are not allowed).`;
-    }
-    if (normalized.split("/").some((segment) => segment === ".." || segment === ".")) {
-      return `Patch path "${raw}" must be repo-relative and must not contain "." or ".." segments.`;
-    }
-    return null;
   }
 
   // src/services/patchIdentity.ts
@@ -1387,6 +1426,14 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     scopeGrid.appendChild(pathsRow);
     scopeGrid.appendChild(maxChunkRow);
     body.appendChild(scopeGrid);
+    const includeFilesRow = createHudElement("div", "hud-form-row");
+    const includeFilesLabel = createHudElement("span", "hud-label", "Additional Files (comma-separated, exact paths)");
+    const includeFilesInput = createHudElement("input", "hud-input");
+    includeFilesInput.placeholder = "e.g. README.md, shared/types.ts";
+    includeFilesInput.value = (config.includeFiles || []).join(", ");
+    includeFilesRow.appendChild(includeFilesLabel);
+    includeFilesRow.appendChild(includeFilesInput);
+    body.appendChild(includeFilesRow);
     const accountWorkerGrid = createHudElement("div", "hud-account-worker-grid");
     const accountCol = createHudElement("div", "hud-form-row");
     const accountLabel = createHudElement("span", "hud-label", "Account");
@@ -1557,6 +1604,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       accountBtn2,
       secretInput,
       includePathsInput,
+      includeFilesInput,
       maxChunkCharsInput,
       oidBadge,
       mixBtn,
@@ -1935,6 +1983,17 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       } catch (e) {
         alert(e.message);
         dom.includePathsInput.value = (config.includePaths || []).join(", ");
+      }
+    };
+    dom.includeFilesInput.onchange = () => {
+      try {
+        const normalized = normalizeIncludeFileList(dom.includeFilesInput.value);
+        const saved = saveHudConfig({ includeFiles: normalized });
+        config.includeFiles = saved.includeFiles;
+        dom.includeFilesInput.value = saved.includeFiles.join(", ");
+      } catch (e) {
+        alert(e.message);
+        dom.includeFilesInput.value = (config.includeFiles || []).join(", ");
       }
     };
     dom.maxChunkCharsInput.onchange = () => {
@@ -3186,8 +3245,10 @@ Fix Instructions:
     const headLabel = state.headOid ? ` (base headOid: ${state.headOid.slice(0, 7)})` : "";
     const scopeLabel = config.includePaths?.length ? `
 - Active path scope: ${config.includePaths.join(", ")}` : "";
+    const includeFilesLabel = config.includeFiles?.length ? `
+- Additional files (always include): ${config.includeFiles.join(", ")}` : "";
     return [
-      `Output all code changes for this batch as a SINGLE atomic V2 GeminiPatchPayload JSON code block targeting ${config.repo}@${branchLabel}${headLabel}.${scopeLabel}`,
+      `Output all code changes for this batch as a SINGLE atomic V2 GeminiPatchPayload JSON code block targeting ${config.repo}@${branchLabel}${headLabel}.${scopeLabel}${includeFilesLabel}`,
       "Batch Integration Rules:",
       '1. Emit exactly ONE ```json block with top-level keys "commitMessage" and "patches" (do NOT include worker request fields like branch or expectedHeadOid).',
       '2. Consolidate edits so each file path appears at most ONCE in "patches":',
@@ -3315,10 +3376,12 @@ Fix Instructions:
     const url = `${cfg.workerUrl}/api/mix`;
     const clientPlatform = req?.clientPlatform ?? detectClientPlatform();
     const limits = getPlatformMixLimits(clientPlatform);
+    const effectiveIncludeFiles = req?.includeFiles ?? cfg.includeFiles;
     const payload = {
       repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
       branch: req?.branch || cfg.branch,
       includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : void 0),
+      includeFiles: effectiveIncludeFiles && effectiveIncludeFiles.length > 0 ? effectiveIncludeFiles : void 0,
       persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
       clientPlatform,
       maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== limits.defaultChars ? cfg.maxChunkChars : void 0),
@@ -3395,7 +3458,9 @@ Fix Instructions:
         });
         const res = await requestRepoMix(config);
         const missingIncludes = res.missingIncludePaths || [];
+        const missingIncludeFiles = res.missingIncludeFiles || [];
         const missingIncludesNotice = missingIncludes.length > 0 ? ` | \u26A0\uFE0F Include path(s) not found: ${missingIncludes.join(", ")} \u2014 check the Include Paths field` : "";
+        const missingIncludeFilesNotice = missingIncludeFiles.length > 0 ? ` | \u26A0\uFE0F Additional file(s) not included: ${missingIncludeFiles.slice(0, 3).join(", ")}${missingIncludeFiles.length > 3 ? `, ... (+${missingIncludeFiles.length - 3} more)` : ""}` : "";
         const includedFileCount = res.parts && res.parts.length > 0 ? res.parts.reduce((total, part) => total + (part.stats?.fileCount ?? 0), 0) : res.stats?.fileCount ?? 0;
         const hasInjectablePayload = (res.parts?.length ?? 0) > 0 || (res.xmlContent || "").trim().length > 0;
         if (res.status === "OK" && includedFileCount > 0 && hasInjectablePayload) {
@@ -3428,7 +3493,7 @@ Fix Instructions:
             updateState({
               status: "IDLE",
               continuationQueue: nextContinuation,
-              statusMessage: `\u2705 Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}`
+              statusMessage: `\u2705 Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`
             });
           } else {
             injected = await injectRepoMixFile(res.xmlContent);
@@ -3436,7 +3501,7 @@ Fix Instructions:
             updateState({
               status: "IDLE",
               continuationQueue: nextContinuation,
-              statusMessage: `\u2705 Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}`
+              statusMessage: `\u2705 Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`
             });
           }
         } else if (res.status === "OK") {
@@ -3444,14 +3509,14 @@ Fix Instructions:
           const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s) (add to .repomixignore.cf or narrow includePaths)` : "";
           updateState({
             status: "ERROR",
-            statusMessage: `\u26A0\uFE0F RepoMix produced 0 files \u2014 nothing was injected.${missingIncludesNotice}${skippedNotice} Check Include Paths, .repomixignore and the branch.`
+            statusMessage: `\u26A0\uFE0F RepoMix produced 0 files \u2014 nothing was injected.${missingIncludesNotice}${missingIncludeFilesNotice}${skippedNotice} Check Include Paths, .repomixignore and the branch.`
           });
         } else {
           const skipped = res.skippedFiles || [];
           const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s) (add to .repomixignore.cf or narrow includePaths)` : "";
           updateState({
             status: "ERROR",
-            statusMessage: `\u274C Mix error: ${res.errorMessage || "Unknown error"}${skippedNotice}${missingIncludesNotice}`
+            statusMessage: `\u274C Mix error: ${res.errorMessage || "Unknown error"}${skippedNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`
           });
         }
       } catch (err) {

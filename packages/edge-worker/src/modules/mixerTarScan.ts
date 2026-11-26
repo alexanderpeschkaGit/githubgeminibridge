@@ -9,11 +9,13 @@ import {
   DEFAULT_IGNORED_FILES,
   DEFAULT_IGNORED_EXTENSIONS,
 } from '../utils/tarUtils';
+import { normalizeRepoPath } from '../../../../shared/repoPaths';
 
 export interface TarScanOptions {
   disableRepomixIgnore?: boolean;
   disableRepomixIgnoreCf?: boolean;
   onlyPaths?: ReadonlySet<string>;
+  includeFiles?: ReadonlySet<string>;
 }
 
 export interface TarScanResult {
@@ -58,7 +60,8 @@ export function shouldSkipTarEntry(
   size: number,
   typeflag: string,
   includePaths?: string[],
-  onlyPaths?: ReadonlySet<string>
+  onlyPaths?: ReadonlySet<string>,
+  includeFiles?: ReadonlySet<string>
 ): { skip: boolean; reason?: 'DIR_OR_NON_FILE' | 'IGNORED_PATH' | 'OVERSIZED' | 'NOT_INCLUDED' | 'GENERATED_BUNDLE' } {
   // 1. Directories, extended headers or non-regular files
   // In POSIX/USTAR tar: '0', '', '\0' are regular files. '5' is directory, 'g' PAX global, 'x' PAX extended.
@@ -78,6 +81,9 @@ export function shouldSkipTarEntry(
     return { skip: true, reason: 'DIR_OR_NON_FILE' };
   }
 
+  const canonicalPath = normalizeRepoPath(normalized);
+  const explicitlyIncluded = includeFiles?.has(canonicalPath) === true;
+
   const segments = normalized.split('/');
   const filename = segments[segments.length - 1];
 
@@ -87,51 +93,53 @@ export function shouldSkipTarEntry(
     return { skip: true, reason: 'GENERATED_BUNDLE' };
   }
 
-  // 3. Ignored directory paths (e.g. .venv, node_modules, dist, .git via DEFAULT_IGNORED_DIR_NAMES)
-  for (let i = 0; i < segments.length - 1; i++) {
-    const seg = segments[i];
-    if (DEFAULT_IGNORED_DIR_NAMES.has(seg) || seg.startsWith('repomix_')) {
-      return { skip: true, reason: 'IGNORED_PATH' };
-    }
-  }
-
-  // 4. Ignored lockfiles, bundle outputs and temporary artifacts
-  if (
-    DEFAULT_IGNORED_FILES.has(filename) ||
-    filename.endsWith('.bundle') ||
-    filename.startsWith('repomix-output') ||
-    /.*-bundle.*\.txt$/i.test(filename) ||
-    MINIFIED_ASSET_PATTERN.test(filename)
-  ) {
-    return { skip: true, reason: 'IGNORED_PATH' };
-  }
-
-  // 5. Ignored binary, media and archive extensions
-  const extMatch = filename.match(/\.[a-zA-Z0-9]+$/);
-  if (extMatch && DEFAULT_IGNORED_EXTENSIONS.has(extMatch[0].toLowerCase())) {
-    return { skip: true, reason: 'IGNORED_PATH' };
-  }
-
-  // 6. Whitelist / Negation includePaths filter
-  if (includePaths && includePaths.length > 0) {
-    if (normalized !== '.repomixignore.cf' && normalized !== '.repomixignore') {
-      const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
-      if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
+  if (!explicitlyIncluded) {
+    // 3. Ignored directory paths (e.g. .venv, node_modules, dist, .git via DEFAULT_IGNORED_DIR_NAMES)
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i];
+      if (DEFAULT_IGNORED_DIR_NAMES.has(seg) || seg.startsWith('repomix_')) {
         return { skip: true, reason: 'IGNORED_PATH' };
       }
-      if (positiveIncludes.length > 0) {
-        const isIncluded = positiveIncludes.some((prefix) => normalized.startsWith(prefix));
-        if (!isIncluded) {
-          return { skip: true, reason: 'NOT_INCLUDED' };
+    }
+
+    // 4. Ignored lockfiles, bundle outputs and temporary artifacts
+    if (
+      DEFAULT_IGNORED_FILES.has(filename) ||
+      filename.endsWith('.bundle') ||
+      filename.startsWith('repomix-output') ||
+      /.*-bundle.*\.txt$/i.test(filename) ||
+      MINIFIED_ASSET_PATTERN.test(filename)
+    ) {
+      return { skip: true, reason: 'IGNORED_PATH' };
+    }
+
+    // 5. Ignored binary, media and archive extensions
+    const extMatch = filename.match(/\.[a-zA-Z0-9]+$/);
+    if (extMatch && DEFAULT_IGNORED_EXTENSIONS.has(extMatch[0].toLowerCase())) {
+      return { skip: true, reason: 'IGNORED_PATH' };
+    }
+
+    // 6. Whitelist / Negation includePaths filter
+    if (includePaths && includePaths.length > 0) {
+      if (normalized !== '.repomixignore.cf' && normalized !== '.repomixignore') {
+        const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
+        if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
+          return { skip: true, reason: 'IGNORED_PATH' };
+        }
+        if (positiveIncludes.length > 0) {
+          const isIncluded = positiveIncludes.some((prefix) => normalized.startsWith(prefix));
+          if (!isIncluded) {
+            return { skip: true, reason: 'NOT_INCLUDED' };
+          }
         }
       }
     }
-  }
 
-  if (onlyPaths && onlyPaths.size > 0) {
-    if (normalized !== '.repomixignore.cf' && normalized !== '.repomixignore') {
-      if (!onlyPaths.has(normalized)) {
-        return { skip: true, reason: 'NOT_INCLUDED' };
+    if (onlyPaths && onlyPaths.size > 0) {
+      if (normalized !== '.repomixignore.cf' && normalized !== '.repomixignore') {
+        if (!onlyPaths.has(normalized)) {
+          return { skip: true, reason: 'NOT_INCLUDED' };
+        }
       }
     }
   }
@@ -164,6 +172,8 @@ export async function scanTarGzipStream(
   const isActiveIgnoreConfig = (path: string): boolean =>
     (path === '.repomixignore' && options?.disableRepomixIgnore !== true) ||
     (path === '.repomixignore.cf' && options?.disableRepomixIgnoreCf !== true);
+  const isExplicitlyIncluded = (path: string): boolean =>
+    options?.includeFiles?.has(normalizeRepoPath(path)) === true;
   const decompressedStream = stream.pipeThrough(new DecompressionStream('gzip'));
   const reader = decompressedStream.getReader();
 
@@ -329,6 +339,7 @@ export async function scanTarGzipStream(
       if (
         dynamicIgnorePatterns.length > 0 &&
         !isActiveIgnoreConfig(relPath) &&
+        !isExplicitlyIncluded(relPath) &&
         matchesIgnorePattern(relPath, dynamicIgnorePatterns)
       ) {
         await discardBytes(paddedSize);
@@ -336,7 +347,14 @@ export async function scanTarGzipStream(
       }
 
       // Filter check at header level
-      const filterDecision = shouldSkipTarEntry(relPath, size, typeflag, includePaths, options?.onlyPaths);
+      const filterDecision = shouldSkipTarEntry(
+        relPath,
+        size,
+        typeflag,
+        includePaths,
+        options?.onlyPaths,
+        options?.includeFiles
+      );
 
       if (filterDecision.skip) {
         if (filterDecision.reason === 'OVERSIZED') {
@@ -375,21 +393,25 @@ export async function scanTarGzipStream(
         if (newPatterns.length > 0) {
           dynamicIgnorePatterns.push(...newPatterns);
           for (let i = files.length - 1; i >= 0; i--) {
-            if (matchesIgnorePattern(files[i].path, dynamicIgnorePatterns)) {
+            if (!isExplicitlyIncluded(files[i].path) && matchesIgnorePattern(files[i].path, dynamicIgnorePatterns)) {
               totalCollectedBytes = Math.max(0, totalCollectedBytes - (files[i].bytes ?? new TextEncoder().encode(files[i].content).length));
               files.splice(i, 1);
             }
           }
           for (let i = fileTreeEntries.length - 1; i >= 0; i--) {
             const entryPath = fileTreeEntries[i].replace(/\s+\[SKIPPED:.*\]$/, '');
-            if (matchesIgnorePattern(entryPath, dynamicIgnorePatterns)) {
+            if (!isExplicitlyIncluded(entryPath) && matchesIgnorePattern(entryPath, dynamicIgnorePatterns)) {
               fileTreeEntries.splice(i, 1);
             }
           }
         }
       }
 
-      if (dynamicIgnorePatterns.length > 0 && matchesIgnorePattern(relPath, dynamicIgnorePatterns)) {
+      if (
+        dynamicIgnorePatterns.length > 0 &&
+        !isExplicitlyIncluded(relPath) &&
+        matchesIgnorePattern(relPath, dynamicIgnorePatterns)
+      ) {
         continue;
       }
 

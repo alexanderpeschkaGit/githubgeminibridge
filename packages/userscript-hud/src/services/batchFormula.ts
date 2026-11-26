@@ -6,7 +6,7 @@ import type { HudConfig, HudState } from '../types';
  * the active RepoMix snapshot.
  */
 export function buildBatchFormulaPrompt(
-  config: Pick<HudConfig, 'repo' | 'branch' | 'targetBranch' | 'includePaths'>,
+  config: Pick<HudConfig, 'repo' | 'branch' | 'targetBranch' | 'includePaths'> & Partial<Pick<HudConfig, 'includeFiles'>>,
   state: Pick<HudState, 'headOid'>
 ): string {
   const branchLabel = config.targetBranch?.trim() || config.branch || 'main';
@@ -14,9 +14,12 @@ export function buildBatchFormulaPrompt(
   const scopeLabel = config.includePaths?.length
     ? `\n- Active path scope: ${config.includePaths.join(', ')}`
     : '';
+  const includeFilesLabel = config.includeFiles?.length
+    ? `\n- Additional files (always include): ${config.includeFiles.join(', ')}`
+    : '';
 
   return [
-    `Output all code changes for this batch as a SINGLE atomic V2 GeminiPatchPayload JSON code block targeting ${config.repo}@${branchLabel}${headLabel}.${scopeLabel}`,
+    `Output all code changes for this batch as a SINGLE atomic V2 GeminiPatchPayload JSON code block targeting ${config.repo}@${branchLabel}${headLabel}.${scopeLabel}${includeFilesLabel}`,
     'Batch Integration Rules:',
     '1. Emit exactly ONE ```json block with top-level keys "commitMessage" and "patches" (do NOT include worker request fields like branch or expectedHeadOid).',
     '2. Consolidate edits so each file path appears at most ONCE in "patches":',

@@ -41,7 +41,8 @@ export function capFileTree(entries: string[], maxChars: number): string {
   return tree;
 }
 
-function priorityTier(filePath: string): number {
+function priorityTier(filePath: string, priorityPaths?: ReadonlySet<string>): number {
+  if (priorityPaths?.has(filePath)) return -1;
   const segments = filePath.split('/');
   const baseName = segments[segments.length - 1] ?? '';
   if (segments.length === 1 && ROOT_CONFIG_FILES.has(baseName)) return 0;
@@ -71,10 +72,13 @@ function priorityTier(filePath: string): number {
  * Deterministic omission order: high-value paths are kept first, and within a tier
  * smaller serialized files are preferred so more files survive a tight budget.
  */
-export function rankFilesForOmission<T extends OmissionFile>(files: T[]): T[] {
+export function rankFilesForOmission<T extends OmissionFile>(
+  files: T[],
+  priorityPaths?: ReadonlySet<string>
+): T[] {
   return [...files].sort(
     (a, b) =>
-      priorityTier(a.path) - priorityTier(b.path) ||
+      priorityTier(a.path, priorityPaths) - priorityTier(b.path, priorityPaths) ||
       a.fileXml.length - b.fileXml.length ||
       a.path.localeCompare(b.path)
   );
@@ -87,14 +91,15 @@ export function rankFilesForOmission<T extends OmissionFile>(files: T[]): T[] {
 export function selectFilesWithinPartLimit<T extends OmissionFile>(
   files: T[],
   countParts: (subset: T[]) => number,
-  maxParts: number
+  maxParts: number,
+  priorityPaths?: ReadonlySet<string>
 ): OmissionSelection<T> {
   const requiredParts = countParts(files);
   if (requiredParts <= maxParts) {
     return { kept: [...files], omitted: [], requiredParts };
   }
 
-  const ranked = rankFilesForOmission(files);
+  const ranked = rankFilesForOmission(files, priorityPaths);
   let low = 0;
   let high = ranked.length;
 
