@@ -96,6 +96,7 @@ export interface MixResponse {
     recentCommitsCount?: number;
     volatileFilesCount?: number;
     changedFileCount?: number;
+    changedFilesCapped?: boolean;
   };
   persistedCommitOid?: string; // Falls persistToGitHub === true ausgeführt wurde
   errorMessage?: string;       // Fehlerbeschreibung bei status === "ERROR"

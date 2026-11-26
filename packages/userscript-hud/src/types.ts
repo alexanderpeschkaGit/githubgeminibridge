@@ -48,6 +48,7 @@ export interface HudState {
     recentCommitsCount?: number;
     volatileFilesCount?: number;
     changedFileCount?: number;
+    changedFilesCapped?: boolean;
   } | null;
   status: HudStatus;
   statusMessage: string;

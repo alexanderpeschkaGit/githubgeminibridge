@@ -1117,7 +1117,8 @@ function buildFailedFileContexts(errors, existingFiles, resultingFiles) {
     if (liveRaw) {
       const searchErrors = fileErrors.filter((e) => e.stage === "SEARCH_REPLACE");
       const errorWindows = collectErrorLineWindows(searchErrors);
-      const rawWindows = hasNonSearchError && postRaw && postRaw !== liveRaw ? [...errorWindows, ...computeDiffWindows(liveRaw.split("\n"), postRaw.split("\n"))] : errorWindows;
+      const allErrorWindows = hasNonSearchError ? collectErrorLineWindows(fileErrors) : errorWindows;
+      const rawWindows = hasNonSearchError && postRaw && postRaw !== liveRaw ? [...errorWindows, ...computeDiffWindows(liveRaw.split("\n"), postRaw.split("\n"))] : allErrorWindows;
       const built = buildSingleContext(path, liveRaw, rawWindows, fileBudget, "live");
       if (built) {
         contexts.push(built.ctx);
@@ -3687,7 +3688,7 @@ function buildChunkedMixXml(input) {
 }
 
 // src/modules/recentCommits.ts
-var MAX_COMPARE_PAGES = 10;
+var MAX_COMPARE_FILE_ENTRIES = 300;
 function escapeXml(str) {
   if (!str) return "";
   return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
@@ -3755,25 +3756,22 @@ function collectChangedFilePathsFromFiles(files) {
   }
   return paths;
 }
-function parseNextLinkUrl(linkHeader) {
-  if (!linkHeader) {
+async function fetchCommitChangedFiles(owner, repo, sha, headers) {
+  try {
+    const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(sha)}`;
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      return null;
+    }
+    const data = await res.json();
+    if (!data || typeof data !== "object") {
+      return null;
+    }
+    const files = data.files;
+    return Array.isArray(files) ? files : [];
+  } catch {
     return null;
   }
-  const entries = linkHeader.split(/,\s*(?=<)/);
-  for (const entry of entries) {
-    const urlMatch = entry.match(/<([^>]+)>/);
-    if (!urlMatch) {
-      continue;
-    }
-    const params = entry.slice(urlMatch[0].length);
-    const relMatch = params.match(/;\s*rel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s,]+))/i);
-    const relValue = relMatch ? relMatch[1] ?? relMatch[2] ?? relMatch[3] ?? "" : "";
-    const relTokens = relValue.trim().toLowerCase().split(/\s+/);
-    if (relTokens.includes("next")) {
-      return urlMatch[1];
-    }
-  }
-  return null;
 }
 function mapCommitListItem(item) {
   const rawMsg = typeof item?.commit?.message === "string" ? item.commit.message : "";
@@ -3790,8 +3788,8 @@ function mapCommitListItem(item) {
 }
 async function fetchOnlyLastCommits(owner, repo, branch, token, count = DEFAULT_LAST_COMMITS_COUNT) {
   const clampedCount = clampLastCommitsCount(count);
-  const failure = { commits: [], changedPaths: [], xmlContent: "", failed: true };
-  const empty = { commits: [], changedPaths: [], xmlContent: "", failed: false };
+  const failure = { commits: [], changedPaths: [], xmlContent: "", failed: true, changedFilesCapped: false };
+  const empty = { commits: [], changedPaths: [], xmlContent: "", failed: false, changedFilesCapped: false };
   const headers = {
     "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
     "Authorization": `Bearer ${token}`,
@@ -3820,47 +3818,42 @@ async function fetchOnlyLastCommits(owner, repo, branch, token, count = DEFAULT_
       return failure;
     }
     const firstParent = typeof oldestItem?.parents?.[0]?.sha === "string" ? oldestItem.parents[0].sha : "";
+    const rootIsOldest = !firstParent;
     const base = firstParent || oldest;
-    const initialCompareUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(newest)}?per_page=300`;
-    const compareOrigin = new URL(initialCompareUrl).origin;
-    const pages = [];
-    const visitedUrls = /* @__PURE__ */ new Set();
-    let nextUrl = initialCompareUrl;
-    while (nextUrl && pages.length < MAX_COMPARE_PAGES) {
-      const currentUrl = nextUrl;
-      if (visitedUrls.has(currentUrl)) {
-        break;
-      }
-      visitedUrls.add(currentUrl);
-      const compareRes = await fetch(currentUrl, { headers });
+    const compareBaseIsHead = base === newest;
+    const compareFiles = [];
+    if (!compareBaseIsHead) {
+      const compareUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(newest)}?per_page=${MAX_COMPARE_FILE_ENTRIES}`;
+      const compareRes = await fetch(compareUrl, { headers });
       if (!compareRes.ok) {
         return failure;
       }
-      const pageData = await compareRes.json();
-      if (!pageData || typeof pageData !== "object") {
+      const compareData = await compareRes.json();
+      if (!compareData || typeof compareData !== "object") {
         return failure;
       }
-      pages.push(pageData);
-      const rawNext = parseNextLinkUrl(compareRes.headers?.get?.("link") ?? null);
-      if (!rawNext) {
-        nextUrl = null;
-        continue;
+      const files = compareData.files;
+      if (Array.isArray(files)) {
+        compareFiles.push(...files);
       }
-      const resolvedNext = new URL(rawNext, currentUrl);
-      if (resolvedNext.origin !== compareOrigin) {
-        return failure;
-      }
-      nextUrl = resolvedNext.toString();
     }
-    const changedPaths = collectChangedFilePathsFromFiles(
-      pages.flatMap((page) => Array.isArray(page.files) ? page.files : [])
-    );
+    let rootFiles = [];
+    if (rootIsOldest) {
+      const fetchedRootFiles = await fetchCommitChangedFiles(owner, repo, oldest, headers);
+      if (fetchedRootFiles === null) {
+        return failure;
+      }
+      rootFiles = fetchedRootFiles;
+    }
+    const changedFilesCapped = compareFiles.length >= MAX_COMPARE_FILE_ENTRIES || rootFiles.length >= MAX_COMPARE_FILE_ENTRIES;
+    const changedPaths = collectChangedFilePathsFromFiles([...compareFiles, ...rootFiles]);
     const xmlContent = formatRecentCommitsXml(commits, []);
     return {
       commits,
       changedPaths,
       xmlContent,
-      failed: false
+      failed: false,
+      changedFilesCapped
     };
   } catch {
     return failure;
@@ -4043,6 +4036,7 @@ async function handleMixRequest(req, githubToken) {
   let onlyPaths;
   let onlyCommitsText = "";
   let onlyCommitsCount = 0;
+  let changedFilesCapped = false;
   if (onlyLastCommits && onlyCommitsPromise) {
     const commitsResult = await onlyCommitsPromise;
     if (commitsResult.failed) {
@@ -4063,6 +4057,7 @@ async function handleMixRequest(req, githubToken) {
         errorMessage: `Only Last Commits mode found no commits on ${owner}/${repo}@${resolvedBranch}. Choose a branch with commit history or disable "Only Last Commits".`
       };
     }
+    changedFilesCapped = commitsResult.changedFilesCapped === true;
     const changedPaths = commitsResult.changedPaths;
     if (changedPaths.length === 0) {
       return {
@@ -4070,7 +4065,7 @@ async function handleMixRequest(req, githubToken) {
         headOid: "",
         xmlContent: "",
         stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Only Last Commits mode found no changed file paths in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}. Increase the commit count or disable "Only Last Commits".`
+        errorMessage: `Only Last Commits mode found no changed file paths in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}. The selected window may contain only an empty root commit; choose another branch, increase the commit count, or disable "Only Last Commits".`
       };
     }
     onlyPaths = new Set(changedPaths);
@@ -4188,7 +4183,7 @@ async function handleMixRequest(req, githubToken) {
         stats: {
           ...mixResult.stats,
           ...recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {},
-          ...onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size } : {}
+          ...onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size, ...changedFilesCapped ? { changedFilesCapped: true } : {} } : {}
         },
         errorMessage: `Failed to persist repo-mix.xml snapshot to GitHub: ${err.message}`,
         ...skippedFiles2 ? { skippedFiles: skippedFiles2 } : {}
@@ -4207,7 +4202,7 @@ async function handleMixRequest(req, githubToken) {
     stats: {
       ...mixResult.stats,
       ...recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {},
-      ...onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size } : {}
+      ...onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size, ...changedFilesCapped ? { changedFilesCapped: true } : {} } : {}
     },
     ...persistedCommitOid ? { persistedCommitOid } : {},
     ...skippedFiles ? { skippedFiles } : {}
@@ -4622,7 +4617,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "0.80.36",
+        version: "0.80.37",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))

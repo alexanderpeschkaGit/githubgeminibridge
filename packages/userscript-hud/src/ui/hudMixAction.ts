@@ -42,11 +42,14 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
         state.lastMixStats = res.stats;
 
         let injected = false;
-        const metaCommits = res.stats.changedFileCount !== undefined
+        const changedFilesCapNotice = res.stats.changedFilesCapped === true
+          ? ' (⚠️ GitHub compare capped at 300 files; some changed files may be missing — reduce the commit count or narrow includePaths)'
+          : '';
+        const metaCommits = (res.stats.changedFileCount !== undefined
           ? ` (only last ${res.stats.recentCommitsCount ?? config.lastCommitsCount} commits: ${res.stats.changedFileCount} changed files)`
           : res.stats.recentCommitsCount
             ? ` (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)`
-            : '';
+            : '') + changedFilesCapNotice;
 
         const skipped = res.skippedFiles || [];
         const skippedNotice = skipped.length > 0

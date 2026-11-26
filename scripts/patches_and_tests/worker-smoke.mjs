@@ -796,9 +796,15 @@ async function main() {
       ? recentCommitsContent.slice(onlyStart, normalStart)
       : '';
     const usesCompareEndpoint = onlyModeBody.includes('/compare/');
+    const onlyModeCommitEndpointCount = (onlyModeBody.match(/\/commits\//g) || []).length;
     const onlyModeNoDetailLoop = onlyModeBody.length > 0 &&
       !onlyModeBody.includes('detailPromises') &&
-      !onlyModeBody.includes('/commits/${encodeURIComponent(sha)}');
+      onlyModeCommitEndpointCount <= 1 &&
+      !onlyModeBody.includes('MAX_COMPARE_PAGES') &&
+      !onlyModeBody.includes('Link') &&
+      onlyModeBody.includes('MAX_COMPARE_FILE_ENTRIES');
+    const onlyModeCapWiring = recentCommitsContent.includes('changedFilesCapped') &&
+      mixerContent.includes('changedFilesCapped');
 
     // 2. Functional XML generation test
     function testFormatXml(commits, volatileFiles) {
@@ -895,7 +901,7 @@ async function main() {
       hudDomTreeContent.includes('lastCommitsCountInput.disabled = config.onlyLastCommits !== true');
 
     const pass = hasFetchFn && hasFetchOnlyFn && hasCollectFromFiles && hasFormatXml && hasEscapeXml &&
-                 usesCompareEndpoint && onlyModeNoDetailLoop && xmlValid &&
+                 usesCompareEndpoint && onlyModeNoDetailLoop && onlyModeCapWiring && xmlValid &&
                  mixerImportsRecent && mixerPassesTextToChunker && mixerOptInOnly &&
                  mixerOnlyLastCommits && tarOnlyPaths &&
                  hudDefaultOff && hudMigration && onlyLastCommitsCheck &&
@@ -913,6 +919,7 @@ async function main() {
       hasEscapeXml,
       usesCompareEndpoint,
       onlyModeNoDetailLoop,
+      onlyModeCapWiring,
       xmlValid,
       mixerImportsRecent,
       mixerPassesTextToChunker,

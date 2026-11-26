@@ -731,3 +731,13 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261125223808-eh5u / release v0.80.36] node scripts/patches_and_tests/run-regressions.mjs: PASS (23/23 suites passed incl. only-last-commits compare/pagination/rename/root and self-healing-diagnostics baseline coordinates, exit 0)
 [plan-20261125223808-eh5u / release v0.80.36] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [plan-20261125223808-eh5u / release v0.80.36] GESAMTSTATUS: PASS
+
+[plan-20261126001144-qbv4 / release v0.80.37] typecheck (edge-worker, userscript-hud): PASS (0 errors)
+[plan-20261126001144-qbv4 / release v0.80.37] node scripts/patches_and_tests/test-only-last-commits.mjs: PASS (first-page-only compare, Link rel=next ignored, 300-file cap flag, single-root + root-union detail, HUD cap notice)
+[plan-20261126001144-qbv4 / release v0.80.37] node scripts/patches_and_tests/test-self-healing-diagnostics.mjs: PASS (unchanged-file CUSTOM_RULE keeps error-line live window, zero extra GitHub calls)
+[plan-20261126001144-qbv4 / release v0.80.37] npm --prefix packages/userscript-hud run release:patch: PASS (0.80.36 -> 0.80.37 lockstep; dist/ & root gemini-bridge.user.js synced at 212.7 KB; edge-worker package.json & src/index.ts synced)
+[plan-20261126001144-qbv4 / release v0.80.37] npm --prefix packages/edge-worker run build: PASS (packages/edge-worker/dist/worker.mjs rebuilt)
+[plan-20261126001144-qbv4 / release v0.80.37] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed; Probe 13 first-page/300-cap/root-detail checks, Probe 10 < 500 lines & bundle freshness)
+[plan-20261126001144-qbv4 / release v0.80.37] node scripts/patches_and_tests/run-regressions.mjs: PASS (23/23 suites passed, exit 0)
+[plan-20261126001144-qbv4 / release v0.80.37] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261126001144-qbv4 / release v0.80.37] GESAMTSTATUS: PASS

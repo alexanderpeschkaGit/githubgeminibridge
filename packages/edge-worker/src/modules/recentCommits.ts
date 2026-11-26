@@ -38,9 +38,10 @@ export interface OnlyLastCommitsResult {
   changedPaths: string[];
   xmlContent: string;
   failed: boolean;
+  changedFilesCapped: boolean;
 }
 
-export const MAX_COMPARE_PAGES = 10;
+export const MAX_COMPARE_FILE_ENTRIES = 300;
 
 interface CompareFilePayload {
   filename?: unknown;
@@ -159,25 +160,27 @@ export function collectChangedFilePathsFromFiles(
   return paths;
 }
 
-function parseNextLinkUrl(linkHeader: string | null): string | null {
-  if (!linkHeader) {
+async function fetchCommitChangedFiles(
+  owner: string,
+  repo: string,
+  sha: string,
+  headers: Record<string, string>
+): Promise<CompareFilePayload[] | null> {
+  try {
+    const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(sha)}`;
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      return null;
+    }
+    const data = (await res.json()) as unknown;
+    if (!data || typeof data !== 'object') {
+      return null;
+    }
+    const files = (data as ComparePagePayload).files;
+    return Array.isArray(files) ? files : [];
+  } catch {
     return null;
   }
-  const entries = linkHeader.split(/,\s*(?=<)/);
-  for (const entry of entries) {
-    const urlMatch = entry.match(/<([^>]+)>/);
-    if (!urlMatch) {
-      continue;
-    }
-    const params = entry.slice(urlMatch[0].length);
-    const relMatch = params.match(/;\s*rel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;\s,]+))/i);
-    const relValue = relMatch ? (relMatch[1] ?? relMatch[2] ?? relMatch[3] ?? '') : '';
-    const relTokens = relValue.trim().toLowerCase().split(/\s+/);
-    if (relTokens.includes('next')) {
-      return urlMatch[1];
-    }
-  }
-  return null;
 }
 
 function mapCommitListItem(item: GitHubCommitListItem): RecentCommitInfo {
@@ -195,10 +198,16 @@ function mapCommitListItem(item: GitHubCommitListItem): RecentCommitInfo {
 }
 
 /**
- * Fetches the last N commits and resolves all changed paths in one compare call
- * (plus bounded pagination), avoiding per-commit detail fan-out under Cloudflare's
- * 50-subrequest limit. If the oldest listed commit has no parent (root commit),
- * compares `oldest...newest`, which omits the root commit's own delta.
+ * Fetches the last N commits and resolves all changed paths with at most
+ * 1 commit list + 1 compare + 1 root-detail request, avoiding per-commit
+ * detail fan-out under Cloudflare's 50-subrequest limit.
+ *
+ * GitHub returns compare `files` only on the first page and caps a comparison at
+ * 300 files, so pagination is not followed. When the oldest listed commit is the
+ * root commit, its own delta is fetched once via the commit detail endpoint and
+ * unioned with the compare paths, so small repositories keep scaffold files.
+ * When `base === newest` (single root commit), the compare call is skipped.
+ * `changedFilesCapped` flags a comparison that may be truncated at 300 files.
  */
 export async function fetchOnlyLastCommits(
   owner: string,
@@ -208,8 +217,8 @@ export async function fetchOnlyLastCommits(
   count = DEFAULT_LAST_COMMITS_COUNT
 ): Promise<OnlyLastCommitsResult> {
   const clampedCount = clampLastCommitsCount(count);
-  const failure: OnlyLastCommitsResult = { commits: [], changedPaths: [], xmlContent: '', failed: true };
-  const empty: OnlyLastCommitsResult = { commits: [], changedPaths: [], xmlContent: '', failed: false };
+  const failure: OnlyLastCommitsResult = { commits: [], changedPaths: [], xmlContent: '', failed: true, changedFilesCapped: false };
+  const empty: OnlyLastCommitsResult = { commits: [], changedPaths: [], xmlContent: '', failed: false, changedFilesCapped: false };
 
   const headers = {
     'User-Agent': 'Cloudflare-Worker-gemini-git-bridge',
@@ -244,46 +253,40 @@ export async function fetchOnlyLastCommits(
     }
 
     const firstParent = typeof oldestItem?.parents?.[0]?.sha === 'string' ? oldestItem.parents[0].sha : '';
+    const rootIsOldest = !firstParent;
     const base = firstParent || oldest;
+    const compareBaseIsHead = base === newest;
 
-    const initialCompareUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(newest)}?per_page=300`;
-    const compareOrigin = new URL(initialCompareUrl).origin;
-    const pages: ComparePagePayload[] = [];
-    const visitedUrls = new Set<string>();
-    let nextUrl: string | null = initialCompareUrl;
-
-    while (nextUrl && pages.length < MAX_COMPARE_PAGES) {
-      const currentUrl: string = nextUrl;
-      if (visitedUrls.has(currentUrl)) {
-        break;
-      }
-      visitedUrls.add(currentUrl);
-
-      const compareRes = await fetch(currentUrl, { headers });
+    const compareFiles: CompareFilePayload[] = [];
+    if (!compareBaseIsHead) {
+      const compareUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare/${encodeURIComponent(base)}...${encodeURIComponent(newest)}?per_page=${MAX_COMPARE_FILE_ENTRIES}`;
+      const compareRes = await fetch(compareUrl, { headers });
       if (!compareRes.ok) {
         return failure;
       }
-      const pageData = (await compareRes.json()) as unknown;
-      if (!pageData || typeof pageData !== 'object') {
+      const compareData = (await compareRes.json()) as unknown;
+      if (!compareData || typeof compareData !== 'object') {
         return failure;
       }
-      pages.push(pageData as ComparePagePayload);
-
-      const rawNext = parseNextLinkUrl(compareRes.headers?.get?.('link') ?? null);
-      if (!rawNext) {
-        nextUrl = null;
-        continue;
+      const files = (compareData as ComparePagePayload).files;
+      if (Array.isArray(files)) {
+        compareFiles.push(...files);
       }
-      const resolvedNext: URL = new URL(rawNext, currentUrl);
-      if (resolvedNext.origin !== compareOrigin) {
-        return failure;
-      }
-      nextUrl = resolvedNext.toString();
     }
 
-    const changedPaths = collectChangedFilePathsFromFiles(
-      pages.flatMap((page) => (Array.isArray(page.files) ? page.files : []))
-    );
+    let rootFiles: CompareFilePayload[] = [];
+    if (rootIsOldest) {
+      const fetchedRootFiles = await fetchCommitChangedFiles(owner, repo, oldest, headers);
+      if (fetchedRootFiles === null) {
+        return failure;
+      }
+      rootFiles = fetchedRootFiles;
+    }
+
+    const changedFilesCapped =
+      compareFiles.length >= MAX_COMPARE_FILE_ENTRIES || rootFiles.length >= MAX_COMPARE_FILE_ENTRIES;
+
+    const changedPaths = collectChangedFilePathsFromFiles([...compareFiles, ...rootFiles]);
     const xmlContent = formatRecentCommitsXml(commits, []);
 
     return {
@@ -291,6 +294,7 @@ export async function fetchOnlyLastCommits(
       changedPaths,
       xmlContent,
       failed: false,
+      changedFilesCapped,
     };
   } catch {
     return failure;

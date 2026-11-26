@@ -6,10 +6,11 @@
  * 1. shouldSkipTarEntry onlyPaths allowlist: include/exclude, .repomixignore* exemption,
  *    intersection with includePaths, empty/undefined allowlist, oversized precedence and
  *    backward-compatible 4-argument calls.
- * 2. Only-mode mixer integration with a mocked fetch (1 commit list + 1 compare + tarball,
- *    0 per-commit detail calls): only changed tarball files are emitted, <recent_commits>
- *    present, <volatile_files> absent, compare pagination, rename (previous_filename),
- *    root-commit/no-parent fallback, 24,000-char metadata cap and changedFileCount.
+ * 2. Only-mode mixer integration with a mocked fetch (1 commit list + at most 1 compare +
+ *    at most 1 root detail + tarball): only changed tarball files are emitted, <recent_commits>
+ *    present, <volatile_files> absent, Link rel=next ignored (first-page-only compare),
+ *    300-file cap flag, rename (previous_filename), root-commit detail union,
+ *    24,000-char metadata cap and changedFileCount.
  * 3. Hard errors: failed commit list fetch, non-OK compare fetch, zero commits and zero
  *    resolved paths => status ERROR; count clamping 1 / 50 / 999 (999 => 50) and default 30.
  * 4. HUD storage defaults (false / 30), shared clamping and persisted mutual exclusion.
@@ -180,7 +181,9 @@ const compareCalls = [];
 const detailCalls = [];
 const tarballCalls = [];
 let activeCommits = [];
-let activeComparePages = [];
+let activeCompareFiles = [];
+let activeCompareNextPage = null;
+let activeDetailFiles = {};
 let activeFailed = false;
 let activeCompareFailed = false;
 
@@ -214,15 +217,14 @@ globalThis.fetch = async (url) => {
     const page = Number(parsedUrl.searchParams.get('page') || '1');
     compareCalls.push({ url: target, spec: decodeURIComponent(compareMatch[1]), page });
     if (activeCompareFailed) return new Response('compare failed', { status: 500 });
-    const pageData = activeComparePages[page - 1] ?? { files: [] };
-    const headers = pageData.nextPage
+    const headers = activeCompareNextPage
       ? {
-          Link: `<https://api.github.com/repos/test/repo/compare/${compareMatch[1]}?per_page=300&page=${pageData.nextPage}>; rel="next"`,
+          Link: `<https://api.github.com/repos/test/repo/compare/${compareMatch[1]}?per_page=300&page=${activeCompareNextPage}>; rel="next"`,
         }
       : {};
     return jsonResponse(
       {
-        files: pageData.files.map((entry) =>
+        files: activeCompareFiles.map((entry) =>
           typeof entry === 'string' ? { filename: entry, status: 'modified' } : entry
         ),
       },
@@ -231,8 +233,13 @@ globalThis.fetch = async (url) => {
   }
   const detailMatch = target.match(/\/commits\/([0-9a-f]+)$/);
   if (detailMatch) {
-    detailCalls.push(detailMatch[1]);
-    throw new Error(`Only-mode must not issue per-commit detail request: ${target}`);
+    const shaValue = detailMatch[1];
+    detailCalls.push(shaValue);
+    return jsonResponse({
+      files: (activeDetailFiles[shaValue] ?? []).map((entry) =>
+        typeof entry === 'string' ? { filename: entry, status: 'added' } : entry
+      ),
+    });
   }
   throw new Error(`Unexpected fetch: ${target}`);
 };
@@ -245,11 +252,9 @@ async function runMix(overrides, plan = {}) {
   activeFailed = plan.failed === true;
   activeCompareFailed = plan.compareFailed === true;
   activeCommits = plan.commits ?? makeCommits(plan.count ?? 2, 0, { rootCommit: plan.rootCommit });
-  if (plan.comparePages) {
-    activeComparePages = plan.comparePages;
-  } else {
-    activeComparePages = [{ files: plan.compareFiles ?? [CHANGED_ONE, CHANGED_DOCS_ONLY, CHANGED_TWO] }];
-  }
+  activeCompareFiles = plan.compareFiles ?? [CHANGED_ONE, CHANGED_DOCS_ONLY, CHANGED_TWO];
+  activeCompareNextPage = plan.compareNextPage ?? null;
+  activeDetailFiles = plan.detailFilesBySha ?? {};
   return handleMixRequest({ repo: 'test/repo', branch: 'main', ...overrides }, 'token');
 }
 
@@ -305,22 +310,17 @@ const contentFiles = (xml) =>
 {
   const result = await runMix(
     { onlyLastCommits: true },
-    {
-      comparePages: [
-        { files: [CHANGED_ONE], nextPage: 2 },
-        { files: [CHANGED_TWO] },
-      ],
-    }
+    { compareFiles: [CHANGED_ONE], compareNextPage: 2 }
   );
-  assert.equal(result.status, 'OK', `paginated compare succeeds: ${result.errorMessage || ''}`);
-  assert.equal(compareCalls.length, 2, 'follows Link rel=next pagination across compare pages');
-  assert.equal(detailCalls.length, 0, 'paginated compare issues zero detail calls');
+  assert.equal(result.status, 'OK', `first-page compare succeeds: ${result.errorMessage || ''}`);
+  assert.equal(compareCalls.length, 1, 'compare is fetched exactly once; Link rel=next is ignored');
+  assert.equal(detailCalls.length, 0, 'first-page compare issues zero detail calls');
   assert.deepEqual(
     contentFiles(result.xmlContent).sort(),
-    ['.repomixignore', CHANGED_ONE, CHANGED_TWO].sort(),
-    'collects changed files across all compare pages'
+    ['.repomixignore', CHANGED_ONE].sort(),
+    'collects only first-page changed files'
   );
-  console.log('PASS: compare Link rel="next" pagination aggregates changed paths');
+  console.log('PASS: compare Link rel="next" is ignored (first page only)');
 }
 
 {
@@ -345,13 +345,49 @@ const contentFiles = (xml) =>
 {
   const result = await runMix(
     { onlyLastCommits: true },
-    { count: 2, rootCommit: true, compareFiles: [CHANGED_ONE] }
+    {
+      count: 2,
+      rootCommit: true,
+      compareFiles: [CHANGED_ONE],
+      detailFilesBySha: { [sha(1)]: [CHANGED_DOCS_ONLY] },
+    }
   );
   assert.equal(result.status, 'OK', `root-commit fallback succeeds: ${result.errorMessage || ''}`);
   assert.equal(compareCalls.length, 1);
   assert.equal(compareCalls[0].spec, `${sha(1)}...${sha(0)}`, 'falls back to oldest...newest when oldest has no parent');
+  assert.equal(detailCalls.length, 1, 'fetches the root commit delta exactly once');
+  assert.equal(detailCalls[0], sha(1), 'root detail targets the oldest (root) commit');
+  assert.equal(result.stats.changedFileCount, 2, 'unions compare paths with the root commit delta');
+  assert.ok(contentFiles(result.xmlContent).includes(CHANGED_ONE), 'compare changed file is emitted');
+  console.log('PASS: root-commit window unions compare paths with the root commit delta');
+}
+
+{
+  const result = await runMix(
+    { onlyLastCommits: true },
+    { count: 1, rootCommit: true, detailFilesBySha: { [sha(0)]: [CHANGED_TWO] } }
+  );
+  assert.equal(result.status, 'OK', `single root commit succeeds: ${result.errorMessage || ''}`);
+  assert.equal(compareCalls.length, 0, 'single root commit skips the compare call');
+  assert.equal(detailCalls.length, 1, 'single root commit fetches one root detail');
+  assert.equal(detailCalls[0], sha(0), 'root detail targets the only commit');
+  assert.equal(result.stats.changedFileCount, 1);
+  assert.ok(contentFiles(result.xmlContent).includes(CHANGED_TWO), 'root commit delta is emitted');
+  console.log('PASS: single-root-commit branch uses the root detail delta without a compare call');
+}
+
+{
+  const bulkFiles = Array.from({ length: 300 }, (_, index) => `src/bulk-${index}.ts`);
+  const result = await runMix(
+    { onlyLastCommits: true },
+    { compareFiles: bulkFiles }
+  );
+  assert.equal(result.status, 'OK', `300-file compare succeeds: ${result.errorMessage || ''}`);
+  assert.equal(compareCalls.length, 1);
   assert.equal(detailCalls.length, 0);
-  console.log('PASS: root-commit / no-parent fallback compares oldest...newest');
+  assert.equal(result.stats.changedFileCount, 300);
+  assert.equal(result.stats.changedFilesCapped, true, 'a 300-entry compare is flagged as possibly truncated');
+  console.log('PASS: 300-file compare cap is surfaced via stats.changedFilesCapped');
 }
 
 {
@@ -499,7 +535,10 @@ function installStorage(initial = {}) {
   assert.ok(storageSource.includes("shared/mixLimits"), 'storage re-exports shared mixLimits');
   assert.ok(storageSource.includes("setStoredValue('only_last_commits'"), 'only_last_commits is persisted');
   assert.ok(storageSource.includes("setStoredValue('last_commits_count'"), 'last_commits_count is persisted');
-  console.log('PASS: HUD labels, shared count bounds, disabled wiring and persistence keys');
+  const mixActionSource = fs.readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudMixAction.ts'), 'utf8');
+  assert.ok(mixActionSource.includes('changedFilesCapped'), 'HUD reads the changedFilesCapped stat');
+  assert.ok(mixActionSource.includes('GitHub compare capped at 300 files'), 'HUD warns when the compare is capped');
+  console.log('PASS: HUD labels, shared count bounds, disabled wiring, persistence keys and 300-file cap notice');
 }
 
 console.log('Only-last-commits contract: PASS');

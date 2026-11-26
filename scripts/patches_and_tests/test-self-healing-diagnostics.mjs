@@ -743,4 +743,74 @@ assert.ok(
   'post_patch excerpt captures the broken post-patch syntax line'
 );
 
+// 7. Unchanged-file CUSTOM_RULE diagnostics keep the error-line window (no 1-60 fallback)
+const unchangedLines = [];
+for (let i = 1; i <= 180; i++) {
+  if (i === 1) {
+    unchangedLines.push('export function unchangedDiagnosticHelper(input: number) {');
+  } else if (i === 150) {
+    unchangedLines.push("  console.log('unchanged-violation');");
+  } else if (i === 180) {
+    unchangedLines.push('}');
+  } else {
+    unchangedLines.push(`  // unchanged diagnostic line ${i}`);
+  }
+}
+const unchangedContent = unchangedLines.join('\n');
+const OID_UNCHANGED = '7777777777777777777777777777777777777777';
+branches.set('unchanged-main', {
+  headOid: OID_UNCHANGED,
+  files: { 'src/UnchangedDiagnostic.ts': unchangedContent },
+});
+
+githubCalls.length = 0;
+const unchangedRes = await handlePatchRequest(
+  {
+    repo: 'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+    branch: 'unchanged-main',
+    expectedHeadOid: OID_UNCHANGED,
+    payload: {
+      commitMessage: 'chore: identical fullContent must still surface diagnostics',
+      preflight: { forbidPatterns: ['console\\.log'] },
+      patches: [
+        {
+          path: 'src/UnchangedDiagnostic.ts',
+          action: 'modify',
+          fullContent: unchangedContent,
+        },
+      ],
+    },
+  },
+  'ghp_test_token'
+);
+
+assert.equal(unchangedRes.status, 'PREFLIGHT_FAILED', 'unchanged fullContent with a violation fails preflight');
+const unchangedErr = unchangedRes.errors.find(
+  (e) => e.file === 'src/UnchangedDiagnostic.ts' && e.stage === 'CUSTOM_RULE'
+);
+assert.ok(unchangedErr, 'reports a CUSTOM_RULE error for the unchanged file');
+assert.equal(unchangedErr.line, 150, 'reports the exact violation line');
+const unchangedCtx = unchangedRes.fileContexts.find(
+  (c) => c.path === 'src/UnchangedDiagnostic.ts' && c.source === 'live'
+);
+assert.ok(unchangedCtx, 'emits a live context for the unchanged file');
+assert.ok(unchangedCtx.content.includes("console.log('unchanged-violation');"), 'live context includes the violation line');
+const unchangedHeader = unchangedCtx.content.match(/--- \[lines (\d+)-(\d+) of (\d+)\] ---/);
+assert.ok(unchangedHeader, 'live context uses a bounded line window header');
+const unchangedStart = Number(unchangedHeader[1]);
+const unchangedEnd = Number(unchangedHeader[2]);
+assert.ok(
+  unchangedStart <= 150 && unchangedEnd >= 150,
+  `live context window covers line 150 (got ${unchangedHeader[0]})`
+);
+assert.ok(
+  !(unchangedStart === 1 && unchangedEnd === 60),
+  'live context is not the head-only 1-60 fallback'
+);
+assert.deepEqual(
+  githubCalls.map((c) => c.kind),
+  ['getBranchHeadOid', 'fetchMultipleFilesViaGraphQL'],
+  'unchanged-file diagnostics add zero extra GitHub subrequests'
+);
+
 console.log('PASS: self-healing ground-truth diagnostics and manual-only repair prompt contracts verified');

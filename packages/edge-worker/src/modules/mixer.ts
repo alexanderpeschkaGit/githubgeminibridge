@@ -115,6 +115,7 @@ export async function handleMixRequest(
   let onlyPaths: ReadonlySet<string> | undefined;
   let onlyCommitsText = '';
   let onlyCommitsCount = 0;
+  let changedFilesCapped = false;
   if (onlyLastCommits && onlyCommitsPromise) {
     const commitsResult = await onlyCommitsPromise;
     if (commitsResult.failed) {
@@ -135,6 +136,7 @@ export async function handleMixRequest(
         errorMessage: `Only Last Commits mode found no commits on ${owner}/${repo}@${resolvedBranch}. Choose a branch with commit history or disable "Only Last Commits".`
       };
     }
+    changedFilesCapped = commitsResult.changedFilesCapped === true;
     const changedPaths = commitsResult.changedPaths;
     if (changedPaths.length === 0) {
       return {
@@ -142,7 +144,7 @@ export async function handleMixRequest(
         headOid: '',
         xmlContent: '',
         stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Only Last Commits mode found no changed file paths in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}. Increase the commit count or disable "Only Last Commits".`
+        errorMessage: `Only Last Commits mode found no changed file paths in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}. The selected window may contain only an empty root commit; choose another branch, increase the commit count, or disable "Only Last Commits".`
       };
     }
     onlyPaths = new Set(changedPaths);
@@ -272,7 +274,7 @@ export async function handleMixRequest(
         stats: {
           ...mixResult.stats,
           ...(recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {}),
-          ...(onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size } : {})
+          ...(onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size, ...(changedFilesCapped ? { changedFilesCapped: true } : {}) } : {})
         },
         errorMessage: `Failed to persist repo-mix.xml snapshot to GitHub: ${err.message}`,
         ...(skippedFiles ? { skippedFiles } : {})
@@ -293,7 +295,7 @@ export async function handleMixRequest(
     stats: {
       ...mixResult.stats,
       ...(recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {}),
-      ...(onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size } : {})
+      ...(onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size, ...(changedFilesCapped ? { changedFilesCapped: true } : {}) } : {})
     },
     ...(persistedCommitOid ? { persistedCommitOid } : {}),
     ...(skippedFiles ? { skippedFiles } : {})

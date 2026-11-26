@@ -318,10 +318,11 @@ export function buildFailedFileContexts(
     if (liveRaw) {
       const searchErrors = fileErrors.filter((e) => e.stage === 'SEARCH_REPLACE');
       const errorWindows = collectErrorLineWindows(searchErrors);
+      const allErrorWindows = hasNonSearchError ? collectErrorLineWindows(fileErrors) : errorWindows;
       const rawWindows =
         hasNonSearchError && postRaw && postRaw !== liveRaw
           ? [...errorWindows, ...computeDiffWindows(liveRaw.split('\n'), postRaw.split('\n'))]
-          : errorWindows;
+          : allErrorWindows;
       const built = buildSingleContext(path, liveRaw, rawWindows, fileBudget, 'live');
       if (built) {
         contexts.push(built.ctx);
