@@ -537,7 +537,6 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
     workerSecret: 'secret',
     includePaths: [],
     maxChunkChars: 85000,
-    autoPilot: true,
     includeRecentCommits: false,
   };
   const state = {

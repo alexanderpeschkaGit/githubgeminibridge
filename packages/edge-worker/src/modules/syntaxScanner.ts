@@ -29,7 +29,6 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
   'throw',
   'case',
   'in',
-  'of',
   'typeof',
   'void',
   'delete',
@@ -44,6 +43,7 @@ export interface BracketEntry {
   char: '(' | '[' | '{' | '${';
   line: number;
   col: number;
+  forHead?: boolean;
 }
 
 /**
@@ -152,7 +152,9 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
   let lastTokenWasString = false;
   let lastStringLine = 0;
   let lastWord = '';
+  let previousWord = '';
   let lastWordPrecededByDot = false;
+  let forHeadDepth = 0;
   let inIdentifier = false;
   let lastBangWasPostfix = false;
   let lastWasArrow = false;
@@ -279,7 +281,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
         (lastNonWhitespaceChar === '!' ? isBangRegex : regexPreceders.includes(lastNonWhitespaceChar));
       const isKeywordRegex =
         /[A-Za-z0-9_$]/.test(lastNonWhitespaceChar) &&
-        REGEX_PRECEDING_KEYWORDS.has(lastWord) &&
+        (REGEX_PRECEDING_KEYWORDS.has(lastWord) || (lastWord === 'of' && forHeadDepth > 0)) &&
         !lastWordPrecededByDot;
       const isRegex = lastNonWhitespaceChar === '' || isPrecederRegex || lastWasArrow || isKeywordRegex;
       if (isRegex) {
@@ -342,7 +344,9 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
     }
 
     if (ch === '(' || ch === '[' || ch === '{') {
-      bracketStack.push({ char: ch, line: currentLine, col: currentCol });
+      const isForHead = ch === '(' && !lastWordPrecededByDot && (lastWord === 'for' || (lastWord === 'await' && previousWord === 'for'));
+      bracketStack.push({ char: ch, line: currentLine, col: currentCol, forHead: isForHead });
+      if (isForHead) forHeadDepth++;
       lastTokenWasString = false;
       clearWordAndFlags(ch);
       i++; currentCol++;
@@ -351,6 +355,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
 
     if (ch === ')') {
       const top = bracketStack.pop();
+      if (top && top.forHead && forHeadDepth > 0) forHeadDepth--;
       if (!top) {
         errors.push({
           file: filePath, stage: 'OXC_SYNTAX', line: currentLine, column: currentCol,
@@ -407,6 +412,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
 
     if (/[A-Za-z0-9_$]/.test(ch)) {
       if (!inIdentifier) {
+        previousWord = lastWord;
         lastWordPrecededByDot = lastNonWhitespaceChar === '.';
         lastWord = ch;
         inIdentifier = true;

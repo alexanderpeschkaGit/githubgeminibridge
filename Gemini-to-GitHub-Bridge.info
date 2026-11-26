@@ -98,14 +98,14 @@ Before any change is committed to GitHub, the worker runs an in-memory validatio
 
 ---
 
-## 8. Self-Healing Closed Loop & Auto-Pilot Engine
+## 8. Self-Healing Manual Repair Prompt
 
-When preflight validation fails, the bridge enters a self-healing error recovery cycle:
+When preflight validation fails, the bridge offers a manual error-recovery path:
 
 - **Failure Packaging:** If linter errors exist, `/api/patch` responds with `status: "PREFLIGHT_FAILED"` along with file paths, line numbers, and error descriptions.
-- **Synthesized Prompt Injection:** The HUD parses the errors, constructs a targeted `#solve` correction prompt, and automatically injects it into the Gemini / AI Studio chat input.
-- **Auto-Pilot Mode:** If `Auto-Pilot` is checked, the HUD submits the prompt automatically up to a maximum safety threshold of `retryCount < 3`. A manual fallback button (`🔧 Send Self-Healing Prompt to Chat`) is available if Auto-Pilot is disabled.
-- **Queue Replacement:** When Gemini provides a corrected patch, the HUD deduplicates and automatically replaces the superseded faulty queue items with the new consolidated patch.
+- **Manual Prompt Injection:** The HUD parses the errors and builds a targeted `#solve` correction prompt (`injectManualRepairPrompt`). Clicking `🔧 Send Repair Prompt to Chat` inserts it into the Gemini / AI Studio chat input with `autoSubmit = false`; the user reviews and confirms sending. There is no automatic retry loop.
+- **Repair Counter:** Each inserted manual repair prompt increments the visible `Repair #N` indicator.
+- **Queue Replacement:** When Gemini provides a corrected patch, the HUD deduplicates and replaces the superseded faulty queue items with the new consolidated patch.
 
 ---
 

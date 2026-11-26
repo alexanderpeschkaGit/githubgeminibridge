@@ -54,8 +54,10 @@
 - `⚡ Apply All (1)` klicken. Erwartete Ergebnisse:
   - **`COMMITTED`** → weiter mit Schritt 5.
   - **`NO_CHANGES_NEEDED`** → die Änderung ist durch `28b5948`/`65dbd85` bereits enthalten. Ergebnis dokumentieren, kein weiterer Commit nötig; Plan endet mit „Patch obsolet“.
-  - **`PREFLIGHT_FAILED`** (`SEARCH_REPLACE`/`CUSTOM_RULE`/`OXC_SYNTAX`) → Meldung + Datei-/Zeilenbezug notieren. Bei `SEARCH_REPLACE` gegen den frischen Mix neu erzeugen (Schritt 3) oder Auto-Pilot-Self-Healing einmal zulassen (`retryCount < 3`).
+  - **`PREFLIGHT_FAILED`** (`SEARCH_REPLACE`/`CUSTOM_RULE`/`OXC_SYNTAX`) → Meldung + Datei-/Zeilenbezug notieren. Bei `SEARCH_REPLACE` gegen den frischen Mix neu erzeugen (Schritt 3) oder den manuellen Repair-Prompt über `🔧 Send Repair Prompt to Chat` einfügen (kein automatischer Retry).
   - **`GIT_CONFLICT`** → jetzt ein echter Befund: Branch wurde zwischen Mix und Patch bewegt. Meldung enthält `[validated <repo>@<branch>]`; wenn dort **nicht** `…-on-main@preview` steht, war die Konfiguration falsch → zurück zu Schritt 2.
+
+> [!NOTE] 2026-11-26: Der frühere `auto_pilot`-Modus (automatischer Self-Healing-Retry) wurde mit v0.80.38 entfernt. Repair-Prompts werden ausschließlich manuell über `🔧 Send Repair Prompt to Chat` eingefügt (`autoSubmit = false`; der Versand wird vom Nutzer bestätigt). Der historische Kontext dieses Retest-Plans bleibt erhalten.
 
 ### Schritt 5 — Ergebnis gegen GitHub verifizieren `[Score: 4/10 | Tier: FLASH]`
 - 5.1 Commit prüfen (read-only):

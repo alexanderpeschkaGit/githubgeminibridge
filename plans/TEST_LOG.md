@@ -752,3 +752,15 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [solve-20261126-review-fixes / release v0.80.38] node scripts/patches_and_tests/run-regressions.mjs: PASS (23/23 suites passed, exit 0)
 [solve-20261126-review-fixes / release v0.80.38] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [solve-20261126-review-fixes / release v0.80.38] GESAMTSTATUS: PASS
+
+[plan-20261126124421-gkuf / release v0.80.39] node scripts/patches_and_tests/test-self-healing-diagnostics.mjs: PASS (24k/3.2k prompt budget keeps Fix Instructions + importable contract; 200k diagnostics cap + single-entry cache stability)
+[plan-20261126124421-gkuf / release v0.80.39] node scripts/patches_and_tests/test-jsx-syntax-scan.mjs: PASS (contextual `of` division vs for-head regex, unclosed brace detected)
+[plan-20261126124421-gkuf / release v0.80.39] lexer corpus audit (packages/*/src + shared): PASS (70 files, 0 findings)
+[plan-20261126124421-gkuf / release v0.80.39] npm --prefix packages/userscript-hud run release:patch: PASS (0.80.38 -> 0.80.39 lockstep; dist/ & root gemini-bridge.user.js SHA256-identical; edge-worker package.json & src/index.ts synced)
+[plan-20261126124421-gkuf / release v0.80.39] typecheck (edge-worker, userscript-hud, local-cli): PASS (0 errors)
+[plan-20261126124421-gkuf / release v0.80.39] npm --prefix packages/edge-worker run build: PASS (packages/edge-worker/dist/worker.mjs rebuilt)
+[plan-20261126124421-gkuf / release v0.80.39] npm --prefix packages/local-cli run build: PASS (packages/local-cli/dist/cli.mjs rebuilt)
+[plan-20261126124421-gkuf / release v0.80.39] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed)
+[plan-20261126124421-gkuf / release v0.80.39] node scripts/patches_and_tests/run-regressions.mjs: PASS (23/23 suites passed, exit 0)
+[plan-20261126124421-gkuf / release v0.80.39] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261126124421-gkuf / release v0.80.39] GESAMTSTATUS: PASS

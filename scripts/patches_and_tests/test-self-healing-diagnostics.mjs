@@ -467,6 +467,63 @@ assert.match(
   'narrow overflow prompt carries the omission marker'
 );
 
+// 3c. Bounded path lists: 400 errors across 40 files with a 700-file target scope must not evict instructions
+const manyTargetFiles = Array.from(
+  { length: 700 },
+  (_, idx) => `src/targets/FeatureModule${String(idx).padStart(3, '0')}.ts`
+);
+const closedJsonFence = /```json[\s\S]*?```/;
+
+const largeBatchPrompt = buildSelfHealingPrompt(overflowErrors, 'owner/repo', 'main', OID_MAIN, 7, {
+  targetFiles: manyTargetFiles,
+});
+assert.ok(largeBatchPrompt.length <= 24_000, `large-batch prompt stays within 24k (got ${largeBatchPrompt.length})`);
+assert.ok(largeBatchPrompt.includes('Fix Instructions:'), 'large-batch prompt keeps Fix Instructions');
+assert.ok(
+  largeBatchPrompt.includes('directly importable Markdown/JSON patch block'),
+  'large-batch prompt keeps the importable contract'
+);
+assert.match(largeBatchPrompt, closedJsonFence, 'large-batch prompt keeps a closed json fence');
+assert.match(
+  largeBatchPrompt,
+  /more error\(s\) omitted to preserve prompt budget/,
+  'large-batch prompt keeps the omission marker'
+);
+assert.match(largeBatchPrompt, /\.\.\. \(\+\d+ more\)/, 'large-batch prompt caps the 700-file path lists');
+
+const narrowBatchPrompt = buildSelfHealingPrompt(overflowErrors, 'owner/repo', 'main', OID_MAIN, 7, {
+  targetFiles: manyTargetFiles.slice(0, 80),
+  maxPromptChars: 3_200,
+});
+assert.ok(narrowBatchPrompt.length <= 3_200, `narrow large-batch prompt stays within 3200 (got ${narrowBatchPrompt.length})`);
+assert.ok(narrowBatchPrompt.includes('Fix Instructions:'), 'narrow large-batch prompt keeps Fix Instructions');
+assert.ok(
+  narrowBatchPrompt.includes('directly importable Markdown/JSON patch block'),
+  'narrow large-batch prompt keeps the importable contract'
+);
+assert.match(narrowBatchPrompt, closedJsonFence, 'narrow large-batch prompt keeps a closed json fence');
+assert.match(
+  narrowBatchPrompt,
+  /more error\(s\) omitted to preserve prompt budget/,
+  'narrow large-batch prompt keeps the omission marker'
+);
+
+const smallBatchTargets = Array.from({ length: 10 }, (_, idx) => `src/small/BatchFile${idx}.ts`);
+const smallBatchPrompt = buildSelfHealingPrompt(overflowErrors.slice(0, 2), 'owner/repo', 'main', OID_MAIN, 1, {
+  targetFiles: smallBatchTargets,
+});
+assert.ok(smallBatchPrompt.includes('Whole-Batch Status Breakdown'), 'small batch still renders the whole-batch breakdown');
+assert.ok(
+  smallBatchPrompt.includes(`Target Files in Scope: ${smallBatchTargets.join(', ')}`),
+  'small batch keeps the exact comma-joined scope list'
+);
+assert.ok(
+  smallBatchPrompt.includes(
+    `Already Valid Files (keep intact in your single consolidated replacement JSON — nothing was committed) (10): ${smallBatchTargets.join(', ')}`
+  ),
+  'small batch keeps the exact comma-joined valid-file list'
+);
+
 // 4. Manual-only invariant verification
 const mockConfig = {
   workerUrl: 'https://example.workers.dev',
@@ -850,5 +907,42 @@ assert.deepEqual(
   ['getBranchHeadOid', 'fetchMultipleFilesViaGraphQL'],
   'unchanged-file diagnostics add zero extra GitHub subrequests'
 );
+
+// 8. Closest-match diagnostics: 200k size cap + single-entry parse reuse
+const diagnosticsBuild = await esbuild.build({
+  entryPoints: [path.join(ROOT, 'packages/edge-worker/src/modules/patchDiagnostics.ts')],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+});
+const diagnosticsModule = await import(
+  `data:text/javascript;base64,${Buffer.from(diagnosticsBuild.outputFiles[0].text).toString('base64')}`
+);
+const { findClosestSearchMatch, MAX_DIAGNOSTIC_FILE_CHARS } = diagnosticsModule;
+
+assert.equal(MAX_DIAGNOSTIC_FILE_CHARS, 200_000, 'exports the 200,000-char diagnostic cap');
+
+const oversizedResult = findClosestSearchMatch(
+  'x'.repeat(MAX_DIAGNOSTIC_FILE_CHARS + 1),
+  'const alpha = 1;'
+);
+assert.equal(oversizedResult.overlapPct, 0, 'oversized file returns overlapPct 0');
+assert.match(
+  oversizedResult.matchHint || '',
+  /File exceeds closest-match diagnostic cap \(200,000 chars\)/,
+  'oversized file returns the cap hint'
+);
+assert.equal(oversizedResult.actualLineStart, undefined, 'oversized file skips line resolution');
+
+const sampleFile = ['const alpha = 1;', 'const beta = 2;', 'const gamma = 3;'].join('\n');
+const sampleSearch = ['const alpha = 1;', 'const beta = 2;'].join('\n');
+const firstMatch = findClosestSearchMatch(sampleFile, sampleSearch);
+assert.equal(firstMatch.actualLineStart, 1, 'small exact block resolves actualLineStart');
+assert.equal(firstMatch.actualLineEnd, 2, 'small exact block resolves actualLineEnd');
+assert.match(firstMatch.matchHint || '', /Closest match at lines 1-2/, 'small exact block emits a matchHint');
+
+const secondMatch = findClosestSearchMatch(sampleFile, sampleSearch);
+assert.deepEqual(secondMatch, firstMatch, 'consecutive calls on identical content return identical results');
 
 console.log('PASS: self-healing ground-truth diagnostics and manual-only repair prompt contracts verified');

@@ -44,7 +44,6 @@ const configA = {
   includePaths: [],
   workerUrl: '',
   workerSecret: '',
-  autoPilot: false,
   persistToGitHub: false,
   maxChunkChars: 85000,
   includeRecentCommits: false,

@@ -355,7 +355,6 @@ function findByTag(root, tag) {
     workerSecret: 'secret123',
     includePaths: ['src/'],
     maxChunkChars: 85000,
-    autoPilot: true,
     includeRecentCommits: false,
   };
   const state = {
@@ -401,7 +400,6 @@ function findByTag(root, tag) {
     workerSecret: 'secret',
     includePaths: [],
     maxChunkChars: 85000,
-    autoPilot: true,
     includeRecentCommits: false,
   };
   const state = {
@@ -510,7 +508,6 @@ function findByTag(root, tag) {
     workerSecret: 'secret',
     includePaths: [],
     maxChunkChars: 85000,
-    autoPilot: true,
     includeRecentCommits: false,
   };
   const state = {
@@ -569,7 +566,6 @@ function findByTag(root, tag) {
     workerSecret: 'secret',
     includePaths: [],
     maxChunkChars: 85000,
-    autoPilot: true,
     includeRecentCommits: false,
   };
   const state = { headOid: HEAD_OID, targetHeadOid: null, targetHeadBranch: null };

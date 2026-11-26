@@ -856,6 +856,7 @@ var FULL_FILE_MAX_LINES = 140;
 var FULL_FILE_MAX_CHARS = 4500;
 var MAX_FILE_CONTEXT_CHARS = 4800;
 var MAX_TOTAL_CONTEXT_CHARS = 16e3;
+var MAX_DIAGNOSTIC_FILE_CHARS = 2e5;
 var CONTEXT_PADDING_LINES = 8;
 var FALLBACK_HEAD_LINES = 60;
 var MAX_CANDIDATE_STARTS = 320;
@@ -913,6 +914,7 @@ function collectCandidateStarts(normFileLines, fileLineTokens, normSearchLines, 
   }
   return Array.from(candidates);
 }
+var preparedFileCache = null;
 function findClosestSearchMatch(fileContent, search) {
   const normFile = fileContent.replace(/\r\n/g, "\n");
   const normSearch = search.replace(/\r\n/g, "\n");
@@ -922,9 +924,22 @@ function findClosestSearchMatch(fileContent, search) {
   if (!normFile || searchTokens.length === 0 && normSearchLines.every((l) => !l)) {
     return { overlapPct: 0 };
   }
-  const fileLines = normFile.split("\n");
-  const normFileLines = fileLines.map(normLine);
-  const fileLineTokens = fileLines.map(tokenize);
+  if (normFile.length > MAX_DIAGNOSTIC_FILE_CHARS) {
+    return {
+      overlapPct: 0,
+      matchHint: "File exceeds closest-match diagnostic cap (200,000 chars); regenerate the patch from a focused RepoMix excerpt."
+    };
+  }
+  if (!preparedFileCache || preparedFileCache.content !== normFile) {
+    const cacheLines = normFile.split("\n");
+    preparedFileCache = {
+      content: normFile,
+      fileLines: cacheLines,
+      normFileLines: cacheLines.map(normLine),
+      fileLineTokens: cacheLines.map(tokenize)
+    };
+  }
+  const { fileLines, normFileLines, fileLineTokens } = preparedFileCache;
   const windowLen = Math.min(searchLines.length, fileLines.length);
   const searchLineTokens = searchLines.map(tokenize);
   const starts = collectCandidateStarts(normFileLines, fileLineTokens, normSearchLines, searchTokens, windowLen);
@@ -1409,7 +1424,6 @@ var REGEX_PRECEDING_KEYWORDS = /* @__PURE__ */ new Set([
   "throw",
   "case",
   "in",
-  "of",
   "typeof",
   "void",
   "delete",
@@ -1506,7 +1520,9 @@ async function validateSyntaxInWorker(filePath, content) {
   let lastTokenWasString = false;
   let lastStringLine = 0;
   let lastWord = "";
+  let previousWord = "";
   let lastWordPrecededByDot = false;
+  let forHeadDepth = 0;
   let inIdentifier = false;
   let lastBangWasPostfix = false;
   let lastWasArrow = false;
@@ -1706,7 +1722,7 @@ async function validateSyntaxInWorker(filePath, content) {
       const regexPreceders = "=([{:;,?!&|+-*^~<%";
       const isBangRegex = lastNonWhitespaceChar === "!" && !lastBangWasPostfix;
       const isPrecederRegex = lastNonWhitespaceChar !== "" && (lastNonWhitespaceChar === "!" ? isBangRegex : regexPreceders.includes(lastNonWhitespaceChar));
-      const isKeywordRegex = /[A-Za-z0-9_$]/.test(lastNonWhitespaceChar) && REGEX_PRECEDING_KEYWORDS.has(lastWord) && !lastWordPrecededByDot;
+      const isKeywordRegex = /[A-Za-z0-9_$]/.test(lastNonWhitespaceChar) && (REGEX_PRECEDING_KEYWORDS.has(lastWord) || lastWord === "of" && forHeadDepth > 0) && !lastWordPrecededByDot;
       const isRegex = lastNonWhitespaceChar === "" || isPrecederRegex || lastWasArrow || isKeywordRegex;
       if (isRegex) {
         state = "REGEX";
@@ -1770,7 +1786,9 @@ async function validateSyntaxInWorker(filePath, content) {
       });
     }
     if (ch === "(" || ch === "[" || ch === "{") {
-      bracketStack.push({ char: ch, line: currentLine, col: currentCol });
+      const isForHead = ch === "(" && !lastWordPrecededByDot && (lastWord === "for" || lastWord === "await" && previousWord === "for");
+      bracketStack.push({ char: ch, line: currentLine, col: currentCol, forHead: isForHead });
+      if (isForHead) forHeadDepth++;
       lastTokenWasString = false;
       clearWordAndFlags(ch);
       i++;
@@ -1779,6 +1797,7 @@ async function validateSyntaxInWorker(filePath, content) {
     }
     if (ch === ")") {
       const top = bracketStack.pop();
+      if (top && top.forHead && forHeadDepth > 0) forHeadDepth--;
       if (!top) {
         errors.push({
           file: filePath,
@@ -1875,6 +1894,7 @@ async function validateSyntaxInWorker(filePath, content) {
     }
     if (/[A-Za-z0-9_$]/.test(ch)) {
       if (!inIdentifier) {
+        previousWord = lastWord;
         lastWordPrecededByDot = lastNonWhitespaceChar === ".";
         lastWord = ch;
         inIdentifier = true;
@@ -4633,7 +4653,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "0.80.38",
+        version: "0.80.39",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))

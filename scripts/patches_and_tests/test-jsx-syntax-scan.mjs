@@ -52,6 +52,11 @@ const validJsx = {
   'arrow regex with paren': 'const fn = (s: string) => /\\(/.test(s);',
   'return negated regex': 'export function f(s: string) { return !/\\(/.test(s); }',
   'member return division': 'export const x = obj.return / (a / b);',
+  'contextual of division': 'const of = 2; const y = of / 2;',
+  'for of regex': 'for (const x of /x/.exec(s) || []) {}',
+  'for await of regex': 'async function f(){ for await (const x of /x/.exec(s) || []) {} }',
+  'member for division': 'obj.for / 2',
+  'member of division': 'obj.of / 2',
 };
 for (const [name, code] of Object.entries(validJsx)) {
   const found = await errors(TSX, code);
@@ -65,6 +70,9 @@ assert.ok(unbalancedJsx.some((e) => /Unclosed parenthesis/.test(e.message)), JSO
 
 const unbalancedTs = await errors(TS, 'export function A() { return 1; ');
 assert.ok(unbalancedTs.some((e) => /Unclosed brace/.test(e.message)), JSON.stringify(unbalancedTs));
+
+const contextualOf = await errors(TS, 'const of = 2; const y = of / 2; if (x) {');
+assert.ok(contextualOf.some((e) => /Unclosed brace/.test(e.message)), JSON.stringify(contextualOf));
 
 const conflict = await errors(TS, 'const a = 1;\n<<<<<<< HEAD\nconst b = 2;\n=======\nconst c = 3;\n>>>>>>> branch\n');
 assert.equal(conflict.filter((e) => /merge conflict marker/i.test(e.message)).length, 3, JSON.stringify(conflict));

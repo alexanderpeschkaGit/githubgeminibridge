@@ -353,7 +353,6 @@ function makeParts(count) {
       branch: 'main',
       targetBranch: '',
       includePaths: '',
-      autoPilot: false,
       persistToGithub: false,
       maxChunkChars: 85_000,
       includeRecentCommits: false,

@@ -494,7 +494,6 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     branch: 'main',
     targetBranch: '',
     includePaths: [],
-    autoPilot: false,
     persistToGitHub: false,
     maxChunkChars: 950000,
     includeRecentCommits: false,

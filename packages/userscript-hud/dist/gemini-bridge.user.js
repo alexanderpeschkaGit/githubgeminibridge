@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.38
+// @version      0.80.39
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -2640,6 +2640,28 @@ ${promptText}` : promptText).replace(/\u200B/g, "");
     }
     return `${kept.join("\n")}${markerFor(keptErrors)}`;
   }
+  var MAX_PATH_LIST_ITEMS = 40;
+  var MAX_PATH_LIST_CHARS = 1200;
+  var MIN_ERROR_BUDGET = 400;
+  function formatPathList(paths) {
+    if (paths.length === 0) return "";
+    const joined = paths.join(", ");
+    if (paths.length <= MAX_PATH_LIST_ITEMS && joined.length <= MAX_PATH_LIST_CHARS) return joined;
+    const kept = [];
+    let used = 0;
+    for (const item of paths.slice(0, MAX_PATH_LIST_ITEMS)) {
+      const add = (kept.length > 0 ? 2 : 0) + item.length;
+      if (kept.length > 0 && used + add > MAX_PATH_LIST_CHARS) break;
+      kept.push(item);
+      used += add;
+    }
+    const omitted = paths.length - kept.length;
+    const suffix = omitted > 0 ? `, ... (+${omitted} more)` : "";
+    const joinedKept = kept.join(", ");
+    if (joinedKept.length + suffix.length <= MAX_PATH_LIST_CHARS) return `${joinedKept}${suffix}`;
+    const room = Math.max(0, MAX_PATH_LIST_CHARS - suffix.length - 3);
+    return `${joinedKept.slice(0, room)}...${suffix}`;
+  }
   function formatGroupedErrors(errors) {
     const errorsByFile = /* @__PURE__ */ new Map();
     for (const err of errors) {
@@ -2713,15 +2735,15 @@ REJECTED POST-PATCH RESULT (uncommitted in-memory output where preflight failed 
     const effectiveBranch = options?.evaluatedBranch?.trim() || options?.targetBranch?.trim() || branch;
     const effectiveHeadOid = options?.evaluatedHeadOid?.trim() || headOid || "(unknown)";
     const targetFiles = (options?.targetFiles || []).filter(Boolean);
-    const targetFilesStr = targetFiles.length > 0 ? targetFiles.join(", ") : "(resolve all affected files from errors below)";
+    const targetFilesStr = targetFiles.length > 0 ? formatPathList(targetFiles) : "(resolve all affected files from errors below)";
     const { groupedText, errorsByFile } = formatGroupedErrors(errors);
     const errorFiles = Array.from(errorsByFile.keys());
     const errorFileSet = new Set(errorFiles);
     const validFiles = targetFiles.filter((file) => !errorFileSet.has(file));
     const batchBreakdownSection = validFiles.length > 0 ? `
 Whole-Batch Status Breakdown:
-- Files With Errors (${errorFiles.length}): ${errorFiles.join(", ")}
-- Already Valid Files (keep intact in your single consolidated replacement JSON \u2014 nothing was committed) (${validFiles.length}): ${validFiles.join(", ")}
+- Files With Errors (${errorFiles.length}): ${formatPathList(errorFiles)}
+- Already Valid Files (keep intact in your single consolidated replacement JSON \u2014 nothing was committed) (${validFiles.length}): ${formatPathList(validFiles)}
 ` : "";
     const contexts = options?.fileContexts || [];
     const liveContexts = contexts.filter((ctx) => ctx.source !== "post_patch");
@@ -2739,12 +2761,12 @@ Whole-Batch Status Breakdown:
 ${fullContentEligible.length > 0 ? "6" : "5"}. Syntax & Ground-Truth Rule: Nothing was committed; "search" anchors for existing files MUST come verbatim from LIVE FILE GROUND TRUTH (never from REJECTED POST-PATCH RESULT). For any "(Opened at line X, col Y)" bracket mismatch, inspect the full opening-to-closing span.` : "";
     const commitMessage = options?.originalCommitMessage?.trim() || `fix: resolve preflight linter errors (repair #${retryAttempt})`;
     const maxChars = options?.maxPromptChars && options.maxPromptChars > 0 ? options.maxPromptChars : MAX_SELF_HEALING_PROMPT_CHARS;
-    const promptHeader = `#solve Linter & Preflight Repair Prompt (Repair #${retryAttempt})
+    const renderPromptHeader = (scopeStr, breakdownSection) => `#solve Linter & Preflight Repair Prompt (Repair #${retryAttempt})
 
 The previous patch for repository "${repo}" on branch "${effectiveBranch}" was rejected during preflight validation.
 Evaluated HEAD commit: "${effectiveHeadOid}".
-Target Files in Scope: ${targetFilesStr}
-${batchBreakdownSection}
+Target Files in Scope: ${scopeStr}
+${breakdownSection}
 Aggregated Preflight & Snippet Errors (${errors.length}):
 `;
     const promptInstructions = `
@@ -2772,6 +2794,15 @@ Fix Instructions:
 }
 \`\`\`${escalationInstruction}${syntaxInstruction}
 `;
+    const headerBudget = maxChars - MIN_ERROR_BUDGET;
+    const minimalScope = targetFiles.length > 0 ? `${targetFiles.length} files (first: ${targetFiles[0]}, last: ${targetFiles[targetFiles.length - 1]})` : "(resolve all affected files from errors below)";
+    let promptHeader = renderPromptHeader(targetFilesStr, batchBreakdownSection);
+    if (promptHeader.length + promptInstructions.length > headerBudget) {
+      promptHeader = renderPromptHeader(targetFilesStr, "");
+    }
+    if (promptHeader.length + promptInstructions.length > headerBudget) {
+      promptHeader = renderPromptHeader(minimalScope, "");
+    }
     const errorBudget = Math.max(0, maxChars - promptHeader.length - promptInstructions.length);
     const budgetedErrors = capGroupedErrorText(groupedText, errorBudget, errors.length);
     const corePrompt = `${promptHeader}${budgetedErrors}${promptInstructions}`;
@@ -2783,7 +2814,9 @@ Fix Instructions:
       maxChars - corePrompt.length
     );
     const fullPrompt = `${corePrompt}${groundTruth}`;
-    return fullPrompt.length <= maxChars ? fullPrompt : fullPrompt.slice(0, maxChars);
+    if (fullPrompt.length <= maxChars) return fullPrompt;
+    const groundTruthBudget = Math.max(0, maxChars - corePrompt.length);
+    return `${corePrompt}${groundTruth.slice(0, groundTruthBudget)}`;
   }
   function injectManualRepairPrompt(errors, cfg, state, options) {
     if (!Array.isArray(errors) || errors.length === 0) {

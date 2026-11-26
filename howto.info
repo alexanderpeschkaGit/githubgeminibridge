@@ -19,7 +19,7 @@ A practical step-by-step operational guide for the daily development workflow: f
    - **Branch:** Source branch (base revision for diff checks and commits).
    - **Target Branch (optional):** Separate destination branch for commits. If left empty, commits are applied directly to `Branch`.
    - **Account Switch (`👤 Account 1 / 2`):** Quick 1-click toggling between configured accounts with automatic owner-classification. Commits to unauthenticated foreign owners are blocked in the UI.
-   - **Toggles:** `Auto-Pilot` (automated self-healing retries), `Include Paths` (comma-separated subfolder filter), `Max Chunk Chars` (default 85,000), `🕒 Volatile Files & Recent Commits` (opt-in metadata).
+   - **Toggles:** `Include Paths` (comma-separated subfolder filter), `Max Chunk Chars` (default 85,000), `🕒 Last Commits` (opt-in recent-commit metadata) and `🕒 Only Last Commits` with a 1–50 count (default 30; both modes are mutually exclusive).
 
 ---
 
@@ -104,7 +104,7 @@ As Gemini streams its answer, the userscript automatically harvests valid patche
    - Runs a non-destructive dry-run across the entire queue via `/api/patch` with `dryRun: true`.
    - Verifies relative paths, search anchors, AST syntax, and custom lint rules in memory (no branch creation, no git commit written).
    - If preflight passes, the queue remains intact; you can proceed to click **`⚡ Apply All`**.
-   - If errors occur, issues are displayed clearly. When **Auto-Pilot** is enabled, the HUD automatically submits a `#solve` prompt into the chat for self-healing. The button **`🔧 Send Self-Healing Prompt to Chat`** serves as a manual alternative if Auto-Pilot is disabled.
+   - If errors occur, issues are displayed clearly with file/line references. Click **`🔧 Send Repair Prompt to Chat`** to insert a targeted `#solve` repair prompt into the chat composer with `autoSubmit = false`; nothing is sent until you confirm, and the HUD shows the manual attempt counter as `Repair #N`.
 
 2. **Commit Changes (`⚡ Apply All (N)`):**
    - Click **`⚡ Apply All`** in the queue header to validate and commit all queued changes.
@@ -143,9 +143,9 @@ As Gemini streams its answer, the userscript automatically harvests valid patche
 - **Repo/Branch Scoped OIDs:** Snapshot OIDs in local storage are bound to `repo#branch`. Switching repository or branch resets mismatched OIDs to prevent false conflict alerts.
 - Dependent patches must be queued in chronological FIFO order: older patches first, followed by patches building upon those modifications.
 
-### 🤖 Auto-Pilot and Self-Healing Engine
+### 🤖 Self-Healing Manual Repair Prompt
 - A red preflight failure block indicates a validation problem (e.g. mismatched search anchor, missing export, or syntax error). No commits are written to the repository when preflight fails.
-- When **Auto-Pilot** is checked (and retries < 3), the HUD automatically synthesizes a corrective `#solve` prompt with file paths, line numbers, and error descriptions, injecting and submitting it into the chat.
+- Click **`🔧 Send Repair Prompt to Chat`**: the HUD synthesizes a corrective `#solve` prompt with file paths, line numbers, and error descriptions and inserts it with `autoSubmit = false`. Nothing is sent until you confirm; there is no automatic retry loop, and each manual attempt is tracked as `Repair #N`.
 - Gemini provides a corrected patch that is harvested by the userscript, replacing the superseded faulty queue entries automatically.
 
 ---

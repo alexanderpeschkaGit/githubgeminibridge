@@ -87,7 +87,7 @@
     },
     {
       "id": 9,
-      "name": "Stage 4 Pre-Flight Linter (linter.ts) & HUD Self-Healing Loop (retryCount < 3) Contracts",
+      "name": "Stage 4 Pre-Flight Linter (linter.ts), Ground-Truth Diagnostics & Manual-Only Repair Contracts",
       "pass": true,
       "hasValidateSyntax": true,
       "hasRunCustomRules": true,

@@ -4,6 +4,7 @@ export const FULL_FILE_MAX_LINES = 140;
 export const FULL_FILE_MAX_CHARS = 4_500;
 export const MAX_FILE_CONTEXT_CHARS = 4_800;
 export const MAX_TOTAL_CONTEXT_CHARS = 16_000;
+export const MAX_DIAGNOSTIC_FILE_CHARS = 200_000;
 export const CONTEXT_PADDING_LINES = 8;
 const FALLBACK_HEAD_LINES = 60;
 const MAX_CANDIDATE_STARTS = 320;
@@ -83,6 +84,15 @@ function collectCandidateStarts(
   return Array.from(candidates);
 }
 
+interface PreparedDiagnosticFile {
+  content: string;
+  fileLines: string[];
+  normFileLines: string[];
+  fileLineTokens: string[][];
+}
+
+let preparedFileCache: PreparedDiagnosticFile | null = null;
+
 /** Bounded sliding-window matcher returning 1-based line bounds and first-diff hint. */
 export function findClosestSearchMatch(fileContent: string, search: string): ClosestSearchMatch {
   const normFile = fileContent.replace(/\r\n/g, '\n');
@@ -93,10 +103,23 @@ export function findClosestSearchMatch(fileContent: string, search: string): Clo
   if (!normFile || (searchTokens.length === 0 && normSearchLines.every((l) => !l))) {
     return { overlapPct: 0 };
   }
+  if (normFile.length > MAX_DIAGNOSTIC_FILE_CHARS) {
+    return {
+      overlapPct: 0,
+      matchHint: 'File exceeds closest-match diagnostic cap (200,000 chars); regenerate the patch from a focused RepoMix excerpt.'
+    };
+  }
 
-  const fileLines = normFile.split('\n');
-  const normFileLines = fileLines.map(normLine);
-  const fileLineTokens = fileLines.map(tokenize);
+  if (!preparedFileCache || preparedFileCache.content !== normFile) {
+    const cacheLines = normFile.split('\n');
+    preparedFileCache = {
+      content: normFile,
+      fileLines: cacheLines,
+      normFileLines: cacheLines.map(normLine),
+      fileLineTokens: cacheLines.map(tokenize)
+    };
+  }
+  const { fileLines, normFileLines, fileLineTokens } = preparedFileCache;
   const windowLen = Math.min(searchLines.length, fileLines.length);
   const searchLineTokens = searchLines.map(tokenize);
   const starts = collectCandidateStarts(normFileLines, fileLineTokens, normSearchLines, searchTokens, windowLen);
