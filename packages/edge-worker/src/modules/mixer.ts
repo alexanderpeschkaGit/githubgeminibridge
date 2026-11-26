@@ -175,6 +175,7 @@ export async function handleMixRequest(
   let headOid = scan.headOid;
   const fileTreeEntries = scan.fileTreeEntries;
   const files = scan.files;
+  const missingIncludePaths = scan.missingIncludePaths;
 
   // Guarantee 40-character headOid
   if (!headOid || !/^[0-9a-fA-F]{40}$/.test(headOid)) {
@@ -209,6 +210,26 @@ export async function handleMixRequest(
         ...(emptyScanSkippedFiles ? { skippedFiles: emptyScanSkippedFiles } : {})
       };
     }
+  }
+
+  // Normal-mode inclusion guard: a scan that keeps zero includable files is never a usable mix.
+  const includableFiles = files.filter(
+    (file) => file.path !== '.repomixignore' && file.path !== '.repomixignore.cf'
+  );
+  if (includableFiles.length === 0) {
+    const missingIncludesClause =
+      missingIncludePaths && missingIncludePaths.length > 0
+        ? ` Include path(s) not found in ${owner}/${repo}@${resolvedBranch}: ${missingIncludePaths.join(', ')}.`
+        : '';
+    return {
+      status: 'ERROR',
+      headOid,
+      xmlContent: '',
+      stats: { fileCount: 0, estimatedTokens: 0 },
+      errorMessage: `RepoMix produced 0 includable files for ${owner}/${repo}@${resolvedBranch}.${missingIncludesClause} The repository may be empty, or all matching files are filtered out by built-in noise rules, .repomixignore, the 512 KB/file limit, or binary detection. Adjust Include Paths, .repomixignore, or choose another branch.`,
+      ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
+      ...(scan.skippedFiles && scan.skippedFiles.length > 0 ? { skippedFiles: scan.skippedFiles } : {})
+    };
   }
 
   // Fetch recent commits & volatile files only on explicit opt-in (default: false)
@@ -260,6 +281,7 @@ export async function handleMixRequest(
       xmlContent: '',
       stats: { fileCount: 0, estimatedTokens: 0 },
       errorMessage: err.message || 'Failed to build chunked mix XML',
+      ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
       ...(scan.skippedFiles && scan.skippedFiles.length > 0 ? { skippedFiles: scan.skippedFiles } : {})
     };
   }
@@ -296,6 +318,7 @@ export async function handleMixRequest(
           ...(onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size, ...(changedFilesCapped ? { changedFilesCapped: true } : {}) } : {})
         },
         errorMessage: `Failed to persist repo-mix.xml snapshot to GitHub: ${err.message}`,
+        ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
         ...(skippedFiles ? { skippedFiles } : {})
       };
     }
@@ -317,6 +340,7 @@ export async function handleMixRequest(
       ...(onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size, ...(changedFilesCapped ? { changedFilesCapped: true } : {}) } : {})
     },
     ...(persistedCommitOid ? { persistedCommitOid } : {}),
+    ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
     ...(skippedFiles ? { skippedFiles } : {})
   };
 }

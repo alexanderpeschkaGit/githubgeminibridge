@@ -30,7 +30,17 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
       });
 
       const res = await requestRepoMix(config);
-      if (res.status === 'OK' && (res.parts?.length || res.xmlContent)) {
+      const missingIncludes = res.missingIncludePaths || [];
+      const missingIncludesNotice = missingIncludes.length > 0
+        ? ` | ⚠️ Include path(s) not found: ${missingIncludes.join(', ')} — check the Include Paths field`
+        : '';
+      const includedFileCount = res.parts && res.parts.length > 0
+        ? res.parts.reduce((total, part) => total + (part.stats?.fileCount ?? 0), 0)
+        : (res.stats?.fileCount ?? 0);
+      const hasInjectablePayload =
+        (res.parts?.length ?? 0) > 0 || (res.xmlContent || '').trim().length > 0;
+
+      if (res.status === 'OK' && includedFileCount > 0 && hasInjectablePayload) {
         setSourceHeadOid(config, state, res.headOid);
         clearTargetOidState(state);
         try {
@@ -83,7 +93,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
           updateState({
             status: 'IDLE',
             continuationQueue: nextContinuation,
-            statusMessage: `✅ Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}`,
+            statusMessage: `✅ Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}`,
           });
         } else {
           injected = await injectRepoMixFile(res.xmlContent);
@@ -91,9 +101,18 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
           updateState({
             status: 'IDLE',
             continuationQueue: nextContinuation,
-            statusMessage: `✅ Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}`,
+            statusMessage: `✅ Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}`,
           });
         }
+      } else if (res.status === 'OK') {
+        const skipped = res.skippedFiles || [];
+        const skippedNotice = skipped.length > 0
+          ? ` | Skipped ${skipped.length} file(s) (add to .repomixignore.cf or narrow includePaths)`
+          : '';
+        updateState({
+          status: 'ERROR',
+          statusMessage: `⚠️ RepoMix produced 0 files — nothing was injected.${missingIncludesNotice}${skippedNotice} Check Include Paths, .repomixignore and the branch.`,
+        });
       } else {
         const skipped = res.skippedFiles || [];
         const skippedNotice = skipped.length > 0
@@ -101,7 +120,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
           : '';
         updateState({
           status: 'ERROR',
-          statusMessage: `❌ Mix error: ${res.errorMessage || 'Unknown error'}${skippedNotice}`,
+          statusMessage: `❌ Mix error: ${res.errorMessage || 'Unknown error'}${skippedNotice}${missingIncludesNotice}`,
         });
       }
     } catch (err: any) {

@@ -101,6 +101,7 @@ export interface MixResponse {
   persistedCommitOid?: string; // Falls persistToGitHub === true ausgeführt wurde
   errorMessage?: string;       // Fehlerbeschreibung bei status === "ERROR"
   skippedFiles?: SkippedFile[];
+  missingIncludePaths?: string[];
 }
 
 // ==========================================

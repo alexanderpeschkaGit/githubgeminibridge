@@ -113,6 +113,11 @@ const LOCAL_SUITES = [
     finding: 'Negation excludes, noise ignores, CRLF normalization, greedy backfill, compact parts 2..N, and unrecoverable-only manifest',
   },
   {
+    id: 'mix-empty-and-missing-includes',
+    script: 'test-mix-empty-and-missing-includes.mjs',
+    finding: 'Zero-file RepoMix guard, missing include-path detection and HUD no-injection wiring',
+  },
+  {
     id: 'aistudio-platform-limits',
     script: 'test-aistudio-platform-limits.mjs',
     finding: 'Platform-adaptive RepoMix limits (Gemini 100k/10+40 vs AI Studio 1M/50+100), ladder escalation, and HUD platform/storage isolation',

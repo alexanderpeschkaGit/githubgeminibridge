@@ -21,6 +21,7 @@ export interface TarScanResult {
   fileTreeEntries: string[];
   files: { path: string; content: string }[];
   skippedFiles?: Array<{ path: string; reason: 'too_large' | 'stream_cap'; bytes?: number; chars?: number }>;
+  missingIncludePaths?: string[];
 }
 
 /**
@@ -179,6 +180,8 @@ export async function scanTarGzipStream(
   const textDecoder = new TextDecoder();
   const skippedFiles: Array<{ path: string; reason: 'too_large' | 'stream_cap'; bytes?: number; chars?: number }> = [];
   let totalCollectedBytes = 0;
+  const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
+  const pendingIncludes = new Set(positiveIncludes);
 
   // Read next chunk into buffer if needed
   async function ensureBytes(count: number): Promise<boolean> {
@@ -312,6 +315,16 @@ export async function scanTarGzipStream(
         continue;
       }
 
+      // Existence check for positive include prefixes before any ignore/size/binary filter.
+      if (pendingIncludes.size > 0) {
+        const normalizedEntryPath = relPath.replace(/^\.?\/+/, '');
+        for (const includePrefix of pendingIncludes) {
+          if (normalizedEntryPath.startsWith(includePrefix)) {
+            pendingIncludes.delete(includePrefix);
+          }
+        }
+      }
+
       // Early skip if dynamic ignore patterns already matched
       if (
         dynamicIgnorePatterns.length > 0 &&
@@ -394,5 +407,11 @@ export async function scanTarGzipStream(
     }
   }
 
-  return { headOid, fileTreeEntries, files, skippedFiles: skippedFiles.length > 0 ? skippedFiles : undefined };
+  return {
+    headOid,
+    fileTreeEntries,
+    files,
+    skippedFiles: skippedFiles.length > 0 ? skippedFiles : undefined,
+    ...(pendingIncludes.size > 0 ? { missingIncludePaths: [...pendingIncludes] } : {}),
+  };
 }

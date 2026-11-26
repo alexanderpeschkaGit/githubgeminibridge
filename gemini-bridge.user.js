@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.39
+// @version      0.80.40
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -2816,7 +2816,8 @@ Fix Instructions:
     const fullPrompt = `${corePrompt}${groundTruth}`;
     if (fullPrompt.length <= maxChars) return fullPrompt;
     const groundTruthBudget = Math.max(0, maxChars - corePrompt.length);
-    return `${corePrompt}${groundTruth.slice(0, groundTruthBudget)}`;
+    const capped = `${corePrompt}${groundTruth.slice(0, groundTruthBudget)}`;
+    return capped.length <= maxChars ? capped : capped.slice(0, maxChars);
   }
   function injectManualRepairPrompt(errors, cfg, state, options) {
     if (!Array.isArray(errors) || errors.length === 0) {
@@ -3393,7 +3394,11 @@ Fix Instructions:
           continuationQueue: []
         });
         const res = await requestRepoMix(config);
-        if (res.status === "OK" && (res.parts?.length || res.xmlContent)) {
+        const missingIncludes = res.missingIncludePaths || [];
+        const missingIncludesNotice = missingIncludes.length > 0 ? ` | \u26A0\uFE0F Include path(s) not found: ${missingIncludes.join(", ")} \u2014 check the Include Paths field` : "";
+        const includedFileCount = res.parts && res.parts.length > 0 ? res.parts.reduce((total, part) => total + (part.stats?.fileCount ?? 0), 0) : res.stats?.fileCount ?? 0;
+        const hasInjectablePayload = (res.parts?.length ?? 0) > 0 || (res.xmlContent || "").trim().length > 0;
+        if (res.status === "OK" && includedFileCount > 0 && hasInjectablePayload) {
           setSourceHeadOid(config, state, res.headOid);
           clearTargetOidState(state);
           try {
@@ -3423,7 +3428,7 @@ Fix Instructions:
             updateState({
               status: "IDLE",
               continuationQueue: nextContinuation,
-              statusMessage: `\u2705 Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}`
+              statusMessage: `\u2705 Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}`
             });
           } else {
             injected = await injectRepoMixFile(res.xmlContent);
@@ -3431,15 +3436,22 @@ Fix Instructions:
             updateState({
               status: "IDLE",
               continuationQueue: nextContinuation,
-              statusMessage: `\u2705 Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}`
+              statusMessage: `\u2705 Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}`
             });
           }
+        } else if (res.status === "OK") {
+          const skipped = res.skippedFiles || [];
+          const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s) (add to .repomixignore.cf or narrow includePaths)` : "";
+          updateState({
+            status: "ERROR",
+            statusMessage: `\u26A0\uFE0F RepoMix produced 0 files \u2014 nothing was injected.${missingIncludesNotice}${skippedNotice} Check Include Paths, .repomixignore and the branch.`
+          });
         } else {
           const skipped = res.skippedFiles || [];
           const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s) (add to .repomixignore.cf or narrow includePaths)` : "";
           updateState({
             status: "ERROR",
-            statusMessage: `\u274C Mix error: ${res.errorMessage || "Unknown error"}${skippedNotice}`
+            statusMessage: `\u274C Mix error: ${res.errorMessage || "Unknown error"}${skippedNotice}${missingIncludesNotice}`
           });
         }
       } catch (err) {
