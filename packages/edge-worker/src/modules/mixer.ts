@@ -1,10 +1,23 @@
-import type { MixRequest, MixResponse } from '../types';
+import { getPlatformMixLimits, type MixRequest, type MixResponse } from '../types';
 import { clampLastCommitsCount } from '../../../../shared/mixLimits';
 import { normalizeIncludeFileList, normalizeRepoPath } from '../../../../shared/repoPaths';
 import { parseRepoOwner, getBranchHeadOid, commitSingleFileViaGraphQL, BranchNotFoundError } from '../utils/github';
-import { buildChunkedMixXml, ONLY_LAST_COMMITS_METADATA_CHARS } from './mixChunker';
+import {
+  buildChunkedMixXml,
+  DEFAULT_MIX_INSTRUCTIONS,
+  MAX_RECENT_COMMITS_CHARS,
+  ONLY_LAST_COMMITS_METADATA_CHARS,
+} from './mixChunker';
+import {
+  computeEffectiveDiffBudget,
+  DIFF_REVIEW_INSTRUCTION,
+  formatChangedFilesDiffXml,
+  type ChangedFileDiff,
+} from './mixDiff';
+import { expandRelatedPaths } from './mixRelated';
+import { capFileTree } from './mixSelection';
 import { fetchOnlyLastCommits, fetchRecentCommitsAndVolatileFiles } from './recentCommits';
-import { scanTarGzipStream, TarScanError, type TarScanResult } from './mixerTarScan';
+import { isDefaultIgnoredPath, scanTarGzipStream, TarScanError, type TarScanResult } from './mixerTarScan';
 
 // Preserve the historical module surface for existing importers.
 export { escapeCdata, shouldSkipTarEntry, extractHeadOidFromPaxHeader } from './mixerTarScan';
@@ -78,6 +91,8 @@ export async function handleMixRequest(
   const requestedIncludeFiles = normalizeIncludeFileList(req.includeFiles);
   const includeFileSet = requestedIncludeFiles.length > 0 ? new Set(requestedIncludeFiles) : undefined;
   const onlyLastCommits = req.onlyLastCommits === true;
+  const includeDiffs = req.includeDiffs === true && onlyLastCommits;
+  const includeRelatedFiles = req.includeRelatedFiles === true && onlyLastCommits;
   const requestedOnlyCount = clampLastCommitsCount(req.recentCommitsCount);
   const onlyCommitsPromise = onlyLastCommits
     ? fetchOnlyLastCommits(owner, repo, resolvedBranch, githubToken, requestedOnlyCount)
@@ -116,9 +131,15 @@ export async function handleMixRequest(
   }
 
   let onlyPaths: ReadonlySet<string> | undefined;
+  let changedSet: ReadonlySet<string> | undefined;
+  let relatedSet: ReadonlySet<string> | undefined;
   let onlyCommitsText = '';
   let onlyCommitsCount = 0;
   let changedFilesCapped = false;
+  let changedFilesForDiff: ChangedFileDiff[] = [];
+  let diffBaseOid = '';
+  let diffNewestOid = '';
+  let diffIncludesRootCommit = false;
   if (onlyLastCommits && onlyCommitsPromise) {
     const commitsResult = await onlyCommitsPromise;
     if (commitsResult.failed) {
@@ -150,9 +171,15 @@ export async function handleMixRequest(
         errorMessage: `Only Last Commits mode found no changed file paths in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}. The selected window may contain only an empty root commit; choose another branch, increase the commit count, or disable "Only Last Commits".`
       };
     }
-    onlyPaths = new Set(changedPaths);
+    changedSet = new Set(changedPaths);
+    relatedSet = includeRelatedFiles ? new Set(expandRelatedPaths(changedPaths)) : new Set<string>();
+    onlyPaths = relatedSet.size > 0 ? new Set([...changedPaths, ...relatedSet]) : changedSet;
     onlyCommitsText = commitsResult.xmlContent;
     onlyCommitsCount = commitsResult.commits.length;
+    changedFilesForDiff = commitsResult.changedFiles;
+    diffBaseOid = commitsResult.baseOid;
+    diffNewestOid = commitsResult.newestOid;
+    diffIncludesRootCommit = commitsResult.includesRootCommit;
   }
 
   let scan: TarScanResult;
@@ -209,10 +236,14 @@ export async function handleMixRequest(
     }
   }
 
-  // Only-mode inclusion guard: a successful scan that keeps zero non-ignore files is useless.
-  if (onlyLastCommits && onlyPaths) {
-    const includedFileCount = files.filter((file) => isIncludableFile(file.path)).length;
-    if (includedFileCount === 0) {
+  // Only-mode inclusion guard: require at least one surviving changed (or explicitly included) file.
+  if (onlyLastCommits && onlyPaths && changedSet) {
+    const survivingChangedCount = files.filter((file) => {
+      if (!isIncludableFile(file.path)) return false;
+      const canonical = normalizeRepoPath(file.path);
+      return changedSet!.has(canonical) || includeFileSet?.has(canonical) === true;
+    }).length;
+    if (survivingChangedCount === 0) {
       const emptyScanSkippedFiles =
         scan.skippedFiles && scan.skippedFiles.length > 0 ? scan.skippedFiles : undefined;
       return {
@@ -220,7 +251,7 @@ export async function handleMixRequest(
         headOid,
         xmlContent: '',
         stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Only Last Commits mode matched ${onlyPaths.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,
+        errorMessage: `Only Last Commits mode matched ${changedSet.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,
         ...(missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {}),
         ...(emptyScanSkippedFiles ? { skippedFiles: emptyScanSkippedFiles } : {})
       };
@@ -273,6 +304,53 @@ export async function handleMixRequest(
     }
   }
 
+  const diffResult = includeDiffs
+    ? (() => {
+        const limits = getPlatformMixLimits(req.clientPlatform);
+        const requestedMaxChars = req.maxChunkChars ?? limits.defaultChars;
+        const requestedMaxBytes = req.maxChunkBytes ?? limits.hardLimit;
+        const requestedMaxTokens = req.maxChunkTokens ?? Math.ceil(limits.hardLimit / 4);
+        const canEscalateBudget =
+          (req.maxChunkChars === undefined || req.maxChunkChars === limits.defaultChars) &&
+          req.maxChunkBytes === undefined &&
+          req.maxChunkTokens === undefined;
+        const effectiveMaxChars = Math.min(
+          requestedMaxChars,
+          requestedMaxBytes,
+          requestedMaxTokens * 4,
+          limits.hardLimit
+        );
+        const maxPackBudget = canEscalateBudget ? limits.hardLimit : effectiveMaxChars;
+        const maxTreeChars = Math.min(Math.floor(effectiveMaxChars * 0.45), limits.maxTreeChars);
+        const cappedTreeLen = capFileTree(fileTreeEntries, maxTreeChars).length;
+        const baseOverheadEstimate =
+          DEFAULT_MIX_INSTRUCTIONS.length +
+          DIFF_REVIEW_INSTRUCTION.length +
+          Math.min(MAX_RECENT_COMMITS_CHARS, recentCommitsText.length) +
+          cappedTreeLen +
+          600;
+        const diffBudget = computeEffectiveDiffBudget({
+          platformMaxDiffChars: limits.maxDiffChars,
+          platformMaxFileChars: limits.maxDiffFileChars,
+          maxPackBudget,
+          baseOverheadEstimate,
+        });
+        return formatChangedFilesDiffXml(changedFilesForDiff, {
+          baseOid: diffBaseOid,
+          headOid: diffNewestOid || headOid,
+          commitCount: onlyCommitsCount,
+          capped: changedFilesCapped,
+          includesRootCommit: diffIncludesRootCommit,
+          maxChars: diffBudget.maxChars,
+          maxFileChars: diffBudget.maxFileChars,
+          includePaths: req.includePaths,
+          includeFiles: includeFileSet,
+          ignorePatterns: scan.ignorePatterns,
+          isDefaultIgnored: isDefaultIgnoredPath,
+        });
+      })()
+    : { xml: '', fileCount: 0, truncated: false };
+
   // Partition files and build structured XML representation(s)
   let mixResult;
   try {
@@ -285,7 +363,14 @@ export async function handleMixRequest(
       files,
       priorityPaths: includeFileSet,
       recentCommitsText,
-      recentCommitsMaxChars: onlyLastCommits ? ONLY_LAST_COMMITS_METADATA_CHARS : undefined,
+      recentCommitsMaxChars:
+        includeDiffs && diffResult.xml
+          ? MAX_RECENT_COMMITS_CHARS
+          : onlyLastCommits
+            ? ONLY_LAST_COMMITS_METADATA_CHARS
+            : undefined,
+      diffText: diffResult.xml || undefined,
+      extraInstructions: diffResult.xml ? [DIFF_REVIEW_INSTRUCTION] : undefined,
       clientPlatform: req.clientPlatform,
       maxChunkChars: req.maxChunkChars,
       maxChunkBytes: req.maxChunkBytes,
@@ -305,6 +390,29 @@ export async function handleMixRequest(
       ...(scan.skippedFiles && scan.skippedFiles.length > 0 ? { skippedFiles: scan.skippedFiles } : {})
     };
   }
+
+  const relatedFileCount =
+    includeRelatedFiles && relatedSet && changedSet
+      ? includableFiles.filter((file) => {
+          const canonical = normalizeRepoPath(file.path);
+          return relatedSet!.has(canonical) && !changedSet!.has(canonical);
+        }).length
+      : 0;
+  const onlyModeStats =
+    onlyLastCommits && changedSet
+      ? {
+          changedFileCount: changedSet.size,
+          ...(changedFilesCapped ? { changedFilesCapped: true } : {}),
+          ...(includeRelatedFiles ? { relatedFileCount } : {}),
+          ...(includeDiffs
+            ? {
+                diffFileCount: diffResult.fileCount,
+                diffChars: diffResult.xml.length,
+                diffTruncated: diffResult.truncated,
+              }
+            : {}),
+        }
+      : {};
 
   let persistedCommitOid: string | undefined;
 
@@ -335,7 +443,7 @@ export async function handleMixRequest(
         stats: {
           ...mixResult.stats,
           ...(recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {}),
-          ...(onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size, ...(changedFilesCapped ? { changedFilesCapped: true } : {}) } : {})
+          ...onlyModeStats
         },
         errorMessage: `Failed to persist repo-mix.xml snapshot to GitHub: ${err.message}`,
         ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
@@ -358,7 +466,7 @@ export async function handleMixRequest(
     stats: {
       ...mixResult.stats,
       ...(recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {}),
-      ...(onlyLastCommits && onlyPaths ? { changedFileCount: onlyPaths.size, ...(changedFilesCapped ? { changedFilesCapped: true } : {}) } : {})
+      ...onlyModeStats
     },
     ...(persistedCommitOid ? { persistedCommitOid } : {}),
     ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),

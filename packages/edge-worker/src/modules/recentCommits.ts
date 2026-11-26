@@ -5,7 +5,13 @@
  */
 
 import { DEFAULT_LAST_COMMITS_COUNT, clampLastCommitsCount } from '../../../../shared/mixLimits';
-import { normalizeRepoPath } from '../../../../shared/repoPaths';
+import {
+  collectChangedFilesFromFiles,
+  escapeXml,
+  type ChangedFileDiff,
+} from './mixDiff';
+
+export { escapeXml };
 
 export interface CommitFileChange {
   path: string;
@@ -36,9 +42,13 @@ export interface RecentCommitsResult {
 export interface OnlyLastCommitsResult {
   commits: RecentCommitInfo[];
   changedPaths: string[];
+  changedFiles: ChangedFileDiff[];
   xmlContent: string;
   failed: boolean;
   changedFilesCapped: boolean;
+  baseOid: string;
+  newestOid: string;
+  includesRootCommit: boolean;
 }
 
 export const MAX_COMPARE_FILE_ENTRIES = 300;
@@ -46,23 +56,12 @@ export const MAX_COMPARE_FILE_ENTRIES = 300;
 interface CompareFilePayload {
   filename?: unknown;
   previous_filename?: unknown;
+  status?: unknown;
+  patch?: unknown;
 }
 
 interface ComparePagePayload {
   files?: CompareFilePayload[];
-}
-
-/**
- * Escapes characters for XML attribute and text compatibility.
- */
-export function escapeXml(str: string): string {
-  if (!str) return '';
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
 }
 
 /**
@@ -119,23 +118,20 @@ interface GitHubCommitListItem {
   parents?: Array<{ sha?: unknown }>;
 }
 
-function addCleanedRepoPath(rawPath: unknown, seen: Set<string>, paths: string[]): void {
-  if (typeof rawPath !== 'string') {
-    return;
+function extractPathsFromChangedFiles(entries: readonly ChangedFileDiff[]): string[] {
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  for (const entry of entries) {
+    if (entry.path && !seen.has(entry.path)) {
+      seen.add(entry.path);
+      paths.push(entry.path);
+    }
+    if (entry.previousPath && !seen.has(entry.previousPath)) {
+      seen.add(entry.previousPath);
+      paths.push(entry.previousPath);
+    }
   }
-  const normalized = normalizeRepoPath(rawPath);
-  if (!normalized) {
-    return;
-  }
-  const cleaned = normalized
-    .split('/')
-    .filter((segment) => segment !== '' && segment !== '.' && segment !== '..')
-    .join('/');
-  if (!cleaned || seen.has(cleaned)) {
-    return;
-  }
-  seen.add(cleaned);
-  paths.push(cleaned);
+  return paths;
 }
 
 /**
@@ -145,19 +141,7 @@ function addCleanedRepoPath(rawPath: unknown, seen: Set<string>, paths: string[]
 export function collectChangedFilePathsFromFiles(
   files: ReadonlyArray<CompareFilePayload | null | undefined> | null | undefined
 ): string[] {
-  const seen = new Set<string>();
-  const paths: string[] = [];
-  if (!Array.isArray(files)) {
-    return paths;
-  }
-  for (const file of files) {
-    if (!file) {
-      continue;
-    }
-    addCleanedRepoPath(file.filename, seen, paths);
-    addCleanedRepoPath(file.previous_filename, seen, paths);
-  }
-  return paths;
+  return extractPathsFromChangedFiles(collectChangedFilesFromFiles(files));
 }
 
 async function fetchCommitChangedFiles(
@@ -217,8 +201,28 @@ export async function fetchOnlyLastCommits(
   count = DEFAULT_LAST_COMMITS_COUNT
 ): Promise<OnlyLastCommitsResult> {
   const clampedCount = clampLastCommitsCount(count);
-  const failure: OnlyLastCommitsResult = { commits: [], changedPaths: [], xmlContent: '', failed: true, changedFilesCapped: false };
-  const empty: OnlyLastCommitsResult = { commits: [], changedPaths: [], xmlContent: '', failed: false, changedFilesCapped: false };
+  const failure: OnlyLastCommitsResult = {
+    commits: [],
+    changedPaths: [],
+    changedFiles: [],
+    xmlContent: '',
+    failed: true,
+    changedFilesCapped: false,
+    baseOid: '',
+    newestOid: '',
+    includesRootCommit: false,
+  };
+  const empty: OnlyLastCommitsResult = {
+    commits: [],
+    changedPaths: [],
+    changedFiles: [],
+    xmlContent: '',
+    failed: false,
+    changedFilesCapped: false,
+    baseOid: '',
+    newestOid: '',
+    includesRootCommit: false,
+  };
 
   const headers = {
     'User-Agent': 'Cloudflare-Worker-gemini-git-bridge',
@@ -286,15 +290,20 @@ export async function fetchOnlyLastCommits(
     const changedFilesCapped =
       compareFiles.length >= MAX_COMPARE_FILE_ENTRIES || rootFiles.length >= MAX_COMPARE_FILE_ENTRIES;
 
-    const changedPaths = collectChangedFilePathsFromFiles([...compareFiles, ...rootFiles]);
+    const changedFiles = collectChangedFilesFromFiles([...compareFiles, ...rootFiles]);
+    const changedPaths = extractPathsFromChangedFiles(changedFiles);
     const xmlContent = formatRecentCommitsXml(commits, []);
 
     return {
       commits,
       changedPaths,
+      changedFiles,
       xmlContent,
       failed: false,
       changedFilesCapped,
+      baseOid: base,
+      newestOid: newest,
+      includesRootCommit: rootIsOldest,
     };
   } catch {
     return failure;

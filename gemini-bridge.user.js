@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.41
+// @version      0.80.42
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -51,7 +51,9 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       hardLimit: 1e5,
       maxParts: 10,
       maxContinuationParts: 40,
-      maxTreeChars: 14e3
+      maxTreeChars: 14e3,
+      maxDiffChars: 24e3,
+      maxDiffFileChars: 6e3
     },
     aistudio: {
       platform: "aistudio",
@@ -61,7 +63,9 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       hardLimit: 1e6,
       maxParts: 50,
       maxContinuationParts: 100,
-      maxTreeChars: 4e4
+      maxTreeChars: 4e4,
+      maxDiffChars: 8e4,
+      maxDiffFileChars: 2e4
     }
   };
   function getPlatformMixLimits(platform) {
@@ -224,6 +228,8 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     includeRecentCommits: false,
     onlyLastCommits: false,
     lastCommitsCount: DEFAULT_LAST_COMMITS_COUNT,
+    includeDiffs: true,
+    includeRelatedFiles: false,
     disableRepomixIgnore: false,
     disableRepomixIgnoreCf: false
   };
@@ -287,6 +293,8 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const includeRecentCommitsStr = getStoredValue("include_recent_commits", "false");
     const onlyLastCommitsStr = getStoredValue("only_last_commits", "false");
     const lastCommitsCountStr = getStoredValue("last_commits_count", String(DEFAULT_LAST_COMMITS_COUNT));
+    const includeDiffsStr = getStoredValue("include_diffs", "true");
+    const includeRelatedFilesStr = getStoredValue("include_related_files", "false");
     const disableRepomixIgnoreStr = getStoredValue("disable_repomixignore", "false");
     const disableRepomixIgnoreCfStr = getStoredValue("disable_repomixignore_cf", "false");
     let includePaths = [];
@@ -316,6 +324,8 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     const onlyLastCommits = onlyLastCommitsStr === "true";
     const includeRecentCommits = includeRecentCommitsStr === "true" && !onlyLastCommits;
     const lastCommitsCount = clampLastCommitsCount(lastCommitsCountStr);
+    const includeDiffs = includeDiffsStr !== "false";
+    const includeRelatedFiles = includeRelatedFilesStr === "true";
     return {
       workerUrl: workerUrl.replace(/\/+$/, ""),
       workerSecret,
@@ -330,6 +340,8 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       includeRecentCommits,
       onlyLastCommits,
       lastCommitsCount,
+      includeDiffs,
+      includeRelatedFiles,
       disableRepomixIgnore: disableRepomixIgnoreStr === "true",
       disableRepomixIgnoreCf: disableRepomixIgnoreCfStr === "true"
     };
@@ -388,6 +400,12 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       const lastCommitsCount = clampLastCommitsCount(cfg.lastCommitsCount);
       updated.lastCommitsCount = lastCommitsCount;
       setStoredValue("last_commits_count", String(lastCommitsCount));
+    }
+    if (cfg.includeDiffs !== void 0) {
+      setStoredValue("include_diffs", updated.includeDiffs ? "true" : "false");
+    }
+    if (cfg.includeRelatedFiles !== void 0) {
+      setStoredValue("include_related_files", updated.includeRelatedFiles ? "true" : "false");
     }
     if (cfg.disableRepomixIgnore !== void 0) {
       setStoredValue("disable_repomixignore", updated.disableRepomixIgnore ? "true" : "false");
@@ -1209,6 +1227,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   .hud-commits-count {
     width: 56px; min-width: 56px; padding: 4px 6px; font-size: 11px;
   }
+  .hud-only-options-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-left: 4px; }
   .hud-ignore-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
   .hud-retry-pill { font-size: 10px; color: #94a3b8; white-space: nowrap; }
   .hud-label {
@@ -1252,6 +1271,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     display: flex; align-items: center; gap: 8px; cursor: pointer;
     font-size: 12px; font-weight: 600; color: #cbd5e1;
   }
+  .hud-toggle-label.disabled { opacity: 0.45; cursor: not-allowed; }
   .hud-patch-queue {
     border: 1px solid #334155; border-radius: 8px; background: #182234; padding: 8px;
     min-height: 76px; max-height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
@@ -1527,6 +1547,28 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
     togglesRow.appendChild(togglesCluster);
     togglesRow.appendChild(retryIndicator);
     body.appendChild(togglesRow);
+    const onlyDisabled = config.onlyLastCommits !== true;
+    const onlyOptionsRow = createHudElement("div", "hud-only-options-row");
+    const onlyLabelClass = onlyDisabled ? "hud-toggle-label disabled" : "hud-toggle-label";
+    const includeDiffsLabel = createHudElement("label", onlyLabelClass);
+    includeDiffsLabel.title = "Include capped commit diff in Part 1 (Only Last Commits mode)";
+    const includeDiffsCheck = createHudElement("input");
+    includeDiffsCheck.type = "checkbox";
+    includeDiffsCheck.checked = config.includeDiffs !== false;
+    includeDiffsCheck.disabled = onlyDisabled;
+    includeDiffsLabel.appendChild(includeDiffsCheck);
+    includeDiffsLabel.appendChild(createHudElement("span", void 0, "\u{1F4C4} Commit Diff"));
+    const includeRelatedFilesLabel = createHudElement("label", onlyLabelClass);
+    includeRelatedFilesLabel.title = "Also include co-located tests & package manifests (Only Last Commits mode)";
+    const includeRelatedFilesCheck = createHudElement("input");
+    includeRelatedFilesCheck.type = "checkbox";
+    includeRelatedFilesCheck.checked = config.includeRelatedFiles === true;
+    includeRelatedFilesCheck.disabled = onlyDisabled;
+    includeRelatedFilesLabel.appendChild(includeRelatedFilesCheck);
+    includeRelatedFilesLabel.appendChild(createHudElement("span", void 0, "\u{1F517} Related Files"));
+    onlyOptionsRow.appendChild(includeDiffsLabel);
+    onlyOptionsRow.appendChild(includeRelatedFilesLabel);
+    body.appendChild(onlyOptionsRow);
     const ignoreTogglesRow = createHudElement("div", "hud-ignore-toggles-row");
     const disableRepomixIgnoreLabel = createHudElement("label", "hud-toggle-label");
     disableRepomixIgnoreLabel.title = "Disable .repomixignore rules when loading Repo Mix";
@@ -1613,6 +1655,10 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       recentCommitsCheck,
       onlyLastCommitsCheck,
       lastCommitsCountInput,
+      includeDiffsCheck,
+      includeDiffsLabel,
+      includeRelatedFilesCheck,
+      includeRelatedFilesLabel,
       disableRepomixIgnoreCheck,
       disableRepomixIgnoreCfCheck,
       retryIndicator,
@@ -2032,7 +2078,12 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       }
     };
     const syncOnlyLastCommitsUi = () => {
+      const disabled = !config.onlyLastCommits;
       dom.lastCommitsCountInput.disabled = !config.onlyLastCommits;
+      dom.includeDiffsCheck.disabled = disabled;
+      dom.includeRelatedFilesCheck.disabled = disabled;
+      dom.includeDiffsLabel?.classList?.toggle("disabled", disabled);
+      dom.includeRelatedFilesLabel?.classList?.toggle("disabled", disabled);
     };
     dom.recentCommitsCheck.onchange = () => {
       config.includeRecentCommits = dom.recentCommitsCheck.checked;
@@ -2063,6 +2114,14 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
       config.lastCommitsCount = safe;
       dom.lastCommitsCountInput.value = String(safe);
       saveHudConfig({ lastCommitsCount: safe });
+    };
+    dom.includeDiffsCheck.onchange = () => {
+      config.includeDiffs = dom.includeDiffsCheck.checked;
+      saveHudConfig({ includeDiffs: config.includeDiffs });
+    };
+    dom.includeRelatedFilesCheck.onchange = () => {
+      config.includeRelatedFiles = dom.includeRelatedFilesCheck.checked;
+      saveHudConfig({ includeRelatedFiles: config.includeRelatedFiles });
     };
     syncOnlyLastCommitsUi();
     dom.disableRepomixIgnoreCheck.onchange = () => {
@@ -3377,6 +3436,7 @@ Fix Instructions:
     const clientPlatform = req?.clientPlatform ?? detectClientPlatform();
     const limits = getPlatformMixLimits(clientPlatform);
     const effectiveIncludeFiles = req?.includeFiles ?? cfg.includeFiles;
+    const onlyLast = req?.onlyLastCommits ?? cfg.onlyLastCommits;
     const payload = {
       repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
       branch: req?.branch || cfg.branch,
@@ -3389,8 +3449,10 @@ Fix Instructions:
       maxChunkTokens: req?.maxChunkTokens,
       splitOutput: req?.splitOutput,
       includeRecentCommits: req?.includeRecentCommits ?? cfg.includeRecentCommits,
-      onlyLastCommits: req?.onlyLastCommits ?? cfg.onlyLastCommits,
-      recentCommitsCount: req?.onlyLastCommits ?? cfg.onlyLastCommits ? req?.recentCommitsCount ?? cfg.lastCommitsCount : req?.recentCommitsCount,
+      onlyLastCommits: onlyLast,
+      recentCommitsCount: onlyLast ? req?.recentCommitsCount ?? cfg.lastCommitsCount : req?.recentCommitsCount,
+      includeDiffs: onlyLast ? req?.includeDiffs ?? cfg.includeDiffs : req?.includeDiffs,
+      includeRelatedFiles: onlyLast ? req?.includeRelatedFiles ?? cfg.includeRelatedFiles : req?.includeRelatedFiles,
       enableContinuation: req?.enableContinuation ?? true,
       disableRepomixIgnore: req?.disableRepomixIgnore ?? cfg.disableRepomixIgnore,
       disableRepomixIgnoreCf: req?.disableRepomixIgnoreCf ?? cfg.disableRepomixIgnoreCf
@@ -3474,7 +3536,10 @@ Fix Instructions:
           state.lastMixStats = res.stats;
           let injected = false;
           const changedFilesCapNotice = res.stats.changedFilesCapped === true ? " (\u26A0\uFE0F GitHub compare capped at 300 files; some changed files may be missing \u2014 reduce the commit count or narrow includePaths)" : "";
-          const metaCommits = (res.stats.changedFileCount !== void 0 ? ` (only last ${res.stats.recentCommitsCount ?? config.lastCommitsCount} commits: ${res.stats.changedFileCount} changed files)` : res.stats.recentCommitsCount ? ` (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)` : "") + changedFilesCapNotice;
+          const relatedSuffix = (res.stats.relatedFileCount ?? 0) > 0 ? `, +${res.stats.relatedFileCount} related` : "";
+          const diffSuffix = (res.stats.diffFileCount ?? 0) > 0 ? `, diff: ${res.stats.diffFileCount} files` : "";
+          const diffTruncatedNotice = res.stats.diffTruncated === true ? " (\u26A0\uFE0F diff truncated)" : "";
+          const metaCommits = (res.stats.changedFileCount !== void 0 ? ` (only last ${res.stats.recentCommitsCount ?? config.lastCommitsCount} commits: ${res.stats.changedFileCount} changed files${relatedSuffix}${diffSuffix})${diffTruncatedNotice}` : res.stats.recentCommitsCount ? ` (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)` : "") + changedFilesCapNotice;
           const skipped = res.skippedFiles || [];
           const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s)${skipped.length <= 3 ? ": " + skipped.slice(0, 3).map((s) => s.path.split("/").pop()).join(", ") + (skipped.length > 3 ? "..." : "") : ""} \u2014 see details (add to .repomixignore.cf or narrow includePaths)` : "";
           const limits = getActivePlatformLimits();

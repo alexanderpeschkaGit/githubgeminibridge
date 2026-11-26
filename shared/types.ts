@@ -68,6 +68,8 @@ export interface MixRequest {
   includeRecentCommits?: boolean; // Opt-in (default: false): fetch & include recent commit metadata and volatile file summaries
   recentCommitsCount?: number;   // Number of recent commits to analyze (default: 3, max: 5 normal mode, max: 50 onlyLastCommits mode)
   onlyLastCommits?: boolean;     // Opt-in (default: false): include only files changed by the last N commits, without volatile files
+  includeDiffs?: boolean;        // Opt-in on worker API (HUD defaults on in only-mode): embed platform-capped commit diffs in Part 1
+  includeRelatedFiles?: boolean; // Opt-in (default: false): expand only-mode allowlist with co-located tests & package manifests
   enableContinuation?: boolean;  // Opt-in (default: false): pre-pack continuation parts (Gemini 11..50, AI Studio 51..150) for omitted files
   disableRepomixIgnore?: boolean; // Opt-in (default: false): skip loading .repomixignore rules
   disableRepomixIgnoreCf?: boolean; // Opt-in (default: false): skip loading .repomixignore.cf rules
@@ -98,6 +100,10 @@ export interface MixResponse {
     volatileFilesCount?: number;
     changedFileCount?: number;
     changedFilesCapped?: boolean;
+    relatedFileCount?: number;
+    diffFileCount?: number;
+    diffChars?: number;
+    diffTruncated?: boolean;
   };
   persistedCommitOid?: string; // Falls persistToGitHub === true ausgeführt wurde
   errorMessage?: string;       // Fehlerbeschreibung bei status === "ERROR"

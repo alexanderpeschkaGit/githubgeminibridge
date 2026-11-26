@@ -93,6 +93,11 @@ const LOCAL_SUITES = [
     finding: 'Only-last-commits changed-file allowlist, hard-error contract, 24k metadata cap, 1..50 clamping and HUD wiring',
   },
   {
+    id: 'only-last-commits-diff',
+    script: 'test-only-last-commits-diff.mjs',
+    finding: 'Only-mode platform-adaptive commit diffs, opt-in monorepo related files, zero extra subrequests, and Part-1 budget safety',
+  },
+  {
     id: 'mix-include-files',
     script: 'test-mix-extra-files.mjs',
     finding: 'Explicit additional files bypass soft mix filters, survive ignore parsing, get truncation priority, and report missing paths',

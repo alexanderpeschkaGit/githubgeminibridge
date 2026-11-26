@@ -308,6 +308,33 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
   togglesRow.appendChild(retryIndicator);
   body.appendChild(togglesRow);
 
+  // Only-Last-Commits Sub-Options Row
+  const onlyDisabled = config.onlyLastCommits !== true;
+  const onlyOptionsRow = createHudElement('div', 'hud-only-options-row');
+  const onlyLabelClass = onlyDisabled ? 'hud-toggle-label disabled' : 'hud-toggle-label';
+
+  const includeDiffsLabel = createHudElement('label', onlyLabelClass);
+  includeDiffsLabel.title = 'Include capped commit diff in Part 1 (Only Last Commits mode)';
+  const includeDiffsCheck = createHudElement('input');
+  includeDiffsCheck.type = 'checkbox';
+  includeDiffsCheck.checked = config.includeDiffs !== false;
+  includeDiffsCheck.disabled = onlyDisabled;
+  includeDiffsLabel.appendChild(includeDiffsCheck);
+  includeDiffsLabel.appendChild(createHudElement('span', undefined, '📄 Commit Diff'));
+
+  const includeRelatedFilesLabel = createHudElement('label', onlyLabelClass);
+  includeRelatedFilesLabel.title = 'Also include co-located tests & package manifests (Only Last Commits mode)';
+  const includeRelatedFilesCheck = createHudElement('input');
+  includeRelatedFilesCheck.type = 'checkbox';
+  includeRelatedFilesCheck.checked = config.includeRelatedFiles === true;
+  includeRelatedFilesCheck.disabled = onlyDisabled;
+  includeRelatedFilesLabel.appendChild(includeRelatedFilesCheck);
+  includeRelatedFilesLabel.appendChild(createHudElement('span', undefined, '🔗 Related Files'));
+
+  onlyOptionsRow.appendChild(includeDiffsLabel);
+  onlyOptionsRow.appendChild(includeRelatedFilesLabel);
+  body.appendChild(onlyOptionsRow);
+
   // Ignore-Rule Override Toggles Row
   const ignoreTogglesRow = createHudElement('div', 'hud-ignore-toggles-row');
 
@@ -410,6 +437,10 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     recentCommitsCheck,
     onlyLastCommitsCheck,
     lastCommitsCountInput,
+    includeDiffsCheck,
+    includeDiffsLabel,
+    includeRelatedFilesCheck,
+    includeRelatedFilesLabel,
     disableRepomixIgnoreCheck,
     disableRepomixIgnoreCfCheck,
     retryIndicator,

@@ -15,6 +15,8 @@ export interface HudConfig {
   includeRecentCommits: boolean;
   onlyLastCommits: boolean;
   lastCommitsCount: number;
+  includeDiffs: boolean;
+  includeRelatedFiles: boolean;
   disableRepomixIgnore: boolean;
   disableRepomixIgnoreCf: boolean;
 }
@@ -50,6 +52,10 @@ export interface HudState {
     volatileFilesCount?: number;
     changedFileCount?: number;
     changedFilesCapped?: boolean;
+    relatedFileCount?: number;
+    diffFileCount?: number;
+    diffChars?: number;
+    diffTruncated?: boolean;
   } | null;
   status: HudStatus;
   statusMessage: string;

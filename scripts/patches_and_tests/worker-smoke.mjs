@@ -782,24 +782,48 @@ async function main() {
   // Probe 13: Volatile Files Detection & Recent Commits in RepoMix
   results.push(await runProbe(13, 'Volatile Files Detection & Recent Commits in RepoMix', async () => {
     const recentCommitsPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/recentCommits.ts');
+    const mixDiffPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixDiff.ts');
+    const mixRelatedPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixRelated.ts');
+    const platformLimitsPath = path.join(ROOT_DIR, 'shared/platformLimits.ts');
     const mixerPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixer.ts');
     const chunkerPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixChunker.ts');
     const rootUserScriptPath = path.join(ROOT_DIR, 'gemini-bridge.user.js');
 
-    const filesExist = [recentCommitsPath, mixerPath, chunkerPath, rootUserScriptPath].every((p) => fs.existsSync(p));
+    const filesExist = [
+      recentCommitsPath,
+      mixDiffPath,
+      mixRelatedPath,
+      platformLimitsPath,
+      mixerPath,
+      chunkerPath,
+      rootUserScriptPath,
+    ].every((p) => fs.existsSync(p));
     if (!filesExist) return { pass: false, error: 'Required files missing for Probe 13' };
 
     const recentCommitsContent = fs.readFileSync(recentCommitsPath, 'utf-8');
+    const mixDiffContent = fs.readFileSync(mixDiffPath, 'utf-8');
+    const mixRelatedContent = fs.readFileSync(mixRelatedPath, 'utf-8');
+    const platformLimitsContent = fs.readFileSync(platformLimitsPath, 'utf-8');
     const mixerContent = fs.readFileSync(mixerPath, 'utf-8');
     const chunkerContent = fs.readFileSync(chunkerPath, 'utf-8');
     const rootUserScript = fs.readFileSync(rootUserScriptPath, 'utf-8');
 
-    // 1. Verify recentCommits.ts exports
+    // 1. Verify recentCommits.ts & mixDiff.ts exports
     const hasFetchFn = recentCommitsContent.includes('export async function fetchRecentCommitsAndVolatileFiles');
     const hasFetchOnlyFn = recentCommitsContent.includes('export async function fetchOnlyLastCommits');
     const hasCollectFromFiles = recentCommitsContent.includes('export function collectChangedFilePathsFromFiles');
+    const hasCollectDiffFiles = mixDiffContent.includes('export function collectChangedFilesFromFiles');
     const hasFormatXml = recentCommitsContent.includes('export function formatRecentCommitsXml');
-    const hasEscapeXml = recentCommitsContent.includes('export function escapeXml');
+    const hasEscapeXml =
+      mixDiffContent.includes('export function escapeXml') &&
+      recentCommitsContent.includes('export { escapeXml }') &&
+      recentCommitsContent.includes("from './mixDiff'");
+    const hasDiffAndRelatedExports =
+      mixDiffContent.includes('export function formatChangedFilesDiffXml') &&
+      mixDiffContent.includes('export function appendMixInstructions') &&
+      mixRelatedContent.includes('export function expandRelatedPaths') &&
+      platformLimitsContent.includes('maxDiffChars') &&
+      platformLimitsContent.includes('maxDiffFileChars');
     const onlyStart = recentCommitsContent.indexOf('export async function fetchOnlyLastCommits');
     const normalStart = recentCommitsContent.indexOf('export async function fetchRecentCommitsAndVolatileFiles');
     const onlyModeBody = onlyStart !== -1 && normalStart > onlyStart
@@ -865,6 +889,10 @@ async function main() {
       mixerContent.includes('fetchOnlyLastCommits') &&
       mixerContent.includes('commitsResult.changedPaths') &&
       mixerContent.includes('onlyPaths');
+    const mixerOnlyDiffAndRelated = mixerContent.includes('includeDiffs') &&
+      mixerContent.includes('includeRelatedFiles') &&
+      mixerContent.includes('expandRelatedPaths') &&
+      mixerContent.includes('formatChangedFilesDiffXml');
 
     // 3b. Verify header-level onlyPaths allowlist wiring
     const tarScanContent = fs.readFileSync(path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixerTarScan.ts'), 'utf-8');
@@ -891,6 +919,7 @@ async function main() {
       !/recentCommitsText:\s*input\.recentCommitsText/.test(chunkerContent);
     const chunkerOnlyLastCap = chunkerContent.includes('ONLY_LAST_COMMITS_METADATA_CHARS = 24_000') &&
       chunkerContent.includes('recentCommitsMaxChars');
+    const chunkerAppendInstructions = chunkerContent.includes('appendMixInstructions');
     const chunkerEnforcesHardLimit = chunkerContent.includes('partXml.length > HARD_GEMINI_CHAR_LIMIT') &&
       chunkerContent.includes('xml.length > HARD_GEMINI_CHAR_LIMIT') &&
       chunkerContent.includes('exceeding the ${HARD_GEMINI_CHAR_LIMIT}-character limit');
@@ -901,22 +930,41 @@ async function main() {
     // 6. Verify Userscript bundle wiring
     const bundleHasRecentCommitsCheck = rootUserScript.includes('recentCommitsCheck') && rootUserScript.includes('includeRecentCommits');
 
-    // 6b. Verify only-last-commits HUD wiring in source
+    // 6b. Verify only-last-commits & diff/related HUD wiring in source
     const hudDomTreePath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudDomTree.ts');
     const hudDomTreeContent = fs.existsSync(hudDomTreePath) ? fs.readFileSync(hudDomTreePath, 'utf-8') : '';
+    const hudStylesPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudStylesAndDom.ts');
+    const hudStylesContent = fs.existsSync(hudStylesPath) ? fs.readFileSync(hudStylesPath, 'utf-8') : '';
+    const workerClientPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/services/workerClient.ts');
+    const workerClientContent = fs.existsSync(workerClientPath) ? fs.readFileSync(workerClientPath, 'utf-8') : '';
+    const hudMixActionPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudMixAction.ts');
+    const hudMixActionContent = fs.existsSync(hudMixActionPath) ? fs.readFileSync(hudMixActionPath, 'utf-8') : '';
+
     const onlyLastCommitsCheck = hudDomTreeContent.includes('onlyLastCommitsCheck') &&
       hudDomTreeContent.includes('🕒 Only Last Commits') &&
       hudDomTreeContent.includes('lastCommitsCountInput.min = String(MIN_LAST_COMMITS_COUNT)') &&
       hudDomTreeContent.includes('lastCommitsCountInput.max = String(MAX_LAST_COMMITS_COUNT)') &&
       hudDomTreeContent.includes('lastCommitsCountInput.disabled = config.onlyLastCommits !== true');
+    const hudDiffAndRelatedWiring =
+      storageContent.includes('include_diffs') &&
+      storageContent.includes('include_related_files') &&
+      hudStylesContent.includes('.hud-only-options-row') &&
+      hudDomTreeContent.includes('hud-only-options-row') &&
+      hudDomTreeContent.includes('includeDiffsCheck') &&
+      hudDomTreeContent.includes('includeRelatedFilesCheck') &&
+      workerClientContent.includes('includeDiffs') &&
+      workerClientContent.includes('includeRelatedFiles') &&
+      hudMixActionContent.includes('diffFileCount') &&
+      hudMixActionContent.includes('relatedFileCount');
 
-    const pass = hasFetchFn && hasFetchOnlyFn && hasCollectFromFiles && hasFormatXml && hasEscapeXml &&
+    const pass = hasFetchFn && hasFetchOnlyFn && hasCollectFromFiles && hasCollectDiffFiles && hasFormatXml && hasEscapeXml &&
+                 hasDiffAndRelatedExports &&
                  usesCompareEndpoint && onlyModeNoDetailLoop && onlyModeCapWiring && xmlValid &&
                  mixerImportsRecent && mixerPassesTextToChunker && mixerOptInOnly &&
-                 mixerOnlyLastCommits && tarOnlyPaths &&
-                 hudDefaultOff && hudMigration && onlyLastCommitsCheck &&
+                 mixerOnlyLastCommits && mixerOnlyDiffAndRelated && tarOnlyPaths &&
+                 hudDefaultOff && hudMigration && onlyLastCommitsCheck && hudDiffAndRelatedWiring &&
                  chunkerHasInputProp && chunkerCapsMetadata && chunkerUsesCappedMetadata &&
-                 chunkerOnlyLastCap &&
+                 chunkerOnlyLastCap && chunkerAppendInstructions &&
                  chunkerEnforcesHardLimit && chunkerEnforcesPartCount &&
                  bundleHasRecentCommitsCheck;
 
@@ -925,8 +973,10 @@ async function main() {
       hasFetchFn,
       hasFetchOnlyFn,
       hasCollectFromFiles,
+      hasCollectDiffFiles,
       hasFormatXml,
       hasEscapeXml,
+      hasDiffAndRelatedExports,
       usesCompareEndpoint,
       onlyModeNoDetailLoop,
       onlyModeCapWiring,
@@ -935,14 +985,17 @@ async function main() {
       mixerPassesTextToChunker,
       mixerOptInOnly,
       mixerOnlyLastCommits,
+      mixerOnlyDiffAndRelated,
       tarOnlyPaths,
       hudDefaultOff,
       hudMigration,
       onlyLastCommitsCheck,
+      hudDiffAndRelatedWiring,
       chunkerHasInputProp,
       chunkerCapsMetadata,
       chunkerUsesCappedMetadata,
       chunkerOnlyLastCap,
+      chunkerAppendInstructions,
       chunkerEnforcesHardLimit,
       chunkerEnforcesPartCount,
       bundleHasRecentCommitsCheck

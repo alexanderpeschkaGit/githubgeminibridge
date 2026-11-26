@@ -175,7 +175,12 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
   };
 
   const syncOnlyLastCommitsUi = () => {
+    const disabled = !config.onlyLastCommits;
     dom.lastCommitsCountInput.disabled = !config.onlyLastCommits;
+    dom.includeDiffsCheck.disabled = disabled;
+    dom.includeRelatedFilesCheck.disabled = disabled;
+    dom.includeDiffsLabel?.classList?.toggle('disabled', disabled);
+    dom.includeRelatedFilesLabel?.classList?.toggle('disabled', disabled);
   };
 
   dom.recentCommitsCheck.onchange = () => {
@@ -209,6 +214,16 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     config.lastCommitsCount = safe;
     dom.lastCommitsCountInput.value = String(safe);
     saveHudConfig({ lastCommitsCount: safe });
+  };
+
+  dom.includeDiffsCheck.onchange = () => {
+    config.includeDiffs = dom.includeDiffsCheck.checked;
+    saveHudConfig({ includeDiffs: config.includeDiffs });
+  };
+
+  dom.includeRelatedFilesCheck.onchange = () => {
+    config.includeRelatedFiles = dom.includeRelatedFilesCheck.checked;
+    saveHudConfig({ includeRelatedFiles: config.includeRelatedFiles });
   };
 
   syncOnlyLastCommitsUi();

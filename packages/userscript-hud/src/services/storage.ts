@@ -126,6 +126,8 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   includeRecentCommits: false,
   onlyLastCommits: false,
   lastCommitsCount: DEFAULT_LAST_COMMITS_COUNT,
+  includeDiffs: true,
+  includeRelatedFiles: false,
   disableRepomixIgnore: false,
   disableRepomixIgnoreCf: false,
 };
@@ -208,6 +210,8 @@ export function loadHudConfig(): HudConfig {
   const includeRecentCommitsStr = getStoredValue('include_recent_commits', 'false');
   const onlyLastCommitsStr = getStoredValue('only_last_commits', 'false');
   const lastCommitsCountStr = getStoredValue('last_commits_count', String(DEFAULT_LAST_COMMITS_COUNT));
+  const includeDiffsStr = getStoredValue('include_diffs', 'true');
+  const includeRelatedFilesStr = getStoredValue('include_related_files', 'false');
   const disableRepomixIgnoreStr = getStoredValue('disable_repomixignore', 'false');
   const disableRepomixIgnoreCfStr = getStoredValue('disable_repomixignore_cf', 'false');
 
@@ -243,6 +247,8 @@ export function loadHudConfig(): HudConfig {
   const onlyLastCommits = onlyLastCommitsStr === 'true';
   const includeRecentCommits = includeRecentCommitsStr === 'true' && !onlyLastCommits;
   const lastCommitsCount = clampLastCommitsCount(lastCommitsCountStr);
+  const includeDiffs = includeDiffsStr !== 'false';
+  const includeRelatedFiles = includeRelatedFilesStr === 'true';
 
   return {
     workerUrl: workerUrl.replace(/\/+$/, ''),
@@ -258,6 +264,8 @@ export function loadHudConfig(): HudConfig {
     includeRecentCommits,
     onlyLastCommits,
     lastCommitsCount,
+    includeDiffs,
+    includeRelatedFiles,
     disableRepomixIgnore: disableRepomixIgnoreStr === 'true',
     disableRepomixIgnoreCf: disableRepomixIgnoreCfStr === 'true',
   };
@@ -320,6 +328,12 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
     const lastCommitsCount = clampLastCommitsCount(cfg.lastCommitsCount);
     updated.lastCommitsCount = lastCommitsCount;
     setStoredValue('last_commits_count', String(lastCommitsCount));
+  }
+  if (cfg.includeDiffs !== undefined) {
+    setStoredValue('include_diffs', updated.includeDiffs ? 'true' : 'false');
+  }
+  if (cfg.includeRelatedFiles !== undefined) {
+    setStoredValue('include_related_files', updated.includeRelatedFiles ? 'true' : 'false');
   }
   if (cfg.disableRepomixIgnore !== undefined) {
     setStoredValue('disable_repomixignore', updated.disableRepomixIgnore ? 'true' : 'false');

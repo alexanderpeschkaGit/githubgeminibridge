@@ -169,6 +169,7 @@ export async function requestRepoMix(
   const clientPlatform = req?.clientPlatform ?? detectClientPlatform();
   const limits = getPlatformMixLimits(clientPlatform);
   const effectiveIncludeFiles = req?.includeFiles ?? cfg.includeFiles;
+  const onlyLast = req?.onlyLastCommits ?? cfg.onlyLastCommits;
   const payload: MixRequest = {
     repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
     branch: req?.branch || cfg.branch,
@@ -182,10 +183,14 @@ export async function requestRepoMix(
     maxChunkTokens: req?.maxChunkTokens,
     splitOutput: req?.splitOutput,
     includeRecentCommits: req?.includeRecentCommits ?? cfg.includeRecentCommits,
-    onlyLastCommits: req?.onlyLastCommits ?? cfg.onlyLastCommits,
-    recentCommitsCount: (req?.onlyLastCommits ?? cfg.onlyLastCommits)
+    onlyLastCommits: onlyLast,
+    recentCommitsCount: onlyLast
       ? req?.recentCommitsCount ?? cfg.lastCommitsCount
       : req?.recentCommitsCount,
+    includeDiffs: onlyLast ? (req?.includeDiffs ?? cfg.includeDiffs) : req?.includeDiffs,
+    includeRelatedFiles: onlyLast
+      ? (req?.includeRelatedFiles ?? cfg.includeRelatedFiles)
+      : req?.includeRelatedFiles,
     enableContinuation: req?.enableContinuation ?? true,
     disableRepomixIgnore: req?.disableRepomixIgnore ?? cfg.disableRepomixIgnore,
     disableRepomixIgnoreCf: req?.disableRepomixIgnoreCf ?? cfg.disableRepomixIgnoreCf,

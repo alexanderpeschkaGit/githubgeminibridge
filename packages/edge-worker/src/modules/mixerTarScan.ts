@@ -24,6 +24,7 @@ export interface TarScanResult {
   files: { path: string; content: string }[];
   skippedFiles?: Array<{ path: string; reason: 'too_large' | 'stream_cap'; bytes?: number; chars?: number }>;
   missingIncludePaths?: string[];
+  ignorePatterns?: string[];
 }
 
 /**
@@ -50,6 +51,47 @@ export function escapeCdata(content: string): string {
 
 const MINIFIED_ASSET_PATTERN = /\.min\.(?:js|mjs|cjs|css|json)$/i;
 export const MAX_TOTAL_TAR_BYTES = 24 * 1024 * 1024; // 24 MB cumulative stream cap
+
+/**
+ * Checks whether a normalized repo-relative path matches built-in noise/ignored directories,
+ * lockfiles, generated bundles, minified assets, or binary/media extensions.
+ */
+export function isDefaultIgnoredPath(normalizedPath: string): boolean {
+  const normalized = normalizedPath.replace(/^\.?\/+/, '');
+  if (!normalized) {
+    return false;
+  }
+
+  const segments = normalized.split('/');
+  const filename = segments[segments.length - 1];
+
+  // 3. Ignored directory paths (e.g. .venv, node_modules, dist, .git via DEFAULT_IGNORED_DIR_NAMES)
+  for (let i = 0; i < segments.length - 1; i++) {
+    const seg = segments[i];
+    if (DEFAULT_IGNORED_DIR_NAMES.has(seg) || seg.startsWith('repomix_')) {
+      return true;
+    }
+  }
+
+  // 4. Ignored lockfiles, bundle outputs and temporary artifacts
+  if (
+    DEFAULT_IGNORED_FILES.has(filename) ||
+    filename.endsWith('.bundle') ||
+    filename.startsWith('repomix-output') ||
+    /.*-bundle.*\.txt$/i.test(filename) ||
+    MINIFIED_ASSET_PATTERN.test(filename)
+  ) {
+    return true;
+  }
+
+  // 5. Ignored binary, media and archive extensions
+  const extMatch = filename.match(/\.[a-zA-Z0-9]+$/);
+  if (extMatch && DEFAULT_IGNORED_EXTENSIONS.has(extMatch[0].toLowerCase())) {
+    return true;
+  }
+
+  return false;
+}
 
 /**
  * Filter decision helper to avoid allocating buffer or string memory for ignored entries.
@@ -94,28 +136,7 @@ export function shouldSkipTarEntry(
   }
 
   if (!explicitlyIncluded) {
-    // 3. Ignored directory paths (e.g. .venv, node_modules, dist, .git via DEFAULT_IGNORED_DIR_NAMES)
-    for (let i = 0; i < segments.length - 1; i++) {
-      const seg = segments[i];
-      if (DEFAULT_IGNORED_DIR_NAMES.has(seg) || seg.startsWith('repomix_')) {
-        return { skip: true, reason: 'IGNORED_PATH' };
-      }
-    }
-
-    // 4. Ignored lockfiles, bundle outputs and temporary artifacts
-    if (
-      DEFAULT_IGNORED_FILES.has(filename) ||
-      filename.endsWith('.bundle') ||
-      filename.startsWith('repomix-output') ||
-      /.*-bundle.*\.txt$/i.test(filename) ||
-      MINIFIED_ASSET_PATTERN.test(filename)
-    ) {
-      return { skip: true, reason: 'IGNORED_PATH' };
-    }
-
-    // 5. Ignored binary, media and archive extensions
-    const extMatch = filename.match(/\.[a-zA-Z0-9]+$/);
-    if (extMatch && DEFAULT_IGNORED_EXTENSIONS.has(extMatch[0].toLowerCase())) {
+    if (isDefaultIgnoredPath(normalized)) {
       return { skip: true, reason: 'IGNORED_PATH' };
     }
 
@@ -435,5 +456,6 @@ export async function scanTarGzipStream(
     files,
     skippedFiles: skippedFiles.length > 0 ? skippedFiles : undefined,
     ...(pendingIncludes.size > 0 ? { missingIncludePaths: [...pendingIncludes] } : {}),
+    ...(dynamicIgnorePatterns.length > 0 ? { ignorePatterns: dynamicIgnorePatterns } : {}),
   };
 }

@@ -23,6 +23,7 @@ export function buildPartXml(params: {
   instructionsText?: string;
   truncationNoticeText?: string;
   recentCommitsText?: string;
+  diffText?: string;
   treeText: string;
   omittedManifestText?: string;
   fileXmlList: string[];
@@ -41,6 +42,9 @@ export function buildPartXml(params: {
   }
   if (params.recentCommitsText) {
     sections.push(params.recentCommitsText);
+  }
+  if (params.diffText) {
+    sections.push(params.diffText);
   }
   if (params.treeText) {
     sections.push('<file_tree>', params.treeText, '</file_tree>');
@@ -65,13 +69,14 @@ export function fitPartXml<
   instructionsText?: string;
   truncationNoticeText?: string;
   metadata?: string;
+  diffText?: string;
   treeText: string;
   omittedManifestText?: string;
   fileEntries: T[];
   hardLimit: number;
   capMetadataFn?: (metadata: string, budget: number) => string;
 }): { xml: string; entries: T[]; metadata: string } {
-  const build = (meta: string): string =>
+  const build = (meta: string, diff?: string): string =>
     buildPartXml({
       owner: params.owner,
       repo: params.repo,
@@ -82,6 +87,7 @@ export function fitPartXml<
       instructionsText: params.instructionsText,
       truncationNoticeText: params.truncationNoticeText,
       recentCommitsText: meta || undefined,
+      diffText: diff || undefined,
       treeText: params.treeText,
       omittedManifestText: params.omittedManifestText,
       fileXmlList: params.fileEntries.map((e) =>
@@ -90,17 +96,22 @@ export function fitPartXml<
     });
 
   let metadata = params.metadata ?? '';
-  let xml = build(metadata);
+  let diffText = params.diffText ?? '';
+  let xml = build(metadata, diffText);
   if (xml.length > params.hardLimit && metadata && params.capMetadataFn) {
     metadata = params.capMetadataFn(
       metadata,
       Math.max(0, metadata.length - (xml.length - params.hardLimit) - 1)
     );
-    xml = build(metadata);
+    xml = build(metadata, diffText);
   }
   if (xml.length > params.hardLimit && metadata) {
     metadata = '';
-    xml = build(metadata);
+    xml = build(metadata, diffText);
+  }
+  if (xml.length > params.hardLimit && diffText) {
+    diffText = '';
+    xml = build(metadata, diffText);
   }
   return { xml, entries: params.fileEntries, metadata };
 }
@@ -143,6 +154,7 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
   part1Instructions: string;
   part1Notice?: string;
   part1RecentCommits?: string;
+  part1Diff?: string;
   part1TreeText: string;
   part1Manifest?: string;
   part1ReserveChars?: number;
@@ -169,6 +181,7 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
       instructionsText: params.part1Instructions,
       truncationNoticeText: params.part1Notice || undefined,
       recentCommitsText: params.part1RecentCommits || undefined,
+      diffText: params.part1Diff || undefined,
       treeText: params.part1TreeText,
       omittedManifestText: params.part1Manifest || undefined,
       fileXmlList: [],

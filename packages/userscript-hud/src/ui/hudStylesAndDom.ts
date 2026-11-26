@@ -161,6 +161,7 @@ export const HUD_STYLES = `
   .hud-commits-count {
     width: 56px; min-width: 56px; padding: 4px 6px; font-size: 11px;
   }
+  .hud-only-options-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-left: 4px; }
   .hud-ignore-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
   .hud-retry-pill { font-size: 10px; color: #94a3b8; white-space: nowrap; }
   .hud-label {
@@ -204,6 +205,7 @@ export const HUD_STYLES = `
     display: flex; align-items: center; gap: 8px; cursor: pointer;
     font-size: 12px; font-weight: 600; color: #cbd5e1;
   }
+  .hud-toggle-label.disabled { opacity: 0.45; cursor: not-allowed; }
   .hud-patch-queue {
     border: 1px solid #334155; border-radius: 8px; background: #182234; padding: 8px;
     min-height: 76px; max-height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
@@ -266,6 +268,10 @@ export interface HudDomElements {
   recentCommitsCheck: HTMLInputElement;
   onlyLastCommitsCheck: HTMLInputElement;
   lastCommitsCountInput: HTMLInputElement;
+  includeDiffsCheck: HTMLInputElement;
+  includeDiffsLabel: HTMLLabelElement;
+  includeRelatedFilesCheck: HTMLInputElement;
+  includeRelatedFilesLabel: HTMLLabelElement;
   disableRepomixIgnoreCheck: HTMLInputElement;
   disableRepomixIgnoreCfCheck: HTMLInputElement;
   retryIndicator: HTMLSpanElement;

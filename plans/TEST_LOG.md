@@ -773,3 +773,13 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261126132209-cu42 / release v0.80.41] node scripts/patches_and_tests/run-regressions.mjs: PASS (25/25 suites passed, exit 0)
 [plan-20261126132209-cu42 / release v0.80.41] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed; Probe 10 < 500 lines & bundle freshness)
 [plan-20261126132209-cu42 / release v0.80.41] GESAMTSTATUS: PASS
+
+
+[plan-20261126133938-dtwy / release v0.80.42] typecheck (edge-worker, userscript-hud, local-cli): PASS (0 errors)
+[plan-20261126133938-dtwy / release v0.80.42] node scripts/patches_and_tests/test-only-last-commits-diff.mjs: PASS (appendMixInstructions, expandRelatedPaths, collectChangedFilesFromFiles/renames, formatChangedFilesDiffXml escaping/filtering/budget, tight 15k budget + fitPartXml drop, 0 extra subrequests, 0-changed-files guard, HUD defaults/wiring)
+[plan-20261126133938-dtwy / release v0.80.42] node scripts/patches_and_tests/run-regressions.mjs: PASS (26/26 suites passed, exit 0)
+[plan-20261126133938-dtwy / release v0.80.42] npm --prefix packages/userscript-hud run release:patch: PASS (0.80.41 -> 0.80.42 lockstep; dist/ & root gemini-bridge.user.js synced at 223.5 KB; edge-worker package.json & src/index.ts synced)
+[plan-20261126133938-dtwy / release v0.80.42] npm --prefix packages/edge-worker run build: PASS (packages/edge-worker/dist/worker.mjs rebuilt)
+[plan-20261126133938-dtwy / release v0.80.42] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed; Probe 10 < 500 lines & bundle identity, Probe 13 mixDiff/recentCommits/HUD checks verified)
+[plan-20261126133938-dtwy / release v0.80.42] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261126133938-dtwy / release v0.80.42] GESAMTSTATUS: PASS
