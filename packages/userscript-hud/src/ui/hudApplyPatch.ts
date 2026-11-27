@@ -7,20 +7,22 @@ import {
   buildWorkerPatchRequest,
   isPatchSnapshotReady,
   patchSnapshotRequiredMessage,
-  resolveConflictOidReset,
 } from '../services/patchOidState';
 import {
   applyPatchResponseOids,
-  clearPatchOidState,
-  clearTargetOidState,
   setSourceHeadOid,
 } from '../services/patchOidStore';
 import { removeHarvestedPatch, partitionQueueForHolisticCheck } from '../services/patchQueue';
 import { resolvePatchPaths } from '../services/patchPaths';
-import { classifyRepoOwner, ownerOfRepo } from '../services/accountProfiles';
 import { recordFromConfig } from '../services/repoHistory';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
-import { buildReviewScopeKey, buildConvoKey, markRevisionPending } from '../services/patchReviewStore';
+import { buildHudReviewScope, markRevisionPending } from '../services/patchReviewStore';
+import {
+  buildRepairMeta,
+  checkForeignOwnerBlocked,
+  handleConflictOrError,
+  handlePreflightFailure,
+} from './hudPatchStatus';
 
 export interface HudApplyPatchDeps {
   config: HudConfig;
@@ -28,96 +30,6 @@ export interface HudApplyPatchDeps {
   openPanel: () => void;
   updateState: (partial: Partial<HudState>) => void;
   onApplyPatchCustom?: (patch: HarvestedPatch) => Promise<boolean>;
-}
-
-function checkForeignOwnerBlocked(
-  config: HudConfig,
-  updateState: (partial: Partial<HudState>) => void
-): boolean {
-  if (classifyRepoOwner(config) !== 'foreign') return false;
-  updateState({
-    status: 'ERROR',
-    statusMessage: `❌ Patch blockiert: "${ownerOfRepo(config.repo, config.owner)}" ist keiner der registrierten GitHub-Accounts. Öffentliche Repos können weiterhin gemischt werden, aber Commits brauchen einen PAT für diesen Owner.`,
-  });
-  return true;
-}
-
-function handleConflictOrError(
-  res: WorkerPatchResponse,
-  config: HudConfig,
-  state: HudState,
-  updateState: (partial: Partial<HudState>) => void
-): false {
-  const scopeHint = res.status === 'GIT_CONFLICT' ? ` [validated ${config.repo}@${config.branch}]` : '';
-  const resetScope = resolveConflictOidReset(res, config);
-  if (resetScope === 'source') {
-    clearPatchOidState(state);
-  } else if (resetScope === 'target') {
-    clearTargetOidState(state);
-  }
-  const targetHeadHint =
-    resetScope === 'target' && res.newHeadOid ? ` (latest HEAD ${res.newHeadOid.slice(0, 7)})` : '';
-  const recoveryHint =
-    resetScope === 'source'
-      ? ' Stale snapshot OID discarded — click "Load Repo Mix" to mix the current HEAD, then retry.'
-      : resetScope === 'target'
-        ? ` Target OID${targetHeadHint} discarded — retry to commit on the current "${res.targetBranch || config.targetBranch}" HEAD.`
-        : '';
-  const codeBadge = res.errorCode && res.errorCode !== res.status ? ` [${res.errorCode}]` : '';
-  updateState({
-    status: res.status === 'GIT_CONFLICT' ? 'GIT_CONFLICT' : 'ERROR',
-    statusMessage: `❌ ${res.status}${codeBadge}: ${res.errorMessage || 'Preflight / Concurrency check failed'}${scopeHint}${recoveryHint}`,
-    lastErrors: res.errors || [],
-  });
-  return false;
-}
-
-function buildRepairMeta(
-  res: WorkerPatchResponse | undefined,
-  config: HudConfig,
-  state: HudState,
-  targetFiles?: string[],
-  commitMessage?: string
-): HudState['lastRepairMeta'] {
-  const evaluatedBranch =
-    res?.evaluatedBranch?.trim() ||
-    res?.targetBranch?.trim() ||
-    config.targetBranch?.trim() ||
-    config.branch;
-  const evaluatedHeadOid =
-    res?.evaluatedHeadOid?.trim() ||
-    (state.targetHeadOid && state.targetHeadBranch === evaluatedBranch
-      ? state.targetHeadOid
-      : state.headOid) ||
-    undefined;
-  const cleanFiles = targetFiles?.filter(Boolean);
-  return {
-    commitMessage: commitMessage?.trim() || undefined,
-    targetFiles: cleanFiles && cleanFiles.length > 0 ? cleanFiles : undefined,
-    evaluatedBranch,
-    evaluatedHeadOid,
-  };
-}
-
-function handlePreflightFailure(
-  res: WorkerPatchResponse,
-  config: HudConfig,
-  state: HudState,
-  updateState: (partial: Partial<HudState>) => void,
-  prefixLabel: string,
-  targetFiles?: string[],
-  commitMessage?: string
-): false {
-  const errors = res.errors || [];
-  updateState({
-    status: 'PREFLIGHT_FAILED',
-    statusMessage: `⚠️ ${prefixLabel} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
-    retryCount: state.retryCount,
-    lastErrors: errors,
-    lastFileContexts: res.fileContexts || [],
-    lastRepairMeta: buildRepairMeta(res, config, state, targetFiles, commitMessage),
-  });
-  return false;
 }
 
 /** Applies one harvested patch through the worker, including OID recovery and self-healing. */
@@ -227,8 +139,24 @@ export async function applyHudPatch(
         );
       }
 
-      if (res.status === 'GIT_CONFLICT' || res.status === 'ERROR') {
+      if (
+        res.status === 'GIT_CONFLICT' ||
+        res.status === 'ERROR' ||
+        res.status === 'LOCAL_HEAD_MISMATCH'
+      ) {
         return handleConflictOrError(res, config, state, updateState);
+      }
+
+      if (res.status === 'VALIDATED') {
+        updateState({
+          status: 'IDLE',
+          statusMessage: `✅ Patch passed preflight & syntax validation (dry-run): ${patch.commitMessage}`,
+          lastErrors: [],
+          lastFileContexts: [],
+          lastRepairMeta: undefined,
+          retryCount: 0,
+        });
+        return true;
       }
 
       if (res.status === 'NO_CHANGES_NEEDED') {
@@ -247,6 +175,8 @@ export async function applyHudPatch(
         });
         return true;
       }
+
+      throw new Error(`Unexpected worker response status: "${res.status}"`);
     }
 
     // Without a mix snapshot there is no expectedHeadOid to validate against.
@@ -267,16 +197,6 @@ export interface HolisticQueuePatchDeps extends HudApplyPatchDeps {
   isFocused?: boolean; // true if checking/applying a single selected patch
   focusedPatchId?: string; // id of the single patch to check in focused mode
   focusedPatch?: HarvestedPatch;
-}
-
-function currentReviewScope(config: HudConfig) {
-  return {
-    profileKey: config.owner || config.repo || 'default',
-    repoFullName: config.repo,
-    sourceBranch: config.branch,
-    targetBranch: config.targetBranch || config.branch,
-    convoKey: buildConvoKey(),
-  };
 }
 
   /**
@@ -349,7 +269,11 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
       );
       workerRes = await requestWorkerPatch(deps.config, patchReq);
 
-      if (workerRes.status === 'GIT_CONFLICT' || workerRes.status === 'ERROR') {
+      if (
+        workerRes.status === 'GIT_CONFLICT' ||
+        workerRes.status === 'ERROR' ||
+        workerRes.status === 'LOCAL_HEAD_MISMATCH'
+      ) {
         return handleConflictOrError(workerRes, deps.config, deps.state, deps.updateState);
       }
     }
@@ -369,7 +293,7 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
           focusedPatch.reviewStatus = 'revision-pending';
           try {
             const paths = Array.from(new Set(targetFiles.filter(Boolean)));
-            markRevisionPending(focusedPatch.id, currentReviewScope(deps.config), paths);
+            markRevisionPending(focusedPatch.id, buildHudReviewScope(deps.config), paths);
           } catch {}
         }
         deps.updateState({
@@ -418,9 +342,25 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         return true;
       }
 
+      if (workerRes?.status === 'NO_CHANGES_NEEDED') {
+        deps.updateState({
+          status: 'IDLE',
+          statusMessage: focusedPatch
+            ? `ℹ️ No changes needed for this patch (already up-to-date, dry-run).`
+            : `ℹ️ All ${totalSnippets} snippet(s) across ${targetFiles.length} file(s) are already up-to-date (no changes needed, dry-run).`,
+          lastErrors: [],
+          lastFileContexts: [],
+          lastRepairMeta: undefined,
+          retryCount: 0,
+        });
+        return true;
+      }
+
       deps.updateState({
         status: 'ERROR',
-        statusMessage: `❌ Dry-run could not be validated: ${patchSnapshotRequiredMessage(deps.config, 'batch queue')}`,
+        statusMessage: workerRes
+          ? `❌ Dry-run could not be validated: Unexpected worker response status: "${workerRes.status}"`
+          : `❌ Dry-run could not be validated: ${patchSnapshotRequiredMessage(deps.config, 'batch queue')}`,
       });
       return false;
     }
@@ -451,7 +391,9 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
 
     deps.updateState({
       status: 'ERROR',
-      statusMessage: `❌ Holistic validation could not complete: ${patchSnapshotRequiredMessage(deps.config, 'batch queue')}`,
+      statusMessage: workerRes
+        ? `❌ Holistic validation could not complete: Unexpected worker response status: "${workerRes.status}"`
+        : `❌ Holistic validation could not complete: ${patchSnapshotRequiredMessage(deps.config, 'batch queue')}`,
     });
     return false;
   } catch (err: any) {

@@ -814,24 +814,121 @@ async function runPreflightLinter(files, preflight) {
   return deduplicated;
 }
 
-// ../edge-worker/src/modules/patchInMemory.ts
+// ../edge-worker/src/modules/preflightRules.ts
+var MAX_FORBID_PATTERNS = 25;
+var MAX_FORBID_PATTERN_LENGTH = 200;
+var MAX_REQUIRE_EXPORTS_SYMBOLS = 50;
+var JS_IDENTIFIER_RE = /^[$A-Z_a-z][$\w]*$/;
+function escapeRegexLiteral(input) {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function hasNestedQuantifier(pattern) {
+  const groupHasQuantifier = [];
+  let inCharClass = false;
+  let escaped = false;
+  let prevWasQuantifier = false;
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (escaped) {
+      escaped = false;
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (inCharClass) {
+      if (ch === "]") inCharClass = false;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (ch === "(") {
+      groupHasQuantifier.push(false);
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (ch === ")") {
+      const innerHasQuant = groupHasQuantifier.pop() ?? false;
+      const next = pattern[i + 1];
+      const groupQuantified = next === "+" || next === "*" || next === "{" && /^\{\d+(?:,\d*)?\}/.test(pattern.slice(i + 1));
+      if (innerHasQuant && groupQuantified) return true;
+      if ((innerHasQuant || groupQuantified) && groupHasQuantifier.length > 0) {
+        groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      }
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (ch === "?" && prevWasQuantifier) continue;
+    const isBraceQuant = ch === "{" && /^\{\d+(?:,\d*)?\}/.test(pattern.slice(i));
+    if (ch === "+" || ch === "*" || isBraceQuant) {
+      if (prevWasQuantifier) return true;
+      if (groupHasQuantifier.length > 0) groupHasQuantifier[groupHasQuantifier.length - 1] = true;
+      if (isBraceQuant) {
+        const closeIdx = pattern.indexOf("}", i);
+        if (closeIdx !== -1) i = closeIdx;
+      }
+      prevWasQuantifier = true;
+      continue;
+    }
+    prevWasQuantifier = false;
+  }
+  return false;
+}
 function runBuiltinPreflightRules(files, preflight) {
   const errors = [];
   if (!preflight) {
     return errors;
   }
   if (Array.isArray(preflight.forbidPatterns) && preflight.forbidPatterns.length > 0) {
-    for (const pat of preflight.forbidPatterns) {
+    if (preflight.forbidPatterns.length > MAX_FORBID_PATTERNS) {
+      errors.push({
+        file: "preflight.forbidPatterns",
+        stage: "CUSTOM_RULE",
+        message: `Too many forbidPatterns (${preflight.forbidPatterns.length}); maximum is ${MAX_FORBID_PATTERNS}. Only the first ${MAX_FORBID_PATTERNS} patterns were evaluated.`
+      });
+    }
+    const patterns = preflight.forbidPatterns.slice(0, MAX_FORBID_PATTERNS);
+    const fileLines = files.map((file) => ({ path: file.path, lines: file.content.split("\n") }));
+    for (const pat of patterns) {
+      if (typeof pat !== "string" || pat.length === 0) {
+        continue;
+      }
+      if (pat.length > MAX_FORBID_PATTERN_LENGTH) {
+        errors.push({
+          file: "preflight.forbidPatterns",
+          stage: "CUSTOM_RULE",
+          message: `Forbidden pattern exceeds maximum length (${MAX_FORBID_PATTERN_LENGTH} chars).`
+        });
+        continue;
+      }
+      if (hasNestedQuantifier(pat)) {
+        errors.push({
+          file: "preflight.forbidPatterns",
+          stage: "CUSTOM_RULE",
+          message: `Unsafe forbidden pattern "${pat}" rejected (nested or repeated quantifier).`
+        });
+        continue;
+      }
       let rx;
       try {
         rx = new RegExp(pat);
       } catch {
+        errors.push({
+          file: "preflight.forbidPatterns",
+          stage: "CUSTOM_RULE",
+          message: `Invalid forbidden pattern regex "${pat}".`
+        });
         continue;
       }
-      for (const file of files) {
-        const lines = file.content.split("\n");
-        for (let i = 0; i < lines.length; i++) {
-          const line = lines[i];
+      for (const file of fileLines) {
+        for (let i = 0; i < file.lines.length; i++) {
+          const line = file.lines[i];
           if (rx.test(line)) {
             errors.push({
               file: file.path,
@@ -846,7 +943,18 @@ function runBuiltinPreflightRules(files, preflight) {
     }
   }
   if (preflight.requireExports && typeof preflight.requireExports === "object") {
-    for (const [requiredPath, symbols] of Object.entries(preflight.requireExports)) {
+    for (const [requiredPath, rawSymbols] of Object.entries(preflight.requireExports)) {
+      if (!Array.isArray(rawSymbols)) {
+        continue;
+      }
+      if (rawSymbols.length > MAX_REQUIRE_EXPORTS_SYMBOLS) {
+        errors.push({
+          file: requiredPath,
+          stage: "CUSTOM_RULE",
+          message: `Too many requireExports symbols for "${requiredPath}" (${rawSymbols.length}); maximum is ${MAX_REQUIRE_EXPORTS_SYMBOLS}. Only the first ${MAX_REQUIRE_EXPORTS_SYMBOLS} symbols were evaluated.`
+        });
+      }
+      const symbols = rawSymbols.slice(0, MAX_REQUIRE_EXPORTS_SYMBOLS);
       const targetFile = files.find((f) => f.path === requiredPath);
       if (!targetFile) {
         for (const symbol of symbols) {
@@ -859,9 +967,28 @@ function runBuiltinPreflightRules(files, preflight) {
         continue;
       }
       for (const symbol of symbols) {
-        const exportRegex = new RegExp(
-          `(?:export\\s+(?:(?:default\\s+)?(?:const|let|var|function|class|interface|type|enum|async\\s+function)\\s+${symbol}\\b|export\\s*\\{[^}]*\\b${symbol}\\b[^}]*\\}|export\\s*\\*\\s*as\\s+${symbol}\\b)`
-        );
+        if (typeof symbol !== "string" || !JS_IDENTIFIER_RE.test(symbol)) {
+          errors.push({
+            file: requiredPath,
+            stage: "CUSTOM_RULE",
+            message: `Invalid export symbol "${String(symbol)}" in requireExports for "${requiredPath}".`
+          });
+          continue;
+        }
+        const safeSymbol = escapeRegexLiteral(symbol);
+        let exportRegex;
+        try {
+          exportRegex = new RegExp(
+            `(?:export\\s+(?:default\\s+)?(?:const|let|var|function|class|interface|type|enum|async\\s+function)\\s+${safeSymbol}(?![$\\w])|export\\s*\\{[^}]*(?<![$\\w])${safeSymbol}(?![$\\w])[^}]*\\}|export\\s*\\*\\s*as\\s+${safeSymbol}(?![$\\w]))`
+          );
+        } catch {
+          errors.push({
+            file: requiredPath,
+            stage: "CUSTOM_RULE",
+            message: `Failed to compile export check for symbol "${symbol}" in "${requiredPath}".`
+          });
+          continue;
+        }
         if (!exportRegex.test(targetFile.content)) {
           errors.push({
             file: requiredPath,
@@ -874,6 +1001,8 @@ function runBuiltinPreflightRules(files, preflight) {
   }
   return errors;
 }
+
+// ../edge-worker/src/modules/patchInMemory.ts
 function isInsertStyleBlockApplied(currentContent, block) {
   if (block.search.length === 0 || block.replace.length === 0) {
     return false;
@@ -1366,6 +1495,13 @@ async function runLocalHybridTask(input, options = {}) {
         message: `Preflight checks failed with ${patchResult.errors.length} error(s).`
       };
     }
+    if (!patchResult.hasEffectiveChanges || patchResult.additions.length === 0 && patchResult.deletions.length === 0) {
+      return {
+        mode: "local",
+        status: "SUCCESS",
+        message: "No effective file changes needed (idempotent patch; skipped git commit)."
+      };
+    }
     const modifiedPaths = [];
     for (const item of patchResult.deletions) {
       const pathIssue = findRepoPathIssue(item.path);
@@ -1408,7 +1544,7 @@ async function runLocalHybridTask(input, options = {}) {
       } catch (gitErr) {
         return {
           mode: "local",
-          status: "SUCCESS",
+          status: "ERROR",
           message: `Files written to disk, but git commit failed: ${gitErr.message}`
         };
       }

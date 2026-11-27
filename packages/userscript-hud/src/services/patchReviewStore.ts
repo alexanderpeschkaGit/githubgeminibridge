@@ -1,5 +1,10 @@
-import type { HarvestedPatch } from '../types';
-import { getStoredValue, setStoredValue } from './storage';
+import type { HudConfig } from '../types';
+import {
+  formatFullRepoName,
+  getActiveProfileId,
+  getStoredValue,
+  setStoredValue,
+} from './storage';
 import { normalizeRepoPath } from '../../../../shared/repoPaths';
 
 export interface ReviewScope {
@@ -90,6 +95,16 @@ export function buildReviewScopeKey(parts: {
   convoKey?: string;
 }): string {
   return normalizeScopeKeyParts({ ...parts, convoKey: parts.convoKey || buildConvoKey() });
+}
+
+export function buildHudReviewScope(config: HudConfig): ReviewScope {
+  return {
+    profileKey: getActiveProfileId(),
+    repoFullName: formatFullRepoName(config.repo, config.owner),
+    sourceBranch: config.branch,
+    targetBranch: config.targetBranch || config.branch,
+    convoKey: buildConvoKey(),
+  };
 }
 
 /** Accepts either a scope object or an already-normalized scope key. */

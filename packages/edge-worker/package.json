@@ -1,6 +1,6 @@
 {
   "name": "gemini-git-bridge",
-  "version": "0.80.42",
+  "version": "0.80.43",
   "description": "Cloudflare Edge Orchestrator & GitHub GraphQL Bridge (Mixer, Patcher, Linter)",
   "type": "module",
   "main": "src/index.ts",

@@ -2,7 +2,7 @@
 
 Universal Edge Bridge and browser integration for atomic 1-click Git commits and search/replace patches directly from **Google Gemini** (`gemini.google.com`) and **Google AI Studio** (`aistudio.google.com`) into GitHub repositories.
 
-> **Daily Workflow Guide:** See [`howto.info`](file:///Y:/projekte2026/website/gitTrans/githubgeminibridge/howto.info) for the step-by-step practical usage manual.
+> **Daily Workflow Guide:** See [`howto.info`](./howto.info) for the step-by-step practical usage manual.
 
 ---
 
@@ -12,10 +12,10 @@ To use the 1-click commit buttons and HUD drawer in Google Gemini and Google AI 
 
 1. Open **Tampermonkey** or **Violentmonkey** in your browser.
 2. Create a new userscript.
-3. Paste the contents of [`gemini-bridge.user.js`](file:///Y:/projekte2026/website/gitTrans/githubgeminibridge/gemini-bridge.user.js) and save.
+3. Paste the contents of [`gemini-bridge.user.js`](./gemini-bridge.user.js) and save.
 
 ### Browser Configuration (Shadow-DOM HUD):
-- The floating trigger icon (`⚡ Gemini Edge HUD`) appears at the bottom-right of `gemini.google.com` and `aistudio.google.com`.
+- The floating trigger icon (`⚡ Gemini Edge HUD`) appears at the top-right (draggable, persisted position) of `gemini.google.com` and `aistudio.google.com`.
 - Configure the **Worker URL** (e.g. `https://gemini-git-bridge.sikanda.workers.dev`), **Bridge Secret**, **GitHub Repository** (`owner/repo`), and **Source Branch** (e.g. `main` or `preview`).
 - Hovering over the repository field reveals its full canonical name (`owner/repo`) even when the recent repositories dropdown is collapsed.
 

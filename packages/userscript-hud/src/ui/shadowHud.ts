@@ -14,9 +14,7 @@ import {
 import {
   enqueueHarvestedPatch,
   findDuplicatePatchId,
-  coalescePatchesIntoBatch,
   runPatchQueue,
-  activeQueue,
 } from '../services/patchQueue';
 import { resolveHudMountParent } from '../dom/spaMountGuard';
 import { HUD_HOST_CSS_TEXT, HUD_STYLES, HUD_SHADOW_STYLES, createHudElement, type HudDomElements } from './hudStylesAndDom';
@@ -30,14 +28,12 @@ import { bindMixAction } from './hudMixAction';
 import { applyHudPatch, runHolisticQueuePatch } from './hudApplyPatch';
 import { bindHudTriggerDrag, positionPanelRelativeToTrigger } from './hudTriggerDrag';
 import {
-  buildConvoKey,
+  buildHudReviewScope,
   buildReviewScopeKey,
-  getPendingEntry,
   getPendingForScope,
   isRevisionPending,
-  markRevisionPending,
   pathsOverlap,
-  restoreRevisionPending
+  restoreRevisionPending,
 } from '../services/patchReviewStore';
 
 export {
@@ -160,21 +156,6 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   }
 
   let supersededPatchIds = new Set<string>();
-
-  /** Review scope is derived from the live config so config changes never leave a stale key. */
-  function currentReviewScope() {
-    return {
-      profileKey: config.owner || config.repo || 'default',
-      repoFullName: config.repo,
-      sourceBranch: config.branch,
-      targetBranch: config.targetBranch || config.branch,
-      convoKey: buildConvoKey(),
-    };
-  }
-
-  function currentReviewScopeKey(): string {
-    return buildReviewScopeKey(currentReviewScope());
-  }
 
   /** Config changes invalidate every snapshot OID: they are repo+branch bound. */
   function resetPatchOidState(reason: string) {
@@ -308,28 +289,6 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   dom.applyAllBtn.onclick = async () => {
     if (state.harvestedPatches.length === 0 || state.status === 'PATCHING' || state.status === 'MIXING') return;
 
-    if (state.harvestedPatches.length > 1 && !onApplyPatchCustom) {
-      const batch = coalescePatchesIntoBatch(state.harvestedPatches);
-      if (batch) {
-        const total = activeQueue(state.harvestedPatches).length;
-        const fileCount = new Set(batch.payload.patches.map((entry) => entry.path)).size;
-        updateState({
-          status: 'PATCHING',
-          statusMessage: `⏳ Applying atomic batch of ${total} patches across ${fileCount} file(s) in 1 commit...`,
-        });
-
-        const committed = await handleApplyPatch(batch);
-        if (committed) {
-          state.harvestedPatches = state.harvestedPatches.filter((p) => p.reviewStatus === 'revision-pending');
-          updateState({
-            status: 'COMMITTED',
-            statusMessage: `🎉 Atomic batch (${total} patches across ${fileCount} files) committed in 1 commit!`,
-          });
-        }
-        return;
-      }
-    }
-
     if (onApplyPatchCustom) {
       const { applied, total } = await runPatchQueue(
         state.harvestedPatches,
@@ -377,17 +336,24 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
         supersededPatchIds.delete(duplicateId);
         return;
       }
+      const scope = buildHudReviewScope(config);
+      // Reload-safe parked patches: keep them visible and restorable in the queue
+      // while activeQueue excludes reviewStatus === 'revision-pending' from checks/commits.
+      if (isRevisionPending(patch.id, scope)) {
+        const parkedPatch: HarvestedPatch = { ...patch, reviewStatus: 'revision-pending' };
+        const nextParked = enqueueHarvestedPatch(state.harvestedPatches, parkedPatch);
+        if (nextParked === state.harvestedPatches) return;
+        state.harvestedPatches = nextParked;
+        renderState();
+        return;
+      }
       if (supersededPatchIds.size > 0) {
         state.harvestedPatches = state.harvestedPatches.filter((p) => !supersededPatchIds.has(p.id));
         supersededPatchIds.clear();
       }
-      // Never self-unlock or re-enqueue if this patch is marked revision-pending
-      if (isRevisionPending(patch.id, currentReviewScope())) {
-        return;
-      }
       // Check for overlap replacement across other pending entries for this scope.
       try {
-        const pendingList = getPendingForScope(currentReviewScopeKey());
+        const pendingList = getPendingForScope(buildReviewScopeKey(scope));
         const thisPaths = (patch.payload?.patches || [])
           .map((op) => op.path)
           .filter((path): path is string => Boolean(path));
@@ -398,7 +364,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
           if (pending.patchId) {
             state.harvestedPatches = state.harvestedPatches.filter((p) => p.id !== pending.patchId);
           }
-          restoreRevisionPending(pending.patchId, currentReviewScope());
+          restoreRevisionPending(pending.patchId, scope);
         }
       } catch {}
       const next = enqueueHarvestedPatch(state.harvestedPatches, patch);

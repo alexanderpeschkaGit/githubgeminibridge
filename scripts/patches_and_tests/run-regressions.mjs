@@ -38,6 +38,11 @@ const LOCAL_SUITES = [
     finding: 'Content-derived patch ids: one queue entry per distinct patch, re-renders never duplicate',
   },
   {
+    id: 'hud-canvas-and-review',
+    script: 'test-hud-canvas-and-review.mjs',
+    finding: 'Scoped Canvas harvester, reload-safe revision-pending restoration, profile-scoped review keys, unified holistic Apply All, LOCAL_HEAD_MISMATCH handling, and zero default TT policy',
+  },
+  {
     id: 'self-healing-diagnostics',
     script: 'test-self-healing-diagnostics.mjs',
     finding: 'Ground-truth preflight diagnostics, batch retention, closest-match hints, and manual-only repair prompt contracts',
@@ -155,7 +160,12 @@ const LOCAL_SUITES = [
   {
     id: 'webhook-worker',
     script: 'test-webhook-worker.mjs',
-    finding: 'Webhook HMAC validation and async bridge',
+    finding: 'Webhook HMAC validation, fail-closed author_association, comments_url origin lock, and async bridge',
+  },
+  {
+    id: 'worker-security-hygiene',
+    script: 'test-worker-security-hygiene.mjs',
+    finding: 'Preflight ReDoS/regex hardening, XML attribute escaping + coveredPaths, and linear multi-chunk tar streaming',
   },
 ];
 

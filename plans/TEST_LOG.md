@@ -575,6 +575,7 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 - **GESAMTSTATUS:** **PASS**.
 
 ### [2026-10-31T13:36:00+01:00] | TEST_RUN - plan-20261031131400-rv01 (#exec Destination Branch Staleness & Harvester Safeguards)
+> **Historical Rollback Note (Plan 20):** The `TARGET_BRANCH_STALE` status and `githubCompare.ts` flow recorded below were subsequently rolled back in favor of `expectedTargetHeadOid` concurrency validation (`GIT_CONFLICT`); the last orphaned `.hud-trigger-dot.target_branch_stale` CSS rule was removed in Plan 20 (`plan-20261127084500-hud20`).
 - **Shared Contracts & Patcher (`shared/types.ts`, `githubCompare.ts`, `patcher.ts`):**
   - Added `TARGET_BRANCH_STALE` status to `WorkerPatchResponse`, plus optional `behindBy` and `aheadBy`.
   - Added `compareCommits` helper in `githubCompare.ts` targeting `GET /repos/{owner}/{repo}/compare/{targetOid}...{sourceOid}`, re-exported from `github.ts`.
@@ -783,3 +784,31 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261126133938-dtwy / release v0.80.42] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed; Probe 10 < 500 lines & bundle identity, Probe 13 mixDiff/recentCommits/HUD checks verified)
 [plan-20261126133938-dtwy / release v0.80.42] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [plan-20261126133938-dtwy / release v0.80.42] GESAMTSTATUS: PASS
+
+
+[plan-20261127084500-hud20 / v0.80.42] typecheck (userscript-hud, edge-worker, local-cli): PASS (0 errors)
+[plan-20261127084500-hud20 / v0.80.42] npm --prefix packages/userscript-hud run build: PASS (dist/ & root gemini-bridge.user.js synced at 222.1 KB; zero createPolicy('default') / geminiBridgePolicy)
+[plan-20261127084500-hud20 / v0.80.42] node scripts/patches_and_tests/test-hud-canvas-and-review.mjs: PASS (5/5 cases; harvester.ts=420 lines, harvesterCanvas.ts=139 lines; Canvas scoping/V2 JSON/no canvas-update.md, buildHudReviewScope isolation, reload-safe revision-pending + Restore, LOCAL_HEAD_MISMATCH/VALIDATED/unexpected status + holistic same-file merge, static hygiene)
+[plan-20261127084500-hud20 / v0.80.42] node scripts/patches_and_tests/run-regressions.mjs: PASS (28/28 suites passed, exit 0)
+[plan-20261127084500-hud20 / v0.80.42] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261127084500-hud20 / v0.80.42] GESAMTSTATUS: PASS (consolidated into local v0.80.43 gate below)
+
+[plan-20261127084500-ops21 / release v0.80.43] npm --prefix packages/userscript-hud run release:patch: PASS (0.80.42 -> 0.80.43 lockstep; dist/ & root gemini-bridge.user.js synced; edge-worker package.json & src/index.ts synced; local-cli package.json synced to 0.80.43)
+[plan-20261127084500-ops21 / release v0.80.43] npm --prefix packages/edge-worker run build: PASS (packages/edge-worker/dist/worker.mjs rebuilt at v0.80.43)
+[plan-20261127084500-ops21 / release v0.80.43] npm --prefix packages/local-cli run build: PASS (packages/local-cli/dist/cli.mjs rebuilt at v0.80.43)
+[plan-20261127084500-ops21 / release v0.80.43] typecheck (local-cli, edge-worker, userscript-hud): PASS (0 errors)
+[plan-20261127084500-ops21 / release v0.80.43] node --check scripts/deploy-all.mjs: PASS
+[plan-20261127084500-ops21 / release v0.80.43] node scripts/patches_and_tests/test-local-cli.mjs: PASS (32/32 assertions; idempotent no-op skips git commit, simulated git commit failure returns status ERROR and CLI exit code 1)
+[plan-20261127084500-ops21 / release v0.80.43] node scripts/patches_and_tests/run-regressions.mjs: PASS (28/28 suites passed, exit 0)
+[plan-20261127084500-ops21 / release v0.80.43] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261127084500-ops21 / release v0.80.43] GESAMTSTATUS: PASS (consolidated into local v0.80.43 gate below)
+
+[plan-20261127200743-c8sy / post-integration v0.80.43] npm --prefix packages/userscript-hud run build: PASS (in-place v0.80.43 without --bump; dist/ & root gemini-bridge.user.js byte-identical at 227,970 bytes)
+[plan-20261127200743-c8sy / post-integration v0.80.43] npm --prefix packages/edge-worker run build: PASS (packages/edge-worker/dist/worker.mjs rebuilt at v0.80.43)
+[plan-20261127200743-c8sy / post-integration v0.80.43] npm --prefix packages/local-cli run build: PASS (packages/local-cli/dist/cli.mjs rebuilt at v0.80.43)
+[plan-20261127200743-c8sy / post-integration v0.80.43] typecheck (edge-worker, userscript-hud, local-cli): PASS (0 errors)
+[plan-20261127200743-c8sy / post-integration v0.80.43] node --check packages/userscript-hud/scripts/build-userscript.mjs & scripts/deploy-all.mjs: PASS
+[plan-20261127200743-c8sy / post-integration v0.80.43] node scripts/patches_and_tests/run-regressions.mjs: PASS (28/28 suites passed, exit 0; includes dry-run NO_CHANGES_NEEDED focused & holistic tests in test-hud-canvas-and-review.mjs and lockstep CLI sync + execFileSync git checks in test-local-cli.mjs [36/36])
+[plan-20261127200743-c8sy / post-integration v0.80.43] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed incl. Probe 1 _v1_backup/ integrity, Probe 5 live /health, Probe 7 preflightRules.ts, Probe 10 75/75 active .ts files < 500 lines [max 475] & bundle byte-identity, Probe 13 buildScopedDiffXmlForMix)
+[plan-20261127200743-c8sy / post-integration v0.80.43] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261127200743-c8sy / post-integration v0.80.43] GESAMTSTATUS: PASS (git push & npx wrangler deploy held per Hard Stop)

@@ -11,6 +11,7 @@ import {
   parseV2PatchPayloadFromCode,
   convertLegacyBlocksToV2Payload,
 } from './patchParser';
+import { processCanvasCards } from './harvesterCanvas';
 
 export { extractPathFromCode } from './pathHints';
 export {
@@ -18,6 +19,7 @@ export {
   parseV2PatchPayloadFromCode,
   convertLegacyBlocksToV2Payload,
 } from './patchParser';
+export { processCanvasCards } from './harvesterCanvas';
 
 function hasInlineBtn(root: Element | DocumentFragment | null | undefined): boolean {
   if (!root || typeof root.querySelector !== 'function') return false;
@@ -366,79 +368,6 @@ export function startDomHarvester(
     onPatchHarvested(currentPatch);
   }
 
-  function processCanvasCards() {
-    // Gemini Canvas export buttons & cards
-    const exportCandidateButtons = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('button:not([data-ggh-canvas-processed])')
-    );
-    const exportBtns = exportCandidateButtons.filter((b) => {
-      const txt = (b.textContent || b.getAttribute('aria-label') || '').trim();
-      return txt.includes('Exportieren') || txt.includes('Export');
-    });
-
-    exportBtns.forEach((exportBtn) => {
-      exportBtn.setAttribute('data-ggh-canvas-processed', 'true');
-      const headerBar = exportBtn.parentElement;
-      if (!headerBar || headerBar.querySelector('.ggb-canvas-btn')) return;
-
-      const btn = document.createElement('button');
-      btn.className = 'ggb-canvas-btn';
-      btn.style.cssText = `
-        display: inline-flex !important;
-        align-items: center !important;
-        gap: 6px !important;
-        padding: 5px 12px !important;
-        background: #0284c7 !important;
-        color: #ffffff !important;
-        border: 1px solid #38bdf8 !important;
-        border-radius: 8px !important;
-        font-family: ui-sans-serif, system-ui, sans-serif !important;
-        font-size: 12px !important;
-        font-weight: 600 !important;
-        cursor: pointer !important;
-        margin-right: 8px !important;
-        z-index: 2147483647 !important;
-      `;
-      btn.textContent = '🚀 Push Canvas to GitHub';
-
-      btn.onclick = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-
-        const card = exportBtn.closest(
-          '[class*="card"], [class*="container"], [class*="editor"], [class*="canvas"], [class*="panel"], section, div'
-        );
-        let cardText = '';
-        if (card) {
-          const contentArea =
-            card.querySelector<HTMLElement>('[contenteditable], [class*="content"], [class*="body"], [class*="text"]') ||
-            (card as HTMLElement);
-          cardText = contentArea.textContent || '';
-        }
-
-        const detectedPath = extractPathFromCode(cardText, null);
-        const converted = convertLegacyBlocksToV2Payload(
-          cardText,
-          detectedPath || 'canvas-update.md'
-        );
-
-        if (converted) {
-          const patch: HarvestedPatch = {
-            id: 'canvas-' + Date.now(),
-            mode: isSearchReplace(cardText) ? 'v1_search_replace' : 'v2_json',
-            commitMessage: converted.payload.commitMessage,
-            payload: converted.payload,
-            legacyPayload: converted.legacyPayload,
-            timestamp: new Date().toLocaleTimeString(),
-          };
-          onInlineApply(patch);
-        }
-      };
-
-      headerBar.insertBefore(btn, exportBtn);
-    });
-  }
-
   function scanDOM() {
     refreshPendingPathFills();
     const blocks = document.querySelectorAll<HTMLElement>(
@@ -452,7 +381,7 @@ export function startDomHarvester(
       }
       processCodeBlock(el);
     });
-    processCanvasCards();
+    processCanvasCards(onInlineApply);
   }
 
   let scanScheduled = false;

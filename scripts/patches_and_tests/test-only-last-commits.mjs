@@ -76,6 +76,17 @@ function buildTarGz(entries) {
   return zlib.gzipSync(Buffer.concat(blocks));
 }
 
+function buildTarGzNoPax(entries) {
+  const blocks = [];
+  for (const entry of entries) {
+    const content = Buffer.from(entry.content, 'utf8');
+    blocks.push(tarHeader({ name: `owner-repo-shortref/${entry.path}`, size: content.length, typeflag: '0' }));
+    blocks.push(content, Buffer.alloc((512 - (content.length % 512)) % 512, 0));
+  }
+  blocks.push(Buffer.alloc(1024, 0));
+  return zlib.gzipSync(Buffer.concat(blocks));
+}
+
 function bundleUrl(entryRelativePath) {
   return esbuild
     .build({
@@ -134,12 +145,14 @@ const mixerBuild = await esbuild.build({
   }],
 });
 
+let getBranchHeadOidCalls = 0;
 globalThis.__onlyMixMocks = {
   parseRepoOwner(value) {
     const [owner, repo] = value.split('/');
     return { owner, repo };
   },
   async getBranchHeadOid() {
+    getBranchHeadOidCalls++;
     return { headOid: HEAD_OID, resolvedBranch: 'main', repositoryId: 'repo-id' };
   },
   async commitSingleFileViaGraphQL() {
@@ -187,6 +200,7 @@ let activeCompareNextPage = null;
 let activeDetailFiles = {};
 let activeFailed = false;
 let activeCompareFailed = false;
+let activeTarballGz = tarballGz;
 
 const jsonResponse = (value, extraHeaders = {}) =>
   new Response(JSON.stringify(value), {
@@ -198,7 +212,7 @@ globalThis.fetch = async (url) => {
   const target = String(url);
   if (target.includes('/tarball/')) {
     tarballCalls.push(target);
-    return new Response(tarballGz, { status: 200, headers: { 'content-type': 'application/gzip' } });
+    return new Response(activeTarballGz, { status: 200, headers: { 'content-type': 'application/gzip' } });
   }
   const listMatch = target.match(/\/commits\?sha=[^&]*&per_page=(\d+)/);
   if (listMatch) {
@@ -250,8 +264,10 @@ async function runMix(overrides, plan = {}) {
   compareCalls.length = 0;
   detailCalls.length = 0;
   tarballCalls.length = 0;
+  getBranchHeadOidCalls = 0;
   activeFailed = plan.failed === true;
   activeCompareFailed = plan.compareFailed === true;
+  activeTarballGz = plan.tarballGz ?? tarballGz;
   activeCommits = plan.commits ?? makeCommits(plan.count ?? 2, 0, { rootCommit: plan.rootCommit });
   activeCompareFiles = plan.compareFiles ?? [CHANGED_ONE, CHANGED_DOCS_ONLY, CHANGED_TWO];
   activeCompareNextPage = plan.compareNextPage ?? null;
@@ -267,6 +283,11 @@ const contentFiles = (xml) =>
   assert.equal(result.status, 'OK', `only-mode mix succeeds: ${result.errorMessage || ''}`);
   assert.equal(result.headOid, HEAD_OID);
   assert.equal(tarballCalls.length, 1, 'tarball is fetched exactly once');
+  assert.equal(
+    tarballCalls[0],
+    `https://api.github.com/repos/test/repo/tarball/${sha(0)}`,
+    'only-mode pins tarball fetch to exact 40-char newestOid SHA'
+  );
   assert.equal(listCalls.length, 1, 'commit list is fetched exactly once');
   assert.equal(listCalls[0], sharedMixLimits.DEFAULT_LAST_COMMITS_COUNT, 'omitted count defaults to shared default');
   assert.equal(compareCalls.length, 1, 'compare endpoint is fetched exactly once');
@@ -287,6 +308,30 @@ const contentFiles = (xml) =>
   assert.equal(result.stats.recentCommitsCount, 2, 'metadata commit count is reported');
   assert.equal(result.stats.volatileFilesCount, 0, 'only-mode reports no volatile files');
   console.log('PASS: only-mode mix uses 1 list + 1 compare (0 detail calls) and emits changed files only');
+}
+
+{
+  const noPaxTarGz = buildTarGzNoPax([
+    { path: '.repomixignore', content: '# no ignore rules\n' },
+    { path: CHANGED_ONE, content: 'export const changed = 1;\n' },
+    { path: UNCHANGED, content: 'export const untouched = 3;\n' },
+  ]);
+  const result = await runMix(
+    { onlyLastCommits: true },
+    { tarballGz: noPaxTarGz, compareFiles: [CHANGED_ONE] }
+  );
+  assert.equal(result.status, 'OK', `PAX-less only-mode mix succeeds: ${result.errorMessage || ''}`);
+  assert.equal(
+    getBranchHeadOidCalls,
+    0,
+    'PAX-less tarball in onlyLastCommits mode never falls back to mutable getBranchHeadOid'
+  );
+  assert.equal(
+    result.headOid,
+    sha(0),
+    'PAX-less tarball in onlyLastCommits mode falls back to pinned diffNewestOid'
+  );
+  console.log('PASS: PAX-less tarball in onlyLastCommits mode reuses pinned diffNewestOid with 0 GraphQL calls');
 }
 
 {
@@ -402,6 +447,7 @@ const contentFiles = (xml) =>
   assert.equal(failed.xmlContent, '', 'failed fetch never falls back to a full-repo mix');
   assert.equal(compareCalls.length, 0);
   assert.equal(detailCalls.length, 0);
+  assert.equal(tarballCalls.length, 0, 'failed commit list fetch does not waste a tarball subrequest');
 
   const failedCompare = await runMix({ onlyLastCommits: true }, { compareFailed: true });
   assert.equal(failedCompare.status, 'ERROR', 'non-OK compare fetch is a hard error');
@@ -409,18 +455,34 @@ const contentFiles = (xml) =>
   assert.equal(failedCompare.xmlContent, '', 'failed compare never falls back to a full-repo mix');
   assert.equal(compareCalls.length, 1);
   assert.equal(detailCalls.length, 0);
+  assert.equal(tarballCalls.length, 0, 'failed compare fetch does not waste a tarball subrequest');
 
   const empty = await runMix({ onlyLastCommits: true }, { commits: [] });
   assert.equal(empty.status, 'ERROR', 'zero commits is a hard error');
   assert.match(empty.errorMessage, /found no commits/, 'zero-commit message is actionable');
   assert.equal(compareCalls.length, 0);
+  assert.equal(tarballCalls.length, 0, 'zero commits does not waste a tarball subrequest');
 
   const noPaths = await runMix({ onlyLastCommits: true }, { compareFiles: [] });
   assert.equal(noPaths.status, 'ERROR', 'zero changed paths is a hard error');
   assert.match(noPaths.errorMessage, /found no changed file paths/, 'zero-path message is actionable');
   assert.equal(compareCalls.length, 1);
   assert.equal(detailCalls.length, 0);
-  console.log('PASS: failed list, non-OK compare, zero commits and zero paths return ERROR without full-repo fallback');
+  assert.equal(tarballCalls.length, 0, 'zero changed paths does not waste a tarball subrequest');
+  console.log('PASS: failed list, non-OK compare, zero commits and zero paths return ERROR without full-repo fallback or wasted tarball fetch');
+}
+
+{
+  const normalRes = await runMix({ onlyLastCommits: false });
+  assert.equal(normalRes.status, 'OK', 'normal mode still succeeds');
+  assert.equal(tarballCalls.length, 1, 'normal mode makes exactly 1 tarball fetch');
+  assert.equal(
+    tarballCalls[0],
+    'https://api.github.com/repos/test/repo/tarball/main',
+    'normal mode fetches tarball by branch name without commit lookups'
+  );
+  assert.equal(listCalls.length, 0, 'normal mode makes 0 commit list calls');
+  console.log('PASS: normal mode keeps 1-subrequest branch tarball fetch');
 }
 
 {

@@ -181,7 +181,7 @@ async function main() {
     if (!patcherExists) {
       return { pass: false, error: 'patcher.ts does not exist' };
     }
-    const patcherContent = [patcherPath, ...['searchReplace.ts', 'patchInMemory.ts']
+    const patcherContent = [patcherPath, ...['searchReplace.ts', 'patchInMemory.ts', 'preflightRules.ts']
       .map((name) => path.join(ROOT_DIR, 'packages/edge-worker/src/modules', name))]
       .map((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : ''))
       .join('\n');
@@ -245,7 +245,9 @@ async function main() {
                          rootScriptContent.includes('@match        https://aistudio.google.com/*');
     const hasGmXml = rootScriptContent.includes('@grant        GM_xmlhttpRequest');
     const hasShadowDom = rootScriptContent.includes('attachShadow') && rootScriptContent.includes('gemini-edge-hud-root');
-    const hasTrustedTypes = rootScriptContent.includes('trustedTypes');
+    const noDefaultTrustedTypesPolicy =
+      !rootScriptContent.includes("createPolicy('default'") &&
+      !rootScriptContent.includes('geminiBridgePolicy');
 
     // Verify zero raw .innerHTML / .outerHTML / .insertAdjacentHTML in HUD source files
     function findHudTsFiles(dir) {
@@ -277,12 +279,12 @@ async function main() {
                  hasDualMatch &&
                  hasGmXml &&
                  hasShadowDom &&
-                 hasTrustedTypes &&
+                 noDefaultTrustedTypesPolicy &&
                  zeroRawInnerHtml;
 
     return {
       pass, missingHudFiles: missing, rootUserScriptExists, testPatBlocked,
-      testGithubPatBlocked, testSecretAllowed, hasDualMatch, hasGmXml, hasShadowDom, hasTrustedTypes, zeroRawInnerHtml
+      testGithubPatBlocked, testSecretAllowed, hasDualMatch, hasGmXml, hasShadowDom, noDefaultTrustedTypesPolicy, zeroRawInnerHtml
     };
   }));
 
@@ -404,7 +406,13 @@ async function main() {
     const workerSrcDir = path.join(ROOT_DIR, 'packages/edge-worker/src');
     const hudSrcDir = path.join(ROOT_DIR, 'packages/userscript-hud/src');
     const localSrcDir = path.join(ROOT_DIR, 'packages/local-cli/src');
-    const allTsFiles = [...findTsFiles(workerSrcDir), ...findTsFiles(hudSrcDir), ...findTsFiles(localSrcDir)];
+    const sharedDir = path.join(ROOT_DIR, 'shared');
+    const allTsFiles = [
+      ...findTsFiles(workerSrcDir),
+      ...findTsFiles(hudSrcDir),
+      ...findTsFiles(localSrcDir),
+      ...findTsFiles(sharedDir)
+    ];
 
     const audit = [];
     const warningZone = []; // 300 - 499 lines
@@ -892,7 +900,7 @@ async function main() {
     const mixerOnlyDiffAndRelated = mixerContent.includes('includeDiffs') &&
       mixerContent.includes('includeRelatedFiles') &&
       mixerContent.includes('expandRelatedPaths') &&
-      mixerContent.includes('formatChangedFilesDiffXml');
+      mixerContent.includes('buildScopedDiffXmlForMix');
 
     // 3b. Verify header-level onlyPaths allowlist wiring
     const tarScanContent = fs.readFileSync(path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixerTarScan.ts'), 'utf-8');

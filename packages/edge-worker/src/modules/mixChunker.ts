@@ -38,24 +38,6 @@ export function capRecentCommitsText(text?: string, maxChars: number = MAX_RECEN
   return `${kept}\n${RECENT_COMMITS_TRUNCATION_MARKER}`;
 }
 
-/** Extracts file paths emitted in continuation parts without scanning inside CDATA payloads. */
-function extractCoveredPartPaths(parts: MixPart[]): Set<string> {
-  const covered = new Set<string>();
-  for (const { xmlContent: xml } of parts) {
-    const markerIdx = xml.indexOf('</instructions>\n<files>\n');
-    let pos = markerIdx !== -1 ? markerIdx + 24 : xml.indexOf('\n<files>\n') + 9;
-    if (markerIdx === -1 && pos < 9) continue;
-    for (let s = xml.indexOf('  <file path="', pos); s !== -1; s = xml.indexOf('  <file path="', pos)) {
-      const pEnd = xml.indexOf('"><![CDATA[', s + 14);
-      const endTag = pEnd !== -1 ? xml.indexOf(']]></file>', pEnd + 11) : -1;
-      if (pEnd === -1 || endTag === -1) break;
-      covered.add(xml.slice(s + 14, pEnd));
-      pos = endTag + 10;
-    }
-  }
-  return covered;
-}
-
 /**
  * Universal instructions embedded directly into the RepoMix snapshot.
  * Grounding the AI on codebase structure, distinguishing read-only vs modification tasks,
@@ -283,6 +265,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
 
   let keptFiles = validFiles;
   let continuationParts: MixPart[] = [];
+  let continuationCoveredPaths: string[] = [];
   let continuationFilesCount = 0;
   let continuationPartsCount = 0;
   let manifestMaxChars = 0;
@@ -347,14 +330,15 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
           escalateChars: limits.escalateChars,
         });
         continuationParts = contRes.continuationParts;
+        continuationCoveredPaths = contRes.coveredPaths;
         continuationFilesCount = contRes.coveredFilesCount;
         continuationPartsCount = continuationParts.length;
       }
     }
 
     const coveredPaths =
-      input.enableContinuation === true && continuationParts.length > 0
-        ? extractCoveredPartPaths(continuationParts)
+      input.enableContinuation === true && continuationCoveredPaths.length > 0
+        ? new Set(continuationCoveredPaths)
         : undefined;
     const unrecoverableOmitted = coveredPaths
       ? omitted.filter((entry) => !coveredPaths.has(entry.path))

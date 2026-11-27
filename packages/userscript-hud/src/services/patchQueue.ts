@@ -51,6 +51,10 @@ export function activeQueue(queue: HarvestedPatch[]): HarvestedPatch[] {
 }
 
 /**
+ * @deprecated Production `⚡ Apply All` runs via `partitionQueueForHolisticCheck`
+ * (which also merges same-file `modify` block arrays and aggregates missing paths
+ * non-fail-fast). Export preserved for unit-test compatibility.
+ *
  * Coalesces a multi-entry queue into one atomic V2 payload in FIFO order.
  * Returns null when fewer than two entries exist or any patch lacks a resolved
  * repo-relative path, so the caller can fall back to the sequential prompt flow.

@@ -7,10 +7,9 @@ Universelle Edge-Brücke und Browser-Integration für atomare 1-Click-Git-Commit
 
 ## Tech-Stack
 
-- [**React**](https://react.dev/) – UI-Komponenten für den HUD
-- [**Vite**](https://vitejs.dev/) – Build-Tooling und Entwicklung
-- [**TypeScript**](https://www.typescriptlang.org/) – Typsicherer Code
-- [**Tailwind CSS**](https://tailwindcss.com/) – Styling
+- [**TypeScript**](https://www.typescriptlang.org/) – Vanilla TypeScript für HUD, Edge Worker und Local CLI
+- **Shadow-DOM CSS** – Kapseltes Styling ohne Host-DOM-Konflikte
+- [**esbuild**](https://esbuild.github.io/) – Schnelles Bundling für Userscript, Edge Worker und CLI
 - [**Cloudflare Workers**](https://developers.cloudflare.com/workers/) – Serverless Edge-Orchestrierung
 - [**GitHub GraphQL API v4**](https://docs.github.com/en/graphql) – Atomare Commits
 - [**Tampermonkey/Violentmonkey**](https://www.tampermonkey.net/) – Browser-Integration
@@ -23,7 +22,7 @@ Universelle Edge-Brücke und Browser-Integration für atomare 1-Click-Git-Commit
 - **Shadow-DOM HUD** – Isolierte UI-Integration ohne Konflikte mit Gemini/AI Studio
 - **Hard Guardrails** – Verhindert LLM-Platzhalter wie `// ... existing code ...` vor dem Commit
 - **Branch- & Repo-Auswahl** – Flexible Konfiguration pro Commit
-- **Self-Healing** – Automatische Korrektur bei Lint-/Syntaxfehlern
+- **Manual Ground-Truth Repair Prompt** – Erzeugt bei Lint-/Syntaxfehlern einen gezielten Korrektur-Prompt mit Live-Code-Kontext zum manuellen Prüfen und Absenden (`autoSubmit = false`)
 - **Multi-Part Repo-Mix** – Kontext aus dem Repository für bessere Patches laden
 
 ## Installation & Start für Entwickler
@@ -91,4 +90,4 @@ npm run build
 
 ## Lizenz
 
-Dieses Projekt steht unter der [MIT-Lizenz](LICENSE).
+Dieses Projekt steht unter der [MIT-Lizenz](https://opensource.org/license/mit).

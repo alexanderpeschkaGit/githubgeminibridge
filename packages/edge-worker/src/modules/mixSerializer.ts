@@ -1,4 +1,5 @@
 import { escapeCdata } from './mixerTarScan';
+import { escapeXml } from './mixDiff';
 
 export const CONTINUATION_MIX_INSTRUCTIONS = (partNum: number, totalParts: number): string =>
   `<instructions>\n# Part ${partNum}/${totalParts} Continuation: Refer to Part 1 for master file_tree and modification protocol.\n</instructions>`;
@@ -10,7 +11,7 @@ export interface PackableMixFile {
 }
 
 export function formatFileXml(file: { path: string; content: string }): string {
-  return `  <file path="${file.path}"><![CDATA[${escapeCdata(file.content)}]]></file>`;
+  return `  <file path="${escapeXml(file.path)}"><![CDATA[${escapeCdata(file.content)}]]></file>`;
 }
 
 export function buildPartXml(params: {
@@ -28,10 +29,14 @@ export function buildPartXml(params: {
   omittedManifestText?: string;
   fileXmlList: string[];
 }): string {
+  const safeOwner = escapeXml(params.owner);
+  const safeRepo = escapeXml(params.repo);
+  const safeBranch = escapeXml(params.branch);
+  const safeHeadOid = escapeXml(params.headOid);
   const repoAttr =
     params.partNum !== undefined && params.totalParts !== undefined
-      ? `<repository repo="${params.owner}/${params.repo}" branch="${params.branch}" headOid="${params.headOid}" part="${params.partNum}" totalParts="${params.totalParts}">`
-      : `<repository repo="${params.owner}/${params.repo}" branch="${params.branch}" headOid="${params.headOid}">`;
+      ? `<repository repo="${safeOwner}/${safeRepo}" branch="${safeBranch}" headOid="${safeHeadOid}" part="${params.partNum}" totalParts="${params.totalParts}">`
+      : `<repository repo="${safeOwner}/${safeRepo}" branch="${safeBranch}" headOid="${safeHeadOid}">`;
 
   const sections: string[] = [repoAttr];
   if (params.instructionsText) {

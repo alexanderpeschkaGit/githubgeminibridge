@@ -1,5 +1,4 @@
 import {
-  concatBuffers,
   parseAsciiString,
   parseOctal,
   parseIgnoreLines,
@@ -129,9 +128,8 @@ export function shouldSkipTarEntry(
   const segments = normalized.split('/');
   const filename = segments[segments.length - 1];
 
-  // Skip generated bundle artifacts explicitly with clear logging
+  // Skip generated bundle artifacts explicitly
   if (filename === 'gemini-bridge.user.js') {
-    console.log(`[RepoMix] Skipping generated bundle: ${normalized} (path: ${normalized}, filename: ${filename})`);
     return { skip: true, reason: 'GENERATED_BUNDLE' };
   }
 
@@ -198,9 +196,8 @@ export async function scanTarGzipStream(
   const decompressedStream = stream.pipeThrough(new DecompressionStream('gzip'));
   const reader = decompressedStream.getReader();
 
-  let buffer: Uint8Array = new Uint8Array(0);
-  let eof = false;
-  let consecutiveZeroBlocks = 0;
+  const chunks: Uint8Array[] = [];
+  let headIdx = 0, headOffset = 0, queuedBytes = 0, eof = false, consecutiveZeroBlocks = 0;
 
   let headOid: string | null = null;
   let nextPaxPath: string | null = null;
@@ -214,50 +211,75 @@ export async function scanTarGzipStream(
   const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
   const pendingIncludes = new Set(positiveIncludes);
 
-  // Read next chunk into buffer if needed
-  async function ensureBytes(count: number): Promise<boolean> {
-    while (buffer.length < count) {
+  function compactQueue(): void {
+    if (headIdx > 0 && headIdx >= chunks.length) { chunks.length = 0; headIdx = 0; }
+    else if (headIdx >= 32) { chunks.splice(0, headIdx); headIdx = 0; }
+  }
+
+  async function fillTo(count: number): Promise<boolean> {
+    while (queuedBytes < count) {
+      if (eof) return false;
       const { value, done } = await reader.read();
-      if (done || !value) {
-        eof = true;
-        return false;
-      }
-      buffer = concatBuffers(buffer, value);
+      if (done || !value) { eof = true; return false; }
+      if (value.length > 0) { chunks.push(value); queuedBytes += value.length; }
     }
     return true;
   }
 
-  // Discard bytes from stream without keeping in memory
+  function takeBytes(count: number): Uint8Array {
+    const actual = Math.min(count, queuedBytes);
+    if (actual <= 0) return new Uint8Array(0);
+    const first = chunks[headIdx];
+    if (first.length - headOffset >= actual) {
+      const slice = first.subarray(headOffset, headOffset + actual);
+      headOffset += actual; queuedBytes -= actual;
+      if (headOffset >= first.length) { headIdx++; headOffset = 0; compactQueue(); }
+      return slice;
+    }
+    const out = new Uint8Array(actual);
+    let written = 0;
+    while (written < actual) {
+      const chunk = chunks[headIdx];
+      const toCopy = Math.min(chunk.length - headOffset, actual - written);
+      out.set(chunk.subarray(headOffset, headOffset + toCopy), written);
+      written += toCopy; headOffset += toCopy; queuedBytes -= toCopy;
+      if (headOffset >= chunk.length) { headIdx++; headOffset = 0; }
+    }
+    compactQueue();
+    return out;
+  }
+
   async function discardBytes(count: number): Promise<void> {
-    if (buffer.length >= count) {
-      buffer = buffer.subarray(count);
-      return;
+    let remaining = count;
+    while (remaining > 0 && queuedBytes > 0) {
+      const avail = chunks[headIdx].length - headOffset;
+      if (avail <= remaining) { remaining -= avail; queuedBytes -= avail; headIdx++; headOffset = 0; }
+      else { headOffset += remaining; queuedBytes -= remaining; remaining = 0; }
     }
-    let remaining = count - buffer.length;
-    buffer = new Uint8Array(0);
-    while (remaining > 0) {
+    compactQueue();
+    while (remaining > 0 && !eof) {
       const { value, done } = await reader.read();
-      if (done || !value) {
-        eof = true;
-        return;
-      }
-      if (value.length <= remaining) {
-        remaining -= value.length;
-      } else {
-        buffer = value.subarray(remaining);
-        remaining = 0;
-      }
+      if (done || !value) { eof = true; return; }
+      if (value.length <= remaining) { remaining -= value.length; }
+      else { chunks.push(value); headOffset = remaining; queuedBytes = value.length - remaining; remaining = 0; }
     }
+  }
+
+  async function readEntryBytes(size: number, paddedSize: number): Promise<Uint8Array> {
+    await fillTo(size);
+    const data = takeBytes(size);
+    if (paddedSize > size) await discardBytes(paddedSize - size);
+    return data;
   }
 
   try {
     while (!eof) {
-      const hasHeader = await ensureBytes(512);
-      if (!hasHeader && buffer.length < 512) {
+      const hasHeader = await fillTo(512);
+      if (!hasHeader && queuedBytes < 512) {
         break;
       }
 
-      const header = buffer.subarray(0, 512);
+      const header = takeBytes(512);
 
       // Check for zero block (tar termination)
       let isZero = true;
@@ -270,7 +292,6 @@ export async function scanTarGzipStream(
 
       if (isZero) {
         consecutiveZeroBlocks++;
-        buffer = buffer.subarray(512);
         if (consecutiveZeroBlocks >= 2) {
           // TAR EOF reached
           break;
@@ -288,14 +309,9 @@ export async function scanTarGzipStream(
 
       const paddedSize = Math.ceil(size / 512) * 512;
 
-      // Slice out the 512-byte header
-      buffer = buffer.subarray(512);
-
       // 1. PAX Global Extended Header (contains head commit SHA in comment=...)
       if (typeflag === 'g') {
-        await ensureBytes(paddedSize);
-        const payloadBytes = buffer.subarray(0, size);
-        buffer = buffer.subarray(paddedSize);
+        const payloadBytes = await readEntryBytes(size, paddedSize);
         const paxText = textDecoder.decode(payloadBytes);
         const extracted = extractHeadOidFromPaxHeader(paxText);
         if (extracted) {
@@ -306,9 +322,7 @@ export async function scanTarGzipStream(
 
       // 2. PAX Extended Header (overrides path for the next entry)
       if (typeflag === 'x') {
-        await ensureBytes(paddedSize);
-        const payloadBytes = buffer.subarray(0, size);
-        buffer = buffer.subarray(paddedSize);
+        const payloadBytes = await readEntryBytes(size, paddedSize);
         const paxText = textDecoder.decode(payloadBytes);
         const match = paxText.match(/(?:^|\n)\d+\s+path=(.+?)(?:\r?\n|$)/);
         if (match) {
@@ -397,9 +411,7 @@ export async function scanTarGzipStream(
         }
 
       // Read file content
-      await ensureBytes(paddedSize);
-      const fileBytes = buffer.subarray(0, size);
-      buffer = buffer.subarray(paddedSize);
+      const fileBytes = await readEntryBytes(size, paddedSize);
 
       const content = textDecoder.decode(fileBytes).replace(/\r\n/g, '\n');
 

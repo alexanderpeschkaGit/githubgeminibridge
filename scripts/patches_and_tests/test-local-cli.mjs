@@ -1,7 +1,8 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { execSync } from 'child_process';
+import { execSync, execFileSync } from 'child_process';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -56,8 +57,8 @@ try {
   assert(errOutput.includes('GEMINI_API_KEY is not set'), 'Error message clearly indicates missing GEMINI_API_KEY');
 }
 
-// 4. Test programmatic helper functions: parseCliArgs, extractJsonFromResponse & applyPatchesInMemory
-const { parseCliArgs, extractJsonFromResponse, applyPatchesInMemory } = await import(pathToFileURL(CLI_PATH).href);
+// 4. Test programmatic helper functions: parseCliArgs, extractJsonFromResponse, applyPatchesInMemory, runLocalHybridTask & runCli
+const { parseCliArgs, extractJsonFromResponse, applyPatchesInMemory, runLocalHybridTask, runCli } = await import(pathToFileURL(CLI_PATH).href);
 
 const parsed = parseCliArgs([
   'node',
@@ -172,5 +173,148 @@ assert(
   alreadyAppliedResult.hasEffectiveChanges === false,
   'Re-applying an already-committed patch has no effective changes'
 );
+
+// 7. Test runLocalHybridTask idempotent short-circuit & git commit failure exit fidelity
+function makeGeminiFetchStub(patchPayload) {
+  return async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      candidates: [
+        {
+          content: {
+            parts: [{ text: JSON.stringify(patchPayload) }]
+          }
+        }
+      ]
+    }),
+    text: async () => JSON.stringify(patchPayload)
+  });
+}
+
+function initTempGitRepo(prefix, initialContent) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  execFileSync('git', ['init'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir, stdio: 'pipe' });
+  fs.writeFileSync(path.join(dir, 'sample.ts'), initialContent, 'utf-8');
+  execFileSync('git', ['add', 'sample.ts'], { cwd: dir, stdio: 'pipe' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'pipe' });
+  return dir;
+}
+
+const origFetch = globalThis.fetch;
+const prevCwd = process.cwd();
+const prevApiKey = process.env.GEMINI_API_KEY;
+let noopRepoDir;
+let failCommitRepoDir;
+try {
+  // 7a. Idempotent no-op patch returns SUCCESS without invoking git commit
+  noopRepoDir = initTempGitRepo('ggh-cli-noop-', 'export const version = "2.0.0";\n');
+  globalThis.fetch = makeGeminiFetchStub({
+    commitMessage: 'chore: idempotent version bump',
+    patches: [
+      {
+        path: 'sample.ts',
+        action: 'modify',
+        blocks: [
+          {
+            search: 'export const version = "1.0.0";',
+            replace: 'export const version = "2.0.0";'
+          }
+        ]
+      }
+    ]
+  });
+
+  const noopRes = await runLocalHybridTask(
+    { prompt: 'Ensure version 2.0.0', repo: 'local/repo', branch: 'main', targetPaths: ['sample.ts'] },
+    { cwd: noopRepoDir, apiKey: 'test-key-local-cli', skipCommit: false }
+  );
+  const noopCommitCount = Number(execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: noopRepoDir, stdio: 'pipe' }).toString().trim());
+  assert(noopRes.status === 'SUCCESS', 'Idempotent no-op patch returns status SUCCESS');
+  assert(!noopRes.commitSha, 'Idempotent no-op patch does not return a new commitSha');
+  assert(
+    (noopRes.message || '').includes('No effective file changes needed'),
+    'Idempotent no-op patch reports skipped git commit'
+  );
+  assert(noopCommitCount === 1, 'Idempotent no-op patch does not create an empty git commit');
+
+  // 7b. Simulated git commit failure returns ERROR and causes runCli to exit with code 1
+  failCommitRepoDir = initTempGitRepo('ggh-cli-commitfail-', 'export const version = "1.0.0";\n');
+  const hookPath = path.join(failCommitRepoDir, '.git', 'hooks', 'pre-commit');
+  fs.writeFileSync(hookPath, '#!/bin/sh\necho "simulated pre-commit failure" >&2\nexit 1\n', { mode: 0o755 });
+  fs.chmodSync(hookPath, 0o755);
+
+  globalThis.fetch = makeGeminiFetchStub({
+    commitMessage: 'chore: bump to 2.0.0',
+    patches: [
+      {
+        path: 'sample.ts',
+        action: 'modify',
+        blocks: [
+          {
+            search: 'export const version = "1.0.0";',
+            replace: 'export const version = "2.0.0";'
+          }
+        ]
+      }
+    ]
+  });
+
+  const failRes = await runLocalHybridTask(
+    { prompt: 'Bump version to 2.0.0', repo: 'local/repo', branch: 'main', targetPaths: ['sample.ts'] },
+    { cwd: failCommitRepoDir, apiKey: 'test-key-local-cli', skipCommit: false }
+  );
+  assert(failRes.status === 'ERROR', 'Simulated git commit failure returns status ERROR (not SUCCESS)');
+  assert(
+    (failRes.message || '').includes('Files written to disk, but git commit failed'),
+    'Simulated git commit failure preserves clear disk-written diagnostic message'
+  );
+  assert(
+    fs.readFileSync(path.join(failCommitRepoDir, 'sample.ts'), 'utf-8').includes('"2.0.0"'),
+    'Patched file remains written to disk when git commit fails'
+  );
+
+  // Reset file to 1.0.0 and verify runCli returns exit code 1 on git commit failure
+  fs.writeFileSync(path.join(failCommitRepoDir, 'sample.ts'), 'export const version = "1.0.0";\n', 'utf-8');
+  process.env.GEMINI_API_KEY = 'test-key-local-cli';
+  process.chdir(failCommitRepoDir);
+  const cliExitCode = await runCli(['node', 'cli.mjs', '-p', 'Bump version to 2.0.0', '-t', 'sample.ts']);
+  assert(cliExitCode === 1, 'runCli exits with non-zero code 1 when git commit fails');
+} finally {
+  process.chdir(prevCwd);
+  globalThis.fetch = origFetch;
+  if (prevApiKey === undefined) delete process.env.GEMINI_API_KEY;
+  else process.env.GEMINI_API_KEY = prevApiKey;
+  if (noopRepoDir) fs.rmSync(noopRepoDir, { recursive: true, force: true });
+  if (failCommitRepoDir) fs.rmSync(failCommitRepoDir, { recursive: true, force: true });
+}
+
+// 8. Release pipeline contract: lockstep local-cli version sync & safe execFileSync git calls
+{
+  const buildUserscriptSrc = fs.readFileSync(
+    path.join(ROOT_DIR, 'packages/userscript-hud/scripts/build-userscript.mjs'),
+    'utf-8'
+  );
+  assert(
+    buildUserscriptSrc.includes('packages/local-cli/package.json'),
+    'build-userscript.mjs synchronizes packages/local-cli/package.json in lockstep'
+  );
+
+  const deployAllSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts/deploy-all.mjs'), 'utf-8');
+  assert(
+    deployAllSrc.includes('execFileSync') && deployAllSrc.includes("execFileSync('git'"),
+    'deploy-all.mjs executes git via execFileSync argument arrays'
+  );
+  assert(
+    deployAllSrc.includes("['push', 'origin', currentBranch]"),
+    'deploy-all.mjs invokes git push with an explicit argument array'
+  );
+  assert(
+    !/git\s+push\s+origin\s+\$\{/.test(deployAllSrc) && !/execSync\(\s*['"`]git\b/.test(deployAllSrc),
+    'deploy-all.mjs does not shell-interpolate git commands via execSync'
+  );
+}
 
 console.log(`\n🎉 Stufe II Test abgeschlossen: ${passCount}/${totalCount} Assertions bestanden!`);

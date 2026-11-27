@@ -72,6 +72,54 @@ export async function verifyGithubWebhookSignature(
   return await crypto.subtle.verify('HMAC', key, sigBytes, data);
 }
 
+const GITHUB_COMMENTS_PATH_RE = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+\/comments$/;
+
+/**
+ * Validates that a GitHub comments URL targets https://api.github.com and
+ * matches /repos/<owner>/<repo>/issues/<number>/comments with no embedded credentials or query/hash.
+ */
+export function isSafeGithubCommentsUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.origin === 'https://api.github.com' &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      GITHUB_COMMENTS_PATH_RE.test(parsed.pathname) &&
+      parsed.search === '' &&
+      parsed.hash === ''
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves and validates the webhook comments_url against https://api.github.com and repoFullName.
+ */
+export function resolveSafeGithubCommentsUrl(
+  payload: GitHubWebhookPayload,
+  repoFullName: string
+): string | null {
+  const candidate = payload.issue?.comments_url || payload.pull_request?.comments_url;
+  if (!candidate || !isSafeGithubCommentsUrl(candidate)) {
+    return null;
+  }
+  const parts = repoFullName.split('/');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    return null;
+  }
+  const parsed = new URL(candidate);
+  const expectedPrefix = `/repos/${parts[0].toLowerCase()}/${parts[1].toLowerCase()}/issues/`;
+  if (!parsed.pathname.toLowerCase().startsWith(expectedPrefix)) {
+    return null;
+  }
+  return parsed.toString();
+}
+
 /**
  * Helper to post feedback comments back to GitHub PR/Issue.
  */
@@ -80,6 +128,10 @@ export async function postGithubComment(
   body: string,
   token: string
 ): Promise<boolean> {
+  if (!isSafeGithubCommentsUrl(commentsUrl)) {
+    console.warn('[webhookHandler] Refused to post GitHub comment to disallowed comments_url');
+    return false;
+  }
   try {
     const res = await fetch(commentsUrl, {
       method: 'POST',
@@ -103,8 +155,32 @@ export function extractPatchPayload(text: string): GeminiPatchPayload {
   const parsed = parseV2PatchPayloadFromCode(text);
   if (parsed) return parsed;
   return JSON.parse(extractJsonFromResponse(text)) as GeminiPatchPayload;
+}
 
+export interface WebhookTriggerEntity {
+  body?: unknown;
+  author_association?: unknown;
+}
 
+/**
+ * Resolves the single triggering entity for a GitHub webhook event.
+ * Reads comment, issue, and pull_request in strict precedence order so a comment
+ * event never inherits body or author_association from its parent issue or PR.
+ */
+export function resolveWebhookTriggerEntity(
+  payload: GitHubWebhookPayload
+): WebhookTriggerEntity | undefined {
+  const raw = payload as unknown as Record<string, unknown>;
+  if (raw.comment && typeof raw.comment === 'object' && !Array.isArray(raw.comment)) {
+    return raw.comment as WebhookTriggerEntity;
+  }
+  if (raw.issue && typeof raw.issue === 'object' && !Array.isArray(raw.issue)) {
+    return raw.issue as WebhookTriggerEntity;
+  }
+  if (raw.pull_request && typeof raw.pull_request === 'object' && !Array.isArray(raw.pull_request)) {
+    return raw.pull_request as WebhookTriggerEntity;
+  }
+  return undefined;
 }
 
 /**
@@ -128,11 +204,8 @@ export async function executeWorkerWorkflow(
     payload.repository?.default_branch ||
     'main';
 
-  const rawComment =
-    payload.comment?.body ||
-    payload.issue?.body ||
-    payload.pull_request?.body ||
-    '';
+  const triggerEntity = resolveWebhookTriggerEntity(payload);
+  const rawComment = typeof triggerEntity?.body === 'string' ? triggerEntity.body : '';
 
   // Strip @gemini mention
   const prompt = rawComment.replace(/@gemini\b/gi, '').trim();
@@ -145,7 +218,7 @@ export async function executeWorkerWorkflow(
     return { mode: 'worker', status: 'ERROR', message: 'GITHUB_PAT / GITHUB_TOKEN not configured in Worker environment' };
   }
 
-  const commentsUrl = payload.issue?.comments_url || payload.pull_request?.comments_url;
+  const commentsUrl = resolveSafeGithubCommentsUrl(payload, repo);
 
   try {
     // 1. Repo Mix
@@ -296,11 +369,8 @@ export async function handleGithubWebhookRequest(
     );
   }
 
-  const commentText =
-    payload.comment?.body ||
-    payload.issue?.body ||
-    payload.pull_request?.body ||
-    '';
+  const triggerEntity = resolveWebhookTriggerEntity(payload);
+  const commentText = typeof triggerEntity?.body === 'string' ? triggerEntity.body : '';
 
   const hasGeminiMention = /@gemini\b/i.test(commentText);
   if (!hasGeminiMention) {
@@ -319,17 +389,13 @@ export async function handleGithubWebhookRequest(
   }
 
   const authorAssociation =
-    (payload as any).comment?.author_association ||
-    (payload as any).issue?.author_association ||
-    (payload as any).pull_request?.author_association;
-  if (authorAssociation) {
-    const allowed = ['OWNER', 'MEMBER', 'COLLABORATOR'];
-    if (!allowed.includes(authorAssociation)) {
-      return new Response(
-        JSON.stringify({ status: 'IGNORED', message: 'Unauthorized sender association' }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
+    typeof triggerEntity?.author_association === 'string' ? triggerEntity.author_association : '';
+  const allowed = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+  if (!authorAssociation || !allowed.includes(authorAssociation)) {
+    return new Response(
+      JSON.stringify({ status: 'IGNORED', message: 'Unauthorized sender association' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
   }
   // P1: Respond immediately with 202 Accepted to prevent GitHub 10s webhook timeout.
   // Execution runs in background via ctx.waitUntil.

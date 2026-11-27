@@ -4,26 +4,12 @@ import { formatFullRepoName } from '../services/storage';
 import { injectManualRepairPrompt } from '../services/selfHealing';
 import { createHudElement, type HudDomElements } from './hudStylesAndDom';
 import {
+  buildHudReviewScope,
   buildReviewScopeKey,
-  buildConvoKey,
   markRevisionPending,
   restoreRevisionPending,
 } from '../services/patchReviewStore';
 import { activeQueue } from '../services/patchQueue';
-
-function buildReviewScopeKeyLocal(config: HudConfig): string {
-  try {
-    return buildReviewScopeKey({
-      profileKey: config.owner || config.repo || 'default',
-      repoFullName: config.repo,
-      sourceBranch: config.branch,
-      targetBranch: config.targetBranch || config.branch,
-      convoKey: buildConvoKey()
-    });
-  } catch {
-    return '';
-  }
-}
 
 function formatCompactErrorText(err: LinterError): string {
   const loc = err.line ? (err.column ? `:${err.line}:${err.column}` : `:${err.line}`) : '';
@@ -235,7 +221,7 @@ export function renderHudState({
         restoreBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
         restoreBtn.onclick = () => {
           try {
-            const scopeKey = buildReviewScopeKeyLocal(config);
+            const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
             restoreRevisionPending(patch.id, scopeKey);
           } catch {}
           patch.reviewStatus = 'active';
@@ -261,7 +247,7 @@ export function renderHudState({
         reviseBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
         reviseBtn.onclick = () => {
           try {
-            const scopeKey = buildReviewScopeKeyLocal(config);
+            const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
             markRevisionPending(patch.id, scopeKey, paths.filter(Boolean));
           } catch {}
           patch.reviewStatus = 'revision-pending';

@@ -28,6 +28,7 @@ export interface BuildContinuationPartsParams<T extends PackableMixFile = Packab
 export interface BuildContinuationPartsResult {
   continuationParts: MixPart[];
   coveredFilesCount: number;
+  coveredPaths: string[];
 }
 
 interface ContinuationBucketState<T extends PackableMixFile> {
@@ -148,7 +149,7 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
   const maxContParts = Math.max(0, Math.floor(params.maxContinuationParts ?? MAX_CONTINUATION_PARTS));
 
   if (!omittedEntries || omittedEntries.length === 0 || maxContParts <= 0) {
-    return { continuationParts: [], coveredFilesCount: 0 };
+    return { continuationParts: [], coveredFilesCount: 0, coveredPaths: [] };
   }
 
   const entries: T[] = omittedEntries.map((f) => ({
@@ -186,7 +187,7 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
   }
 
   if (keptFiles.length === 0) {
-    return { continuationParts: [], coveredFilesCount: 0 };
+    return { continuationParts: [], coveredFilesCount: 0, coveredPaths: [] };
   }
 
   const candidateEscalate = escalateChars ?? PLATFORM_MIX_LIMITS.gemini.escalateChars;
@@ -221,6 +222,7 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
 
   const totalParts = basePartCount + chunkBuckets.length;
   const continuationParts: MixPart[] = [];
+  const coveredPaths: string[] = [];
   let coveredFilesCount = 0;
 
   for (let i = 0; i < chunkBuckets.length; i++) {
@@ -253,19 +255,22 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
       );
     }
 
-    coveredFilesCount += bucket.length;
+    coveredFilesCount += fitted.entries.length;
+    for (const entry of fitted.entries) {
+      coveredPaths.push(entry.path);
+    }
     continuationParts.push({
       partIndex,
       totalParts,
       fileName: `repo-mix.part${partIndex}.txt`,
       xmlContent: partXml,
       stats: {
-        fileCount: bucket.length,
+        fileCount: fitted.entries.length,
         estimatedTokens: Math.ceil(partXml.length / 4),
         charCount: partXml.length,
       },
     });
   }
 
-  return { continuationParts, coveredFilesCount };
+  return { continuationParts, coveredFilesCount, coveredPaths };
 }

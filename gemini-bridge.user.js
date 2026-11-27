@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.42
+// @version      0.80.43
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -19,25 +19,6 @@
 // @updateURL    https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js
 // @run-at       document-idle
 // ==/UserScript==
-
-// --- Trusted Types (TrustedHTML) compatibility for Google Gemini & AI Studio ---
-if (typeof window !== 'undefined' && window.trustedTypes && typeof window.trustedTypes.createPolicy === 'function') {
-  try {
-    window.trustedTypes.createPolicy('default', {
-      createHTML: (string) => string,
-      createScript: (string) => string,
-      createScriptURL: (string) => string,
-    });
-  } catch (e) {
-    try {
-      window.trustedTypes.createPolicy('geminiBridgePolicy', {
-        createHTML: (string) => string,
-      });
-    } catch (e2) {
-      // Ignored if policy already exists
-    }
-  }
-}
 
 "use strict";
 (() => {
@@ -624,54 +605,6 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   function activeQueue(queue) {
     return queue.filter((entry) => entry.reviewStatus !== "revision-pending");
   }
-  function coalescePatchesIntoBatch(queue) {
-    const ordered = fifoQueue(activeQueue(queue));
-    if (ordered.length < 2) return null;
-    const patches = [];
-    const forbidPatterns = [];
-    const requireExports = {};
-    const commitMessages = [];
-    for (const entry of ordered) {
-      const operations = entry.payload?.patches ?? [];
-      if (operations.length === 0) return null;
-      for (const operation of operations) {
-        if (findRepoPathIssue(operation.path) !== null) return null;
-        patches.push({
-          ...operation,
-          path: normalizeRepoPath(operation.path)
-        });
-      }
-      for (const pattern of entry.payload.preflight?.forbidPatterns ?? []) {
-        if (!forbidPatterns.includes(pattern)) forbidPatterns.push(pattern);
-      }
-      for (const [filePath, symbols] of Object.entries(entry.payload.preflight?.requireExports ?? {})) {
-        const normExportPath = normalizeRepoPath(filePath) || filePath;
-        const merged = requireExports[normExportPath] ?? [];
-        for (const symbol of symbols) {
-          if (!merged.includes(symbol)) merged.push(symbol);
-        }
-        requireExports[normExportPath] = merged;
-      }
-      if (entry.commitMessage) commitMessages.push(entry.commitMessage);
-    }
-    if (patches.length === 0) return null;
-    const payload = {
-      commitMessage: `batch: ${commitMessages.join(" | ") || `${ordered.length} harvested patches`}`,
-      patches
-    };
-    if (forbidPatterns.length > 0 || Object.keys(requireExports).length > 0) {
-      payload.preflight = {};
-      if (forbidPatterns.length > 0) payload.preflight.forbidPatterns = forbidPatterns;
-      if (Object.keys(requireExports).length > 0) payload.preflight.requireExports = requireExports;
-    }
-    return {
-      id: createStablePatchId("v2_json", payload),
-      mode: "v2_json",
-      commitMessage: payload.commitMessage,
-      payload,
-      timestamp: (/* @__PURE__ */ new Date()).toISOString()
-    };
-  }
   async function runPatchQueue(queue, apply, onProgress) {
     const ordered = fifoQueue(activeQueue(queue));
     const total = ordered.length;
@@ -1103,8 +1036,7 @@ if (typeof window !== 'undefined' && window.trustedTypes && typeof window.truste
   .hud-trigger-dot.committed { background: #10b981; }
   .hud-trigger-dot.error,
   .hud-trigger-dot.preflight_failed,
-  .hud-trigger-dot.git_conflict,
-  .hud-trigger-dot.target_branch_stale { background: #ef4444; }
+  .hud-trigger-dot.git_conflict { background: #ef4444; }
   .hud-trigger-expand {
     max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap;
     display: inline-flex; align-items: center; gap: 8px;
@@ -3014,6 +2946,15 @@ Fix Instructions:
   function buildReviewScopeKey(parts) {
     return normalizeScopeKeyParts({ ...parts, convoKey: parts.convoKey || buildConvoKey() });
   }
+  function buildHudReviewScope(config) {
+    return {
+      profileKey: getActiveProfileId(),
+      repoFullName: formatFullRepoName(config.repo, config.owner),
+      sourceBranch: config.branch,
+      targetBranch: config.targetBranch || config.branch,
+      convoKey: buildConvoKey()
+    };
+  }
   function resolveReviewScopeKey(scope) {
     return typeof scope === "string" ? scope : buildReviewScopeKey(scope);
   }
@@ -3074,19 +3015,6 @@ Fix Instructions:
   }
 
   // src/ui/hudRender.ts
-  function buildReviewScopeKeyLocal(config) {
-    try {
-      return buildReviewScopeKey({
-        profileKey: config.owner || config.repo || "default",
-        repoFullName: config.repo,
-        sourceBranch: config.branch,
-        targetBranch: config.targetBranch || config.branch,
-        convoKey: buildConvoKey()
-      });
-    } catch {
-      return "";
-    }
-  }
   function formatCompactErrorText(err) {
     const loc = err.line ? err.column ? `:${err.line}:${err.column}` : `:${err.line}` : "";
     const blockLabel = typeof err.blockIndex === "number" ? ` (Block ${err.blockIndex}${typeof err.blockCount === "number" ? `/${err.blockCount}` : ""})` : "";
@@ -3255,7 +3183,7 @@ Fix Instructions:
           restoreBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
           restoreBtn.onclick = () => {
             try {
-              const scopeKey = buildReviewScopeKeyLocal(config);
+              const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
               restoreRevisionPending(patch.id, scopeKey);
             } catch {
             }
@@ -3280,7 +3208,7 @@ Fix Instructions:
           reviseBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
           reviseBtn.onclick = () => {
             try {
-              const scopeKey = buildReviewScopeKeyLocal(config);
+              const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
               markRevisionPending(patch.id, scopeKey, paths.filter(Boolean));
             } catch {
             }
@@ -3702,7 +3630,7 @@ Fix Instructions:
     return { payload: { ...payload, patches }, cancelled: false };
   }
 
-  // src/ui/hudApplyPatch.ts
+  // src/ui/hudPatchStatus.ts
   function checkForeignOwnerBlocked(config, updateState) {
     if (classifyRepoOwner(config) !== "foreign") return false;
     updateState({
@@ -3721,10 +3649,12 @@ Fix Instructions:
     }
     const targetHeadHint = resetScope === "target" && res.newHeadOid ? ` (latest HEAD ${res.newHeadOid.slice(0, 7)})` : "";
     const recoveryHint = resetScope === "source" ? ' Stale snapshot OID discarded \u2014 click "Load Repo Mix" to mix the current HEAD, then retry.' : resetScope === "target" ? ` Target OID${targetHeadHint} discarded \u2014 retry to commit on the current "${res.targetBranch || config.targetBranch}" HEAD.` : "";
+    const mismatchHint = res.status === "LOCAL_HEAD_MISMATCH" && (res.localHeadOid || res.expectedHeadOid) ? ` [local=${(res.localHeadOid || "?").slice(0, 7)}, expected=${(res.expectedHeadOid || "?").slice(0, 7)}]` : "";
     const codeBadge = res.errorCode && res.errorCode !== res.status ? ` [${res.errorCode}]` : "";
+    const fallbackMsg = res.status === "LOCAL_HEAD_MISMATCH" ? "Local HEAD does not match expected snapshot HEAD" : "Preflight / Concurrency check failed";
     updateState({
       status: res.status === "GIT_CONFLICT" ? "GIT_CONFLICT" : "ERROR",
-      statusMessage: `\u274C ${res.status}${codeBadge}: ${res.errorMessage || "Preflight / Concurrency check failed"}${scopeHint}${recoveryHint}`,
+      statusMessage: `\u274C ${res.status}${codeBadge}: ${res.errorMessage || fallbackMsg}${mismatchHint}${scopeHint}${recoveryHint}`,
       lastErrors: res.errors || []
     });
     return false;
@@ -3752,6 +3682,8 @@ Fix Instructions:
     });
     return false;
   }
+
+  // src/ui/hudApplyPatch.ts
   async function applyHudPatch(patch, { config, state, openPanel, updateState, onApplyPatchCustom }) {
     if (onApplyPatchCustom) {
       return onApplyPatchCustom(patch);
@@ -3840,8 +3772,19 @@ Fix Instructions:
             effectivePayload.commitMessage || patch.commitMessage
           );
         }
-        if (res.status === "GIT_CONFLICT" || res.status === "ERROR") {
+        if (res.status === "GIT_CONFLICT" || res.status === "ERROR" || res.status === "LOCAL_HEAD_MISMATCH") {
           return handleConflictOrError(res, config, state, updateState);
+        }
+        if (res.status === "VALIDATED") {
+          updateState({
+            status: "IDLE",
+            statusMessage: `\u2705 Patch passed preflight & syntax validation (dry-run): ${patch.commitMessage}`,
+            lastErrors: [],
+            lastFileContexts: [],
+            lastRepairMeta: void 0,
+            retryCount: 0
+          });
+          return true;
         }
         if (res.status === "NO_CHANGES_NEEDED") {
           try {
@@ -3860,6 +3803,7 @@ Fix Instructions:
           });
           return true;
         }
+        throw new Error(`Unexpected worker response status: "${res.status}"`);
       }
       throw new Error(patchSnapshotRequiredMessage(config, patch.commitMessage));
     } catch (err) {
@@ -3869,15 +3813,6 @@ Fix Instructions:
       });
       return false;
     }
-  }
-  function currentReviewScope(config) {
-    return {
-      profileKey: config.owner || config.repo || "default",
-      repoFullName: config.repo,
-      sourceBranch: config.branch,
-      targetBranch: config.targetBranch || config.branch,
-      convoKey: buildConvoKey()
-    };
   }
   async function runHolisticQueuePatch(deps) {
     deps.openPanel();
@@ -3928,7 +3863,7 @@ Fix Instructions:
           effectiveDryRun
         );
         workerRes = await requestWorkerPatch(deps.config, patchReq);
-        if (workerRes.status === "GIT_CONFLICT" || workerRes.status === "ERROR") {
+        if (workerRes.status === "GIT_CONFLICT" || workerRes.status === "ERROR" || workerRes.status === "LOCAL_HEAD_MISMATCH") {
           return handleConflictOrError(workerRes, deps.config, deps.state, deps.updateState);
         }
       }
@@ -3943,7 +3878,7 @@ Fix Instructions:
             focusedPatch.reviewStatus = "revision-pending";
             try {
               const paths = Array.from(new Set(targetFiles.filter(Boolean)));
-              markRevisionPending(focusedPatch.id, currentReviewScope(deps.config), paths);
+              markRevisionPending(focusedPatch.id, buildHudReviewScope(deps.config), paths);
             } catch {
             }
           }
@@ -3986,9 +3921,20 @@ Fix Instructions:
           });
           return true;
         }
+        if (workerRes?.status === "NO_CHANGES_NEEDED") {
+          deps.updateState({
+            status: "IDLE",
+            statusMessage: focusedPatch ? `\u2139\uFE0F No changes needed for this patch (already up-to-date, dry-run).` : `\u2139\uFE0F All ${totalSnippets} snippet(s) across ${targetFiles.length} file(s) are already up-to-date (no changes needed, dry-run).`,
+            lastErrors: [],
+            lastFileContexts: [],
+            lastRepairMeta: void 0,
+            retryCount: 0
+          });
+          return true;
+        }
         deps.updateState({
           status: "ERROR",
-          statusMessage: `\u274C Dry-run could not be validated: ${patchSnapshotRequiredMessage(deps.config, "batch queue")}`
+          statusMessage: workerRes ? `\u274C Dry-run could not be validated: Unexpected worker response status: "${workerRes.status}"` : `\u274C Dry-run could not be validated: ${patchSnapshotRequiredMessage(deps.config, "batch queue")}`
         });
         return false;
       }
@@ -4015,7 +3961,7 @@ Fix Instructions:
       }
       deps.updateState({
         status: "ERROR",
-        statusMessage: `\u274C Holistic validation could not complete: ${patchSnapshotRequiredMessage(deps.config, "batch queue")}`
+        statusMessage: workerRes ? `\u274C Holistic validation could not complete: Unexpected worker response status: "${workerRes.status}"` : `\u274C Holistic validation could not complete: ${patchSnapshotRequiredMessage(deps.config, "batch queue")}`
       });
       return false;
     } catch (err) {
@@ -4382,18 +4328,6 @@ Fix Instructions:
       renderState();
     }
     let supersededPatchIds = /* @__PURE__ */ new Set();
-    function currentReviewScope2() {
-      return {
-        profileKey: config.owner || config.repo || "default",
-        repoFullName: config.repo,
-        sourceBranch: config.branch,
-        targetBranch: config.targetBranch || config.branch,
-        convoKey: buildConvoKey()
-      };
-    }
-    function currentReviewScopeKey() {
-      return buildReviewScopeKey(currentReviewScope2());
-    }
     function resetPatchOidState(reason) {
       clearPatchOidState(state);
       supersededPatchIds.clear();
@@ -4510,26 +4444,6 @@ Fix Instructions:
     };
     dom.applyAllBtn.onclick = async () => {
       if (state.harvestedPatches.length === 0 || state.status === "PATCHING" || state.status === "MIXING") return;
-      if (state.harvestedPatches.length > 1 && !onApplyPatchCustom) {
-        const batch = coalescePatchesIntoBatch(state.harvestedPatches);
-        if (batch) {
-          const total = activeQueue(state.harvestedPatches).length;
-          const fileCount = new Set(batch.payload.patches.map((entry) => entry.path)).size;
-          updateState({
-            status: "PATCHING",
-            statusMessage: `\u23F3 Applying atomic batch of ${total} patches across ${fileCount} file(s) in 1 commit...`
-          });
-          const committed = await handleApplyPatch(batch);
-          if (committed) {
-            state.harvestedPatches = state.harvestedPatches.filter((p) => p.reviewStatus === "revision-pending");
-            updateState({
-              status: "COMMITTED",
-              statusMessage: `\u{1F389} Atomic batch (${total} patches across ${fileCount} files) committed in 1 commit!`
-            });
-          }
-          return;
-        }
-      }
       if (onApplyPatchCustom) {
         const { applied, total } = await runPatchQueue(
           state.harvestedPatches,
@@ -4575,15 +4489,21 @@ Fix Instructions:
           supersededPatchIds.delete(duplicateId);
           return;
         }
+        const scope = buildHudReviewScope(config);
+        if (isRevisionPending(patch.id, scope)) {
+          const parkedPatch = { ...patch, reviewStatus: "revision-pending" };
+          const nextParked = enqueueHarvestedPatch(state.harvestedPatches, parkedPatch);
+          if (nextParked === state.harvestedPatches) return;
+          state.harvestedPatches = nextParked;
+          renderState();
+          return;
+        }
         if (supersededPatchIds.size > 0) {
           state.harvestedPatches = state.harvestedPatches.filter((p) => !supersededPatchIds.has(p.id));
           supersededPatchIds.clear();
         }
-        if (isRevisionPending(patch.id, currentReviewScope2())) {
-          return;
-        }
         try {
-          const pendingList = getPendingForScope(currentReviewScopeKey());
+          const pendingList = getPendingForScope(buildReviewScopeKey(scope));
           const thisPaths = (patch.payload?.patches || []).map((op) => op.path).filter((path) => Boolean(path));
           for (const pending of pendingList) {
             if (!pathsOverlap(thisPaths, pending.paths)) continue;
@@ -4591,7 +4511,7 @@ Fix Instructions:
             if (pending.patchId) {
               state.harvestedPatches = state.harvestedPatches.filter((p) => p.id !== pending.patchId);
             }
-            restoreRevisionPending(pending.patchId, currentReviewScope2());
+            restoreRevisionPending(pending.patchId, scope);
           }
         } catch {
         }
@@ -4923,6 +4843,109 @@ Fix Instructions:
     return { payload, legacyPayload };
   }
 
+  // src/dom/harvesterCanvas.ts
+  var CANVAS_CONTAINER_SELECTOR = 'immersive-editor, code-immersive-panel, canvas-panel, [data-canvas-editor], [data-test-id*="canvas"]';
+  var CANVAS_CONTENT_SELECTOR = '[contenteditable="true"], .cm-content, pre, code, [class*="editor-content"], [class*="canvas-content"]';
+  var EXPORT_BUTTON_PATTERN = /export(?:ieren)?/i;
+  var EXCLUDED_EXPORT_PATTERN = /export\s+to\s+(?:docs|sheets)|in\s+google\s+(?:docs|tabellen)/i;
+  function isCanvasCodeExportButton(button) {
+    const cls = button.className || "";
+    if (cls.includes("ggb-canvas-btn") || cls.includes("ggb-inline-btn")) {
+      return false;
+    }
+    const combinedLabel = `${button.textContent || ""} ${button.getAttribute("aria-label") || ""}`.trim();
+    if (!combinedLabel || !EXPORT_BUTTON_PATTERN.test(combinedLabel)) {
+      return false;
+    }
+    if (EXCLUDED_EXPORT_PATTERN.test(combinedLabel)) {
+      return false;
+    }
+    return true;
+  }
+  function buildCanvasPatch(cardText) {
+    const trimmed = cardText.trim();
+    if (!trimmed) return null;
+    const v2Payload = parseV2PatchPayloadFromCode(trimmed);
+    if (v2Payload) {
+      return {
+        id: createStablePatchId("v2_json", v2Payload),
+        mode: "v2_json",
+        commitMessage: v2Payload.commitMessage,
+        payload: v2Payload,
+        timestamp: (/* @__PURE__ */ new Date()).toLocaleTimeString()
+      };
+    }
+    const detectedPath = extractPathFromCode(trimmed, null);
+    const converted = convertLegacyBlocksToV2Payload(trimmed, detectedPath || "");
+    if (!converted) return null;
+    const mode = isSearchReplace(trimmed) ? "v1_search_replace" : "v2_json";
+    return {
+      id: createStablePatchId(mode, converted.payload),
+      mode,
+      commitMessage: converted.payload.commitMessage,
+      payload: converted.payload,
+      legacyPayload: converted.legacyPayload,
+      timestamp: (/* @__PURE__ */ new Date()).toLocaleTimeString()
+    };
+  }
+  function createCanvasPushButton() {
+    const btn = document.createElement("button");
+    btn.className = "ggb-canvas-btn";
+    btn.setAttribute("data-ggh-canvas-processed", "true");
+    btn.style.cssText = `
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    padding: 5px 12px !important;
+    background: #0284c7 !important;
+    color: #ffffff !important;
+    border: 1px solid #38bdf8 !important;
+    border-radius: 8px !important;
+    font-family: ui-sans-serif, system-ui, sans-serif !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    cursor: pointer !important;
+    margin-right: 8px !important;
+    z-index: 2147483647 !important;
+  `;
+    btn.textContent = "\u{1F680} Push Canvas to GitHub";
+    return btn;
+  }
+  function processCanvasCards(onInlineApply) {
+    const containers = Array.from(
+      document.querySelectorAll(CANVAS_CONTAINER_SELECTOR)
+    );
+    if (containers.length === 0) return;
+    for (const container of containers) {
+      const candidateButtons = Array.from(
+        container.querySelectorAll("button:not([data-ggh-canvas-processed])")
+      );
+      for (const button of candidateButtons) {
+        button.setAttribute("data-ggh-canvas-processed", "true");
+        if (!isCanvasCodeExportButton(button)) {
+          continue;
+        }
+        const headerBar = button.parentElement;
+        if (!headerBar || headerBar.querySelector(".ggb-canvas-btn")) {
+          continue;
+        }
+        const pushBtn = createCanvasPushButton();
+        pushBtn.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const card = button.closest(CANVAS_CONTAINER_SELECTOR) || container;
+          const contentArea = card.querySelector(CANVAS_CONTENT_SELECTOR);
+          if (!contentArea) return;
+          const patch = buildCanvasPatch(contentArea.textContent || "");
+          if (patch) {
+            onInlineApply(patch);
+          }
+        };
+        headerBar.insertBefore(pushBtn, button);
+      }
+    }
+  }
+
   // src/dom/harvester.ts
   function hasInlineBtn(root) {
     if (!root || typeof root.querySelector !== "function") return false;
@@ -5207,68 +5230,6 @@ Fix Instructions:
       }
       onPatchHarvested(currentPatch);
     }
-    function processCanvasCards() {
-      const exportCandidateButtons = Array.from(
-        document.querySelectorAll("button:not([data-ggh-canvas-processed])")
-      );
-      const exportBtns = exportCandidateButtons.filter((b) => {
-        const txt = (b.textContent || b.getAttribute("aria-label") || "").trim();
-        return txt.includes("Exportieren") || txt.includes("Export");
-      });
-      exportBtns.forEach((exportBtn) => {
-        exportBtn.setAttribute("data-ggh-canvas-processed", "true");
-        const headerBar = exportBtn.parentElement;
-        if (!headerBar || headerBar.querySelector(".ggb-canvas-btn")) return;
-        const btn = document.createElement("button");
-        btn.className = "ggb-canvas-btn";
-        btn.style.cssText = `
-        display: inline-flex !important;
-        align-items: center !important;
-        gap: 6px !important;
-        padding: 5px 12px !important;
-        background: #0284c7 !important;
-        color: #ffffff !important;
-        border: 1px solid #38bdf8 !important;
-        border-radius: 8px !important;
-        font-family: ui-sans-serif, system-ui, sans-serif !important;
-        font-size: 12px !important;
-        font-weight: 600 !important;
-        cursor: pointer !important;
-        margin-right: 8px !important;
-        z-index: 2147483647 !important;
-      `;
-        btn.textContent = "\u{1F680} Push Canvas to GitHub";
-        btn.onclick = (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const card = exportBtn.closest(
-            '[class*="card"], [class*="container"], [class*="editor"], [class*="canvas"], [class*="panel"], section, div'
-          );
-          let cardText = "";
-          if (card) {
-            const contentArea = card.querySelector('[contenteditable], [class*="content"], [class*="body"], [class*="text"]') || card;
-            cardText = contentArea.textContent || "";
-          }
-          const detectedPath = extractPathFromCode(cardText, null);
-          const converted = convertLegacyBlocksToV2Payload(
-            cardText,
-            detectedPath || "canvas-update.md"
-          );
-          if (converted) {
-            const patch = {
-              id: "canvas-" + Date.now(),
-              mode: isSearchReplace(cardText) ? "v1_search_replace" : "v2_json",
-              commitMessage: converted.payload.commitMessage,
-              payload: converted.payload,
-              legacyPayload: converted.legacyPayload,
-              timestamp: (/* @__PURE__ */ new Date()).toLocaleTimeString()
-            };
-            onInlineApply(patch);
-          }
-        };
-        headerBar.insertBefore(btn, exportBtn);
-      });
-    }
     function scanDOM() {
       refreshPendingPathFills();
       const blocks = document.querySelectorAll(
@@ -5282,7 +5243,7 @@ Fix Instructions:
         }
         processCodeBlock(el);
       });
-      processCanvasCards();
+      processCanvasCards(onInlineApply);
     }
     let scanScheduled = false;
     function scheduleScan() {

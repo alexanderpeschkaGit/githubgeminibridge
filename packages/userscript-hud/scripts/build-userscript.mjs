@@ -39,25 +39,6 @@ const USERSCRIPT_BANNER = (version) => `// ==UserScript==
 // @updateURL    https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js
 // @run-at       document-idle
 // ==/UserScript==
-
-// --- Trusted Types (TrustedHTML) compatibility for Google Gemini & AI Studio ---
-if (typeof window !== 'undefined' && window.trustedTypes && typeof window.trustedTypes.createPolicy === 'function') {
-  try {
-    window.trustedTypes.createPolicy('default', {
-      createHTML: (string) => string,
-      createScript: (string) => string,
-      createScriptURL: (string) => string,
-    });
-  } catch (e) {
-    try {
-      window.trustedTypes.createPolicy('geminiBridgePolicy', {
-        createHTML: (string) => string,
-      });
-    } catch (e2) {
-      // Ignored if policy already exists
-    }
-  }
-}
 `;
 
 const SEMVER_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -78,7 +59,7 @@ function bumpSemver(version, kind) {
 }
 
 /**
- * Synchronizes edge-worker package.json and index.ts so versions never drift.
+ * Synchronizes edge-worker and local-cli versions with userscript-hud so versions never drift.
  */
 function syncEdgeWorkerVersion(version) {
   const edgePkgPath = path.join(rootDir, 'packages/edge-worker/package.json');
@@ -98,6 +79,16 @@ function syncEdgeWorkerVersion(version) {
     if (updated !== edgeIndex) {
       fs.writeFileSync(edgeIndexPath, updated, 'utf8');
       console.log(`[Build Userscript] Synced packages/edge-worker/src/index.ts -> v${version}`);
+    }
+  }
+
+  const cliPkgPath = path.join(rootDir, 'packages/local-cli/package.json');
+  if (fs.existsSync(cliPkgPath)) {
+    const cliPkg = fs.readFileSync(cliPkgPath, 'utf8');
+    const updated = cliPkg.replace(/("version"\s*:\s*")([^"]+)(")/, `$1${version}$3`);
+    if (updated !== cliPkg) {
+      fs.writeFileSync(cliPkgPath, updated, 'utf8');
+      console.log(`[Build Userscript] Synced packages/local-cli/package.json -> v${version}`);
     }
   }
 }
@@ -127,7 +118,7 @@ function resolveVersion(pkgPath) {
     console.log(`[Build Userscript] Version ${current} -> ${next}`);
   }
 
-  // Always keep edge-worker in lockstep with userscript-hud
+  // Always keep edge-worker and local-cli in lockstep with userscript-hud
   syncEdgeWorkerVersion(next);
 
   return next;

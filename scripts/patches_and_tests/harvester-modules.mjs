@@ -33,6 +33,10 @@ const RELATIVE_MODULES = [
     specifier: './patchParser',
     source: 'packages/userscript-hud/src/dom/patchParser.ts',
   },
+  {
+    specifier: './harvesterCanvas',
+    source: 'packages/userscript-hud/src/dom/harvesterCanvas.ts',
+  },
 ];
 
 const HARVESTER_SOURCE = 'packages/userscript-hud/src/dom/harvester.ts';

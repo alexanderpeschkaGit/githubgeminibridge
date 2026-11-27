@@ -21,7 +21,7 @@ export type Env = WorkerEnv;
 export interface MixPart {
   partIndex: number;          // 1-basierter Index (z.B. 1, 2, 3)
   totalParts: number;         // Gesamtanzahl der Chunks
-  fileName: string;           // z.B. "repo-mix.part1.xml"
+  fileName: string;           // z.B. "repo-mix.part1.txt"
   xmlContent: string;         // Vollständiges, valides XML für diesen Part
   stats: {
     fileCount: number;
@@ -88,7 +88,7 @@ export interface MixResponse {
   headOid: string;           // Voller 40-stelliger Commit-SHA als Basis für Folgebefehle
   xmlContent: string;        // Strukturierter XML-Kontext (Part 1 oder Gesamtmix für Abwärtskompatibilität)
   parts?: MixPart[];         // Aufgeteilte Parts für Multi-File Ingestion bei großen Repos
-  continuationParts?: MixPart[]; // Vorgepackte Continuation-Parts (11..30) für Folgeturns
+  continuationParts?: MixPart[]; // Vorgepackte Continuation-Parts (Gemini 11..50, AI Studio 51..150) für Folgeturns
   isChunked?: boolean;       // Zeigt an, ob der Output in mehrere Parts gesplittet wurde
   truncation?: MixTruncation; // Set when whole files were omitted to satisfy Gemini limits
   stats: {

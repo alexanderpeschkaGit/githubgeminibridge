@@ -37,8 +37,7 @@ export const HUD_STYLES = `
   .hud-trigger-dot.committed { background: #10b981; }
   .hud-trigger-dot.error,
   .hud-trigger-dot.preflight_failed,
-  .hud-trigger-dot.git_conflict,
-  .hud-trigger-dot.target_branch_stale { background: #ef4444; }
+  .hud-trigger-dot.git_conflict { background: #ef4444; }
   .hud-trigger-expand {
     max-width: 0; opacity: 0; overflow: hidden; white-space: nowrap;
     display: inline-flex; align-items: center; gap: 8px;

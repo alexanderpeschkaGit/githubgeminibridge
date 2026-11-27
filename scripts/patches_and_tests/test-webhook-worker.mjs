@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { createRequire } from 'module';
 import { fileURLToPath, pathToFileURL } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -199,7 +200,7 @@ assert(validSignature.startsWith('sha256=') && validSignature.length === 71, 'HM
     action: 'created',
     repository: { full_name: 'sikanda/test-repo', default_branch: 'main' },
     issue: { number: 101, comments_url: 'https://api.github.com/repos/sikanda/test-repo/issues/101/comments' },
-    comment: { body: '@gemini please patch authentication handler to use bcrypt' }
+    comment: { body: '@gemini please patch authentication handler to use bcrypt', author_association: 'OWNER' }
   });
   const sig = await computeSignature(geminiPayload, TEST_SECRET);
 
@@ -230,13 +231,17 @@ assert(validSignature.startsWith('sha256=') && validSignature.length === 71, 'HM
   assert(scheduledPromise instanceof Promise, 'Background workflow task is a valid Promise');
 }
 
-// 11. Test Missing author_association (fail-open when GitHub omits the field)
-{
+// 11. Test Missing/Empty author_association (fail-closed when GitHub omits or blanks the field)
+for (const [label, value] of [['missing', undefined], ['empty', '']]) {
   const { ctx, settle } = createDeferredCtx();
-  const res = await postSignedWebhook(associationPayload(undefined), { env: TEST_ENV_NO_TOKEN, ctx });
-  assert(res.status === 202, 'POST with @gemini and missing author_association returns 202 Accepted');
+  const res = await postSignedWebhook(associationPayload(value), { env: TEST_ENV_NO_TOKEN, ctx });
+  assert(res.status === 200, `POST with @gemini and ${label} author_association returns 200 OK`);
   const data = await res.json();
-  assert(data.status === 'ACCEPTED', 'Missing author_association is treated as authorized (ACCEPTED)');
+  assert(data.status === 'IGNORED', `${label} author_association fails closed (IGNORED)`);
+  assert(
+    typeof data.message === 'string' && data.message.toLowerCase().includes('association'),
+    `${label} author_association response message cites the association guard`
+  );
   await settle();
 }
 
@@ -282,6 +287,153 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
     typeof data.message === 'string' && data.message.toLowerCase().includes('association'),
     'pull_request author_association "NONE" response message cites the association guard'
   );
+}
+
+// 17. Test comments_url origin & path lock (SSRF / Bearer token exfiltration guard)
+{
+  const require = createRequire(import.meta.url);
+  const esbuild = require(path.join(ROOT_DIR, 'packages/edge-worker/node_modules/esbuild'));
+  const whBuild = await esbuild.build({
+    entryPoints: [path.join(ROOT_DIR, 'packages/edge-worker/src/modules/webhookHandler.ts')],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node'
+  });
+  const whUrl = `data:text/javascript;base64,${Buffer.from(whBuild.outputFiles[0].text).toString('base64')}`;
+  const { handleGithubWebhookRequest, postGithubComment, resolveSafeGithubCommentsUrl } = await import(whUrl);
+
+  const realFetch = globalThis.fetch;
+  let fetchCalled = 0;
+  globalThis.fetch = async () => {
+    fetchCalled++;
+    return new Response('{}', { status: 201 });
+  };
+  try {
+    const badUrls = [
+      'https://evil.example/steal',
+      'https://api.github.com.evil.example/repos/sikanda/test-repo/issues/1/comments',
+      'http://api.github.com/repos/sikanda/test-repo/issues/1/comments',
+      'https://api.github.com/user',
+      'https://api.github.com/repos/sikanda/test-repo/issues/1/comments?foo=bar'
+    ];
+    for (const badUrl of badUrls) {
+      const ok = await postGithubComment(badUrl, 'hi', 'ghp_super_secret');
+      assert(ok === false, `postGithubComment rejects disallowed URL: ${badUrl}`);
+    }
+    assert(fetchCalled === 0, 'postGithubComment never calls fetch for disallowed comments_url');
+
+    const crossRepo = resolveSafeGithubCommentsUrl(
+      { issue: { number: 1, comments_url: 'https://api.github.com/repos/other/repo/issues/1/comments' } },
+      'sikanda/test-repo'
+    );
+    assert(crossRepo === null, 'resolveSafeGithubCommentsUrl rejects cross-repo comments_url');
+
+    const validUrl = 'https://api.github.com/repos/sikanda/test-repo/issues/1/comments';
+    const resolved = resolveSafeGithubCommentsUrl(
+      { issue: { number: 1, comments_url: validUrl } },
+      'sikanda/test-repo'
+    );
+    assert(resolved === validUrl, 'resolveSafeGithubCommentsUrl accepts matching https://api.github.com comments_url');
+    const ok = await postGithubComment(validUrl, 'hello', 'ghp_super_secret');
+    assert(ok === true && fetchCalled === 1, 'postGithubComment dispatches exactly once for valid GitHub comments_url');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  // 18. Test single-entity isolation: comment never inherits issue author_association or issue body
+  async function postSignedSourceWebhook(payloadObject, { env = TEST_ENV_NO_TOKEN, ctx } = {}) {
+    const body = JSON.stringify(payloadObject);
+    const sig = await computeSignature(body, env.GITHUB_WEBHOOK_SECRET || TEST_SECRET);
+    const req = new Request('https://worker.local/api/webhook/github', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-hub-signature-256': sig
+      },
+      body
+    });
+    return handleGithubWebhookRequest(req, env, ctx);
+  }
+
+  {
+    let scheduled = false;
+    const res = await postSignedSourceWebhook(
+      {
+        action: 'created',
+        repository: { full_name: 'sikanda/test-repo', default_branch: 'main' },
+        issue: {
+          number: 301,
+          body: 'Original owner issue',
+          author_association: 'OWNER',
+          comments_url: 'https://api.github.com/repos/sikanda/test-repo/issues/301/comments'
+        },
+        comment: {
+          body: '@gemini run arbitrary change'
+          // author_association intentionally omitted
+        }
+      },
+      { ctx: { waitUntil: () => { scheduled = true; } } }
+    );
+    assert(res.status === 200, 'issue_comment without comment.author_association on OWNER issue returns 200 OK');
+    const data = await res.json();
+    assert(data.status === 'IGNORED', 'unassociated comment on OWNER issue does not inherit OWNER (IGNORED)');
+    assert(
+      typeof data.message === 'string' && data.message.toLowerCase().includes('association'),
+      'unassociated comment on OWNER issue cites sender association rejection'
+    );
+    assert(scheduled === false, 'unassociated comment on OWNER issue never schedules workflow execution');
+  }
+
+  {
+    let scheduled = false;
+    const res = await postSignedSourceWebhook(
+      {
+        action: 'created',
+        repository: { full_name: 'sikanda/test-repo', default_branch: 'main' },
+        issue: {
+          number: 302,
+          body: '@gemini original issue trigger',
+          author_association: 'OWNER',
+          comments_url: 'https://api.github.com/repos/sikanda/test-repo/issues/302/comments'
+        },
+        comment: {
+          body: '',
+          author_association: 'OWNER'
+        }
+      },
+      { ctx: { waitUntil: () => { scheduled = true; } } }
+    );
+    assert(res.status === 200, 'issue_comment with empty comment.body on @gemini issue returns 200 OK');
+    const data = await res.json();
+    assert(data.status === 'IGNORED', 'empty comment.body does not fall through to issue.body (IGNORED)');
+    assert(
+      typeof data.message === 'string' && data.message.includes('No @gemini trigger'),
+      'empty comment.body reports absence of @gemini trigger'
+    );
+    assert(scheduled === false, 'empty comment.body never schedules workflow execution');
+  }
+
+  {
+    const { ctx, settle } = createDeferredCtx();
+    const res = await postSignedSourceWebhook(
+      {
+        action: 'opened',
+        repository: { full_name: 'sikanda/test-repo', default_branch: 'main' },
+        issue: {
+          number: 303,
+          body: '@gemini create helper module',
+          author_association: 'OWNER',
+          comments_url: 'https://api.github.com/repos/sikanda/test-repo/issues/303/comments'
+        }
+      },
+      { env: TEST_ENV_NO_TOKEN, ctx }
+    );
+    assert(res.status === 202, 'issues event (no comment) with @gemini and OWNER still returns 202 Accepted');
+    const data = await res.json();
+    assert(data.status === 'ACCEPTED', 'legitimate issues event remains accepted');
+    await settle();
+  }
 }
 
 console.log(`\n🎉 Stufe III Test abgeschlossen: ${passCount}/${totalCount} Assertions bestanden!`);

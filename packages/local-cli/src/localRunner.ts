@@ -216,6 +216,14 @@ export async function runLocalHybridTask(
       };
     }
 
+    if (!patchResult.hasEffectiveChanges || (patchResult.additions.length === 0 && patchResult.deletions.length === 0)) {
+      return {
+        mode: 'local',
+        status: 'SUCCESS',
+        message: 'No effective file changes needed (idempotent patch; skipped git commit).'
+      };
+    }
+
     const modifiedPaths: string[] = [];
     for (const item of patchResult.deletions) {
       const pathIssue = findRepoPathIssue(item.path);
@@ -260,7 +268,7 @@ export async function runLocalHybridTask(
       } catch (gitErr: any) {
         return {
           mode: 'local',
-          status: 'SUCCESS',
+          status: 'ERROR',
           message: `Files written to disk, but git commit failed: ${gitErr.message}`
         };
       }

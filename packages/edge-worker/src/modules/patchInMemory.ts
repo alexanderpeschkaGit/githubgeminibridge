@@ -15,6 +15,7 @@ import {
   findClosestSearchMatch,
   stripTargetSnippetTail
 } from './patchDiagnostics';
+import { runBuiltinPreflightRules } from './preflightRules';
 
 /**
  * Stage 4 Linter Hook type: enables modules/linter.ts to inject AST/syntax checks
@@ -29,80 +30,7 @@ export type PreflightLinterHook = (
  * Non-throwing helper that checks LLM_PLACEHOLDER_PATTERNS and returns
  * aggregated LinterError items for Stage 2 & 4 non-fail-fast error reporting.
  */
-export { checkPlaceholderErrors };
-
-/**
- * Evaluates custom preflight rules without failing fast.
- * Verifies forbidPatterns and requireExports across all resulting files.
- */
-export function runBuiltinPreflightRules(
-  files: { path: string; content: string }[],
-  preflight?: GeminiPatchPayload['preflight']
-): LinterError[] {
-  const errors: LinterError[] = [];
-  if (!preflight) {
-    return errors;
-  }
-
-  // 1. forbidPatterns
-  if (Array.isArray(preflight.forbidPatterns) && preflight.forbidPatterns.length > 0) {
-    for (const pat of preflight.forbidPatterns) {
-      let rx: RegExp;
-      try {
-        rx = new RegExp(pat);
-      } catch {
-        continue;
-      }
-      for (const file of files) {
-        const lines = file.content.split('\n');
-        for (let i = 0; i < lines.length; i++) {
-          const line = lines[i];
-          if (rx.test(line)) {
-            errors.push({
-              file: file.path,
-              stage: 'CUSTOM_RULE',
-              line: i + 1,
-              message: `Forbidden pattern "${pat}" detected.`,
-              codeSnippet: line.trim()
-            });
-          }
-        }
-      }
-    }
-  }
-
-  // 2. requireExports
-  if (preflight.requireExports && typeof preflight.requireExports === 'object') {
-    for (const [requiredPath, symbols] of Object.entries(preflight.requireExports)) {
-      const targetFile = files.find((f) => f.path === requiredPath);
-      if (!targetFile) {
-        for (const symbol of symbols) {
-          errors.push({
-            file: requiredPath,
-            stage: 'CUSTOM_RULE',
-            message: `Required export "${symbol}" missing because file "${requiredPath}" was not found among modified files.`
-          });
-        }
-        continue;
-      }
-
-      for (const symbol of symbols) {
-        const exportRegex = new RegExp(
-          `(?:export\\s+(?:(?:default\\s+)?(?:const|let|var|function|class|interface|type|enum|async\\s+function)\\s+${symbol}\\b|export\\s*\\{[^}]*\\b${symbol}\\b[^}]*\\}|export\\s*\\*\\s*as\\s+${symbol}\\b)`
-        );
-        if (!exportRegex.test(targetFile.content)) {
-          errors.push({
-            file: requiredPath,
-            stage: 'CUSTOM_RULE',
-            message: `Required export "${symbol}" missing in "${requiredPath}".`
-          });
-        }
-      }
-    }
-  }
-
-  return errors;
-}
+export { checkPlaceholderErrors, runBuiltinPreflightRules };
 
 /**
  * Detects an already-applied insert-style block ("add lines around an anchor"):

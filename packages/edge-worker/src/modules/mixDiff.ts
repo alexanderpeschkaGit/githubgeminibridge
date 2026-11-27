@@ -1,4 +1,4 @@
-import { PLATFORM_MIX_LIMITS } from '../../../../shared/platformLimits';
+import { getPlatformMixLimits, PLATFORM_MIX_LIMITS, type ClientPlatform } from '../../../../shared/platformLimits';
 import { normalizeRepoPath } from '../../../../shared/repoPaths';
 import { matchesIgnorePattern, partitionIncludeExcludePaths } from '../utils/tarUtils';
 import { escapeCdata } from './mixerTarScan';
@@ -340,4 +340,82 @@ export function formatChangedFilesDiffXml(
     }
     includedIndices.pop();
   }
+}
+
+export interface ScopedDiffForMixParams {
+  changedFiles: ReadonlyArray<ChangedFileDiff>;
+  request: {
+    clientPlatform?: ClientPlatform;
+    maxChunkChars?: number;
+    maxChunkBytes?: number;
+    maxChunkTokens?: number;
+    includePaths?: string[];
+  };
+  fileTreeEntries: string[];
+  recentCommitsLength: number;
+  defaultInstructionsLength: number;
+  maxRecentCommitsChars: number;
+  capFileTree: (entries: string[], maxChars: number) => string;
+  baseOid: string;
+  headOid: string;
+  commitCount: number;
+  capped: boolean;
+  includesRootCommit?: boolean;
+  includeFiles?: ReadonlySet<string>;
+  ignorePatterns?: string[];
+  isDefaultIgnored?: (normalizedPath: string) => boolean;
+}
+
+/**
+ * Computes the platform-adaptive Part-1 diff budget for a mix request and
+ * serializes the scoped `<changed_files_diff>` XML block.
+ */
+export function buildScopedDiffXmlForMix(params: ScopedDiffForMixParams): {
+  xml: string;
+  fileCount: number;
+  truncated: boolean;
+} {
+  const { request } = params;
+  const limits = getPlatformMixLimits(request.clientPlatform);
+  const requestedMaxChars = request.maxChunkChars ?? limits.defaultChars;
+  const requestedMaxBytes = request.maxChunkBytes ?? limits.hardLimit;
+  const requestedMaxTokens = request.maxChunkTokens ?? Math.ceil(limits.hardLimit / 4);
+  const canEscalateBudget =
+    (request.maxChunkChars === undefined || request.maxChunkChars === limits.defaultChars) &&
+    request.maxChunkBytes === undefined &&
+    request.maxChunkTokens === undefined;
+  const effectiveMaxChars = Math.min(
+    requestedMaxChars,
+    requestedMaxBytes,
+    requestedMaxTokens * 4,
+    limits.hardLimit
+  );
+  const maxPackBudget = canEscalateBudget ? limits.hardLimit : effectiveMaxChars;
+  const maxTreeChars = Math.min(Math.floor(effectiveMaxChars * 0.45), limits.maxTreeChars);
+  const cappedTreeLen = params.capFileTree(params.fileTreeEntries, maxTreeChars).length;
+  const baseOverheadEstimate =
+    params.defaultInstructionsLength +
+    DIFF_REVIEW_INSTRUCTION.length +
+    Math.min(params.maxRecentCommitsChars, params.recentCommitsLength) +
+    cappedTreeLen +
+    600;
+  const diffBudget = computeEffectiveDiffBudget({
+    platformMaxDiffChars: limits.maxDiffChars,
+    platformMaxFileChars: limits.maxDiffFileChars,
+    maxPackBudget,
+    baseOverheadEstimate,
+  });
+  return formatChangedFilesDiffXml(params.changedFiles, {
+    baseOid: params.baseOid,
+    headOid: params.headOid,
+    commitCount: params.commitCount,
+    capped: params.capped,
+    includesRootCommit: params.includesRootCommit,
+    maxChars: diffBudget.maxChars,
+    maxFileChars: diffBudget.maxFileChars,
+    includePaths: request.includePaths,
+    includeFiles: params.includeFiles,
+    ignorePatterns: params.ignorePatterns,
+    isDefaultIgnored: params.isDefaultIgnored,
+  });
 }
