@@ -256,7 +256,36 @@ const mixSerializer = await import(await bundleUrl('packages/edge-worker/src/mod
     baseOid: BASE_OID, headOid: HEAD_OID, commitCount: 1, capped: false, maxChars: 350, maxFileChars: 500,
   });
   assert.deepEqual(emptyRes, { xml: '', fileCount: 0, truncated: false });
-  console.log('PASS: formatChangedFilesDiffXml escaping, filtering, truncation, and <diff_omitted> budget compliance');
+  // Priority tiering: source/config (tier 0) -> tests (tier 1) -> docs/rules/plans (tier 2)
+  assert.equal(mixDiff.diffPriorityTier('packages/edge-worker/src/modules/mixer.ts'), 0);
+  assert.equal(mixDiff.diffPriorityTier('packages/edge-worker/package.json'), 0);
+  assert.equal(mixDiff.diffPriorityTier('scripts/patches_and_tests/test-only-last-commits.mjs'), 1);
+  assert.equal(mixDiff.diffPriorityTier('src/utils/helper.test.ts'), 1);
+  assert.equal(mixDiff.diffPriorityTier('.agents/rules/edge-worker-architecture.md'), 2);
+  assert.equal(mixDiff.diffPriorityTier('agents.md'), 2);
+  assert.equal(mixDiff.diffPriorityTier('plans/STATE.md'), 2);
+
+  const priorityRes = mixDiff.formatChangedFilesDiffXml(
+    [
+      { path: '.agents/rules/architecture.md', status: 'modified', patch: `+${'D'.repeat(2_000)}` },
+      { path: 'agents.md', status: 'modified', patch: `+${'A'.repeat(2_000)}` },
+      { path: 'packages/edge-worker/src/modules/mixer.ts', status: 'modified', patch: '@@ -1 +1 @@\n-old\n+new' },
+      { path: 'scripts/patches_and_tests/test-sample.mjs', status: 'modified', patch: '@@ -1 +1 @@\n-oldTest\n+newTest' },
+    ],
+    { baseOid: BASE_OID, headOid: HEAD_OID, commitCount: 2, capped: false, maxChars: 900, maxFileChars: 2_500 }
+  );
+  assert.equal(priorityRes.truncated, true);
+  assert.ok(priorityRes.xml.includes('path="packages/edge-worker/src/modules/mixer.ts"'), 'code diff survives tight budget ahead of large docs');
+  assert.ok(priorityRes.xml.includes('path="scripts/patches_and_tests/test-sample.mjs"'), 'test diff survives ahead of large docs');
+  assert.ok(
+    priorityRes.xml.indexOf('packages/edge-worker/src/modules/mixer.ts') <
+      priorityRes.xml.indexOf('scripts/patches_and_tests/test-sample.mjs'),
+    'source diff ranks ahead of test diff'
+  );
+  assert.equal(priorityRes.xml.includes('path=".agents/rules/architecture.md"'), false, 'oversized doc diff is omitted before code');
+  assert.ok(priorityRes.xml.includes('<diff_omitted count="2"'), 'both starved docs appear in <diff_omitted>');
+
+  console.log('PASS: formatChangedFilesDiffXml escaping, filtering, priority tiering, truncation, and <diff_omitted> budget compliance');
 }
 
 // --- 5. Platform-adaptive & tight-budget safety --------------------------------
@@ -651,9 +680,112 @@ try {
   assert.ok(domSource.includes('includeRelatedFilesCheck.disabled = onlyDisabled'), 'includeRelatedFilesCheck disabled outside only-mode');
   assert.ok(bindingsSource.includes('dom.includeDiffsCheck.disabled = disabled'), 'syncOnlyLastCommitsUi toggles includeDiffsCheck');
   assert.ok(bindingsSource.includes('dom.includeRelatedFilesCheck.disabled = disabled'), 'syncOnlyLastCommitsUi toggles includeRelatedFilesCheck');
+  assert.ok(domSource.includes('🚫 .repomixignore') && domSource.includes('🚫 .repomixignore.cf'), 'domTree renders both ignore override checkboxes');
   assert.ok(mixActionSource.includes('relatedFileCount') && mixActionSource.includes('diffFileCount') && mixActionSource.includes('diffTruncated'), 'status line formats related/diff/truncated stats');
 
-  console.log('PASS: HUD storage defaults/opt-out, requestRepoMix gating, and UI wiring');
+  // Behavioral test: toggling Only Last Commits auto-activates both ignore overrides & updates hover tooltips
+  const bindings = await import(await bundleUrl('packages/userscript-hud/src/ui/hudConfigBindings.ts'));
+  const makeStubEl = () => ({
+    value: '',
+    checked: false,
+    disabled: false,
+    title: '',
+    classList: { toggle() {} },
+    addEventListener() {},
+  });
+  const stubDom = {
+    trigger: makeStubEl(),
+    inputCombo: makeStubEl(),
+    repoInput: makeStubEl(),
+    ownerInput: makeStubEl(),
+    branchInput: makeStubEl(),
+    targetBranchInput: makeStubEl(),
+    includePathsInput: makeStubEl(),
+    includeFilesInput: makeStubEl(),
+    maxChunkCharsInput: makeStubEl(),
+    workerUrlInput: makeStubEl(),
+    secretInput: makeStubEl(),
+    recentCommitsCheck: makeStubEl(),
+    onlyLastCommitsCheck: makeStubEl(),
+    lastCommitsCountInput: makeStubEl(),
+    includeDiffsCheck: makeStubEl(),
+    includeDiffsLabel: makeStubEl(),
+    includeRelatedFilesCheck: makeStubEl(),
+    includeRelatedFilesLabel: makeStubEl(),
+    disableRepomixIgnoreCheck: makeStubEl(),
+    disableRepomixIgnoreLabel: makeStubEl(),
+    disableRepomixIgnoreCfCheck: makeStubEl(),
+    disableRepomixIgnoreCfLabel: makeStubEl(),
+  };
+  const liveStore = installStorage();
+  const liveCfg = {
+    ...storage.DEFAULT_HUD_CONFIG,
+    onlyLastCommits: false,
+    disableRepomixIgnore: false,
+    disableRepomixIgnoreCf: false,
+  };
+  bindings.bindHudConfigInputs({
+    dom: stubDom,
+    config: liveCfg,
+    state: { headOid: '', targetHeadOid: null, targetHeadBranch: null },
+    resetPatchOidState: () => {},
+    clearTargetOidState: () => {},
+    renderState: () => {},
+  });
+
+  assert.match(stubDom.disableRepomixIgnoreLabel.title, /^Disable \.repomixignore rules/);
+  assert.match(stubDom.disableRepomixIgnoreCfLabel.title, /^Disable \.repomixignore\.cf rules/);
+
+  // Entering Only Last Commits auto-checks both skip-ignore toggles and updates hover info
+  stubDom.onlyLastCommitsCheck.checked = true;
+  stubDom.onlyLastCommitsCheck.onchange();
+  assert.equal(liveCfg.disableRepomixIgnore, true, 'Only Last Commits auto-enables disableRepomixIgnore');
+  assert.equal(liveCfg.disableRepomixIgnoreCf, true, 'Only Last Commits auto-enables disableRepomixIgnoreCf');
+  assert.equal(stubDom.disableRepomixIgnoreCheck.checked, true);
+  assert.equal(stubDom.disableRepomixIgnoreCfCheck.checked, true);
+  assert.equal(liveStore.get('disable_repomixignore'), 'true');
+  assert.equal(liveStore.get('disable_repomixignore_cf'), 'true');
+  assert.match(stubDom.disableRepomixIgnoreLabel.title, /Only Last Commits/i);
+  assert.match(stubDom.disableRepomixIgnoreCfLabel.title, /Only Last Commits/i);
+
+  // User can still manually uncheck one during Only Last Commits
+  stubDom.disableRepomixIgnoreCfCheck.checked = false;
+  stubDom.disableRepomixIgnoreCfCheck.onchange();
+  assert.equal(liveCfg.disableRepomixIgnoreCf, false, 'manual uncheck while in Only Last Commits sticks');
+
+  // Exiting Only Last Commits (via Last Commits mutual exclusion) restores prior normal-mode states & tooltips
+  stubDom.recentCommitsCheck.checked = true;
+  stubDom.recentCommitsCheck.onchange();
+  assert.equal(liveCfg.onlyLastCommits, false);
+  assert.equal(liveCfg.disableRepomixIgnore, false, 'exiting Only Last Commits restores prior disableRepomixIgnore');
+  assert.equal(liveCfg.disableRepomixIgnoreCf, false, 'exiting Only Last Commits restores prior disableRepomixIgnoreCf');
+  assert.equal(stubDom.disableRepomixIgnoreCheck.checked, false);
+  assert.equal(stubDom.disableRepomixIgnoreCfCheck.checked, false);
+  assert.match(stubDom.disableRepomixIgnoreLabel.title, /^Disable \.repomixignore rules/);
+
+  // Starting bindHudConfigInputs with onlyLastCommits already persisted as true also auto-enables both toggles
+  const preActiveCfg = {
+    ...storage.DEFAULT_HUD_CONFIG,
+    onlyLastCommits: true,
+    disableRepomixIgnore: false,
+    disableRepomixIgnoreCf: false,
+  };
+  bindings.bindHudConfigInputs({
+    dom: stubDom,
+    config: preActiveCfg,
+    state: { headOid: '', targetHeadOid: null, targetHeadBranch: null },
+    resetPatchOidState: () => {},
+    clearTargetOidState: () => {},
+    renderState: () => {},
+  });
+  assert.equal(preActiveCfg.disableRepomixIgnore, true, 'pre-active Only Last Commits auto-enables disableRepomixIgnore on init');
+  assert.equal(preActiveCfg.disableRepomixIgnoreCf, true, 'pre-active Only Last Commits auto-enables disableRepomixIgnoreCf on init');
+  assert.equal(stubDom.disableRepomixIgnoreCheck.checked, true);
+  assert.equal(stubDom.disableRepomixIgnoreCfCheck.checked, true);
+  assert.match(stubDom.disableRepomixIgnoreLabel.title, /Only Last Commits/i);
+  assert.match(stubDom.disableRepomixIgnoreCfLabel.title, /Only Last Commits/i);
+
+  console.log('PASS: HUD storage defaults/opt-out, requestRepoMix gating, auto-ignore toggles, tooltips, and UI wiring');
 }
 
 console.log('Only-last-commits diff & related files contract: PASS');

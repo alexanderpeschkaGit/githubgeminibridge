@@ -339,7 +339,9 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
   const ignoreTogglesRow = createHudElement('div', 'hud-ignore-toggles-row');
 
   const disableRepomixIgnoreLabel = createHudElement('label', 'hud-toggle-label');
-  disableRepomixIgnoreLabel.title = 'Disable .repomixignore rules when loading Repo Mix';
+  disableRepomixIgnoreLabel.title = config.onlyLastCommits
+    ? 'Auto-enabled in Only Last Commits mode: skips .repomixignore so changed files are not hidden (uncheck to re-apply)'
+    : 'Disable .repomixignore rules when loading Repo Mix';
   const disableRepomixIgnoreCheck = createHudElement('input');
   disableRepomixIgnoreCheck.type = 'checkbox';
   disableRepomixIgnoreCheck.checked = config.disableRepomixIgnore === true;
@@ -348,7 +350,9 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
   disableRepomixIgnoreLabel.appendChild(disableRepomixIgnoreText);
 
   const disableRepomixIgnoreCfLabel = createHudElement('label', 'hud-toggle-label');
-  disableRepomixIgnoreCfLabel.title = 'Disable .repomixignore.cf rules when loading Repo Mix';
+  disableRepomixIgnoreCfLabel.title = config.onlyLastCommits
+    ? 'Auto-enabled in Only Last Commits mode: skips .repomixignore.cf so changed files are not hidden (uncheck to re-apply; generated bundles stay blocked)'
+    : 'Disable .repomixignore.cf rules when loading Repo Mix';
   const disableRepomixIgnoreCfCheck = createHudElement('input');
   disableRepomixIgnoreCfCheck.type = 'checkbox';
   disableRepomixIgnoreCfCheck.checked = config.disableRepomixIgnoreCf === true;
@@ -442,7 +446,9 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     includeRelatedFilesCheck,
     includeRelatedFilesLabel,
     disableRepomixIgnoreCheck,
+    disableRepomixIgnoreLabel,
     disableRepomixIgnoreCfCheck,
+    disableRepomixIgnoreCfLabel,
     retryIndicator,
     checkAllBtn,
     applyAllBtn,

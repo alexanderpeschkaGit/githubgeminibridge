@@ -174,6 +174,33 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     }
   };
 
+  let savedNormalIgnoreState = config.onlyLastCommits
+    ? { disableRepomixIgnore: false, disableRepomixIgnoreCf: false }
+    : {
+        disableRepomixIgnore: config.disableRepomixIgnore === true,
+        disableRepomixIgnoreCf: config.disableRepomixIgnoreCf === true,
+      };
+
+  const applyIgnoreOverridesForOnlyMode = (enteringOnlyMode: boolean) => {
+    if (enteringOnlyMode) {
+      savedNormalIgnoreState = {
+        disableRepomixIgnore: config.disableRepomixIgnore === true,
+        disableRepomixIgnoreCf: config.disableRepomixIgnoreCf === true,
+      };
+      config.disableRepomixIgnore = true;
+      config.disableRepomixIgnoreCf = true;
+    } else {
+      config.disableRepomixIgnore = savedNormalIgnoreState.disableRepomixIgnore;
+      config.disableRepomixIgnoreCf = savedNormalIgnoreState.disableRepomixIgnoreCf;
+    }
+    dom.disableRepomixIgnoreCheck.checked = config.disableRepomixIgnore;
+    dom.disableRepomixIgnoreCfCheck.checked = config.disableRepomixIgnoreCf;
+    saveHudConfig({
+      disableRepomixIgnore: config.disableRepomixIgnore,
+      disableRepomixIgnoreCf: config.disableRepomixIgnoreCf,
+    });
+  };
+
   const syncOnlyLastCommitsUi = () => {
     const disabled = !config.onlyLastCommits;
     dom.lastCommitsCountInput.disabled = !config.onlyLastCommits;
@@ -181,13 +208,27 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     dom.includeRelatedFilesCheck.disabled = disabled;
     dom.includeDiffsLabel?.classList?.toggle('disabled', disabled);
     dom.includeRelatedFilesLabel?.classList?.toggle('disabled', disabled);
+    if (dom.disableRepomixIgnoreLabel) {
+      dom.disableRepomixIgnoreLabel.title = config.onlyLastCommits
+        ? 'Auto-enabled in Only Last Commits mode: skips .repomixignore so changed files are not hidden (uncheck to re-apply)'
+        : 'Disable .repomixignore rules when loading Repo Mix';
+    }
+    if (dom.disableRepomixIgnoreCfLabel) {
+      dom.disableRepomixIgnoreCfLabel.title = config.onlyLastCommits
+        ? 'Auto-enabled in Only Last Commits mode: skips .repomixignore.cf so changed files are not hidden (uncheck to re-apply; generated bundles stay blocked)'
+        : 'Disable .repomixignore.cf rules when loading Repo Mix';
+    }
   };
 
   dom.recentCommitsCheck.onchange = () => {
+    const wasOnlyMode = config.onlyLastCommits === true;
     config.includeRecentCommits = dom.recentCommitsCheck.checked;
     if (config.includeRecentCommits) {
       config.onlyLastCommits = false;
       dom.onlyLastCommitsCheck.checked = false;
+      if (wasOnlyMode) {
+        applyIgnoreOverridesForOnlyMode(false);
+      }
     }
     syncOnlyLastCommitsUi();
     saveHudConfig({
@@ -197,10 +238,14 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
   };
 
   dom.onlyLastCommitsCheck.onchange = () => {
+    const wasOnlyMode = config.onlyLastCommits === true;
     config.onlyLastCommits = dom.onlyLastCommitsCheck.checked;
     if (config.onlyLastCommits) {
       config.includeRecentCommits = false;
       dom.recentCommitsCheck.checked = false;
+    }
+    if (config.onlyLastCommits !== wasOnlyMode) {
+      applyIgnoreOverridesForOnlyMode(config.onlyLastCommits);
     }
     syncOnlyLastCommitsUi();
     saveHudConfig({
@@ -226,15 +271,25 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     saveHudConfig({ includeRelatedFiles: config.includeRelatedFiles });
   };
 
+  if (config.onlyLastCommits) {
+    applyIgnoreOverridesForOnlyMode(true);
+    savedNormalIgnoreState = { disableRepomixIgnore: false, disableRepomixIgnoreCf: false };
+  }
   syncOnlyLastCommitsUi();
 
   dom.disableRepomixIgnoreCheck.onchange = () => {
     config.disableRepomixIgnore = dom.disableRepomixIgnoreCheck.checked;
+    if (!config.onlyLastCommits) {
+      savedNormalIgnoreState.disableRepomixIgnore = config.disableRepomixIgnore;
+    }
     saveHudConfig({ disableRepomixIgnore: config.disableRepomixIgnore });
   };
 
   dom.disableRepomixIgnoreCfCheck.onchange = () => {
     config.disableRepomixIgnoreCf = dom.disableRepomixIgnoreCfCheck.checked;
+    if (!config.onlyLastCommits) {
+      savedNormalIgnoreState.disableRepomixIgnoreCf = config.disableRepomixIgnoreCf;
+    }
     saveHudConfig({ disableRepomixIgnoreCf: config.disableRepomixIgnoreCf });
   };
 }

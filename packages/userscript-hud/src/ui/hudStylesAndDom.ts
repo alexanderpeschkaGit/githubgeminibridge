@@ -161,7 +161,7 @@ export const HUD_STYLES = `
     width: 56px; min-width: 56px; padding: 4px 6px; font-size: 11px;
   }
   .hud-only-options-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-left: 4px; }
-  .hud-ignore-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
+  .hud-ignore-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .hud-retry-pill { font-size: 10px; color: #94a3b8; white-space: nowrap; }
   .hud-label {
     font-size: 11px; font-weight: 600; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px;
@@ -272,7 +272,9 @@ export interface HudDomElements {
   includeRelatedFilesCheck: HTMLInputElement;
   includeRelatedFilesLabel: HTMLLabelElement;
   disableRepomixIgnoreCheck: HTMLInputElement;
+  disableRepomixIgnoreLabel: HTMLLabelElement;
   disableRepomixIgnoreCfCheck: HTMLInputElement;
+  disableRepomixIgnoreCfLabel: HTMLLabelElement;
   retryIndicator: HTMLSpanElement;
   checkAllBtn: HTMLButtonElement;
   applyAllBtn: HTMLButtonElement;

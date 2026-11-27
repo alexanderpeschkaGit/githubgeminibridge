@@ -238,6 +238,30 @@ function buildDiffOpenTag(options: DiffFormatOptions, truncated: boolean): strin
   );
 }
 
+const DIFF_DOC_EXT_RE = /\.(?:md|mdx|txt|info)$/i;
+const DIFF_TEST_FILE_RE = /(?:^|\/)(?:test-[^/]+|worker-smoke\.mjs|run-regressions\.mjs|worker-baseline\.json)$|\.(?:test|spec)\.[^/]+$/i;
+const DIFF_TEST_DIR_RE = /(?:^|\/)(?:__tests__|tests?|patches_and_tests)\//i;
+
+/**
+ * Ranks changed file diffs so source/config changes survive tight diff budgets
+ * ahead of tests (tier 1) and documentation/agent rules/plans (tier 2).
+ */
+export function diffPriorityTier(filePath: string): number {
+  const normalized = filePath.replace(/^\.?\/+/, '');
+  if (
+    normalized.startsWith('.agents/') ||
+    normalized.startsWith('plans/') ||
+    normalized.startsWith('docs/') ||
+    DIFF_DOC_EXT_RE.test(normalized)
+  ) {
+    return 2;
+  }
+  if (DIFF_TEST_DIR_RE.test(normalized) || DIFF_TEST_FILE_RE.test(normalized)) {
+    return 1;
+  }
+  return 0;
+}
+
 /**
  * Serializes scope-filtered, budget-bounded commit diffs into a `<changed_files_diff>` XML block.
  */
@@ -285,7 +309,11 @@ export function formatChangedFilesDiffXml(
     return { xml: '', fileCount: 0, truncated: true };
   }
 
-  scoped.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  scoped.sort(
+    (a, b) =>
+      diffPriorityTier(a.path) - diffPriorityTier(b.path) ||
+      (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+  );
 
   const formatted = scoped.map((entry) => ({
     path: entry.path,
