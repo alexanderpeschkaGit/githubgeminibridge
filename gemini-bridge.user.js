@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.44
+// @version      0.80.45
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1160,7 +1160,7 @@
     width: 56px; min-width: 56px; padding: 4px 6px; font-size: 11px;
   }
   .hud-only-options-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-left: 4px; }
-  .hud-ignore-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
+  .hud-ignore-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .hud-retry-pill { font-size: 10px; color: #94a3b8; white-space: nowrap; }
   .hud-label {
     font-size: 11px; font-weight: 600; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px;
@@ -1503,7 +1503,7 @@
     body.appendChild(onlyOptionsRow);
     const ignoreTogglesRow = createHudElement("div", "hud-ignore-toggles-row");
     const disableRepomixIgnoreLabel = createHudElement("label", "hud-toggle-label");
-    disableRepomixIgnoreLabel.title = "Disable .repomixignore rules when loading Repo Mix";
+    disableRepomixIgnoreLabel.title = config.onlyLastCommits ? "Auto-enabled in Only Last Commits mode: skips .repomixignore so changed files are not hidden (uncheck to re-apply)" : "Disable .repomixignore rules when loading Repo Mix";
     const disableRepomixIgnoreCheck = createHudElement("input");
     disableRepomixIgnoreCheck.type = "checkbox";
     disableRepomixIgnoreCheck.checked = config.disableRepomixIgnore === true;
@@ -1511,7 +1511,7 @@
     disableRepomixIgnoreLabel.appendChild(disableRepomixIgnoreCheck);
     disableRepomixIgnoreLabel.appendChild(disableRepomixIgnoreText);
     const disableRepomixIgnoreCfLabel = createHudElement("label", "hud-toggle-label");
-    disableRepomixIgnoreCfLabel.title = "Disable .repomixignore.cf rules when loading Repo Mix";
+    disableRepomixIgnoreCfLabel.title = config.onlyLastCommits ? "Auto-enabled in Only Last Commits mode: skips .repomixignore.cf so changed files are not hidden (uncheck to re-apply; generated bundles stay blocked)" : "Disable .repomixignore.cf rules when loading Repo Mix";
     const disableRepomixIgnoreCfCheck = createHudElement("input");
     disableRepomixIgnoreCfCheck.type = "checkbox";
     disableRepomixIgnoreCfCheck.checked = config.disableRepomixIgnoreCf === true;
@@ -1592,7 +1592,9 @@
       includeRelatedFilesCheck,
       includeRelatedFilesLabel,
       disableRepomixIgnoreCheck,
+      disableRepomixIgnoreLabel,
       disableRepomixIgnoreCfCheck,
+      disableRepomixIgnoreCfLabel,
       retryIndicator,
       checkAllBtn,
       applyAllBtn,
@@ -2009,6 +2011,29 @@
         dom.secretInput.value = config.workerSecret;
       }
     };
+    let savedNormalIgnoreState = config.onlyLastCommits ? { disableRepomixIgnore: false, disableRepomixIgnoreCf: false } : {
+      disableRepomixIgnore: config.disableRepomixIgnore === true,
+      disableRepomixIgnoreCf: config.disableRepomixIgnoreCf === true
+    };
+    const applyIgnoreOverridesForOnlyMode = (enteringOnlyMode) => {
+      if (enteringOnlyMode) {
+        savedNormalIgnoreState = {
+          disableRepomixIgnore: config.disableRepomixIgnore === true,
+          disableRepomixIgnoreCf: config.disableRepomixIgnoreCf === true
+        };
+        config.disableRepomixIgnore = true;
+        config.disableRepomixIgnoreCf = true;
+      } else {
+        config.disableRepomixIgnore = savedNormalIgnoreState.disableRepomixIgnore;
+        config.disableRepomixIgnoreCf = savedNormalIgnoreState.disableRepomixIgnoreCf;
+      }
+      dom.disableRepomixIgnoreCheck.checked = config.disableRepomixIgnore;
+      dom.disableRepomixIgnoreCfCheck.checked = config.disableRepomixIgnoreCf;
+      saveHudConfig({
+        disableRepomixIgnore: config.disableRepomixIgnore,
+        disableRepomixIgnoreCf: config.disableRepomixIgnoreCf
+      });
+    };
     const syncOnlyLastCommitsUi = () => {
       const disabled = !config.onlyLastCommits;
       dom.lastCommitsCountInput.disabled = !config.onlyLastCommits;
@@ -2016,12 +2041,22 @@
       dom.includeRelatedFilesCheck.disabled = disabled;
       dom.includeDiffsLabel?.classList?.toggle("disabled", disabled);
       dom.includeRelatedFilesLabel?.classList?.toggle("disabled", disabled);
+      if (dom.disableRepomixIgnoreLabel) {
+        dom.disableRepomixIgnoreLabel.title = config.onlyLastCommits ? "Auto-enabled in Only Last Commits mode: skips .repomixignore so changed files are not hidden (uncheck to re-apply)" : "Disable .repomixignore rules when loading Repo Mix";
+      }
+      if (dom.disableRepomixIgnoreCfLabel) {
+        dom.disableRepomixIgnoreCfLabel.title = config.onlyLastCommits ? "Auto-enabled in Only Last Commits mode: skips .repomixignore.cf so changed files are not hidden (uncheck to re-apply; generated bundles stay blocked)" : "Disable .repomixignore.cf rules when loading Repo Mix";
+      }
     };
     dom.recentCommitsCheck.onchange = () => {
+      const wasOnlyMode = config.onlyLastCommits === true;
       config.includeRecentCommits = dom.recentCommitsCheck.checked;
       if (config.includeRecentCommits) {
         config.onlyLastCommits = false;
         dom.onlyLastCommitsCheck.checked = false;
+        if (wasOnlyMode) {
+          applyIgnoreOverridesForOnlyMode(false);
+        }
       }
       syncOnlyLastCommitsUi();
       saveHudConfig({
@@ -2030,10 +2065,14 @@
       });
     };
     dom.onlyLastCommitsCheck.onchange = () => {
+      const wasOnlyMode = config.onlyLastCommits === true;
       config.onlyLastCommits = dom.onlyLastCommitsCheck.checked;
       if (config.onlyLastCommits) {
         config.includeRecentCommits = false;
         dom.recentCommitsCheck.checked = false;
+      }
+      if (config.onlyLastCommits !== wasOnlyMode) {
+        applyIgnoreOverridesForOnlyMode(config.onlyLastCommits);
       }
       syncOnlyLastCommitsUi();
       saveHudConfig({
@@ -2055,13 +2094,23 @@
       config.includeRelatedFiles = dom.includeRelatedFilesCheck.checked;
       saveHudConfig({ includeRelatedFiles: config.includeRelatedFiles });
     };
+    if (config.onlyLastCommits) {
+      applyIgnoreOverridesForOnlyMode(true);
+      savedNormalIgnoreState = { disableRepomixIgnore: false, disableRepomixIgnoreCf: false };
+    }
     syncOnlyLastCommitsUi();
     dom.disableRepomixIgnoreCheck.onchange = () => {
       config.disableRepomixIgnore = dom.disableRepomixIgnoreCheck.checked;
+      if (!config.onlyLastCommits) {
+        savedNormalIgnoreState.disableRepomixIgnore = config.disableRepomixIgnore;
+      }
       saveHudConfig({ disableRepomixIgnore: config.disableRepomixIgnore });
     };
     dom.disableRepomixIgnoreCfCheck.onchange = () => {
       config.disableRepomixIgnoreCf = dom.disableRepomixIgnoreCfCheck.checked;
+      if (!config.onlyLastCommits) {
+        savedNormalIgnoreState.disableRepomixIgnoreCf = config.disableRepomixIgnoreCf;
+      }
       saveHudConfig({ disableRepomixIgnoreCf: config.disableRepomixIgnoreCf });
     };
   }
