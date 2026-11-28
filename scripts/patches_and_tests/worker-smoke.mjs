@@ -128,15 +128,20 @@ async function main() {
       'packages/local-cli/package.json',
       'packages/local-cli/tsconfig.json',
       'packages/local-cli/src/localRunner.ts',
-      'packages/local-cli/src/cli.ts',
+      'packages/local-cli/src/cli.ts'
+    ];
+    const optionalLegacyBackupFiles = [
       '_v1_backup/gemini-bridge.user.js',
       '_v1_backup/cf-gemini-git-bridge/src/patch.ts'
     ];
     const missing = requiredFiles.filter((rel) => !fs.existsSync(path.join(ROOT_DIR, rel)));
+    const missingOptionalLegacy = optionalLegacyBackupFiles.filter((rel) => !fs.existsSync(path.join(ROOT_DIR, rel)));
     return {
       pass: missing.length === 0,
       checkedCount: requiredFiles.length,
-      missing
+      missing,
+      v1BackupPresent: missingOptionalLegacy.length === 0,
+      missingOptionalLegacy
     };
   }));
 
@@ -210,12 +215,13 @@ async function main() {
   results.push(await runProbe(6, 'Stage 1 Mixer Module & Filter/CDATA Contracts', async () => {
     const mixerPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixer.ts');
     const mixerScanPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixerTarScan.ts');
+    const mixerFiltersPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixerTarFilters.ts');
     const indexPath = path.join(ROOT_DIR, 'packages/edge-worker/src/index.ts');
     const mixerExists = fs.existsSync(mixerPath);
     if (!mixerExists) {
       return { pass: false, error: 'mixer.ts does not exist' };
     }
-    const mixerContent = [mixerPath, mixerScanPath]
+    const mixerContent = [mixerPath, mixerScanPath, mixerFiltersPath]
       .map((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : ''))
       .join('\n');
     const indexContent = fs.readFileSync(indexPath, 'utf-8');
@@ -653,6 +659,7 @@ async function main() {
     const tarUtilsPath = path.join(ROOT_DIR, 'packages/edge-worker/src/utils/tarUtils.ts');
     const mixerPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixer.ts');
     const mixerScanPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixerTarScan.ts');
+    const mixerFiltersPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixerTarFilters.ts');
     const injectorPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/dom/injector.ts');
     const storagePath = path.join(ROOT_DIR, 'packages/userscript-hud/src/services/storage.ts');
     const hudMixPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudMixAction.ts');
@@ -663,7 +670,7 @@ async function main() {
 
     const chunkerContent = fs.readFileSync(chunkerPath, 'utf-8');
     const tarUtilsContent = fs.readFileSync(tarUtilsPath, 'utf-8');
-    const mixerContent = [mixerPath, mixerScanPath]
+    const mixerContent = [mixerPath, mixerScanPath, mixerFiltersPath]
       .map((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : ''))
       .join('\n');
     const injectorContent = fs.readFileSync(injectorPath, 'utf-8');
@@ -979,7 +986,12 @@ async function main() {
       mixerContent.includes('buildScopedDiffXmlForMix');
 
     // 3b. Verify header-level onlyPaths allowlist wiring
-    const tarScanContent = fs.readFileSync(path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixerTarScan.ts'), 'utf-8');
+    const tarScanContent = [
+      path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixerTarScan.ts'),
+      path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixerTarFilters.ts'),
+    ]
+      .map((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : ''))
+      .join('\n');
     const tarOnlyPaths = tarScanContent.includes('onlyPaths?: ReadonlySet<string>') &&
       tarScanContent.includes('NOT_INCLUDED') &&
       tarScanContent.includes('options?.onlyPaths');
@@ -1016,7 +1028,10 @@ async function main() {
 
     // 6b. Verify only-last-commits & diff/related HUD wiring in source
     const hudDomTreePath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudDomTree.ts');
-    const hudDomTreeContent = fs.existsSync(hudDomTreePath) ? fs.readFileSync(hudDomTreePath, 'utf-8') : '';
+    const hudDomSectionsPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudDomSections.ts');
+    const hudDomTreeContent = [hudDomTreePath, hudDomSectionsPath]
+      .map((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : ''))
+      .join('\n');
     const hudStylesPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudStylesAndDom.ts');
     const hudStylesContent = fs.existsSync(hudStylesPath) ? fs.readFileSync(hudStylesPath, 'utf-8') : '';
     const workerClientPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/services/workerClient.ts');
