@@ -20,6 +20,10 @@ export interface GitPipelineApplyContext {
   commitExpectedHeadOid: string;
   createdBranch: boolean;
   isDistinctTarget: boolean;
+  headMoved: boolean;
+  headMovedBranch?: string;
+  previousHeadOid?: string;
+  targetBranchPendingCreate?: boolean;
 }
 
 export type GitPipelineApplyDecision<TEarly> =
@@ -135,18 +139,28 @@ export async function executeGitPatchPipeline<TEarly>(
     return toUpstreamError(err, repoSlug, baseBranch, `Failed to resolve branch "${baseBranch}": `);
   }
 
+  let headMoved = false;
+  let headMovedBranch: string | undefined;
+  let previousHeadOid: string | undefined;
+  let sourceHeadStale = false;
   if (params.expectedHeadOid && sourceInfo.headOid !== params.expectedHeadOid) {
-    return {
-      kind: 'GIT_CONFLICT',
-      errorCode: 'GIT_CONFLICT',
-      retryable: true,
-      newHeadOid: sourceInfo.headOid,
-      errorMessage: `Expected HEAD "${params.expectedHeadOid}" but branch "${sourceInfo.resolvedBranch}" is at "${sourceInfo.headOid}". Fetch the latest repo mix and retry.`
-    };
+    if (!params.dryRun) {
+      return {
+        kind: 'GIT_CONFLICT',
+        errorCode: 'GIT_CONFLICT',
+        retryable: true,
+        newHeadOid: sourceInfo.headOid,
+        errorMessage: `Expected HEAD "${params.expectedHeadOid}" but branch "${sourceInfo.resolvedBranch}" is at "${sourceInfo.headOid}". Branch moved since your last snapshot; retry against the latest HEAD or reload Repo Mix if the same files changed.`
+      };
+    }
+    headMoved = true;
+    headMovedBranch = sourceInfo.resolvedBranch;
+    previousHeadOid = params.expectedHeadOid;
+    sourceHeadStale = true;
   }
 
   let prefetchedFiles: Record<string, string | null> | undefined;
-  if (filesPromise) {
+  if (filesPromise && !sourceHeadStale) {
     try {
       prefetchedFiles = await filesPromise;
     } catch (err: any) {
@@ -156,6 +170,7 @@ export async function executeGitPatchPipeline<TEarly>(
 
   let targetInfo = sourceInfo;
   let createdBranch = false;
+  let targetBranchPendingCreate = false;
   if (isDistinctTarget) {
     try {
       const resolved = await resolveOrCreateTarget({
@@ -168,10 +183,11 @@ export async function executeGitPatchPipeline<TEarly>(
         createBranchIfNeeded: params.createBranchIfNeeded,
         dryRun: params.dryRun,
         githubToken,
-        baseOidForCreate: params.expectedHeadOid || sourceInfo.headOid
+        baseOidForCreate: params.dryRun ? sourceInfo.headOid : (params.expectedHeadOid || sourceInfo.headOid)
       });
       targetInfo = resolved.targetInfo;
       createdBranch = resolved.createdBranch;
+      targetBranchPendingCreate = Boolean(resolved.simulatedMissingTarget);
     } catch (err: any) {
       if (!(err instanceof BranchNotFoundError)) {
         return toUpstreamError(err, repoSlug, effectiveTargetBranch, `Failed to resolve target branch "${effectiveTargetBranch}": `);
@@ -200,14 +216,19 @@ export async function executeGitPatchPipeline<TEarly>(
     }
 
     if (params.expectedTargetHeadOid && targetInfo.headOid !== params.expectedTargetHeadOid) {
-      return {
-        kind: 'GIT_CONFLICT',
-        errorCode: 'GIT_CONFLICT',
-        retryable: true,
-        newHeadOid: targetInfo.headOid,
-        targetBranch: targetInfo.resolvedBranch,
-        errorMessage: `Expected target HEAD "${params.expectedTargetHeadOid}" but branch "${targetInfo.resolvedBranch}" is at "${targetInfo.headOid}".`
-      };
+      if (!params.dryRun) {
+        return {
+          kind: 'GIT_CONFLICT',
+          errorCode: 'GIT_CONFLICT',
+          retryable: true,
+          newHeadOid: targetInfo.headOid,
+          targetBranch: targetInfo.resolvedBranch,
+          errorMessage: `Expected target HEAD "${params.expectedTargetHeadOid}" but branch "${targetInfo.resolvedBranch}" is at "${targetInfo.headOid}".`
+        };
+      }
+      headMoved = true;
+      headMovedBranch = targetInfo.resolvedBranch;
+      previousHeadOid = params.expectedTargetHeadOid;
     }
   }
 
@@ -240,7 +261,11 @@ export async function executeGitPatchPipeline<TEarly>(
     commitBranch,
     commitExpectedHeadOid,
     createdBranch,
-    isDistinctTarget
+    isDistinctTarget,
+    headMoved,
+    headMovedBranch,
+    previousHeadOid,
+    targetBranchPendingCreate
   });
 
   if (decision.kind === 'EARLY_RETURN') {

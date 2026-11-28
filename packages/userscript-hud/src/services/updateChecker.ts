@@ -127,10 +127,10 @@ export async function fetchLatestScriptVersion(): Promise<string> {
 
 /**
  * Detects legacy v2.x running versions (used during pre-beta development)
- * that need migration to the canonical v0.80.x beta release.
+ * that need migration to canonical v0.x / v1.x releases.
  */
 export function isLegacyV2Running(running: string, latest: string): boolean {
-  return /^2\./.test(running.trim()) && /^0\./.test(latest.trim());
+  return /^2\./.test(running.trim()) && /^[01]\./.test(latest.trim());
 }
 
 /**

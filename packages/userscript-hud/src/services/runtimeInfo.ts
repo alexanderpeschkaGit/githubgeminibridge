@@ -11,7 +11,7 @@ export function getRunningScriptVersion(): string {
   if (typeof GM_info === 'undefined' || !GM_info || !GM_info.script) {
     return '';
   }
-  return GM_info.script.version || GM_info.script.versionString || '';
+  return (GM_info.script.version || GM_info.script.versionString || '').trim();
 }
 
 export function reportHudInitFailure(error: unknown): void {

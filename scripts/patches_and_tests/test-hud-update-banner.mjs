@@ -65,7 +65,7 @@ function runTimers() {
   for (const timer of pending) if (timer) timer();
 }
 
-async function mount(checkResult) {
+async function mount(checkResult, extraDeps = {}) {
   const dom = {
     updateCheckBtn: makeElement(),
     updateBanner: makeElement(),
@@ -82,6 +82,7 @@ async function mount(checkResult) {
     reload: () => {
       reloaded += 1;
     },
+    ...extraDeps,
   });
   await flush();
   return { dom, calls, getReloaded: () => reloaded };
@@ -173,4 +174,95 @@ async function mount(checkResult) {
   assert.equal(dom.updateCheckBtn.disabled, false);
 }
 
-console.log('✅ hud-update-banner: install click retires the banner, manual results never stick.');
+// ---------------------------------------------------------------------------
+// 5. After updating and reloading, never show a stuck reload banner
+// ---------------------------------------------------------------------------
+{
+  let storedVersion = '0.80.48';
+  const { dom, getReloaded } = await mount(null, {
+    getRunningVersion: () => ' 0.80.49 ',
+    getLastVersion: () => storedVersion,
+    setLastVersion: (v) => {
+      storedVersion = v;
+    },
+  });
+
+  assert.equal(storedVersion, '0.80.49', 'running version is persisted trimmed');
+  assert.equal(dom.updateBanner.style.display, 'flex');
+  assert.match(dom.updateBanner.className, /\bok\b/);
+  assert.match(dom.updateBannerText.textContent, /Updated to v0\.80\.49/);
+  assert.doesNotMatch(dom.updateBannerText.textContent, /reload/i, 'must not ask to reload again after updating');
+  assert.equal(dom.updateBannerBtn.textContent, '×', 'confirmation toast has dismiss control, not Reload');
+
+  runTimers();
+  assert.equal(dom.updateBanner.style.display, 'none', 'post-update confirmation auto-hides and never sticks');
+  assert.equal(getReloaded(), 0);
+
+  // Subsequent page load with the same version stays completely silent
+  const secondLoad = await mount(null, {
+    getRunningVersion: () => '0.80.49',
+    getLastVersion: () => storedVersion,
+    setLastVersion: (v) => {
+      storedVersion = v;
+    },
+  });
+  assert.equal(secondLoad.dom.updateBanner.style.display, 'none');
+}
+
+// ---------------------------------------------------------------------------
+// 6. First install and downgrade record version silently without stuck banner
+// ---------------------------------------------------------------------------
+{
+  let storedVersion = '';
+  const firstInstall = await mount(null, {
+    getRunningVersion: () => '0.80.49',
+    getLastVersion: () => storedVersion,
+    setLastVersion: (v) => {
+      storedVersion = v;
+    },
+  });
+  assert.equal(storedVersion, '0.80.49');
+  assert.equal(firstInstall.dom.updateBanner.style.display, 'none');
+
+  const downgrade = await mount(null, {
+    getRunningVersion: () => '0.80.48',
+    getLastVersion: () => storedVersion,
+    setLastVersion: (v) => {
+      storedVersion = v;
+    },
+  });
+  assert.equal(storedVersion, '0.80.48');
+  assert.equal(downgrade.dom.updateBanner.style.display, 'none');
+
+  // Legacy v2.x -> v0.80.x transition shows transient update confirmation
+  storedVersion = '2.0.26';
+  const legacyUpgrade = await mount(null, {
+    getRunningVersion: () => '0.80.49',
+    getLastVersion: () => storedVersion,
+    setLastVersion: (v) => {
+      storedVersion = v;
+    },
+  });
+  assert.equal(storedVersion, '0.80.49');
+  assert.equal(legacyUpgrade.dom.updateBanner.style.display, 'flex');
+  assert.match(legacyUpgrade.dom.updateBannerText.textContent, /Updated to v0\.80\.49/);
+  runTimers();
+  assert.equal(legacyUpgrade.dom.updateBanner.style.display, 'none');
+
+  // Legacy v2.x -> v1.0.0 transition also shows transient update confirmation
+  storedVersion = '2.0.26';
+  const legacyMajorUpgrade = await mount(null, {
+    getRunningVersion: () => '1.0.0',
+    getLastVersion: () => storedVersion,
+    setLastVersion: (v) => {
+      storedVersion = v;
+    },
+  });
+  assert.equal(storedVersion, '1.0.0');
+  assert.equal(legacyMajorUpgrade.dom.updateBanner.style.display, 'flex');
+  assert.match(legacyMajorUpgrade.dom.updateBannerText.textContent, /Updated to v1\.0\.0/);
+  runTimers();
+  assert.equal(legacyMajorUpgrade.dom.updateBanner.style.display, 'none');
+}
+
+console.log('✅ hud-update-banner: pre-reload prompt works, post-update toast never sticks.');

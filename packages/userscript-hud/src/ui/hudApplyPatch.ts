@@ -7,6 +7,7 @@ import {
   buildWorkerPatchRequest,
   isPatchSnapshotReady,
   patchSnapshotRequiredMessage,
+  resolveConflictOidReset,
 } from '../services/patchOidState';
 import {
   applyPatchResponseOids,
@@ -20,6 +21,8 @@ import { buildHudReviewScope, markRevisionPending } from '../services/patchRevie
 import {
   buildRepairMeta,
   checkForeignOwnerBlocked,
+  formatDryRunPassedMessage,
+  formatLiveHeadMoveHint,
   handleConflictOrError,
   handlePreflightFailure,
 } from './hudPatchStatus';
@@ -30,6 +33,32 @@ export interface HudApplyPatchDeps {
   openPanel: () => void;
   updateState: (partial: Partial<HudState>) => void;
   onApplyPatchCustom?: (patch: HarvestedPatch) => Promise<boolean>;
+}
+
+async function ensureSourceHeadOid(
+  config: HudConfig,
+  state: HudState,
+  updateState: (partial: Partial<HudState>) => void,
+  commitLabel?: string
+): Promise<void> {
+  if (isPatchSnapshotReady(state)) return;
+  updateState({
+    status: 'PATCHING',
+    statusMessage: `🔄 No snapshot OID — resolving current HEAD of ${config.repo}@${config.branch}...`,
+  });
+  try {
+    const resolvedOid = await requestBranchHead(config, config.repo, config.branch);
+    setSourceHeadOid(config, state, resolvedOid);
+    updateState({
+      status: 'PATCHING',
+      statusMessage: `🔄 Using current ${config.branch} HEAD ${resolvedOid.slice(0, 7)} as concurrency token (no repo mix snapshot).`,
+    });
+  } catch (resolveErr: any) {
+    if (!commitLabel) throw resolveErr;
+    throw new Error(
+      `${patchSnapshotRequiredMessage(config, commitLabel)} (HEAD lookup failed: ${resolveErr.message || String(resolveErr)})`
+    );
+  }
 }
 
 /** Applies one harvested patch through the worker, including OID recovery and self-healing. */
@@ -78,27 +107,7 @@ export async function applyHudPatch(
   });
 
   try {
-    // A missing snapshot (fresh install, cleared OID, repo switch, browser restart)
-    // must not dead-end: resolve the branch's current HEAD through the worker and use
-    // it as the concurrency token. The worker still validates it atomically on commit.
-    if (!isPatchSnapshotReady(state)) {
-      updateState({
-        status: 'PATCHING',
-        statusMessage: `🔄 No snapshot OID — resolving current HEAD of ${config.repo}@${config.branch}...`,
-      });
-      try {
-        const resolvedOid = await requestBranchHead(config, config.repo, config.branch);
-        setSourceHeadOid(config, state, resolvedOid);
-        updateState({
-          status: 'PATCHING',
-          statusMessage: `🔄 Using current ${config.branch} HEAD ${resolvedOid.slice(0, 7)} as concurrency token (no repo mix snapshot).`,
-        });
-      } catch (resolveErr: any) {
-        throw new Error(
-          `${patchSnapshotRequiredMessage(config, patch.commitMessage)} (HEAD lookup failed: ${resolveErr.message || String(resolveErr)})`
-        );
-      }
-    }
+    await ensureSourceHeadOid(config, state, updateState, patch.commitMessage);
 
     if (state.headOid) {
       const patchReq = buildWorkerPatchRequest(config, state, effectivePayload);
@@ -148,9 +157,10 @@ export async function applyHudPatch(
       }
 
       if (res.status === 'VALIDATED') {
+        applyPatchResponseOids(config, state, res);
         updateState({
           status: 'IDLE',
-          statusMessage: `✅ Patch passed preflight & syntax validation (dry-run): ${patch.commitMessage}`,
+          statusMessage: `✅ Patch passed preflight & syntax validation (dry-run): ${patch.commitMessage}${formatLiveHeadMoveHint(res, config)}`,
           lastErrors: [],
           lastFileContexts: [],
           lastRepairMeta: undefined,
@@ -245,35 +255,26 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
 
     let workerRes: WorkerPatchResponse | undefined;
     if (partition.validBatch) {
-      // A dry-run must never claim "passed" without a validated HEAD. Recover the
-      // current branch HEAD exactly like applyHudPatch instead of skipping the worker.
-      if (!isPatchSnapshotReady(deps.state)) {
-        deps.updateState({
-          status: 'PATCHING',
-          statusMessage: `🔄 No snapshot OID — resolving current HEAD of ${deps.config.repo}@${deps.config.branch}...`,
-        });
-        const resolvedOid = await requestBranchHead(deps.config, deps.config.repo, deps.config.branch);
-        setSourceHeadOid(deps.config, deps.state, resolvedOid);
-        deps.updateState({
-          status: 'PATCHING',
-          statusMessage: `🔄 Using current ${deps.config.branch} HEAD ${resolvedOid.slice(0, 7)} as concurrency token (no repo mix snapshot).`,
-        });
-      }
+      await ensureSourceHeadOid(deps.config, deps.state, deps.updateState);
 
       const effectiveDryRun = deps.dryRun || partition.localErrors.length > 0;
-      const patchReq = buildWorkerPatchRequest(
-        deps.config,
-        deps.state,
-        partition.validBatch.payload,
-        effectiveDryRun
-      );
+      const patchReq = buildWorkerPatchRequest(deps.config, deps.state, partition.validBatch.payload, effectiveDryRun);
       workerRes = await requestWorkerPatch(deps.config, patchReq);
 
-      if (
-        workerRes.status === 'GIT_CONFLICT' ||
-        workerRes.status === 'ERROR' ||
-        workerRes.status === 'LOCAL_HEAD_MISMATCH'
-      ) {
+      // Compatibility fallback for older worker deployments that still reject dry-runs on stale source HEAD.
+      if (deps.dryRun && workerRes.status === 'GIT_CONFLICT' && resolveConflictOidReset(workerRes, deps.config) === 'source') {
+        const previousOid = deps.state.headOid;
+        const liveOid = workerRes.newHeadOid && /^[0-9a-f]{40}$/i.test(workerRes.newHeadOid)
+          ? workerRes.newHeadOid
+          : await requestBranchHead(deps.config, deps.config.repo, deps.config.branch);
+        const retryReq = buildWorkerPatchRequest(deps.config, { ...deps.state, headOid: liveOid }, partition.validBatch.payload, effectiveDryRun);
+        workerRes = await requestWorkerPatch(deps.config, retryReq);
+        if (workerRes.status !== 'GIT_CONFLICT' && workerRes.status !== 'ERROR' && workerRes.status !== 'LOCAL_HEAD_MISMATCH') {
+          workerRes = { ...workerRes, headMoved: true, previousHeadOid: previousOid, resolvedSourceHeadOid: workerRes.resolvedSourceHeadOid || liveOid };
+        }
+      }
+
+      if (workerRes.status === 'GIT_CONFLICT' || workerRes.status === 'ERROR' || workerRes.status === 'LOCAL_HEAD_MISMATCH') {
         return handleConflictOrError(workerRes, deps.config, deps.state, deps.updateState);
       }
     }
@@ -287,8 +288,6 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
       const batchCommitMessage = partition.validBatch?.commitMessage || queue[0]?.commitMessage;
 
       if (deps.dryRun) {
-        // Focused check failures mark the actual queued patch as revision pending;
-        // dry-runs never inject a repair prompt (no commit, no auto-submit).
         if (focusedPatch) {
           focusedPatch.reviewStatus = 'revision-pending';
           try {
@@ -296,11 +295,12 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
             markRevisionPending(focusedPatch.id, buildHudReviewScope(deps.config), paths);
           } catch {}
         }
+        const moveHint = formatLiveHeadMoveHint(workerRes, deps.config, true);
         deps.updateState({
           status: 'PREFLIGHT_FAILED',
           statusMessage: focusedPatch
-            ? `⚠️ Check failed for this patch (${allErrors.length} error(s)). No commit was made; review errors below or click "🔧 Send Repair Prompt to Chat".`
-            : `⚠️ Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s)). Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+            ? `⚠️ Check failed for this patch (${allErrors.length} error(s))${moveHint}. No commit was made; review errors below or click "🔧 Send Repair Prompt to Chat".`
+            : `⚠️ Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint}. Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
           retryCount: deps.state.retryCount,
           lastErrors: allErrors,
           lastFileContexts: workerRes?.fileContexts || [],
@@ -309,6 +309,7 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         return false;
       }
 
+      const moveHint = formatLiveHeadMoveHint(workerRes, deps.config, true);
       return handlePreflightFailure(
         {
           status: 'PREFLIGHT_FAILED',
@@ -317,37 +318,30 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
           evaluatedBranch: workerRes?.evaluatedBranch,
           evaluatedHeadOid: workerRes?.evaluatedHeadOid,
           targetBranch: workerRes?.targetBranch,
+          resolvedSourceHeadOid: workerRes?.resolvedSourceHeadOid,
+          headMoved: workerRes?.headMoved,
+          headMovedBranch: workerRes?.headMovedBranch,
+          previousHeadOid: workerRes?.previousHeadOid,
         },
         deps.config,
         deps.state,
         deps.updateState,
-        `Holistic validation failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s)).`,
+        `Holistic validation failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint}.`,
         targetFiles,
         batchCommitMessage
       );
     }
 
     if (deps.dryRun) {
-      if (workerRes?.status === 'VALIDATED') {
+      if (workerRes?.status === 'VALIDATED' || workerRes?.status === 'NO_CHANGES_NEEDED') {
+        applyPatchResponseOids(deps.config, deps.state, workerRes);
         deps.updateState({
           status: 'IDLE',
-          statusMessage: focusedPatch
-            ? `✅ This patch passed preflight & syntax validation (dry-run).`
-            : `✅ All ${totalSnippets} snippet(s) across ${targetFiles.length} file(s) passed preflight & syntax validation! Click "⚡ Apply All" to commit.`,
-          lastErrors: [],
-          lastFileContexts: [],
-          lastRepairMeta: undefined,
-          retryCount: 0,
-        });
-        return true;
-      }
-
-      if (workerRes?.status === 'NO_CHANGES_NEEDED') {
-        deps.updateState({
-          status: 'IDLE',
-          statusMessage: focusedPatch
-            ? `ℹ️ No changes needed for this patch (already up-to-date, dry-run).`
-            : `ℹ️ All ${totalSnippets} snippet(s) across ${targetFiles.length} file(s) are already up-to-date (no changes needed, dry-run).`,
+          statusMessage: formatDryRunPassedMessage(workerRes, deps.config, {
+            focused: Boolean(focusedPatch),
+            totalSnippets,
+            fileCount: targetFiles.length,
+          }),
           lastErrors: [],
           lastFileContexts: [],
           lastRepairMeta: undefined,

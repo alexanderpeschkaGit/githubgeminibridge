@@ -71,7 +71,7 @@ assert.deepEqual(evaluateUpdateState(' 0.80.0 ', ' 0.80.1 '), {
   hasUpdate: true,
 });
 
-// Legacy v2.x to v0.80.x beta transition must trigger an update
+// Legacy v2.x to v0.80.x / v1.x canonical release transition must trigger an update
 assert.deepEqual(evaluateUpdateState('2.0.26', '0.80.1'), {
   currentVersion: '2.0.26',
   latestVersion: '0.80.1',
@@ -82,6 +82,17 @@ assert.deepEqual(evaluateUpdateState('2.0.0', '0.80.1'), {
   latestVersion: '0.80.1',
   hasUpdate: true,
 });
+assert.deepEqual(evaluateUpdateState('2.0.26', '1.0.0'), {
+  currentVersion: '2.0.26',
+  latestVersion: '1.0.0',
+  hasUpdate: true,
+});
+assert.deepEqual(evaluateUpdateState('0.80.49', '1.0.0'), {
+  currentVersion: '0.80.49',
+  latestVersion: '1.0.0',
+  hasUpdate: true,
+});
+assert.equal(evaluateUpdateState('2.0.26', '2.0.26').hasUpdate, false);
 
 // ---------------------------------------------------------------------------
 // 3. Update URL mirrors the published metadata block

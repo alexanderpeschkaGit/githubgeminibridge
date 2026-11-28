@@ -2,7 +2,9 @@ import type { HudDomElements } from './hudStylesAndDom';
 import {
   buildUpdateUrl,
   checkForScriptUpdate,
+  compareVersions,
   getLastExecutedVersion,
+  isLegacyV2Running,
   setLastExecutedVersion,
 } from '../services/updateChecker';
 import { getRunningScriptVersion } from '../services/runtimeInfo';
@@ -40,8 +42,16 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   const reload =
     deps.reload ??
     (() => {
-      if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
-        window.location.reload();
+      try {
+        if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+          window.location.reload();
+          return;
+        }
+      } catch {
+        // Fallback to global location if sandboxed window.location proxy throws.
+      }
+      if (typeof location !== 'undefined' && typeof location.reload === 'function') {
+        location.reload();
       }
     });
 
@@ -50,7 +60,7 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   let installUrl = '';
   let installVersion = '';
 
-  const runningVersion = getRunningVersion();
+  const runningVersion = (getRunningVersion() || '').trim();
   if (runningVersion) {
     dom.updateCheckBtn.title = `Check published userscript version (running v${runningVersion})`;
   }
@@ -137,8 +147,8 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     }
     show(
       targetVersion
-        ? `ℹ️ Reload this page after installing v${targetVersion} to activate it. Hit reload to use the updated interface.`
-        : 'ℹ️ Hit reload to use the updated interface.',
+        ? `ℹ️ Reload this page after installing v${targetVersion} to activate it.`
+        : 'ℹ️ Reload this page after installing to activate the updated interface.',
       'ok',
       {
         label: '🔄 Reload',
@@ -199,28 +209,20 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     void runCheck(true);
   });
 
-  // Version tracking: detect if userscript version changed compared to last execution
+  // Version tracking: once the new script version is executing, the page has
+  // already reloaded — record the version and only surface a brief toast on upgrade.
   if (runningVersion) {
-    const lastExecuted = getLastVersion();
+    const lastExecuted = (getLastVersion() || '').trim();
     if (!lastExecuted) {
-      // First installation: record the running version so subsequent updates are detected
       setLastVersion(runningVersion);
     } else if (lastExecuted !== runningVersion) {
-      // Script updated: update stored version so banner doesn't repeat after reload or dismiss
       setLastVersion(runningVersion);
-      show(
-        `Updated to v${runningVersion} — Hit reload to use the updated interface.`,
-        'ok',
-        {
-          label: '🔄 Reload',
-          className: 'hud-btn-primary hud-btn-reload',
-          onClick: () => {
-            hide();
-            reload();
-          },
-        },
-        true
-      );
+      const isUpgrade =
+        isLegacyV2Running(lastExecuted, runningVersion) ||
+        compareVersions(runningVersion, lastExecuted) > 0;
+      if (isUpgrade) {
+        show(`✅ Updated to v${runningVersion}.`, 'ok');
+      }
     }
   }
 

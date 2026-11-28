@@ -152,13 +152,27 @@ export async function handlePatchRequest(
     pathsToFetch: Array.from(new Set(patches.map((p) => p.path))),
     githubToken,
     onApply: async (ctx) => {
+      const dryRunMeta = req.dryRun
+        ? {
+            resolvedSourceHeadOid: ctx.sourceInfo.headOid,
+            ...(ctx.headMoved
+              ? {
+                  headMoved: true,
+                  ...(ctx.headMovedBranch ? { headMovedBranch: ctx.headMovedBranch } : {}),
+                  previousHeadOid: ctx.previousHeadOid
+                }
+              : {}),
+            ...(ctx.targetBranchPendingCreate ? { targetBranchPendingCreate: true } : {})
+          }
+        : {};
       const patchResult = await applyPatchesInMemory(patches, ctx.existingFiles, req.payload.preflight, preflightHook);
       if (patchResult.errors.length > 0) {
-        const targetDiverged = ctx.isDistinctTarget && !ctx.createdBranch && ctx.commitExpectedHeadOid !== req.expectedHeadOid;
+        const effectiveSourceHead = ctx.sourceInfo.headOid;
+        const targetDiverged = ctx.isDistinctTarget && !ctx.createdBranch && ctx.commitExpectedHeadOid !== effectiveSourceHead;
         const errors = targetDiverged
           ? patchResult.errors.map((err) =>
               err.stage === 'SEARCH_REPLACE'
-                ? { ...err, message: `${err.message} (Note: target branch "${ctx.commitBranch}" is at ${ctx.commitExpectedHeadOid.slice(0, 7)} while source "${baseBranch}" is at ${req.expectedHeadOid.slice(0, 7)}; "${ctx.commitBranch}" may be stale relative to "${baseBranch}".)` }
+                ? { ...err, message: `${err.message} (Note: target branch "${ctx.commitBranch}" is at ${ctx.commitExpectedHeadOid.slice(0, 7)} while source "${baseBranch}" is at ${effectiveSourceHead.slice(0, 7)}; "${ctx.commitBranch}" may be stale relative to "${baseBranch}".)` }
                 : err
             )
           : patchResult.errors;
@@ -175,6 +189,7 @@ export async function handlePatchRequest(
             evaluatedBranch: ctx.commitBranch,
             evaluatedHeadOid: ctx.commitExpectedHeadOid,
             ...(ctx.isDistinctTarget ? { targetBranch: ctx.commitBranch } : {}),
+            ...dryRunMeta,
             fileContexts
           }
         };
@@ -182,13 +197,28 @@ export async function handlePatchRequest(
       if (!patchResult.hasEffectiveChanges) {
         return {
           kind: 'EARLY_RETURN',
-          response: { status: 'NO_CHANGES_NEEDED', newHeadOid: ctx.commitExpectedHeadOid, targetBranch: ctx.commitBranch, createdBranch: req.dryRun ? false : ctx.createdBranch }
+          response: {
+            status: 'NO_CHANGES_NEEDED',
+            newHeadOid: ctx.commitExpectedHeadOid,
+            targetBranch: ctx.commitBranch,
+            createdBranch: req.dryRun ? false : ctx.createdBranch,
+            ...(req.dryRun ? { evaluatedBranch: ctx.commitBranch, evaluatedHeadOid: ctx.commitExpectedHeadOid } : {}),
+            ...dryRunMeta
+          }
         };
       }
       if (req.dryRun) {
         return {
           kind: 'EARLY_RETURN',
-          response: { status: 'VALIDATED', newHeadOid: ctx.commitExpectedHeadOid, targetBranch: ctx.commitBranch, createdBranch: false }
+          response: {
+            status: 'VALIDATED',
+            newHeadOid: ctx.commitExpectedHeadOid,
+            targetBranch: ctx.commitBranch,
+            createdBranch: false,
+            evaluatedBranch: ctx.commitBranch,
+            evaluatedHeadOid: ctx.commitExpectedHeadOid,
+            ...dryRunMeta
+          }
         };
       }
       return {

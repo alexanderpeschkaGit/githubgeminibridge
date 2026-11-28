@@ -114,8 +114,10 @@ export function advancePatchOidState(
   response: WorkerPatchResponse
 ): Partial<Pick<HudState, 'headOid' | 'targetHeadOid' | 'targetHeadBranch'>> {
   if (
-    (response.status !== 'COMMITTED' && response.status !== 'NO_CHANGES_NEEDED') ||
-    !response.newHeadOid
+    (response.status !== 'COMMITTED' &&
+      response.status !== 'NO_CHANGES_NEEDED' &&
+      response.status !== 'VALIDATED') ||
+    (!response.newHeadOid && !response.resolvedSourceHeadOid)
   ) {
     return {};
   }
@@ -123,14 +125,23 @@ export function advancePatchOidState(
   const configuredTarget = config.targetBranch?.trim();
   const targetIsDistinct = !!configuredTarget &&
     normalizeBranch(configuredTarget) !== normalizeBranch(config.branch);
-  if (targetIsDistinct && !response.targetBranch) return {};
+  const updates: Partial<Pick<HudState, 'headOid' | 'targetHeadOid' | 'targetHeadBranch'>> = {};
 
-  const effectiveBranch = normalizeBranch(response.targetBranch || config.branch);
-  if (effectiveBranch === normalizeBranch(config.branch)) {
-    return { headOid: response.newHeadOid };
+  if (response.resolvedSourceHeadOid && OID_REGEX.test(response.resolvedSourceHeadOid)) {
+    updates.headOid = response.resolvedSourceHeadOid;
   }
-  return {
-    targetHeadOid: response.newHeadOid,
-    targetHeadBranch: effectiveBranch,
-  };
+
+  if (response.newHeadOid && OID_REGEX.test(response.newHeadOid)) {
+    if (!targetIsDistinct || response.targetBranch) {
+      const effectiveBranch = normalizeBranch(response.targetBranch || config.branch);
+      if (effectiveBranch === normalizeBranch(config.branch)) {
+        updates.headOid = response.newHeadOid;
+      } else if (!response.targetBranchPendingCreate) {
+        updates.targetHeadOid = response.newHeadOid;
+        updates.targetHeadBranch = effectiveBranch;
+      }
+    }
+  }
+
+  return updates;
 }
