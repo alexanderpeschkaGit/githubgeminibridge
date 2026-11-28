@@ -871,7 +871,147 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
     'holistic dry-run NO_CHANGES_NEEDED leaves harvestedPatches untouched'
   );
 
-  console.log('PASS: Case 4 — LOCAL_HEAD_MISMATCH, VALIDATED, NO_CHANGES_NEEDED dry-run, unexpected-status guard, and holistic same-file merge');
+  // 4h. Live-HEAD dry-run VALIDATED updates stored headOid so immediate Apply uses new HEAD
+  const movedHeadOid = '511d223e08bb8e21175ab75c9d4b1b115c9dd996';
+  sentBodies.length = 0;
+  nextWorkerResponse = {
+    status: 'VALIDATED',
+    newHeadOid: movedHeadOid,
+    targetBranch: 'main',
+    evaluatedBranch: 'main',
+    evaluatedHeadOid: movedHeadOid,
+    resolvedSourceHeadOid: movedHeadOid,
+    headMoved: true,
+    previousHeadOid: headOid,
+  };
+  const state4h = makeState([singlePatch]);
+  const ok4h = await runHolisticQueuePatch({
+    config: baseConfig,
+    state: state4h,
+    openPanel() {},
+    updateState: (p) => Object.assign(state4h, p),
+    dryRun: true,
+    isFocused: true,
+    focusedPatchId: singlePatch.id,
+  });
+  assert.equal(ok4h, true, 'live-HEAD dry-run VALIDATED returns true');
+  assert.equal(state4h.headOid, movedHeadOid, 'passing live-HEAD dry-run syncs state.headOid');
+  assert.match(state4h.statusMessage, /live main HEAD \(1111111 → 511d223\), snapshot synced/);
+
+  // 4i. Live-HEAD dry-run PREFLIGHT_FAILED surfaces branch-moved hint and keeps stored headOid unchanged
+  nextWorkerResponse = {
+    status: 'PREFLIGHT_FAILED',
+    errors: [{ file: 'src/a.ts', stage: 'SEARCH_REPLACE', message: 'Block not found' }],
+    evaluatedBranch: 'main',
+    evaluatedHeadOid: movedHeadOid,
+    resolvedSourceHeadOid: movedHeadOid,
+    headMoved: true,
+    previousHeadOid: headOid,
+  };
+  const state4i = makeState([singlePatch]);
+  const ok4i = await runHolisticQueuePatch({
+    config: baseConfig,
+    state: state4i,
+    openPanel() {},
+    updateState: (p) => Object.assign(state4i, p),
+    dryRun: true,
+    isFocused: false,
+  });
+  assert.equal(ok4i, false, 'live-HEAD dry-run PREFLIGHT_FAILED returns false');
+  assert.equal(state4i.headOid, headOid, 'failed dry-run does not overwrite stored headOid');
+  assert.match(state4i.statusMessage, /main moved: 1111111 → 511d223/);
+
+  // 4j. Legacy worker returning source GIT_CONFLICT on dry-run triggers 1 auto-retry against newHeadOid
+  sentBodies.length = 0;
+  const origGmXhr = globalThis.GM_xmlhttpRequest;
+  let xhrAttempt = 0;
+  globalThis.GM_xmlhttpRequest = (opts) => {
+    sentBodies.push(JSON.parse(opts.data));
+    xhrAttempt++;
+    const payloadResp =
+      xhrAttempt === 1
+        ? {
+            status: 'GIT_CONFLICT',
+            newHeadOid: movedHeadOid,
+            errorMessage: `Expected HEAD "${headOid}" but branch "main" is at "${movedHeadOid}".`,
+          }
+        : {
+            status: 'VALIDATED',
+            newHeadOid: movedHeadOid,
+            targetBranch: 'main',
+          };
+    opts.onload({ status: 200, responseText: JSON.stringify(payloadResp), responseHeaders: '' });
+  };
+  try {
+    const state4j = makeState([singlePatch]);
+    const ok4j = await runHolisticQueuePatch({
+      config: baseConfig,
+      state: state4j,
+      openPanel() {},
+      updateState: (p) => Object.assign(state4j, p),
+      dryRun: true,
+      isFocused: true,
+      focusedPatchId: singlePatch.id,
+    });
+    assert.equal(ok4j, true, 'legacy worker dry-run conflict recovers automatically in 1 retry');
+    assert.equal(sentBodies.length, 2, 'legacy dry-run retry sends exactly 2 requests');
+    assert.equal(sentBodies[1].expectedHeadOid, movedHeadOid, 'retry uses reported live HEAD OID');
+    assert.equal(state4j.headOid, movedHeadOid, 'recovered dry-run syncs state.headOid');
+    assert.match(state4j.statusMessage, /1111111 → 511d223/);
+  } finally {
+    globalThis.GM_xmlhttpRequest = origGmXhr;
+  }
+
+  // 4k. Real Apply GIT_CONFLICT discards stale OID and gives accurate retry vs Load Repo Mix guidance
+  nextWorkerResponse = {
+    status: 'GIT_CONFLICT',
+    newHeadOid: movedHeadOid,
+    errorMessage: `Expected HEAD "${headOid}" but branch "main" is at "${movedHeadOid}".`,
+  };
+  const state4k = makeState([singlePatch]);
+  const ok4k = await runHolisticQueuePatch({
+    config: baseConfig,
+    state: state4k,
+    openPanel() {},
+    updateState: (p) => Object.assign(state4k, p),
+    dryRun: false,
+    isFocused: false,
+  });
+  assert.equal(ok4k, false, 'real Apply GIT_CONFLICT returns false');
+  assert.equal(state4k.status, 'GIT_CONFLICT');
+  assert.equal(state4k.headOid, '', 'real Apply GIT_CONFLICT discards stale headOid');
+  assert.match(state4k.statusMessage, /1111111 → 511d223/);
+  assert.match(state4k.statusMessage, /click Apply\/Check again to use the current HEAD automatically/);
+
+  // 4l. Distinct-target dry-run where only source moved prints source branch + source SHAs (no cross-branch SHA mixing)
+  const targetFeatureOid = '7777777e08bb8e21175ab75c9d4b1b115c9dd777';
+  nextWorkerResponse = {
+    status: 'VALIDATED',
+    newHeadOid: targetFeatureOid,
+    targetBranch: 'feature/x',
+    evaluatedBranch: 'feature/x',
+    evaluatedHeadOid: targetFeatureOid,
+    resolvedSourceHeadOid: movedHeadOid,
+    headMoved: true,
+    headMovedBranch: 'main',
+    previousHeadOid: headOid,
+  };
+  const state4l = makeState([singlePatch]);
+  const ok4l = await runHolisticQueuePatch({
+    config: { ...baseConfig, targetBranch: 'feature/x' },
+    state: state4l,
+    openPanel() {},
+    updateState: (p) => Object.assign(state4l, p),
+    dryRun: true,
+    isFocused: true,
+    focusedPatchId: singlePatch.id,
+  });
+  assert.equal(ok4l, true, 'distinct-target source-moved dry-run returns true');
+  assert.equal(state4l.headOid, movedHeadOid, 'syncs source headOid');
+  assert.equal(state4l.targetHeadOid, targetFeatureOid, 'syncs targetHeadOid');
+  assert.match(state4l.statusMessage, /live main HEAD \(1111111 → 511d223\), snapshot synced/);
+
+  console.log('PASS: Case 4 — LOCAL_HEAD_MISMATCH, VALIDATED, live-HEAD dry-run sync, legacy retry fallback, improved GIT_CONFLICT copy, and holistic same-file merge');
 }
 
 /* ========================================================================== */
