@@ -626,17 +626,27 @@ async function executeGitPatchPipeline(params) {
   } catch (err) {
     return toUpstreamError(err, repoSlug, baseBranch, `Failed to resolve branch "${baseBranch}": `);
   }
+  let headMoved = false;
+  let headMovedBranch;
+  let previousHeadOid;
+  let sourceHeadStale = false;
   if (params.expectedHeadOid && sourceInfo.headOid !== params.expectedHeadOid) {
-    return {
-      kind: "GIT_CONFLICT",
-      errorCode: "GIT_CONFLICT",
-      retryable: true,
-      newHeadOid: sourceInfo.headOid,
-      errorMessage: `Expected HEAD "${params.expectedHeadOid}" but branch "${sourceInfo.resolvedBranch}" is at "${sourceInfo.headOid}". Fetch the latest repo mix and retry.`
-    };
+    if (!params.dryRun) {
+      return {
+        kind: "GIT_CONFLICT",
+        errorCode: "GIT_CONFLICT",
+        retryable: true,
+        newHeadOid: sourceInfo.headOid,
+        errorMessage: `Expected HEAD "${params.expectedHeadOid}" but branch "${sourceInfo.resolvedBranch}" is at "${sourceInfo.headOid}". Branch moved since your last snapshot; retry against the latest HEAD or reload Repo Mix if the same files changed.`
+      };
+    }
+    headMoved = true;
+    headMovedBranch = sourceInfo.resolvedBranch;
+    previousHeadOid = params.expectedHeadOid;
+    sourceHeadStale = true;
   }
   let prefetchedFiles;
-  if (filesPromise) {
+  if (filesPromise && !sourceHeadStale) {
     try {
       prefetchedFiles = await filesPromise;
     } catch (err) {
@@ -645,6 +655,7 @@ async function executeGitPatchPipeline(params) {
   }
   let targetInfo = sourceInfo;
   let createdBranch = false;
+  let targetBranchPendingCreate = false;
   if (isDistinctTarget) {
     try {
       const resolved = await resolveOrCreateTarget({
@@ -657,10 +668,11 @@ async function executeGitPatchPipeline(params) {
         createBranchIfNeeded: params.createBranchIfNeeded,
         dryRun: params.dryRun,
         githubToken,
-        baseOidForCreate: params.expectedHeadOid || sourceInfo.headOid
+        baseOidForCreate: params.dryRun ? sourceInfo.headOid : params.expectedHeadOid || sourceInfo.headOid
       });
       targetInfo = resolved.targetInfo;
       createdBranch = resolved.createdBranch;
+      targetBranchPendingCreate = Boolean(resolved.simulatedMissingTarget);
     } catch (err) {
       if (!(err instanceof BranchNotFoundError)) {
         return toUpstreamError(err, repoSlug, effectiveTargetBranch, `Failed to resolve target branch "${effectiveTargetBranch}": `);
@@ -688,14 +700,19 @@ async function executeGitPatchPipeline(params) {
       );
     }
     if (params.expectedTargetHeadOid && targetInfo.headOid !== params.expectedTargetHeadOid) {
-      return {
-        kind: "GIT_CONFLICT",
-        errorCode: "GIT_CONFLICT",
-        retryable: true,
-        newHeadOid: targetInfo.headOid,
-        targetBranch: targetInfo.resolvedBranch,
-        errorMessage: `Expected target HEAD "${params.expectedTargetHeadOid}" but branch "${targetInfo.resolvedBranch}" is at "${targetInfo.headOid}".`
-      };
+      if (!params.dryRun) {
+        return {
+          kind: "GIT_CONFLICT",
+          errorCode: "GIT_CONFLICT",
+          retryable: true,
+          newHeadOid: targetInfo.headOid,
+          targetBranch: targetInfo.resolvedBranch,
+          errorMessage: `Expected target HEAD "${params.expectedTargetHeadOid}" but branch "${targetInfo.resolvedBranch}" is at "${targetInfo.headOid}".`
+        };
+      }
+      headMoved = true;
+      headMovedBranch = targetInfo.resolvedBranch;
+      previousHeadOid = params.expectedTargetHeadOid;
     }
   }
   const commitBranch = targetInfo.resolvedBranch;
@@ -725,7 +742,11 @@ async function executeGitPatchPipeline(params) {
     commitBranch,
     commitExpectedHeadOid,
     createdBranch,
-    isDistinctTarget
+    isDistinctTarget,
+    headMoved,
+    headMovedBranch,
+    previousHeadOid,
+    targetBranchPendingCreate
   });
   if (decision.kind === "EARLY_RETURN") {
     return { kind: "EARLY_RETURN", response: decision.response };
@@ -2448,11 +2469,21 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
     pathsToFetch: Array.from(new Set(patches.map((p) => p.path))),
     githubToken,
     onApply: async (ctx) => {
+      const dryRunMeta = req.dryRun ? {
+        resolvedSourceHeadOid: ctx.sourceInfo.headOid,
+        ...ctx.headMoved ? {
+          headMoved: true,
+          ...ctx.headMovedBranch ? { headMovedBranch: ctx.headMovedBranch } : {},
+          previousHeadOid: ctx.previousHeadOid
+        } : {},
+        ...ctx.targetBranchPendingCreate ? { targetBranchPendingCreate: true } : {}
+      } : {};
       const patchResult = await applyPatchesInMemory2(patches, ctx.existingFiles, req.payload.preflight, preflightHook);
       if (patchResult.errors.length > 0) {
-        const targetDiverged = ctx.isDistinctTarget && !ctx.createdBranch && ctx.commitExpectedHeadOid !== req.expectedHeadOid;
+        const effectiveSourceHead = ctx.sourceInfo.headOid;
+        const targetDiverged = ctx.isDistinctTarget && !ctx.createdBranch && ctx.commitExpectedHeadOid !== effectiveSourceHead;
         const errors = targetDiverged ? patchResult.errors.map(
-          (err) => err.stage === "SEARCH_REPLACE" ? { ...err, message: `${err.message} (Note: target branch "${ctx.commitBranch}" is at ${ctx.commitExpectedHeadOid.slice(0, 7)} while source "${baseBranch}" is at ${req.expectedHeadOid.slice(0, 7)}; "${ctx.commitBranch}" may be stale relative to "${baseBranch}".)` } : err
+          (err) => err.stage === "SEARCH_REPLACE" ? { ...err, message: `${err.message} (Note: target branch "${ctx.commitBranch}" is at ${ctx.commitExpectedHeadOid.slice(0, 7)} while source "${baseBranch}" is at ${effectiveSourceHead.slice(0, 7)}; "${ctx.commitBranch}" may be stale relative to "${baseBranch}".)` } : err
         ) : patchResult.errors;
         const fileContexts = buildFailedFileContexts(
           errors,
@@ -2467,6 +2498,7 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
             evaluatedBranch: ctx.commitBranch,
             evaluatedHeadOid: ctx.commitExpectedHeadOid,
             ...ctx.isDistinctTarget ? { targetBranch: ctx.commitBranch } : {},
+            ...dryRunMeta,
             fileContexts
           }
         };
@@ -2474,13 +2506,28 @@ async function handlePatchRequest(req, githubToken, preflightHook = runPreflight
       if (!patchResult.hasEffectiveChanges) {
         return {
           kind: "EARLY_RETURN",
-          response: { status: "NO_CHANGES_NEEDED", newHeadOid: ctx.commitExpectedHeadOid, targetBranch: ctx.commitBranch, createdBranch: req.dryRun ? false : ctx.createdBranch }
+          response: {
+            status: "NO_CHANGES_NEEDED",
+            newHeadOid: ctx.commitExpectedHeadOid,
+            targetBranch: ctx.commitBranch,
+            createdBranch: req.dryRun ? false : ctx.createdBranch,
+            ...req.dryRun ? { evaluatedBranch: ctx.commitBranch, evaluatedHeadOid: ctx.commitExpectedHeadOid } : {},
+            ...dryRunMeta
+          }
         };
       }
       if (req.dryRun) {
         return {
           kind: "EARLY_RETURN",
-          response: { status: "VALIDATED", newHeadOid: ctx.commitExpectedHeadOid, targetBranch: ctx.commitBranch, createdBranch: false }
+          response: {
+            status: "VALIDATED",
+            newHeadOid: ctx.commitExpectedHeadOid,
+            targetBranch: ctx.commitBranch,
+            createdBranch: false,
+            evaluatedBranch: ctx.commitBranch,
+            evaluatedHeadOid: ctx.commitExpectedHeadOid,
+            ...dryRunMeta
+          }
         };
       }
       return {
@@ -5402,7 +5449,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "1.0.0",
+        version: "1.0.1",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      1.0.0
+// @version      1.0.1
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -403,7 +403,7 @@
     if (typeof GM_info === "undefined" || !GM_info || !GM_info.script) {
       return "";
     }
-    return GM_info.script.version || GM_info.script.versionString || "";
+    return (GM_info.script.version || GM_info.script.versionString || "").trim();
   }
   function reportHudInitFailure(error) {
     console.error("[Gemini Edge HUD] Initialisation failed:", error);
@@ -489,20 +489,27 @@
     return "target";
   }
   function advancePatchOidState(config, response) {
-    if (response.status !== "COMMITTED" && response.status !== "NO_CHANGES_NEEDED" || !response.newHeadOid) {
+    if (response.status !== "COMMITTED" && response.status !== "NO_CHANGES_NEEDED" && response.status !== "VALIDATED" || !response.newHeadOid && !response.resolvedSourceHeadOid) {
       return {};
     }
     const configuredTarget = config.targetBranch?.trim();
     const targetIsDistinct = !!configuredTarget && normalizeBranch(configuredTarget) !== normalizeBranch(config.branch);
-    if (targetIsDistinct && !response.targetBranch) return {};
-    const effectiveBranch = normalizeBranch(response.targetBranch || config.branch);
-    if (effectiveBranch === normalizeBranch(config.branch)) {
-      return { headOid: response.newHeadOid };
+    const updates = {};
+    if (response.resolvedSourceHeadOid && OID_REGEX.test(response.resolvedSourceHeadOid)) {
+      updates.headOid = response.resolvedSourceHeadOid;
     }
-    return {
-      targetHeadOid: response.newHeadOid,
-      targetHeadBranch: effectiveBranch
-    };
+    if (response.newHeadOid && OID_REGEX.test(response.newHeadOid)) {
+      if (!targetIsDistinct || response.targetBranch) {
+        const effectiveBranch = normalizeBranch(response.targetBranch || config.branch);
+        if (effectiveBranch === normalizeBranch(config.branch)) {
+          updates.headOid = response.newHeadOid;
+        } else if (!response.targetBranchPendingCreate) {
+          updates.targetHeadOid = response.newHeadOid;
+          updates.targetHeadBranch = effectiveBranch;
+        }
+      }
+    }
+    return updates;
   }
 
   // src/services/patchOidStore.ts
@@ -1697,7 +1704,7 @@
     return version;
   }
   function isLegacyV2Running(running, latest) {
-    return /^2\./.test(running.trim()) && /^0\./.test(latest.trim());
+    return /^2\./.test(running.trim()) && /^[01]\./.test(latest.trim());
   }
   function evaluateUpdateState(currentVersion, latestVersion) {
     const running = (currentVersion || "").trim();
@@ -1724,15 +1731,22 @@
     const setLastVersion = deps.setLastVersion ?? setLastExecutedVersion;
     const getRunningVersion = deps.getRunningVersion ?? getRunningScriptVersion;
     const reload = deps.reload ?? (() => {
-      if (typeof window !== "undefined" && window.location && typeof window.location.reload === "function") {
-        window.location.reload();
+      try {
+        if (typeof window !== "undefined" && window.location && typeof window.location.reload === "function") {
+          window.location.reload();
+          return;
+        }
+      } catch {
+      }
+      if (typeof location !== "undefined" && typeof location.reload === "function") {
+        location.reload();
       }
     });
     let hideTimer = null;
     let currentAction = null;
     let installUrl = "";
     let installVersion = "";
-    const runningVersion = getRunningVersion();
+    const runningVersion = (getRunningVersion() || "").trim();
     if (runningVersion) {
       dom.updateCheckBtn.title = `Check published userscript version (running v${runningVersion})`;
     }
@@ -1801,7 +1815,7 @@
         window.open(targetUrl, "_blank", "noopener");
       }
       show(
-        targetVersion ? `\u2139\uFE0F Reload this page after installing v${targetVersion} to activate it. Hit reload to use the updated interface.` : "\u2139\uFE0F Hit reload to use the updated interface.",
+        targetVersion ? `\u2139\uFE0F Reload this page after installing v${targetVersion} to activate it.` : "\u2139\uFE0F Reload this page after installing to activate the updated interface.",
         "ok",
         {
           label: "\u{1F504} Reload",
@@ -1854,24 +1868,15 @@
       void runCheck(true);
     });
     if (runningVersion) {
-      const lastExecuted = getLastVersion();
+      const lastExecuted = (getLastVersion() || "").trim();
       if (!lastExecuted) {
         setLastVersion(runningVersion);
       } else if (lastExecuted !== runningVersion) {
         setLastVersion(runningVersion);
-        show(
-          `Updated to v${runningVersion} \u2014 Hit reload to use the updated interface.`,
-          "ok",
-          {
-            label: "\u{1F504} Reload",
-            className: "hud-btn-primary hud-btn-reload",
-            onClick: () => {
-              hide();
-              reload();
-            }
-          },
-          true
-        );
+        const isUpgrade = isLegacyV2Running(lastExecuted, runningVersion) || compareVersions(runningVersion, lastExecuted) > 0;
+        if (isUpgrade) {
+          show(`\u2705 Updated to v${runningVersion}.`, "ok");
+        }
       }
     }
     void runCheck(false);
@@ -3705,13 +3710,16 @@ Fix Instructions:
   function handleConflictOrError(res, config, state, updateState) {
     const scopeHint = res.status === "GIT_CONFLICT" ? ` [validated ${config.repo}@${config.branch}]` : "";
     const resetScope = resolveConflictOidReset(res, config);
+    const prevShort = state.headOid ? state.headOid.slice(0, 7) : "";
+    const liveShort = res.newHeadOid ? res.newHeadOid.slice(0, 7) : "";
     if (resetScope === "source") {
       clearPatchOidState(state);
     } else if (resetScope === "target") {
       clearTargetOidState(state);
     }
-    const targetHeadHint = resetScope === "target" && res.newHeadOid ? ` (latest HEAD ${res.newHeadOid.slice(0, 7)})` : "";
-    const recoveryHint = resetScope === "source" ? ' Stale snapshot OID discarded \u2014 click "Load Repo Mix" to mix the current HEAD, then retry.' : resetScope === "target" ? ` Target OID${targetHeadHint} discarded \u2014 retry to commit on the current "${res.targetBranch || config.targetBranch}" HEAD.` : "";
+    const sourceMoveHint = prevShort && liveShort ? ` (${prevShort} \u2192 ${liveShort})` : "";
+    const targetHeadHint = resetScope === "target" && liveShort ? ` (latest HEAD ${liveShort})` : "";
+    const recoveryHint = resetScope === "source" ? ` Stale snapshot OID${sourceMoveHint} discarded \u2014 click Apply/Check again to use the current HEAD automatically (reload "Load Repo Mix" only if the same files changed).` : resetScope === "target" ? ` Target OID${targetHeadHint} discarded \u2014 retry to commit on the current "${res.targetBranch || config.targetBranch}" HEAD.` : "";
     const mismatchHint = res.status === "LOCAL_HEAD_MISMATCH" && (res.localHeadOid || res.expectedHeadOid) ? ` [local=${(res.localHeadOid || "?").slice(0, 7)}, expected=${(res.expectedHeadOid || "?").slice(0, 7)}]` : "";
     const codeBadge = res.errorCode && res.errorCode !== res.status ? ` [${res.errorCode}]` : "";
     const fallbackMsg = res.status === "LOCAL_HEAD_MISMATCH" ? "Local HEAD does not match expected snapshot HEAD" : "Preflight / Concurrency check failed";
@@ -3745,8 +3753,48 @@ Fix Instructions:
     });
     return false;
   }
+  function formatLiveHeadMoveHint(res, config, forFailure = false) {
+    if (!res?.headMoved) return "";
+    const evalBranch = res.evaluatedBranch || res.targetBranch || config.branch;
+    const branch = res.headMovedBranch || evalBranch;
+    const isSourceOnlyMove = Boolean(res.headMovedBranch && res.headMovedBranch !== evalBranch);
+    const liveOid = isSourceOnlyMove ? res.resolvedSourceHeadOid : res.evaluatedHeadOid || res.newHeadOid || res.resolvedSourceHeadOid;
+    const liveShort = (liveOid || "").slice(0, 7);
+    const prevShort = (res.previousHeadOid || "").slice(0, 7);
+    const move = prevShort && liveShort ? `${prevShort} \u2192 ${liveShort}` : liveShort || "live HEAD";
+    return forFailure ? ` (${branch} moved: ${move} \u2014 reload Repo Mix if Search/Replace missed)` : ` \u2014 checked against live ${branch} HEAD (${move}), snapshot synced.`;
+  }
+  function formatDryRunPassedMessage(res, config, opts) {
+    const moveHint = formatLiveHeadMoveHint(res, config, false);
+    if (res.status === "NO_CHANGES_NEEDED") {
+      const base2 = opts.focused ? `\u2139\uFE0F No changes needed for this patch (already up-to-date, dry-run)` : `\u2139\uFE0F All ${opts.totalSnippets} snippet(s) across ${opts.fileCount} file(s) are already up-to-date (no changes needed, dry-run)`;
+      return `${base2}${moveHint || "."}`;
+    }
+    const base = opts.focused ? `\u2705 This patch passed preflight & syntax validation (dry-run)` : `\u2705 All ${opts.totalSnippets} snippet(s) across ${opts.fileCount} file(s) passed preflight & syntax validation`;
+    return moveHint ? `${base}${moveHint} Click "${opts.focused ? "Apply" : "\u26A1 Apply All"}" to commit.` : opts.focused ? `${base}.` : `${base}! Click "\u26A1 Apply All" to commit.`;
+  }
 
   // src/ui/hudApplyPatch.ts
+  async function ensureSourceHeadOid(config, state, updateState, commitLabel) {
+    if (isPatchSnapshotReady(state)) return;
+    updateState({
+      status: "PATCHING",
+      statusMessage: `\u{1F504} No snapshot OID \u2014 resolving current HEAD of ${config.repo}@${config.branch}...`
+    });
+    try {
+      const resolvedOid = await requestBranchHead(config, config.repo, config.branch);
+      setSourceHeadOid(config, state, resolvedOid);
+      updateState({
+        status: "PATCHING",
+        statusMessage: `\u{1F504} Using current ${config.branch} HEAD ${resolvedOid.slice(0, 7)} as concurrency token (no repo mix snapshot).`
+      });
+    } catch (resolveErr) {
+      if (!commitLabel) throw resolveErr;
+      throw new Error(
+        `${patchSnapshotRequiredMessage(config, commitLabel)} (HEAD lookup failed: ${resolveErr.message || String(resolveErr)})`
+      );
+    }
+  }
   async function applyHudPatch(patch, { config, state, openPanel, updateState, onApplyPatchCustom }) {
     if (onApplyPatchCustom) {
       return onApplyPatchCustom(patch);
@@ -3780,24 +3828,7 @@ Fix Instructions:
       statusMessage: `\u23F3 Applying patch: "${patch.commitMessage}"...`
     });
     try {
-      if (!isPatchSnapshotReady(state)) {
-        updateState({
-          status: "PATCHING",
-          statusMessage: `\u{1F504} No snapshot OID \u2014 resolving current HEAD of ${config.repo}@${config.branch}...`
-        });
-        try {
-          const resolvedOid = await requestBranchHead(config, config.repo, config.branch);
-          setSourceHeadOid(config, state, resolvedOid);
-          updateState({
-            status: "PATCHING",
-            statusMessage: `\u{1F504} Using current ${config.branch} HEAD ${resolvedOid.slice(0, 7)} as concurrency token (no repo mix snapshot).`
-          });
-        } catch (resolveErr) {
-          throw new Error(
-            `${patchSnapshotRequiredMessage(config, patch.commitMessage)} (HEAD lookup failed: ${resolveErr.message || String(resolveErr)})`
-          );
-        }
-      }
+      await ensureSourceHeadOid(config, state, updateState, patch.commitMessage);
       if (state.headOid) {
         const patchReq = buildWorkerPatchRequest(config, state, effectivePayload);
         const res = await requestWorkerPatch(config, patchReq);
@@ -3839,9 +3870,10 @@ Fix Instructions:
           return handleConflictOrError(res, config, state, updateState);
         }
         if (res.status === "VALIDATED") {
+          applyPatchResponseOids(config, state, res);
           updateState({
             status: "IDLE",
-            statusMessage: `\u2705 Patch passed preflight & syntax validation (dry-run): ${patch.commitMessage}`,
+            statusMessage: `\u2705 Patch passed preflight & syntax validation (dry-run): ${patch.commitMessage}${formatLiveHeadMoveHint(res, config)}`,
             lastErrors: [],
             lastFileContexts: [],
             lastRepairMeta: void 0,
@@ -3906,26 +3938,19 @@ Fix Instructions:
       }
       let workerRes;
       if (partition.validBatch) {
-        if (!isPatchSnapshotReady(deps.state)) {
-          deps.updateState({
-            status: "PATCHING",
-            statusMessage: `\u{1F504} No snapshot OID \u2014 resolving current HEAD of ${deps.config.repo}@${deps.config.branch}...`
-          });
-          const resolvedOid = await requestBranchHead(deps.config, deps.config.repo, deps.config.branch);
-          setSourceHeadOid(deps.config, deps.state, resolvedOid);
-          deps.updateState({
-            status: "PATCHING",
-            statusMessage: `\u{1F504} Using current ${deps.config.branch} HEAD ${resolvedOid.slice(0, 7)} as concurrency token (no repo mix snapshot).`
-          });
-        }
+        await ensureSourceHeadOid(deps.config, deps.state, deps.updateState);
         const effectiveDryRun = deps.dryRun || partition.localErrors.length > 0;
-        const patchReq = buildWorkerPatchRequest(
-          deps.config,
-          deps.state,
-          partition.validBatch.payload,
-          effectiveDryRun
-        );
+        const patchReq = buildWorkerPatchRequest(deps.config, deps.state, partition.validBatch.payload, effectiveDryRun);
         workerRes = await requestWorkerPatch(deps.config, patchReq);
+        if (deps.dryRun && workerRes.status === "GIT_CONFLICT" && resolveConflictOidReset(workerRes, deps.config) === "source") {
+          const previousOid = deps.state.headOid;
+          const liveOid = workerRes.newHeadOid && /^[0-9a-f]{40}$/i.test(workerRes.newHeadOid) ? workerRes.newHeadOid : await requestBranchHead(deps.config, deps.config.repo, deps.config.branch);
+          const retryReq = buildWorkerPatchRequest(deps.config, { ...deps.state, headOid: liveOid }, partition.validBatch.payload, effectiveDryRun);
+          workerRes = await requestWorkerPatch(deps.config, retryReq);
+          if (workerRes.status !== "GIT_CONFLICT" && workerRes.status !== "ERROR" && workerRes.status !== "LOCAL_HEAD_MISMATCH") {
+            workerRes = { ...workerRes, headMoved: true, previousHeadOid: previousOid, resolvedSourceHeadOid: workerRes.resolvedSourceHeadOid || liveOid };
+          }
+        }
         if (workerRes.status === "GIT_CONFLICT" || workerRes.status === "ERROR" || workerRes.status === "LOCAL_HEAD_MISMATCH") {
           return handleConflictOrError(workerRes, deps.config, deps.state, deps.updateState);
         }
@@ -3945,9 +3970,10 @@ Fix Instructions:
             } catch {
             }
           }
+          const moveHint2 = formatLiveHeadMoveHint(workerRes, deps.config, true);
           deps.updateState({
             status: "PREFLIGHT_FAILED",
-            statusMessage: focusedPatch ? `\u26A0\uFE0F Check failed for this patch (${allErrors.length} error(s)). No commit was made; review errors below or click "\u{1F527} Send Repair Prompt to Chat".` : `\u26A0\uFE0F Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s)). Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+            statusMessage: focusedPatch ? `\u26A0\uFE0F Check failed for this patch (${allErrors.length} error(s))${moveHint2}. No commit was made; review errors below or click "\u{1F527} Send Repair Prompt to Chat".` : `\u26A0\uFE0F Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint2}. Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
             retryCount: deps.state.retryCount,
             lastErrors: allErrors,
             lastFileContexts: workerRes?.fileContexts || [],
@@ -3955,6 +3981,7 @@ Fix Instructions:
           });
           return false;
         }
+        const moveHint = formatLiveHeadMoveHint(workerRes, deps.config, true);
         return handlePreflightFailure(
           {
             status: "PREFLIGHT_FAILED",
@@ -3962,32 +3989,30 @@ Fix Instructions:
             fileContexts: workerRes?.fileContexts,
             evaluatedBranch: workerRes?.evaluatedBranch,
             evaluatedHeadOid: workerRes?.evaluatedHeadOid,
-            targetBranch: workerRes?.targetBranch
+            targetBranch: workerRes?.targetBranch,
+            resolvedSourceHeadOid: workerRes?.resolvedSourceHeadOid,
+            headMoved: workerRes?.headMoved,
+            headMovedBranch: workerRes?.headMovedBranch,
+            previousHeadOid: workerRes?.previousHeadOid
           },
           deps.config,
           deps.state,
           deps.updateState,
-          `Holistic validation failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s)).`,
+          `Holistic validation failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint}.`,
           targetFiles,
           batchCommitMessage
         );
       }
       if (deps.dryRun) {
-        if (workerRes?.status === "VALIDATED") {
+        if (workerRes?.status === "VALIDATED" || workerRes?.status === "NO_CHANGES_NEEDED") {
+          applyPatchResponseOids(deps.config, deps.state, workerRes);
           deps.updateState({
             status: "IDLE",
-            statusMessage: focusedPatch ? `\u2705 This patch passed preflight & syntax validation (dry-run).` : `\u2705 All ${totalSnippets} snippet(s) across ${targetFiles.length} file(s) passed preflight & syntax validation! Click "\u26A1 Apply All" to commit.`,
-            lastErrors: [],
-            lastFileContexts: [],
-            lastRepairMeta: void 0,
-            retryCount: 0
-          });
-          return true;
-        }
-        if (workerRes?.status === "NO_CHANGES_NEEDED") {
-          deps.updateState({
-            status: "IDLE",
-            statusMessage: focusedPatch ? `\u2139\uFE0F No changes needed for this patch (already up-to-date, dry-run).` : `\u2139\uFE0F All ${totalSnippets} snippet(s) across ${targetFiles.length} file(s) are already up-to-date (no changes needed, dry-run).`,
+            statusMessage: formatDryRunPassedMessage(workerRes, deps.config, {
+              focused: Boolean(focusedPatch),
+              totalSnippets,
+              fileCount: targetFiles.length
+            }),
             lastErrors: [],
             lastFileContexts: [],
             lastRepairMeta: void 0,
