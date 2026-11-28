@@ -57,11 +57,7 @@ jobs:
 
       - name: Install Edge Worker & Build Dependencies
         working-directory: packages/edge-worker
-        run: npm ci
-
-      - name: Install Userscript HUD Dependencies
-        working-directory: packages/userscript-hud
-        run: npm ci
+        run: npm install --no-package-lock
 
       - name: Determine if version was already bumped in this commit
         id: check_bump
