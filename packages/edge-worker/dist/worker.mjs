@@ -561,7 +561,7 @@ async function resolveOrCreateTarget(params) {
         resolvedBranch: normalizeBranch(params.effectiveTargetBranch),
         repositoryId: params.sourceInfo.repositoryId
       };
-      return { targetInfo, createdBranch: false };
+      return { targetInfo, createdBranch: false, simulatedMissingTarget: true };
     } else if (params.createBranchIfNeeded === false) {
       throw err;
     } else {
@@ -5402,7 +5402,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "0.80.48",
+        version: "1.0.0",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))
