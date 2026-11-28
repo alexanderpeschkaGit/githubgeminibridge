@@ -1,11 +1,88 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
 const ROOT_DIR = process.cwd();
-const LIVE_URL = process.env.TEST_BASE_URL || 'https://gemini-git-bridge.sikanda.workers.dev';
+const DEFAULT_LIVE_URL = 'https://gemini-git-bridge.sikanda.workers.dev';
+const DEFAULT_ACCOUNT2_URL = 'https://gemini-git-bridge-account2.sikanda.workers.dev';
 const DEFAULT_BASELINE_FILE = 'scripts/patches_and_tests/worker-baseline.json';
-const WRITE_BASELINE = process.argv.includes('--write-baseline');
-const OUTPUT_FILE = process.env.OUTPUT_FILE || (WRITE_BASELINE ? DEFAULT_BASELINE_FILE : '');
+
+function readArgValue(argv, flag) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg.startsWith(`${flag}=`)) {
+      return arg.slice(flag.length + 1).trim();
+    }
+    if (arg === flag && i + 1 < argv.length) {
+      return String(argv[i + 1]).trim();
+    }
+  }
+  return '';
+}
+
+export function readLocalEdgeWorkerVersion(rootDir = ROOT_DIR) {
+  const pkgPath = path.join(rootDir, 'packages/edge-worker/package.json');
+  const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
+  return String(pkg.version || '').trim();
+}
+
+export function parseSmokeOptions(argv = process.argv.slice(2), env = process.env, rootDir = ROOT_DIR) {
+  const liveUrl = (readArgValue(argv, '--base-url') || env.TEST_BASE_URL || DEFAULT_LIVE_URL).replace(/\/+$/, '');
+  const writeBaseline = argv.includes('--write-baseline');
+  const outputFile = env.OUTPUT_FILE || (writeBaseline ? DEFAULT_BASELINE_FILE : '');
+  const matchLocalVersion =
+    argv.includes('--match-local-version') ||
+    env.MATCH_LOCAL_VERSION === '1' ||
+    env.MATCH_LOCAL_VERSION === 'true';
+  const explicitExpectVersion = readArgValue(argv, '--expect-version') || String(env.EXPECT_VERSION || '').trim();
+  const expectedVersion = explicitExpectVersion || (matchLocalVersion ? readLocalEdgeWorkerVersion(rootDir) : '');
+  const account2UrlArg = (readArgValue(argv, '--account2-url') || String(env.TEST_ACCOUNT2_URL || '').trim()).replace(/\/+$/, '');
+  const checkAccount2 =
+    argv.includes('--check-account2') ||
+    env.CHECK_ACCOUNT2 === '1' ||
+    env.CHECK_ACCOUNT2 === 'true' ||
+    Boolean(account2UrlArg);
+  const account2Url = account2UrlArg || DEFAULT_ACCOUNT2_URL;
+
+  return {
+    liveUrl,
+    writeBaseline,
+    outputFile,
+    matchLocalVersion,
+    expectedVersion,
+    checkAccount2,
+    account2Url
+  };
+}
+
+export async function probeWorkerHealth(baseUrl, expectedVersion = '', fetchImpl = fetch) {
+  const normalizedUrl = String(baseUrl || '').replace(/\/+$/, '');
+  const r = await fetchImpl(`${normalizedUrl}/health`);
+  let body = {};
+  try {
+    body = await r.json();
+  } catch {
+    body = {};
+  }
+  const basePass =
+    r.status === 200 &&
+    body.status === 'ok' &&
+    body.hasBridgeSecret === true &&
+    body.hasGithubToken === true;
+  const hasExpectedVersion = Boolean(expectedVersion);
+  const versionMatches = hasExpectedVersion ? body.version === expectedVersion : true;
+  const pass = basePass && versionMatches;
+
+  return {
+    pass,
+    status: r.status,
+    service: body.service,
+    version: body.version,
+    hasBridgeSecret: body.hasBridgeSecret,
+    hasGithubToken: body.hasGithubToken,
+    ...(hasExpectedVersion ? { expectedVersion, versionMatches } : {})
+  };
+}
 
 async function runProbe(id, name, fn) {
   try {
@@ -17,7 +94,16 @@ async function runProbe(id, name, fn) {
 }
 
 async function main() {
+  const options = parseSmokeOptions();
+  const LIVE_URL = options.liveUrl;
+  const OUTPUT_FILE = options.outputFile;
   console.log(`Running githubgeminibridge Smoke Suite (Root: ${ROOT_DIR})...`);
+  if (options.expectedVersion) {
+    console.log(`  Enforcing live /health version parity: v${options.expectedVersion}`);
+  }
+  if (options.checkAccount2) {
+    console.log(`  Account 2 live probe enabled: ${options.account2Url}/health`);
+  }
   const results = [];
 
   // Probe 1: Monorepo & V1 Backup Structural Integrity
@@ -117,17 +203,7 @@ async function main() {
 
   // Probe 5: Live Worker Health Endpoint Probe
   results.push(await runProbe(5, `Live Worker GET ${LIVE_URL}/health`, async () => {
-    const r = await fetch(`${LIVE_URL}/health`);
-    const body = await r.json();
-    const pass = r.status === 200 && body.status === 'ok' && body.hasBridgeSecret === true && body.hasGithubToken === true;
-    return {
-      pass,
-      status: r.status,
-      service: body.service,
-      version: body.version,
-      hasBridgeSecret: body.hasBridgeSecret,
-      hasGithubToken: body.hasGithubToken
-    };
+    return probeWorkerHealth(LIVE_URL, options.expectedVersion);
   }));
 
   // Probe 6: Stage 1 Mixer Module & Filter/CDATA Contracts
@@ -1041,6 +1117,13 @@ async function main() {
     };
   }));
 
+  // Optional Probe 15: Account 2 Live Worker Health & Version Parity Probe
+  if (options.checkAccount2) {
+    results.push(await runProbe(15, `Live Worker Account 2 GET ${options.account2Url}/health`, async () => {
+      return probeWorkerHealth(options.account2Url, options.expectedVersion);
+    }));
+  }
+
   const passedCount = results.filter((r) => r.pass).length;
   const allPassed = passedCount === results.length;
   const summary = {
@@ -1067,7 +1150,13 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isDirectRun =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

@@ -167,6 +167,11 @@ const LOCAL_SUITES = [
     script: 'test-worker-security-hygiene.mjs',
     finding: 'Preflight ReDoS/regex hardening, XML attribute escaping + coveredPaths, and linear multi-chunk tar streaming',
   },
+  {
+    id: 'release-workflow',
+    script: 'test-release-workflow.mjs',
+    finding: 'Release GitHub Action YAML safety (no secrets in if:, [skip ci] loop guard, step-scoped CF token), bump-resolution matrix, isolated lockstep build, and smoke parity flags',
+  },
 ];
 
 const SMOKE_SUITE = {

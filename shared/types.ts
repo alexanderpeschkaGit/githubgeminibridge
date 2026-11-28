@@ -188,6 +188,11 @@ export interface WorkerPatchResponse {
   suggestions?: string[];
   evaluatedBranch?: string;
   evaluatedHeadOid?: string;
+  headMoved?: boolean;
+  headMovedBranch?: string;
+  previousHeadOid?: string;
+  resolvedSourceHeadOid?: string;
+  targetBranchPendingCreate?: boolean;
   fileContexts?: PatchFileContext[];
 }
 

@@ -137,7 +137,15 @@ async function build() {
     fs.mkdirSync(distDir, { recursive: true });
   }
 
-  const tscPath = req.resolve('typescript/bin/tsc');
+  let tscPath;
+  try {
+    const tsPkgPath = req.resolve('typescript/package.json');
+    const tsPkg = JSON.parse(fs.readFileSync(tsPkgPath, 'utf8'));
+    const binRel = typeof tsPkg.bin === 'string' ? tsPkg.bin : tsPkg.bin?.tsc || 'bin/tsc';
+    tscPath = path.resolve(path.dirname(tsPkgPath), binRel);
+  } catch {
+    tscPath = req.resolve('typescript/bin/tsc');
+  }
   const typecheck = spawnSync(process.execPath, [tscPath, '--noEmit'], {
     cwd: hudDir,
     stdio: 'inherit',

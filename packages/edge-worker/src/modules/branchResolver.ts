@@ -31,6 +31,7 @@ export interface ResolveOrCreateTargetParams {
 export interface ResolveOrCreateTargetResult {
   targetInfo: BranchHeadInfo;
   createdBranch: boolean;
+  simulatedMissingTarget?: boolean;
 }
 
 export const normalizeBranch = (branch: string) => branch.replace(/^refs\/heads\//, '');
@@ -63,7 +64,7 @@ export async function resolveOrCreateTarget(params: ResolveOrCreateTargetParams)
         resolvedBranch: normalizeBranch(params.effectiveTargetBranch),
         repositoryId: params.sourceInfo.repositoryId
       };
-      return { targetInfo, createdBranch: false };
+      return { targetInfo, createdBranch: false, simulatedMissingTarget: true };
     } else if (params.createBranchIfNeeded === false) {
       throw err;
     } else {
