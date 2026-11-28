@@ -448,4 +448,14 @@ try {
   ]);
 }
 
+const deployAllSource = fs.readFileSync(path.join(ROOT, 'scripts/deploy-all.mjs'), 'utf8');
+check(
+  deployAllSource.includes('--match-local-version') && deployAllSource.includes('--check-account2'),
+  'scripts/deploy-all.mjs enforces dual-worker version parity in live smoke step'
+);
+check(
+  deployAllSource.includes('[skip ci]'),
+  'scripts/deploy-all.mjs tags local release commits with [skip ci] to prevent redundant CI deploy'
+);
+
 console.log(`\nPASS: Release workflow & smoke contract suite (${passCount}/${passCount} checks passed)`);
