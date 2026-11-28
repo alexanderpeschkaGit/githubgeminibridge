@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      1.0.1
+// @version      1.0.2
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1246,8 +1246,8 @@
     return el;
   }
 
-  // src/ui/hudDomTree.ts
-  function buildHudDomTree(config, state) {
+  // src/ui/hudDomSections.ts
+  function buildHudHostShellSection(config) {
     const existing = document.getElementById("gemini-edge-hud-root");
     if (existing) {
       existing.remove();
@@ -1314,6 +1314,25 @@
     updateBanner.appendChild(updateBannerText);
     updateBanner.appendChild(updateBannerBtn);
     body.appendChild(updateBanner);
+    return {
+      host,
+      shadowRoot,
+      trigger,
+      triggerDot,
+      triggerBadge,
+      panel,
+      header,
+      title,
+      updateCheckBtn,
+      updateBanner,
+      updateBannerText,
+      updateBannerBtn,
+      closeBtn,
+      body,
+      initialFullRepo
+    };
+  }
+  function buildHudRepoAndAccountFormSection(body, config, state, initialFullRepo) {
     const repoOwnerGrid = createHudElement("div", "hud-repo-owner-grid");
     const repoComboWrap = createHudElement("div", "hud-repo-combo-wrap");
     const repoLabel = createHudElement("span", "hud-label", "GitHub Repository");
@@ -1441,6 +1460,28 @@
     secretGrid.appendChild(secretRow);
     secretGrid.appendChild(oidRow);
     body.appendChild(secretGrid);
+    return {
+      inputCombo,
+      repoInput,
+      repoHistoryBtn,
+      repoHistoryMenu,
+      ownerInput,
+      ownerHintEl,
+      branchInput,
+      targetBranchInput,
+      includePathsInput,
+      includeFilesInput,
+      maxChunkCharsInput,
+      accountBtn1,
+      accountBtn2,
+      workerUrlInput,
+      secretInput,
+      oidBadge
+    };
+  }
+
+  // src/ui/hudDomTree.ts
+  function buildHudMixTogglesAndQueueSection(body, config, state) {
     const actionRow = createHudElement("div");
     actionRow.style.cssText = "display: flex; gap: 8px;";
     const mixBtn = createHudElement("button", "hud-btn hud-btn-primary", "\u{1F4E6} Load Repo Mix (/api/mix)");
@@ -1561,38 +1602,7 @@
     body.appendChild(patchQueueEl);
     const statusBox = createHudElement("div", "hud-status-box idle", state.statusMessage);
     body.appendChild(statusBox);
-    panel.appendChild(body);
-    shadowRoot.appendChild(panel);
     return {
-      host,
-      shadowRoot,
-      trigger,
-      triggerDot,
-      triggerBadge,
-      panel,
-      header,
-      title,
-      updateCheckBtn,
-      updateBanner,
-      updateBannerText,
-      updateBannerBtn,
-      closeBtn,
-      inputCombo,
-      repoInput,
-      repoHistoryBtn,
-      repoHistoryMenu,
-      ownerInput,
-      ownerHintEl,
-      branchInput,
-      targetBranchInput,
-      workerUrlInput,
-      accountBtn1,
-      accountBtn2,
-      secretInput,
-      includePathsInput,
-      includeFilesInput,
-      maxChunkCharsInput,
-      oidBadge,
       mixBtn,
       batchFormulaBtn,
       continueMixBtn,
@@ -1614,6 +1624,30 @@
       patchQueueEl,
       emptyQueueMsg,
       statusBox
+    };
+  }
+  function buildHudDomTree(config, state) {
+    const shell = buildHudHostShellSection(config);
+    const form = buildHudRepoAndAccountFormSection(shell.body, config, state, shell.initialFullRepo);
+    const controls = buildHudMixTogglesAndQueueSection(shell.body, config, state);
+    shell.panel.appendChild(shell.body);
+    shell.shadowRoot.appendChild(shell.panel);
+    return {
+      host: shell.host,
+      shadowRoot: shell.shadowRoot,
+      trigger: shell.trigger,
+      triggerDot: shell.triggerDot,
+      triggerBadge: shell.triggerBadge,
+      panel: shell.panel,
+      header: shell.header,
+      title: shell.title,
+      updateCheckBtn: shell.updateCheckBtn,
+      updateBanner: shell.updateBanner,
+      updateBannerText: shell.updateBannerText,
+      updateBannerBtn: shell.updateBannerBtn,
+      closeBtn: shell.closeBtn,
+      ...form,
+      ...controls
     };
   }
 

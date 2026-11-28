@@ -1588,7 +1588,7 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
   };
 }
 
-// packages/edge-worker/src/modules/syntaxScanner.ts
+// packages/edge-worker/src/modules/syntaxScannerHelpers.ts
 var registeredOxcParser = null;
 var SUPPORTED_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json"];
 var REGEX_PRECEDING_KEYWORDS = /* @__PURE__ */ new Set([
@@ -1662,6 +1662,120 @@ async function runOxcWasm(filePath, content, getSnippet) {
     }];
   }
 }
+function collectEofAndBracketDiagnostics(filePath, state, stringStartLine, stringStartCol, bracketStack, getSnippet, targetErrors) {
+  const errors = targetErrors ?? [];
+  if (state === "BLOCK_COMMENT") {
+    errors.push({
+      file: filePath,
+      stage: "OXC_SYNTAX",
+      line: stringStartLine,
+      column: stringStartCol,
+      message: 'Unterminated multi-line comment ("/* ... */").',
+      codeSnippet: getSnippet(stringStartLine)
+    });
+  } else if (state === "TEMPLATE") {
+    errors.push({
+      file: filePath,
+      stage: "OXC_SYNTAX",
+      line: stringStartLine,
+      column: stringStartCol,
+      message: 'Unterminated template literal ("`...`").',
+      codeSnippet: getSnippet(stringStartLine)
+    });
+  } else if (state === "SINGLE_QUOTE" || state === "DOUBLE_QUOTE") {
+    errors.push({
+      file: filePath,
+      stage: "OXC_SYNTAX",
+      line: stringStartLine,
+      column: stringStartCol,
+      message: `Unterminated string literal (${state === "SINGLE_QUOTE" ? "'" : '"'}).`,
+      codeSnippet: getSnippet(stringStartLine)
+    });
+  }
+  while (bracketStack.length > 0) {
+    const unclosed = bracketStack.pop();
+    const name = unclosed.char === "(" ? "parenthesis '('" : unclosed.char === "[" ? "bracket '['" : unclosed.char === "${" ? "template expression '${'" : "brace '{'";
+    errors.push({
+      file: filePath,
+      stage: "OXC_SYNTAX",
+      line: unclosed.line,
+      column: unclosed.col,
+      message: `Unclosed ${name} opened at line ${unclosed.line}, column ${unclosed.col}.`,
+      codeSnippet: getSnippet(unclosed.line)
+    });
+  }
+  return errors;
+}
+function handleClosingBracket(ch, filePath, currentLine, currentCol, bracketStack, forHeadDepth, state, getSnippet, errors) {
+  const top = bracketStack.pop();
+  if (ch === ")") {
+    if (top && top.forHead && forHeadDepth > 0) forHeadDepth--;
+    if (!top) {
+      errors.push({
+        file: filePath,
+        stage: "OXC_SYNTAX",
+        line: currentLine,
+        column: currentCol,
+        message: "Unexpected closing parenthesis ')' with no matching '('.",
+        codeSnippet: getSnippet(currentLine)
+      });
+    } else if (top.char !== "(") {
+      errors.push({
+        file: filePath,
+        stage: "OXC_SYNTAX",
+        line: currentLine,
+        column: currentCol,
+        message: `Mismatched bracket: expected '${top.char === "{" ? "}" : top.char === "[" ? "]" : "}"}' but found ')'. (Opened at line ${top.line}, col ${top.col})`,
+        codeSnippet: getSnippet(currentLine)
+      });
+    }
+  } else if (ch === "]") {
+    if (!top) {
+      errors.push({
+        file: filePath,
+        stage: "OXC_SYNTAX",
+        line: currentLine,
+        column: currentCol,
+        message: "Unexpected closing bracket ']' with no matching '['.",
+        codeSnippet: getSnippet(currentLine)
+      });
+    } else if (top.char !== "[") {
+      errors.push({
+        file: filePath,
+        stage: "OXC_SYNTAX",
+        line: currentLine,
+        column: currentCol,
+        message: `Mismatched bracket: expected '${top.char === "{" ? "}" : top.char === "(" ? ")" : "}"}' but found ']'. (Opened at line ${top.line}, col ${top.col})`,
+        codeSnippet: getSnippet(currentLine)
+      });
+    }
+  } else {
+    if (!top) {
+      errors.push({
+        file: filePath,
+        stage: "OXC_SYNTAX",
+        line: currentLine,
+        column: currentCol,
+        message: "Unexpected closing brace '}' with no matching '{'.",
+        codeSnippet: getSnippet(currentLine)
+      });
+    } else if (top.char === "${") {
+      state = "TEMPLATE";
+    } else if (top.char !== "{") {
+      errors.push({
+        file: filePath,
+        stage: "OXC_SYNTAX",
+        line: currentLine,
+        column: currentCol,
+        message: `Mismatched bracket: expected '${top.char === "(" ? ")" : "]"}' but found '}'. (Opened at line ${top.line}, col ${top.col})`,
+        codeSnippet: getSnippet(currentLine)
+      });
+    }
+  }
+  return { forHeadDepth, state };
+}
+
+// packages/edge-worker/src/modules/syntaxScanner.ts
 async function validateSyntaxInWorker(filePath, content) {
   const ext = filePath.includes(".") ? filePath.slice(filePath.lastIndexOf(".")).toLowerCase() : "";
   if (!SUPPORTED_EXTENSIONS.includes(ext)) {
@@ -1967,84 +2081,20 @@ async function validateSyntaxInWorker(filePath, content) {
       currentCol++;
       continue;
     }
-    if (ch === ")") {
-      const top = bracketStack.pop();
-      if (top && top.forHead && forHeadDepth > 0) forHeadDepth--;
-      if (!top) {
-        errors.push({
-          file: filePath,
-          stage: "OXC_SYNTAX",
-          line: currentLine,
-          column: currentCol,
-          message: "Unexpected closing parenthesis ')' with no matching '('.",
-          codeSnippet: getSnippet(currentLine)
-        });
-      } else if (top.char !== "(") {
-        errors.push({
-          file: filePath,
-          stage: "OXC_SYNTAX",
-          line: currentLine,
-          column: currentCol,
-          message: `Mismatched bracket: expected '${top.char === "{" ? "}" : top.char === "[" ? "]" : "}"}' but found ')'. (Opened at line ${top.line}, col ${top.col})`,
-          codeSnippet: getSnippet(currentLine)
-        });
-      }
-      clearWordAndFlags(ch);
-      lastTokenWasString = false;
-      i++;
-      currentCol++;
-      continue;
-    }
-    if (ch === "]") {
-      const top = bracketStack.pop();
-      if (!top) {
-        errors.push({
-          file: filePath,
-          stage: "OXC_SYNTAX",
-          line: currentLine,
-          column: currentCol,
-          message: "Unexpected closing bracket ']' with no matching '['.",
-          codeSnippet: getSnippet(currentLine)
-        });
-      } else if (top.char !== "[") {
-        errors.push({
-          file: filePath,
-          stage: "OXC_SYNTAX",
-          line: currentLine,
-          column: currentCol,
-          message: `Mismatched bracket: expected '${top.char === "{" ? "}" : top.char === "(" ? ")" : "}"}' but found ']'. (Opened at line ${top.line}, col ${top.col})`,
-          codeSnippet: getSnippet(currentLine)
-        });
-      }
-      clearWordAndFlags(ch);
-      lastTokenWasString = false;
-      i++;
-      currentCol++;
-      continue;
-    }
-    if (ch === "}") {
-      const top = bracketStack.pop();
-      if (!top) {
-        errors.push({
-          file: filePath,
-          stage: "OXC_SYNTAX",
-          line: currentLine,
-          column: currentCol,
-          message: "Unexpected closing brace '}' with no matching '{'.",
-          codeSnippet: getSnippet(currentLine)
-        });
-      } else if (top.char === "${") {
-        state = "TEMPLATE";
-      } else if (top.char !== "{") {
-        errors.push({
-          file: filePath,
-          stage: "OXC_SYNTAX",
-          line: currentLine,
-          column: currentCol,
-          message: `Mismatched bracket: expected '${top.char === "(" ? ")" : "]"}' but found '}'. (Opened at line ${top.line}, col ${top.col})`,
-          codeSnippet: getSnippet(currentLine)
-        });
-      }
+    if (ch === ")" || ch === "]" || ch === "}") {
+      const updated = handleClosingBracket(
+        ch,
+        filePath,
+        currentLine,
+        currentCol,
+        bracketStack,
+        forHeadDepth,
+        state,
+        getSnippet,
+        errors
+      );
+      forHeadDepth = updated.forHeadDepth;
+      state = updated.state;
       clearWordAndFlags(ch);
       lastTokenWasString = false;
       i++;
@@ -2095,47 +2145,15 @@ async function validateSyntaxInWorker(filePath, content) {
     currentCol++;
     i++;
   }
-  if (state === "BLOCK_COMMENT") {
-    errors.push({
-      file: filePath,
-      stage: "OXC_SYNTAX",
-      line: stringStartLine,
-      column: stringStartCol,
-      message: 'Unterminated multi-line comment ("/* ... */").',
-      codeSnippet: getSnippet(stringStartLine)
-    });
-  } else if (state === "TEMPLATE") {
-    errors.push({
-      file: filePath,
-      stage: "OXC_SYNTAX",
-      line: stringStartLine,
-      column: stringStartCol,
-      message: 'Unterminated template literal ("`...`").',
-      codeSnippet: getSnippet(stringStartLine)
-    });
-  } else if (state === "SINGLE_QUOTE" || state === "DOUBLE_QUOTE") {
-    errors.push({
-      file: filePath,
-      stage: "OXC_SYNTAX",
-      line: stringStartLine,
-      column: stringStartCol,
-      message: `Unterminated string literal (${state === "SINGLE_QUOTE" ? "'" : '"'}).`,
-      codeSnippet: getSnippet(stringStartLine)
-    });
-  }
-  while (bracketStack.length > 0) {
-    const unclosed = bracketStack.pop();
-    const name = unclosed.char === "(" ? "parenthesis '('" : unclosed.char === "[" ? "bracket '['" : unclosed.char === "${" ? "template expression '${'" : "brace '{'";
-    errors.push({
-      file: filePath,
-      stage: "OXC_SYNTAX",
-      line: unclosed.line,
-      column: unclosed.col,
-      message: `Unclosed ${name} opened at line ${unclosed.line}, column ${unclosed.col}.`,
-      codeSnippet: getSnippet(unclosed.line)
-    });
-  }
-  return errors;
+  return collectEofAndBracketDiagnostics(
+    filePath,
+    state,
+    stringStartLine,
+    stringStartCol,
+    bracketStack,
+    getSnippet,
+    errors
+  );
 }
 
 // packages/edge-worker/src/modules/linter.ts
@@ -2918,7 +2936,7 @@ var DEFAULT_IGNORED_EXTENSIONS = /* @__PURE__ */ new Set([
   ".log"
 ]);
 
-// packages/edge-worker/src/modules/mixerTarScan.ts
+// packages/edge-worker/src/modules/mixerTarFilters.ts
 var TarScanError = class extends Error {
   headOid;
   constructor(message, headOid) {
@@ -2937,6 +2955,9 @@ function isDefaultIgnoredPath(normalizedPath) {
   if (!normalized) {
     return false;
   }
+  if (normalized.startsWith("public/assets/aistudio/")) {
+    return true;
+  }
   const segments = normalized.split("/");
   const filename = segments[segments.length - 1];
   for (let i = 0; i < segments.length - 1; i++) {
@@ -2945,7 +2966,7 @@ function isDefaultIgnoredPath(normalizedPath) {
       return true;
     }
   }
-  if (DEFAULT_IGNORED_FILES.has(filename) || filename.endsWith(".bundle") || filename.startsWith("repomix-output") || /.*-bundle.*\.txt$/i.test(filename) || MINIFIED_ASSET_PATTERN.test(filename)) {
+  if (DEFAULT_IGNORED_FILES.has(filename) || filename === "session-changes.diff" || filename.endsWith(".bundle") || filename.startsWith("repomix-output") || /^repo-mix(?:\.part\d+)?(?:_[0-9a-f]+)?\.(?:txt|xml)$/i.test(filename) || /.*-bundle.*\.txt$/i.test(filename) || MINIFIED_ASSET_PATTERN.test(filename)) {
     return true;
   }
   const extMatch = filename.match(/\.[a-zA-Z0-9]+$/);
@@ -3004,6 +3025,8 @@ function extractHeadOidFromPaxHeader(paxText) {
   const match = paxText.match(/(?:^|\n)(?:\d+\s+)?comment=([0-9a-fA-F]{40})(?:\r?\n|$)/) || paxText.match(/\b([0-9a-fA-F]{40})\b/);
   return match ? match[1].toLowerCase() : null;
 }
+
+// packages/edge-worker/src/modules/mixerTarScan.ts
 async function scanTarGzipStream(stream, includePaths, options) {
   const isActiveIgnoreConfig = (path) => path === ".repomixignore" && options?.disableRepomixIgnore !== true || path === ".repomixignore.cf" && options?.disableRepomixIgnoreCf !== true;
   const isExplicitlyIncluded = (path) => options?.includeFiles?.has(normalizeRepoPath(path)) === true;
@@ -5234,10 +5257,10 @@ ${prompt}
 Repository Context:
 ${contextText}`;
     const geminiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${geminiApiKey}`,
+      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": geminiApiKey },
         body: JSON.stringify({
           contents: [
             {
@@ -5449,7 +5472,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "1.0.1",
+        version: "1.0.2",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))
