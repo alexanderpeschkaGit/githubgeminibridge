@@ -268,7 +268,7 @@ Fix Instructions:
 1. Fix ALL listed syntax, missing-path, and rule errors across all affected files in a single cohesive response, keeping any already-valid files intact in the consolidated batch.
 2. Hard Guardrail: NEVER use placeholder comments like "// ... existing code ...", "/* remaining code */", or "# ... existing code ...". Always provide complete search/replace blocks or full file content.
 3. Anchor Context: Provide 2–4 lines of verbatim surrounding context in each search block copied directly from LIVE FILE GROUND TRUTH below so patches match unambiguously. Never reorder or alter union types in unmodified signature anchors.
-4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object. Every patch in "patches" MUST include an exact repo-relative "path" (e.g. "src/App.tsx") and at most one entry per file:
+4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object. Every patch in "patches" MUST include an exact repo-relative "path" (e.g. "src/App.tsx") and at most one entry per file ("modify" requires "blocks", "create" requires "fullContent" — never "content", "delete" takes no content fields):
 \`\`\`json
 {
   "commitMessage": ${JSON.stringify(commitMessage)},
@@ -282,6 +282,15 @@ Fix Instructions:
           "replace": "replacement string"
         }
       ]
+    },
+    {
+      "path": "path/to/new-file.ext",
+      "action": "create",
+      "fullContent": "complete new file content (use fullContent, never content)"
+    },
+    {
+      "path": "path/to/old-file.ext",
+      "action": "delete"
     }
   ]
 }

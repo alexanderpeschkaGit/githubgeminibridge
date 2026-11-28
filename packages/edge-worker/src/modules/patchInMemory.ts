@@ -150,7 +150,7 @@ export async function applyPatchesInMemory(
         errors.push({
           file: op.path,
           stage: 'SEARCH_REPLACE',
-          message: 'Target file does not exist at the patch base revision. Verify the path is repo-relative (no leading "/", "./" or backslashes) or use action "create" for a new file.'
+          message: 'Target file does not exist at the patch base revision. Verify the path is repo-relative (no leading "/", "./" or backslashes) or use action "create" with "fullContent" for a new file.'
         });
         continue;
       }

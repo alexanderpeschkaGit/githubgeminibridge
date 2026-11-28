@@ -16,6 +16,16 @@ function isValidPatchOperation(p: any): p is FilePatchOperation {
   return p.action === 'delete';
 }
 
+function normalizePatchOperation(p: any): FilePatchOperation | null {
+  if (!p || typeof p !== 'object' || typeof p.path !== 'string') return null;
+  if (p.action === 'create' && typeof p.fullContent !== 'string' && typeof p.content === 'string') {
+    const { content, ...rest } = p;
+    const normalized = { ...rest, fullContent: content };
+    return isValidPatchOperation(normalized) ? normalized : null;
+  }
+  return isValidPatchOperation(p) ? p : null;
+}
+
 export function extractBalancedJsonObject(text: string, startIndex: number): string | null {
   let depth = 0;
   let inString = false;
@@ -61,10 +71,12 @@ function tryParseGeminiPayload(candidate: string): GeminiPatchPayload | null {
           typeof obj === 'object' &&
           typeof obj.commitMessage === 'string' &&
           Array.isArray(obj.patches) &&
-          obj.patches.length > 0 &&
-          obj.patches.every(isValidPatchOperation)
+          obj.patches.length > 0
         ) {
-          return obj as GeminiPatchPayload;
+          const normalizedPatches = (obj.patches as unknown[]).map(normalizePatchOperation);
+          if (normalizedPatches.every((op): op is FilePatchOperation => op !== null)) {
+            return { ...obj, patches: normalizedPatches } as GeminiPatchPayload;
+          }
         }
       } catch {
         // Continue scanning next '{' candidate

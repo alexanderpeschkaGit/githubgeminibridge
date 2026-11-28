@@ -945,4 +945,52 @@ assert.match(firstMatch.matchHint || '', /Closest match at lines 1-2/, 'small ex
 const secondMatch = findClosestSearchMatch(sampleFile, sampleSearch);
 assert.deepEqual(secondMatch, firstMatch, 'consecutive calls on identical content return identical results');
 
+// 9. Repair prompt schema includes create ("fullContent", never "content") and delete alongside modify
+const parserBuild = await esbuild.build({
+  entryPoints: [path.join(ROOT, 'shared/patchPayloadParser.ts')],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+});
+const parserModule = await import(
+  `data:text/javascript;base64,${Buffer.from(parserBuild.outputFiles[0].text).toString('base64')}`
+);
+const { parseV2PatchPayloadFromCode } = parserModule;
+
+const missingFileRes = await applyPatchesInMemory(
+  [{ path: 'packages/userscript-hud/src/ui/hudPanelDrag.ts', action: 'modify', blocks: [{ search: 'x', replace: 'y' }] }],
+  {},
+  undefined,
+  () => []
+);
+assert.equal(missingFileRes.errors.length, 1);
+assert.match(missingFileRes.errors[0].message, /action "create" with "fullContent"/i);
+
+const missingFileRepairPrompt = buildSelfHealingPrompt(
+  missingFileRes.errors,
+  'owner/repo',
+  'main',
+  OID_MAIN,
+  1,
+  { targetFiles: ['packages/userscript-hud/src/ui/hudPanelDrag.ts'] }
+);
+assert.ok(
+  missingFileRepairPrompt.includes('"create" requires "fullContent" — never "content"'),
+  'repair prompt explicitly requires fullContent instead of content for create'
+);
+assert.ok(missingFileRepairPrompt.includes('"action": "create"'), 'repair prompt example includes create');
+assert.ok(missingFileRepairPrompt.includes('"action": "delete"'), 'repair prompt example includes delete');
+
+const schemaFenceMatch = missingFileRepairPrompt.match(/```json\r?\n([\s\S]*?)```/);
+assert.ok(schemaFenceMatch, 'repair prompt contains a json schema example block');
+const parsedExample = parseV2PatchPayloadFromCode(schemaFenceMatch[0]);
+assert.ok(parsedExample, 'repair prompt json schema example is directly parseable by harvester');
+assert.deepEqual(
+  parsedExample.patches.map((p) => p.action).sort(),
+  ['create', 'delete', 'modify'],
+  'repair prompt json example covers modify, create, and delete'
+);
+assert.equal(typeof parsedExample.patches.find((p) => p.action === 'create')?.fullContent, 'string');
+
 console.log('PASS: self-healing ground-truth diagnostics and manual-only repair prompt contracts verified');

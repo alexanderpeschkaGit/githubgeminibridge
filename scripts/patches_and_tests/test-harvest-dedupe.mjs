@@ -804,6 +804,63 @@ const {
   plainEnv.document.body.appendChild(plainPre);
   plainEnv.observer.callback();
   assert.equal(plainEnv.harvested.length, 0, 'plain code blocks in chat must never be harvested as file creates');
+
+  // 11. Repair patches with action: "create" (both canonical "fullContent" and fallback "content") render inline buttons in AI Studio ms-code-block
+  const createEnv = mountHarvester(startDomHarvester);
+  const addMsCodeBlock = (codeText) => {
+    const msBlock = createEnv.document.createElement('ms-code-block');
+    const header = createEnv.document.createElement('div');
+    header.className = 'code-header';
+    const pre = createEnv.document.createElement('pre');
+    const code = createEnv.document.createElement('code');
+    code.textContent = codeText;
+    pre.appendChild(code);
+    msBlock.appendChild(header);
+    msBlock.appendChild(pre);
+    createEnv.document.body.appendChild(msBlock);
+    return msBlock;
+  };
+
+  addMsCodeBlock(
+    JSON.stringify({
+      commitMessage: 'feat: canonical create',
+      patches: [{ path: 'packages/userscript-hud/src/ui/hudPanelDrag.ts', action: 'create', fullContent: 'export const x = 1;\n' }],
+    })
+  );
+  addMsCodeBlock(
+    JSON.stringify({
+      commitMessage: 'feat: repair create with content alias',
+      patches: [{ path: 'packages/userscript-hud/src/ui/hudPanelDrag.ts', action: 'create', content: 'export const y = 2;\n' }],
+    })
+  );
+  addMsCodeBlock(
+    JSON.stringify({
+      commitMessage: 'feat: invalid create without content',
+      patches: [{ path: 'packages/userscript-hud/src/ui/hudPanelDrag.ts', action: 'create' }],
+    })
+  );
+  createEnv.observer.callback();
+  assert.equal(createEnv.harvested.length, 2, 'harvests canonical fullContent and content-aliased create patches, skips empty create');
+  assert.equal(
+    createEnv.harvested[1].payload.patches[0].fullContent,
+    'export const y = 2;\n',
+    'normalizes create "content" into "fullContent"'
+  );
+  assert.equal(
+    'content' in createEnv.harvested[1].payload.patches[0],
+    false,
+    'removes raw "content" key after normalization'
+  );
+  assert.equal(
+    createEnv.document.querySelectorAll('.ggb-inline-btn:not(.ggb-inline-check-btn)').length,
+    2,
+    'renders inline apply buttons for both valid create repair patches'
+  );
+  assert.equal(
+    createEnv.document.querySelectorAll('.ggb-inline-check-btn').length,
+    2,
+    'renders inline check buttons for both valid create repair patches'
+  );
 }
 
 console.log(
