@@ -5,7 +5,7 @@
 > [!IMPORTANT] PROGRESSIVE DISCLOSURE & ROUTING (Pflicht-Verweise gegen Context-Bloat)
 > Lies im Hauptchat zur Orientierung **nur** diese `agents.md`, [plans/STATE.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/plans/STATE.md) und [plans/TEST_LOG.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/plans/TEST_LOG.md).
 > Modulspezifische Tiefenregeln, Subroutinen-Spezifikationen und Pläne sind ausgelagert und werden **zielgerichtet bei Bedarf** geladen:
-> - **Workflows & Tag-Routing (`#plan`, `#exec`, `#exec-wave`, `#flash`, `#solve`, `#delegate`, `#review`, `#refactor`):** [.agents/WORKFLOWS.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/WORKFLOWS.md)
+> - **Workflows & Tag-Routing (`#plan`, `#exec`, `#exec-wave`, `#flash`, `#solve`, `#delegate`, `#review`, `#refactor`, `#patch`, `#bump`):** [.agents/WORKFLOWS.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/WORKFLOWS.md)
 > - **Orchestrierung, 3-Tier-Modellmatrix (`flash_lite` / `flash` / `pro`) & Logging:** [.agents/rules/orchestrator-protocol.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/rules/orchestrator-protocol.md)
 > - **Multi-IDE Betriebsmodi (Antigravity Mode A, Kimi Mode B, Cursor/Cline Mode C, Cursor-Task Mode D, Kilo Code Mode E):** [.agents/rules/multi-ide-setup.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/rules/multi-ide-setup.md)
 > - **Kilo Code (Mode E) - Kontext-Disziplin & Plan/Ask Regeln:** [.agents/rules/kilo-code.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/rules/kilo-code.md)

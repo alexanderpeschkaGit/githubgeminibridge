@@ -1,0 +1,117 @@
+name: Release Userscript & Deploy Edge Worker
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'packages/userscript-hud/src/**'
+      - 'packages/userscript-hud/scripts/**'
+      - 'packages/edge-worker/src/**'
+      - 'packages/edge-worker/scripts/**'
+      - 'packages/edge-worker/wrangler.jsonc'
+      - 'packages/local-cli/src/**'
+      - 'shared/**'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump type (patch, minor, major, or none)'
+        required: false
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - none
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-and-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-and-deploy:
+    name: Build Userscript, Commit Bundle & Deploy Worker
+    runs-on: ubuntu-latest
+    # Prevent infinite loop when the bot commits back with [skip ci]
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Edge Worker & Build Dependencies
+        working-directory: packages/edge-worker
+        run: npm ci
+
+      - name: Install Userscript HUD Dependencies
+        working-directory: packages/userscript-hud
+        run: npm ci
+
+      - name: Determine if version was already bumped in this commit
+        id: check_bump
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "bump_arg=${{ inputs.bump }}" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only HEAD~1 HEAD | grep -q "^gemini-bridge.user.js$"; then
+            # If gemini-bridge.user.js was already modified in the commit (e.g. local deploy-all),
+            # rebuild without bumping again.
+            echo "bump_arg=none" >> "$GITHUB_OUTPUT"
+          else
+            echo "bump_arg=patch" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Userscript HUD & Sync Lockstep Version
+        working-directory: packages/userscript-hud
+        run: |
+          if [ "${{ steps.check_bump.outputs.bump_arg }}" = "none" ]; then
+            node scripts/build-userscript.mjs
+          else
+            node scripts/build-userscript.mjs --bump=${{ steps.check_bump.outputs.bump_arg }}
+          fi
+
+      - name: Build Edge Worker & Local CLI
+        run: |
+          node packages/edge-worker/scripts/build-worker.mjs
+          node packages/local-cli/scripts/build-cli.mjs
+
+      - name: Run Regression Suite
+        run: node scripts/patches_and_tests/run-regressions.mjs
+
+      - name: Commit & Push Updated Userscript Bundle to GitHub
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add gemini-bridge.user.js \
+                  packages/userscript-hud/dist/gemini-bridge.user.js \
+                  packages/userscript-hud/package.json \
+                  packages/edge-worker/package.json \
+                  packages/edge-worker/src/index.ts \
+                  packages/local-cli/package.json
+          if ! git diff --cached --quiet; then
+            VERSION=$(node -p "require('./packages/userscript-hud/package.json').version")
+            git commit -m "chore(release): auto-build gemini-bridge.user.js v${VERSION} [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          else
+            echo "No bundle or version changes to commit."
+          fi
+
+      - name: Deploy Cloudflare Edge Worker (Account 1 & Account 2)
+        if: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        working-directory: packages/edge-worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          npx wrangler deploy
+          npx wrangler deploy --env account2
