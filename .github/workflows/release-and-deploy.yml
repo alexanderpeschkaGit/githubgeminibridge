@@ -5,6 +5,7 @@ on:
     branches:
       - main
     paths:
+      - '.github/workflows/release-and-deploy.yml'
       - 'packages/userscript-hud/src/**'
       - 'packages/userscript-hud/scripts/**'
       - 'packages/userscript-hud/package.json'
@@ -13,6 +14,7 @@ on:
       - 'packages/edge-worker/package.json'
       - 'packages/edge-worker/wrangler.jsonc'
       - 'packages/local-cli/src/**'
+      - 'packages/local-cli/scripts/**'
       - 'packages/local-cli/package.json'
       - 'shared/**'
   workflow_dispatch:
@@ -40,7 +42,7 @@ jobs:
     name: Build Userscript, Commit Bundle & Deploy Worker
     runs-on: ubuntu-latest
     # Prevent infinite loop when the bot commits back with [skip ci]
-    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
 
     steps:
       - name: Checkout repository
@@ -66,12 +68,35 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "bump_arg=${{ inputs.bump }}" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only HEAD~1 HEAD | grep -Eq "^(gemini-bridge\.user\.js|packages/userscript-hud/package\.json)$"; then
-            # If gemini-bridge.user.js or userscript-hud/package.json was already bumped in the commit (e.g. via /bump or local deploy-all),
-            # rebuild gemini-bridge.user.js at that exact version without bumping a second time.
-            echo "bump_arg=none" >> "$GITHUB_OUTPUT"
           else
-            echo "bump_arg=patch" >> "$GITHUB_OUTPUT"
+            BUMP_ARG=$(node -e '
+              const fs = require("fs");
+              const { execFileSync } = require("child_process");
+              const pkg = JSON.parse(fs.readFileSync("packages/userscript-hud/package.json", "utf8"));
+              const script = fs.existsSync("gemini-bridge.user.js") ? fs.readFileSync("gemini-bridge.user.js", "utf8") : "";
+              const bannerVer = (script.match(/@version\s+([^\s]+)/) || [])[1] || "";
+              let changed = [];
+              try {
+                changed = execFileSync("git", ["diff", "--name-only", "HEAD~1", "HEAD"], { encoding: "utf8" })
+                  .split(/\r?\n/)
+                  .map((s) => s.trim())
+                  .filter(Boolean);
+              } catch {}
+              const alreadyBumpedInCommit = changed.some(
+                (f) => f === "gemini-bridge.user.js" || f === "packages/userscript-hud/package.json"
+              );
+              const bannerOutOfSync = Boolean(bannerVer && bannerVer !== pkg.version);
+              const codeChanged = changed.some(
+                (f) => f.startsWith("packages/") || f.startsWith("shared/")
+              );
+              if (alreadyBumpedInCommit || bannerOutOfSync || !codeChanged) {
+                process.stdout.write("none");
+              } else {
+                process.stdout.write("patch");
+              }
+            ')
+            echo "bump_arg=${BUMP_ARG}" >> "$GITHUB_OUTPUT"
+            echo "Resolved bump_arg=${BUMP_ARG}"
           fi
 
       - name: Build Userscript HUD & Sync Lockstep Version
@@ -100,11 +125,13 @@ jobs:
                   packages/userscript-hud/package.json \
                   packages/edge-worker/package.json \
                   packages/edge-worker/src/index.ts \
-                  packages/local-cli/package.json
+                  packages/edge-worker/dist/worker.mjs \
+                  packages/local-cli/package.json \
+                  packages/local-cli/dist/cli.mjs
           if ! git diff --cached --quiet; then
-            VERSION=$(node -p "require('./packages/userscript-hud/package.json').version")
+            VERSION=$(node -p "JSON.parse(require('fs').readFileSync('./packages/userscript-hud/package.json', 'utf8')).version")
             git commit -m "chore(release): auto-build gemini-bridge.user.js v${VERSION} [skip ci]"
-            git pull --rebase origin main
+            git pull --rebase --autostash origin main
             git push origin HEAD:main
           else
             echo "No bundle or version changes to commit."
