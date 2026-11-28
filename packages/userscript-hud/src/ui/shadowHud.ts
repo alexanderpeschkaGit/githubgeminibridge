@@ -26,7 +26,8 @@ import { bindAccountSwitch, refreshAccountHint } from './hudAccountSwitch';
 import { renderHudState } from './hudRender';
 import { bindMixAction } from './hudMixAction';
 import { applyHudPatch, runHolisticQueuePatch } from './hudApplyPatch';
-import { bindHudTriggerDrag, positionPanelRelativeToTrigger } from './hudTriggerDrag';
+import { bindHudTriggerDrag } from './hudTriggerDrag';
+import { bindHudPanelDrag, savePanelPosition, syncPanelPosition } from './hudPanelDrag';
 import {
   buildHudReviewScope,
   buildReviewScopeKey,
@@ -132,7 +133,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     }
 
     if (dom.panel.classList?.contains('open')) {
-      positionPanelRelativeToTrigger(dom.trigger, dom.panel);
+      syncPanelPosition(dom.trigger, dom.panel);
     }
 
     return true;
@@ -192,7 +193,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   const openPanel = () => {
     dom.panel.classList.add('open');
     dom.trigger.classList.add('expanded');
-    positionPanelRelativeToTrigger(dom.trigger, dom.panel);
+    syncPanelPosition(dom.trigger, dom.panel);
   };
   const closePanel = () => {
     dom.panel.classList.remove('open');
@@ -209,6 +210,13 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
         openPanel();
       }
     },
+    onTriggerReposition: () => savePanelPosition(null),
+    onSyncPanel: () => syncPanelPosition(dom.trigger, dom.panel),
+  });
+  bindHudPanelDrag({
+    header: dom.header,
+    trigger: dom.trigger,
+    panel: dom.panel,
   });
   dom.closeBtn.onclick = closePanel;
 

@@ -67,6 +67,7 @@ export const HUD_STYLES = `
     display: none; flex-direction: column; overflow: hidden; animation: hudFadeIn 0.2s ease-out;
   }
   .hud-panel.open { display: flex; }
+  .hud-panel.dragging { transition: none; box-shadow: 0 24px 56px rgba(0, 0, 0, 0.85); }
   @keyframes hudFadeIn {
     from { opacity: 0; transform: translateY(10px) scale(0.98); }
     to { opacity: 1; transform: translateY(0) scale(1); }
@@ -74,7 +75,9 @@ export const HUD_STYLES = `
   .hud-header {
     padding: 14px 18px; background: #1e293b; display: flex;
     align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    cursor: grab; user-select: none; touch-action: none;
   }
+  .hud-panel.dragging .hud-header { cursor: grabbing; }
   .hud-title {
     font-size: 14px; font-weight: 700; color: #38bdf8;
     display: flex; align-items: center; gap: 8px;
@@ -239,6 +242,7 @@ export interface HudDomElements {
   triggerDot: HTMLSpanElement;
   triggerBadge: HTMLSpanElement;
   panel: HTMLDivElement;
+  header: HTMLDivElement;
   title: HTMLDivElement;
   closeBtn: HTMLButtonElement;
   updateCheckBtn: HTMLButtonElement;

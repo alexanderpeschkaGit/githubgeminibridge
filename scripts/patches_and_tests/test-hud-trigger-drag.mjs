@@ -273,6 +273,18 @@ const {
   bindHudTriggerDrag,
 } = await import(dragUrl);
 
+const panelDragUrl = await bundleModule('packages/userscript-hud/src/ui/hudPanelDrag.ts');
+const {
+  HUD_PANEL_POS_KEY,
+  clampPanelPosition,
+  loadPanelPosition,
+  savePanelPosition,
+  applyPanelPosition,
+  syncPanelPosition,
+  isInteractiveHeaderTarget,
+  bindHudPanelDrag,
+} = await import(panelDragUrl);
+
 const stylesUrl = await bundleModule('packages/userscript-hud/src/ui/hudStylesAndDom.ts');
 const { HUD_STYLES } = await import(stylesUrl);
 
@@ -509,13 +521,17 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   // 4.1: CSS assertions
   assert.match(HUD_STYLES, /\.hud-trigger\s*\{[^}]*top:\s*72px;\s*right:\s*16px;/, 'default trigger dock is top: 72px; right: 16px;');
   assert.match(HUD_STYLES, /\.hud-trigger\.dragging\s*\{[^}]*cursor:\s*grabbing;/, '.hud-trigger.dragging style exists');
+  assert.match(HUD_STYLES, /\.hud-panel\.dragging\s*\{[^}]*transition:\s*none;/, '.hud-panel.dragging disables transition');
+  assert.match(HUD_STYLES, /\.hud-header\s*\{[^}]*cursor:\s*grab;[^}]*touch-action:\s*none;/, '.hud-header has grab cursor and touch-action: none');
+  assert.match(HUD_STYLES, /\.hud-panel\.dragging\s+\.hud-header\s*\{[^}]*cursor:\s*grabbing;/, '.hud-panel.dragging .hud-header switches to grabbing');
   assert.match(HUD_STYLES, /\.hud-trigger-dot\b/, '.hud-trigger-dot style exists');
   assert.match(HUD_STYLES, /\.hud-trigger-expand\s*\{[^}]*max-width:\s*0;\s*opacity:\s*0;/, '.hud-trigger-expand collapses by default');
   assert.match(HUD_STYLES, /\.hud-trigger\.active-state\s+\.hud-trigger-expand/, '.active-state expands trigger label/badge');
 
-  // 4.2: Zero innerHTML across trigger/HUD UI modules
+  // 4.2: Zero innerHTML across trigger/panel/HUD UI modules
   const uiFiles = [
     'packages/userscript-hud/src/ui/hudTriggerDrag.ts',
+    'packages/userscript-hud/src/ui/hudPanelDrag.ts',
     'packages/userscript-hud/src/ui/hudStylesAndDom.ts',
     'packages/userscript-hud/src/ui/hudDomTree.ts',
     'packages/userscript-hud/src/ui/hudRender.ts',
@@ -550,6 +566,8 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   };
 
   const dom = buildHudDomTree(config, state);
+  assert.ok(dom.header, 'dom.header must be exposed on HudDomElements');
+  assert.equal(dom.header.className, 'hud-header');
   assert.equal(dom.trigger.tabIndex, 0, 'trigger must be keyboard focusable (tabIndex = 0)');
   assert.equal(dom.trigger.getAttribute('role'), 'button');
   assert.equal(dom.trigger.getAttribute('aria-label'), 'Toggle Gemini Edge HUD');
@@ -592,6 +610,125 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   assert.equal(dom.trigger.classList.contains('active-state'), false);
   assert.equal(dom.triggerDot.className, 'hud-trigger-dot idle');
   console.log('PASS: Trusted-Types DOM, CSS, zero innerHTML, and renderHudState triggerDot/active-state invariants hold');
+}
+
+// ============================================================================
+// 5. bindHudPanelDrag: Header Dragging, Button Protection, Persistence & Reset
+// ============================================================================
+{
+  gmStore.clear();
+  globalThis.window.innerWidth = 1280;
+  globalThis.window.innerHeight = 800;
+
+  assert.equal(HUD_PANEL_POS_KEY, 'hud_panel_pos');
+  assert.deepEqual(clampPanelPosition(-30, 900, 440, 480, 1280, 800), {
+    left: 8,
+    top: 800 - 480 - 8,
+  });
+
+  savePanelPosition({ left: 222.4, top: 144.8 });
+  assert.deepEqual(loadPanelPosition(), { left: 222, top: 145 });
+  gmStore.set(HUD_PANEL_POS_KEY, '{invalid');
+  assert.equal(loadPanelPosition(), null);
+  savePanelPosition(null);
+  assert.equal(loadPanelPosition(), null);
+
+  const trigger = new FakeElement('div');
+  trigger._mockRect = { left: 1228, top: 72, width: 36, height: 36 };
+  const panel = new FakeElement('div');
+  panel.classList.add('open');
+  panel._mockRect = { left: 824, top: 116, width: 440, height: 480 };
+  const header = new FakeElement('div');
+  header.className = 'hud-header';
+  const title = new FakeElement('div');
+  const titleSpan = new FakeElement('span');
+  title.appendChild(titleSpan);
+  const closeBtn = new FakeElement('button');
+  const closeIcon = new FakeElement('span');
+  closeBtn.appendChild(closeIcon);
+  header.appendChild(title);
+  header.appendChild(closeBtn);
+  panel.appendChild(header);
+
+  assert.equal(isInteractiveHeaderTarget(closeBtn, header), true);
+  assert.equal(isInteractiveHeaderTarget(closeIcon, header), true);
+  assert.equal(isInteractiveHeaderTarget(titleSpan, header), false);
+  assert.equal(isInteractiveHeaderTarget(header, header), false);
+
+  const unbindTrigger = bindHudTriggerDrag({
+    trigger,
+    panel,
+    onToggle: () => {},
+    onTriggerReposition: () => savePanelPosition(null),
+    onSyncPanel: () => syncPanelPosition(trigger, panel),
+  });
+  const unbindPanel = bindHudPanelDrag({ header, trigger, panel });
+
+  // 5.1: Pointerdown on a button child inside header must NOT initiate drag
+  const btnDown = new FakeEvent('pointerdown', { pointerId: 10, clientX: 1240, clientY: 130 });
+  btnDown.target = closeIcon;
+  header.dispatchEvent(btnDown);
+  header.dispatchEvent(new FakeEvent('pointermove', { pointerId: 10, clientX: 900, clientY: 400 }));
+  assert.equal(panel.classList.contains('dragging'), false, 'button pointerdown must not start panel drag');
+  assert.equal(loadPanelPosition(), null, 'button interaction must not persist hud_panel_pos');
+
+  // 5.2: Dragging header title > 5px moves panel, clamps to viewport, and persists hud_panel_pos
+  const hdrDown = new FakeEvent('pointerdown', { pointerId: 11, clientX: 900, clientY: 130 });
+  hdrDown.target = titleSpan;
+  header.dispatchEvent(hdrDown);
+  header.dispatchEvent(new FakeEvent('pointermove', { pointerId: 11, clientX: 400, clientY: 230 }));
+  assert.equal(panel.classList.contains('dragging'), true, 'header drag > 5px adds .dragging to panel');
+  header.dispatchEvent(new FakeEvent('pointerup', { pointerId: 11, clientX: 400, clientY: 230 }));
+  assert.equal(panel.classList.contains('dragging'), false, 'pointerup removes .dragging');
+
+  // Origin (824, 116) + (-500, +100) => (324, 216)
+  assert.equal(panel.style.left, '324px');
+  assert.equal(panel.style.top, '216px');
+  assert.equal(panel.style.right, 'auto');
+  assert.equal(panel.style.bottom, 'auto');
+  assert.deepEqual(loadPanelPosition(), { left: 324, top: 216 });
+
+  // 5.3: syncPanelPosition (called by openPanel / ensureMounted) preserves custom panel position
+  applyPanelPosition(panel, null);
+  syncPanelPosition(trigger, panel);
+  assert.equal(panel.style.left, '324px', 'syncPanelPosition keeps custom dragged panel left');
+  assert.equal(panel.style.top, '216px', 'syncPanelPosition keeps custom dragged panel top');
+
+  // 5.4: window.resize re-clamps custom panel position instead of snapping back to trigger
+  globalThis.window.innerWidth = 600;
+  globalThis.window.innerHeight = 520;
+  globalThis.window.dispatchEvent(new FakeEvent('resize'));
+  assert.equal(panel.style.left, `${600 - 440 - 8}px`, 'resize clamps custom panel left to viewport');
+  assert.equal(panel.style.top, `${520 - 480 - 8}px`, 'resize clamps custom panel top to viewport');
+  assert.deepEqual(loadPanelPosition(), { left: 152, top: 32 });
+
+  // 5.5: dblclick on header resets hud_panel_pos and re-anchors panel relative to trigger
+  globalThis.window.innerWidth = 1280;
+  globalThis.window.innerHeight = 800;
+  const dbl = new FakeEvent('dblclick');
+  dbl.target = title;
+  header.dispatchEvent(dbl);
+  assert.equal(loadPanelPosition(), null, 'dblclick on header clears hud_panel_pos');
+  assert.equal(panel.style.left, `${1228 + 36 - 440}px`, 'dblclick re-anchors panel to trigger');
+  assert.equal(panel.style.top, `${72 + 36 + 8}px`);
+
+  // 5.6: Dragging trigger clears custom hud_panel_pos so open panel follows trigger again
+  const hdrDown2 = new FakeEvent('pointerdown', { pointerId: 12, clientX: 900, clientY: 130 });
+  hdrDown2.target = title;
+  header.dispatchEvent(hdrDown2);
+  header.dispatchEvent(new FakeEvent('pointermove', { pointerId: 12, clientX: 600, clientY: 300 }));
+  header.dispatchEvent(new FakeEvent('pointerup', { pointerId: 12, clientX: 600, clientY: 300 }));
+  assert.ok(loadPanelPosition() !== null);
+
+  trigger.dispatchEvent(new FakeEvent('pointerdown', { pointerId: 13, clientX: 1240, clientY: 85 }));
+  trigger.dispatchEvent(new FakeEvent('pointermove', { pointerId: 13, clientX: 100, clientY: 100 }));
+  trigger.dispatchEvent(new FakeEvent('pointerup', { pointerId: 13, clientX: 100, clientY: 100 }));
+  assert.equal(loadPanelPosition(), null, 'explicit trigger drag clears custom hud_panel_pos');
+  assert.equal(panel.style.left, '88px', 'panel re-anchors to newly dragged trigger');
+
+  unbindPanel();
+  unbindTrigger();
+  console.log('PASS: bindHudPanelDrag supports header dragging, button-click protection, persistence, resize clamp, and re-dock reset');
 }
 
 console.log('HUD trigger drag & anchoring suite: PASS');

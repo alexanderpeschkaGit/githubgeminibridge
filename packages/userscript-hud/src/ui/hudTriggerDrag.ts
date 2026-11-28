@@ -24,6 +24,8 @@ export interface BindHudTriggerDragOptions {
   trigger: HTMLElement;
   panel: HTMLElement;
   onToggle: () => void;
+  onTriggerReposition?: () => void;
+  onSyncPanel?: () => void;
 }
 
 export function clampTriggerPosition(
@@ -175,6 +177,8 @@ export function bindHudTriggerDrag({
   trigger,
   panel,
   onToggle,
+  onTriggerReposition,
+  onSyncPanel,
 }: BindHudTriggerDragOptions): () => void {
   const getViewport = () => ({
     width: typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280,
@@ -197,9 +201,18 @@ export function bindHudTriggerDrag({
     return clamped;
   };
 
+  const clearCustomPanelPos = () => {
+    if (onTriggerReposition) {
+      onTriggerReposition();
+    } else {
+      setStoredValue('hud_panel_pos', '');
+    }
+  };
+
   const resetToDefaultDock = () => {
     applyTriggerPosition(trigger, null);
     saveTriggerPosition(null);
+    clearCustomPanelPos();
     if (panel.classList.contains('open')) {
       positionPanelRelativeToTrigger(trigger, panel);
     }
@@ -257,6 +270,7 @@ export function bindHudTriggerDrag({
     if (!hasDragged) {
       hasDragged = true;
       trigger.classList.add('dragging');
+      clearCustomPanelPos();
     }
     lastPos = applyClamped(originLeft + dx, originTop + dy);
     if (panel.classList.contains('open')) {
@@ -281,6 +295,7 @@ export function bindHudTriggerDrag({
       const dy = e.clientY - startY;
       const finalPos = isCancel && lastPos ? lastPos : applyClamped(originLeft + dx, originTop + dy);
       saveTriggerPosition(finalPos);
+      clearCustomPanelPos();
       if (panel.classList.contains('open')) {
         positionPanelRelativeToTrigger(trigger, panel);
       }
@@ -332,7 +347,7 @@ export function bindHudTriggerDrag({
   };
 
   const onResize = () => {
-    if (trigger.style.left !== '' && trigger.style.top !== '') {
+    if (trigger.style.left && trigger.style.top) {
       const parsedLeft = parseFloat(trigger.style.left);
       const parsedTop = parseFloat(trigger.style.top);
       const rect = trigger.getBoundingClientRect();
@@ -343,7 +358,11 @@ export function bindHudTriggerDrag({
       saveTriggerPosition(pos);
     }
     if (panel.classList.contains('open')) {
-      positionPanelRelativeToTrigger(trigger, panel);
+      if (onSyncPanel) {
+        onSyncPanel();
+      } else if (!getStoredValue('hud_panel_pos', '')) {
+        positionPanelRelativeToTrigger(trigger, panel);
+      }
     }
   };
 

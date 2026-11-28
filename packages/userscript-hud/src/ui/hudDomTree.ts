@@ -67,6 +67,7 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
   // Drawer Panel
   const panel = createHudElement('div', 'hud-panel');
   const header = createHudElement('div', 'hud-header');
+  header.title = 'Drag to move panel (double-click or Alt+Click to re-dock)';
   const title = createHudElement('div', 'hud-title', '⚡ Cloudflare Edge HUD');
   const updateCheckBtn = createHudElement('button', 'hud-header-icon', '⟳');
   updateCheckBtn.title = 'Check published userscript version';
@@ -413,6 +414,7 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     triggerDot,
     triggerBadge,
     panel,
+    header,
     title,
     updateCheckBtn,
     updateBanner,
