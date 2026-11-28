@@ -467,3 +467,129 @@ function request(overrides = {}) {
   assert.ok(typeof v1Conflict.body.error === 'string' && v1Conflict.body.error.length > 0);
   console.log('PASS: unified V1 handleCommitRequest batch-reads at target OID and chains multi-entry file edits');
 }
+
+{
+  // Same-branch dryRun on a moved source HEAD discards stale prefetch and validates against live HEAD blobs
+  reset({
+    main: { headOid: OID_SOURCE_NEXT, files: { 'src/file.txt': 'target\nlive main content\n' } },
+  });
+  // Make fetch tolerate stale OID_SOURCE prefetch returning stale content while live OID_SOURCE_NEXT returns real content
+  const origFetch = globalThis.__patchMocks.fetchMultipleFilesViaGraphQL;
+  globalThis.__patchMocks.fetchMultipleFilesViaGraphQL = async (_owner, _repo, revision, paths) => {
+    calls.push({ kind: 'fetch', revision });
+    if (revision === OID_SOURCE) {
+      return Object.fromEntries(paths.map((file) => [file, 'stale-content-must-not-be-used\n']));
+    }
+    const entry = [...branches.values()].find((candidate) => candidate.headOid === revision);
+    assert.ok(entry, `live fetch uses resolved commit OID ${revision}`);
+    return Object.fromEntries(paths.map((file) => [file, entry.files[file] ?? null]));
+  };
+  try {
+    const dryRes = await handlePatchRequest(
+      request({ targetBranch: undefined, expectedHeadOid: OID_SOURCE, dryRun: true }),
+      'token',
+      async () => []
+    );
+    assert.equal(dryRes.status, 'VALIDATED');
+    assert.equal(dryRes.headMoved, true);
+    assert.equal(dryRes.previousHeadOid, OID_SOURCE);
+    assert.equal(dryRes.newHeadOid, OID_SOURCE_NEXT);
+    assert.equal(dryRes.resolvedSourceHeadOid, OID_SOURCE_NEXT);
+    assert.equal(dryRes.evaluatedHeadOid, OID_SOURCE_NEXT);
+    assert.equal(calls.some((c) => c.kind === 'fetch' && c.revision === OID_SOURCE_NEXT), true);
+    assert.equal(calls.some((c) => c.kind === 'commit'), false);
+
+    // Same stale OID on a real commit (dryRun: false) MUST still reject with GIT_CONFLICT
+    const realRes = await handlePatchRequest(
+      request({ targetBranch: undefined, expectedHeadOid: OID_SOURCE, dryRun: false }),
+      'token',
+      async () => []
+    );
+    assert.equal(realRes.status, 'GIT_CONFLICT');
+    assert.equal(realRes.newHeadOid, OID_SOURCE_NEXT);
+    assert.match(realRes.errorMessage, /Branch moved since your last snapshot/);
+  } finally {
+    globalThis.__patchMocks.fetchMultipleFilesViaGraphQL = origFetch;
+  }
+
+  // Dry-run on moved source HEAD that fails preflight surfaces headMoved + live evaluatedHeadOid
+  reset({
+    main: { headOid: OID_SOURCE_NEXT, files: { 'src/file.txt': 'completely different content\n' } },
+  });
+  const failDry = await handlePatchRequest(
+    request({ targetBranch: undefined, expectedHeadOid: OID_SOURCE, dryRun: true }),
+    'token',
+    async () => []
+  );
+  assert.equal(failDry.status, 'PREFLIGHT_FAILED');
+  assert.equal(failDry.headMoved, true);
+  assert.equal(failDry.previousHeadOid, OID_SOURCE);
+  assert.equal(failDry.evaluatedHeadOid, OID_SOURCE_NEXT);
+  assert.equal(failDry.resolvedSourceHeadOid, OID_SOURCE_NEXT);
+
+  // Dry-run against a missing distinct target branch flags targetBranchPendingCreate so HUD syncs source OID only
+  reset({
+    main: { headOid: OID_SOURCE_NEXT, files: { 'src/file.txt': 'target\nfrom live main\n' } },
+  });
+  const missingTargetDry = await handlePatchRequest(
+    request({ expectedHeadOid: OID_SOURCE, dryRun: true }),
+    'token',
+    async () => []
+  );
+  assert.equal(missingTargetDry.status, 'VALIDATED');
+  assert.equal(missingTargetDry.headMoved, true);
+  assert.equal(missingTargetDry.targetBranchPendingCreate, true);
+  assert.equal(missingTargetDry.resolvedSourceHeadOid, OID_SOURCE_NEXT);
+  assert.deepEqual(
+    advancePatchOidState(sourceConfig, missingTargetDry),
+    { headOid: OID_SOURCE_NEXT },
+    'pending-create target dryRun advances source headOid without inventing a targetHeadOid'
+  );
+
+  // Dry-run against an existing distinct target branch where ONLY source moved reports headMovedBranch='main'
+  reset({
+    main: { headOid: OID_SOURCE_NEXT, files: { 'src/file.txt': 'target\nfrom main\n' } },
+    feature: { headOid: OID_TARGET, files: { 'src/file.txt': 'target\nfrom feature\n' } },
+  });
+  const sourceOnlyMovedDry = await handlePatchRequest(
+    request({ expectedHeadOid: OID_SOURCE, expectedTargetHeadOid: OID_TARGET, dryRun: true }),
+    'token',
+    async () => []
+  );
+  assert.equal(sourceOnlyMovedDry.status, 'VALIDATED');
+  assert.equal(sourceOnlyMovedDry.headMoved, true);
+  assert.equal(sourceOnlyMovedDry.headMovedBranch, 'main');
+  assert.equal(sourceOnlyMovedDry.previousHeadOid, OID_SOURCE);
+  assert.equal(sourceOnlyMovedDry.resolvedSourceHeadOid, OID_SOURCE_NEXT);
+  assert.equal(sourceOnlyMovedDry.evaluatedBranch, 'feature');
+  assert.equal(sourceOnlyMovedDry.evaluatedHeadOid, OID_TARGET);
+
+  // Dry-run where BOTH source and distinct target moved attributes previousHeadOid to target ('feature')
+  reset({
+    main: { headOid: OID_SOURCE_NEXT, files: { 'src/file.txt': 'target\nfrom main\n' } },
+    feature: { headOid: OID_TARGET_NEXT, files: { 'src/file.txt': 'target\nfrom newer feature\n' } },
+  });
+  const bothMovedDry = await handlePatchRequest(
+    request({ expectedHeadOid: OID_SOURCE, expectedTargetHeadOid: OID_TARGET, dryRun: true }),
+    'token',
+    async () => []
+  );
+  assert.equal(bothMovedDry.status, 'VALIDATED');
+  assert.equal(bothMovedDry.headMoved, true);
+  assert.equal(bothMovedDry.headMovedBranch, 'feature');
+  assert.equal(bothMovedDry.previousHeadOid, OID_TARGET);
+  assert.equal(bothMovedDry.evaluatedHeadOid, OID_TARGET_NEXT);
+  assert.equal(bothMovedDry.resolvedSourceHeadOid, OID_SOURCE_NEXT);
+
+  // Dry-run against an existing distinct target branch advances both source and target OIDs
+  assert.deepEqual(
+    advancePatchOidState(sourceConfig, {
+      status: 'VALIDATED',
+      newHeadOid: OID_TARGET_NEXT,
+      targetBranch: 'feature',
+      resolvedSourceHeadOid: OID_SOURCE_NEXT,
+    }),
+    { headOid: OID_SOURCE_NEXT, targetHeadOid: OID_TARGET_NEXT, targetHeadBranch: 'feature' }
+  );
+  console.log('PASS: dryRun evaluates against live HEAD when branch moved, syncs OID safely, and real commits stay strictly gated');
+}
