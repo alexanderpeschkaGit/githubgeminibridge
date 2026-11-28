@@ -7,10 +7,13 @@ on:
     paths:
       - 'packages/userscript-hud/src/**'
       - 'packages/userscript-hud/scripts/**'
+      - 'packages/userscript-hud/package.json'
       - 'packages/edge-worker/src/**'
       - 'packages/edge-worker/scripts/**'
+      - 'packages/edge-worker/package.json'
       - 'packages/edge-worker/wrangler.jsonc'
       - 'packages/local-cli/src/**'
+      - 'packages/local-cli/package.json'
       - 'shared/**'
   workflow_dispatch:
     inputs:
@@ -63,9 +66,9 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "bump_arg=${{ inputs.bump }}" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only HEAD~1 HEAD | grep -q "^gemini-bridge.user.js$"; then
-            # If gemini-bridge.user.js was already modified in the commit (e.g. local deploy-all),
-            # rebuild without bumping again.
+          elif git diff --name-only HEAD~1 HEAD | grep -Eq "^(gemini-bridge\.user\.js|packages/userscript-hud/package\.json)$"; then
+            # If gemini-bridge.user.js or userscript-hud/package.json was already bumped in the commit (e.g. via /bump or local deploy-all),
+            # rebuild gemini-bridge.user.js at that exact version without bumping a second time.
             echo "bump_arg=none" >> "$GITHUB_OUTPUT"
           else
             echo "bump_arg=patch" >> "$GITHUB_OUTPUT"
