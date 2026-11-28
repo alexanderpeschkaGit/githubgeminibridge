@@ -84,6 +84,9 @@ repomix_*/
 *bundle*.txt
 *.bundle
 repmixBridge.txt
+repo-mix*.txt
+session-changes.diff
+public/assets/aistudio/
 
 # Large/generated artifacts
 plans/EXECUTION_LOG.md

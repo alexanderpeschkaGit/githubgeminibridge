@@ -533,6 +533,7 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
     'packages/userscript-hud/src/ui/hudTriggerDrag.ts',
     'packages/userscript-hud/src/ui/hudPanelDrag.ts',
     'packages/userscript-hud/src/ui/hudStylesAndDom.ts',
+    'packages/userscript-hud/src/ui/hudDomSections.ts',
     'packages/userscript-hud/src/ui/hudDomTree.ts',
     'packages/userscript-hud/src/ui/hudRender.ts',
     'packages/userscript-hud/src/ui/shadowHud.ts',

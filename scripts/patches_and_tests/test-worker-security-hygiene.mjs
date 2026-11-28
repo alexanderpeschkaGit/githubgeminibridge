@@ -332,4 +332,37 @@ async function bundleModule(entryRelativePath) {
   console.log('PASS: scanTarGzipStream produces identical results across 1B/64B/4KB chunks and logs skipped bundle once');
 }
 
+// --- 4. Gemini REST API key header hardening (zero ?key= query string leaks) ---
+{
+  const fs = await import('node:fs');
+  const webhookSrc = fs.readFileSync(
+    path.join(ROOT, 'packages/edge-worker/src/modules/webhookHandler.ts'),
+    'utf8'
+  );
+  const localRunnerSrc = fs.readFileSync(
+    path.join(ROOT, 'packages/local-cli/src/localRunner.ts'),
+    'utf8'
+  );
+
+  assert.equal(
+    webhookSrc.includes(':generateContent?key='),
+    false,
+    'webhookHandler.ts must not pass Gemini API key in URL query string'
+  );
+  assert.ok(
+    webhookSrc.includes("'x-goog-api-key': geminiApiKey"),
+    'webhookHandler.ts must pass Gemini API key via x-goog-api-key header'
+  );
+  assert.equal(
+    localRunnerSrc.includes(':generateContent?key='),
+    false,
+    'localRunner.ts must not pass Gemini API key in URL query string'
+  );
+  assert.ok(
+    localRunnerSrc.includes("'x-goog-api-key': apiKey"),
+    'localRunner.ts must pass Gemini API key via x-goog-api-key header'
+  );
+  console.log('PASS: webhookHandler.ts and localRunner.ts pass Gemini API keys via x-goog-api-key header');
+}
+
 console.log('Worker security & correctness hygiene contract: PASS');

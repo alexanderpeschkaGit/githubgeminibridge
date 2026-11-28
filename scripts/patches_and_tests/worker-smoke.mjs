@@ -1118,7 +1118,8 @@ async function main() {
     const notFoundIsSpecific = patcher.includes('err instanceof BranchNotFoundError');
     const separateTargetOidContract = types.includes('expectedTargetHeadOid?: string');
     const independentHudOids = hudState.includes('expectedTargetHeadOid: targetOidIsCurrent') &&
-      hudState.includes('targetHeadOid: response.newHeadOid');
+      (hudState.includes('updates.targetHeadOid = response.newHeadOid') ||
+        hudState.includes('targetHeadOid: response.newHeadOid'));
     const pass = sourceFreshness && targetSnapshotRead && exactTargetCommit &&
       notFoundIsSpecific && separateTargetOidContract && independentHudOids;
     return {

@@ -141,6 +141,9 @@ jobs:
           if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
             npx wrangler deploy
             npx wrangler deploy --env account2
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN secret is not set; failing manual release deploy."
+            exit 1
           else
-            echo "CLOUDFLARE_API_TOKEN secret is not set; skipping Cloudflare Worker deployment."
+            echo "::warning::CLOUDFLARE_API_TOKEN secret is not set; skipping Cloudflare Worker deployment."
           fi

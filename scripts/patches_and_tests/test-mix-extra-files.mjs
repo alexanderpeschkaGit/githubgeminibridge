@@ -136,7 +136,31 @@ console.log('PASS: normalizeIncludeFileList canonicalization, deduplication, and
 
 // --- 2. shouldSkipTarEntry precedence & compatibility -------------------------
 const tarScanUrl = await bundleUrl('packages/edge-worker/src/modules/mixerTarScan.ts');
-const { shouldSkipTarEntry, scanTarGzipStream } = await import(tarScanUrl);
+const { isDefaultIgnoredPath, shouldSkipTarEntry, scanTarGzipStream } = await import(tarScanUrl);
+
+assert.equal(isDefaultIgnoredPath('session-changes.diff'), true, 'session-changes.diff is default-ignored');
+assert.equal(isDefaultIgnoredPath('repo-mix.part1_07e8284f.txt'), true, 'repo-mix.part1_<hash>.txt is default-ignored');
+assert.equal(isDefaultIgnoredPath('public/assets/aistudio/repo-mix_618cf036.txt'), true, 'public/assets/aistudio/* is default-ignored');
+assert.equal(
+  shouldSkipTarEntry('session-changes.diff', 100, '0').reason,
+  'IGNORED_PATH',
+  'shouldSkipTarEntry skips session-changes.diff by default'
+);
+assert.equal(
+  shouldSkipTarEntry('repo-mix.part1_07e8284f.txt', 100, '0').reason,
+  'IGNORED_PATH',
+  'shouldSkipTarEntry skips repo-mix*.txt by default'
+);
+assert.equal(
+  shouldSkipTarEntry('public/assets/aistudio/repo-mix_618cf036.txt', 100, '0').reason,
+  'IGNORED_PATH',
+  'shouldSkipTarEntry skips public/assets/aistudio/* by default'
+);
+assert.equal(
+  shouldSkipTarEntry('session-changes.diff', 100, '0', undefined, undefined, new Set(['session-changes.diff'])).skip,
+  false,
+  'explicitly listed session-changes.diff in includeFiles is allowed'
+);
 
 const explicitSet = new Set(['src/x.ts', 'node_modules/pkg/index.js', 'package-lock.json', 'assets/logo.png']);
 
@@ -564,7 +588,12 @@ function installStorage(initial = {}) {
 }
 
 {
-  const domSource = fs.readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudDomTree.ts'), 'utf8');
+  const domSource = [
+    path.join(ROOT, 'packages/userscript-hud/src/ui/hudDomTree.ts'),
+    path.join(ROOT, 'packages/userscript-hud/src/ui/hudDomSections.ts'),
+  ]
+    .map((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : ''))
+    .join('\n');
   const bindingsSource = fs.readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudConfigBindings.ts'), 'utf8');
   const mixActionSource = fs.readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudMixAction.ts'), 'utf8');
 

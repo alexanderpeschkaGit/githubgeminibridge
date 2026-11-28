@@ -122,7 +122,7 @@ When preflight validation fails, the bridge offers a manual error-recovery path:
 - **Real-Time Harvesting:** A `MutationObserver` continuously watches the chat stream and Gemini Canvas cards, automatically harvesting V2 JSON patches or V1 Search/Replace blocks.
 - **Content-Signature Deduplication:** Every harvested snippet receives a stable content-derived hash ID (`computePatchSignature`). Identical re-renders or redundant AI responses are discarded to prevent queue pollution.
 - **Holistic Check (`🔍 Check All`):** Preflights all queued files in dry-run mode (`dryRun: true`) without creating branches or touching remote git history.
-- **Atomic Batch Commit (`⚡ Apply All`):** Coalesces all valid patches across multiple files into **one single atomic batch commit** via GitHub GraphQL `createCommitOnBranch`. If unresolvable paths exist, a sequential FIFO fail-fast fallback applies.
+- **Atomic Batch Commit (`⚡ Apply All`):** Runs the unified holistic batch patch pipeline (`runHolisticQueuePatch({ dryRun: false })`) to coalesce all valid patches across multiple files into **one single atomic batch commit** via GitHub GraphQL `createCommitOnBranch`, aggregating any unresolvable target paths across the queue non-fail-fast into the manual path-repair prompt.
 - **Batch Formula (`🧩 Batch Formula`):** Injects a pre-formatted V2 multi-file prompt template with repository scope and anchor rules directly into the chat prompt.
 
 ---
