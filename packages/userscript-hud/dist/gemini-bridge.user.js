@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      0.80.44
+// @version      0.80.48
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1066,6 +1066,7 @@
     display: none; flex-direction: column; overflow: hidden; animation: hudFadeIn 0.2s ease-out;
   }
   .hud-panel.open { display: flex; }
+  .hud-panel.dragging { transition: none; box-shadow: 0 24px 56px rgba(0, 0, 0, 0.85); }
   @keyframes hudFadeIn {
     from { opacity: 0; transform: translateY(10px) scale(0.98); }
     to { opacity: 1; transform: translateY(0) scale(1); }
@@ -1073,7 +1074,9 @@
   .hud-header {
     padding: 14px 18px; background: #1e293b; display: flex;
     align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    cursor: grab; user-select: none; touch-action: none;
   }
+  .hud-panel.dragging .hud-header { cursor: grabbing; }
   .hud-title {
     font-size: 14px; font-weight: 700; color: #38bdf8;
     display: flex; align-items: center; gap: 8px;
@@ -1160,7 +1163,7 @@
     width: 56px; min-width: 56px; padding: 4px 6px; font-size: 11px;
   }
   .hud-only-options-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-left: 4px; }
-  .hud-ignore-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
+  .hud-ignore-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .hud-retry-pill { font-size: 10px; color: #94a3b8; white-space: nowrap; }
   .hud-label {
     font-size: 11px; font-weight: 600; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.5px;
@@ -1287,6 +1290,7 @@
     shadowRoot.appendChild(trigger);
     const panel = createHudElement("div", "hud-panel");
     const header = createHudElement("div", "hud-header");
+    header.title = "Drag to move panel (double-click or Alt+Click to re-dock)";
     const title = createHudElement("div", "hud-title", "\u26A1 Cloudflare Edge HUD");
     const updateCheckBtn = createHudElement("button", "hud-header-icon", "\u27F3");
     updateCheckBtn.title = "Check published userscript version";
@@ -1503,7 +1507,7 @@
     body.appendChild(onlyOptionsRow);
     const ignoreTogglesRow = createHudElement("div", "hud-ignore-toggles-row");
     const disableRepomixIgnoreLabel = createHudElement("label", "hud-toggle-label");
-    disableRepomixIgnoreLabel.title = "Disable .repomixignore rules when loading Repo Mix";
+    disableRepomixIgnoreLabel.title = config.onlyLastCommits ? "Auto-enabled in Only Last Commits mode: skips .repomixignore so changed files are not hidden (uncheck to re-apply)" : "Disable .repomixignore rules when loading Repo Mix";
     const disableRepomixIgnoreCheck = createHudElement("input");
     disableRepomixIgnoreCheck.type = "checkbox";
     disableRepomixIgnoreCheck.checked = config.disableRepomixIgnore === true;
@@ -1511,7 +1515,7 @@
     disableRepomixIgnoreLabel.appendChild(disableRepomixIgnoreCheck);
     disableRepomixIgnoreLabel.appendChild(disableRepomixIgnoreText);
     const disableRepomixIgnoreCfLabel = createHudElement("label", "hud-toggle-label");
-    disableRepomixIgnoreCfLabel.title = "Disable .repomixignore.cf rules when loading Repo Mix";
+    disableRepomixIgnoreCfLabel.title = config.onlyLastCommits ? "Auto-enabled in Only Last Commits mode: skips .repomixignore.cf so changed files are not hidden (uncheck to re-apply; generated bundles stay blocked)" : "Disable .repomixignore.cf rules when loading Repo Mix";
     const disableRepomixIgnoreCfCheck = createHudElement("input");
     disableRepomixIgnoreCfCheck.type = "checkbox";
     disableRepomixIgnoreCfCheck.checked = config.disableRepomixIgnoreCf === true;
@@ -1559,6 +1563,7 @@
       triggerDot,
       triggerBadge,
       panel,
+      header,
       title,
       updateCheckBtn,
       updateBanner,
@@ -1592,7 +1597,9 @@
       includeRelatedFilesCheck,
       includeRelatedFilesLabel,
       disableRepomixIgnoreCheck,
+      disableRepomixIgnoreLabel,
       disableRepomixIgnoreCfCheck,
+      disableRepomixIgnoreCfLabel,
       retryIndicator,
       checkAllBtn,
       applyAllBtn,
@@ -2009,6 +2016,29 @@
         dom.secretInput.value = config.workerSecret;
       }
     };
+    let savedNormalIgnoreState = config.onlyLastCommits ? { disableRepomixIgnore: false, disableRepomixIgnoreCf: false } : {
+      disableRepomixIgnore: config.disableRepomixIgnore === true,
+      disableRepomixIgnoreCf: config.disableRepomixIgnoreCf === true
+    };
+    const applyIgnoreOverridesForOnlyMode = (enteringOnlyMode) => {
+      if (enteringOnlyMode) {
+        savedNormalIgnoreState = {
+          disableRepomixIgnore: config.disableRepomixIgnore === true,
+          disableRepomixIgnoreCf: config.disableRepomixIgnoreCf === true
+        };
+        config.disableRepomixIgnore = true;
+        config.disableRepomixIgnoreCf = true;
+      } else {
+        config.disableRepomixIgnore = savedNormalIgnoreState.disableRepomixIgnore;
+        config.disableRepomixIgnoreCf = savedNormalIgnoreState.disableRepomixIgnoreCf;
+      }
+      dom.disableRepomixIgnoreCheck.checked = config.disableRepomixIgnore;
+      dom.disableRepomixIgnoreCfCheck.checked = config.disableRepomixIgnoreCf;
+      saveHudConfig({
+        disableRepomixIgnore: config.disableRepomixIgnore,
+        disableRepomixIgnoreCf: config.disableRepomixIgnoreCf
+      });
+    };
     const syncOnlyLastCommitsUi = () => {
       const disabled = !config.onlyLastCommits;
       dom.lastCommitsCountInput.disabled = !config.onlyLastCommits;
@@ -2016,12 +2046,22 @@
       dom.includeRelatedFilesCheck.disabled = disabled;
       dom.includeDiffsLabel?.classList?.toggle("disabled", disabled);
       dom.includeRelatedFilesLabel?.classList?.toggle("disabled", disabled);
+      if (dom.disableRepomixIgnoreLabel) {
+        dom.disableRepomixIgnoreLabel.title = config.onlyLastCommits ? "Auto-enabled in Only Last Commits mode: skips .repomixignore so changed files are not hidden (uncheck to re-apply)" : "Disable .repomixignore rules when loading Repo Mix";
+      }
+      if (dom.disableRepomixIgnoreCfLabel) {
+        dom.disableRepomixIgnoreCfLabel.title = config.onlyLastCommits ? "Auto-enabled in Only Last Commits mode: skips .repomixignore.cf so changed files are not hidden (uncheck to re-apply; generated bundles stay blocked)" : "Disable .repomixignore.cf rules when loading Repo Mix";
+      }
     };
     dom.recentCommitsCheck.onchange = () => {
+      const wasOnlyMode = config.onlyLastCommits === true;
       config.includeRecentCommits = dom.recentCommitsCheck.checked;
       if (config.includeRecentCommits) {
         config.onlyLastCommits = false;
         dom.onlyLastCommitsCheck.checked = false;
+        if (wasOnlyMode) {
+          applyIgnoreOverridesForOnlyMode(false);
+        }
       }
       syncOnlyLastCommitsUi();
       saveHudConfig({
@@ -2030,10 +2070,14 @@
       });
     };
     dom.onlyLastCommitsCheck.onchange = () => {
+      const wasOnlyMode = config.onlyLastCommits === true;
       config.onlyLastCommits = dom.onlyLastCommitsCheck.checked;
       if (config.onlyLastCommits) {
         config.includeRecentCommits = false;
         dom.recentCommitsCheck.checked = false;
+      }
+      if (config.onlyLastCommits !== wasOnlyMode) {
+        applyIgnoreOverridesForOnlyMode(config.onlyLastCommits);
       }
       syncOnlyLastCommitsUi();
       saveHudConfig({
@@ -2055,13 +2099,23 @@
       config.includeRelatedFiles = dom.includeRelatedFilesCheck.checked;
       saveHudConfig({ includeRelatedFiles: config.includeRelatedFiles });
     };
+    if (config.onlyLastCommits) {
+      applyIgnoreOverridesForOnlyMode(true);
+      savedNormalIgnoreState = { disableRepomixIgnore: false, disableRepomixIgnoreCf: false };
+    }
     syncOnlyLastCommitsUi();
     dom.disableRepomixIgnoreCheck.onchange = () => {
       config.disableRepomixIgnore = dom.disableRepomixIgnoreCheck.checked;
+      if (!config.onlyLastCommits) {
+        savedNormalIgnoreState.disableRepomixIgnore = config.disableRepomixIgnore;
+      }
       saveHudConfig({ disableRepomixIgnore: config.disableRepomixIgnore });
     };
     dom.disableRepomixIgnoreCfCheck.onchange = () => {
       config.disableRepomixIgnoreCf = dom.disableRepomixIgnoreCfCheck.checked;
+      if (!config.onlyLastCommits) {
+        savedNormalIgnoreState.disableRepomixIgnoreCf = config.disableRepomixIgnoreCf;
+      }
       saveHudConfig({ disableRepomixIgnoreCf: config.disableRepomixIgnoreCf });
     };
   }
@@ -2825,7 +2879,7 @@ Fix Instructions:
 1. Fix ALL listed syntax, missing-path, and rule errors across all affected files in a single cohesive response, keeping any already-valid files intact in the consolidated batch.
 2. Hard Guardrail: NEVER use placeholder comments like "// ... existing code ...", "/* remaining code */", or "# ... existing code ...". Always provide complete search/replace blocks or full file content.
 3. Anchor Context: Provide 2\u20134 lines of verbatim surrounding context in each search block copied directly from LIVE FILE GROUND TRUTH below so patches match unambiguously. Never reorder or alter union types in unmodified signature anchors.
-4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object. Every patch in "patches" MUST include an exact repo-relative "path" (e.g. "src/App.tsx") and at most one entry per file:
+4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object. Every patch in "patches" MUST include an exact repo-relative "path" (e.g. "src/App.tsx") and at most one entry per file ("modify" requires "blocks", "create" requires "fullContent" \u2014 never "content", "delete" takes no content fields):
 \`\`\`json
 {
   "commitMessage": ${JSON.stringify(commitMessage)},
@@ -2839,6 +2893,15 @@ Fix Instructions:
           "replace": "replacement string"
         }
       ]
+    },
+    {
+      "path": "path/to/new-file.ext",
+      "action": "create",
+      "fullContent": "complete new file content (use fullContent, never content)"
+    },
+    {
+      "path": "path/to/old-file.ext",
+      "action": "delete"
     }
   ]
 }
@@ -4075,7 +4138,9 @@ Fix Instructions:
   function bindHudTriggerDrag({
     trigger,
     panel,
-    onToggle
+    onToggle,
+    onTriggerReposition,
+    onSyncPanel
   }) {
     const getViewport = () => ({
       width: typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280,
@@ -4095,9 +4160,17 @@ Fix Instructions:
       applyTriggerPosition(trigger, clamped);
       return clamped;
     };
+    const clearCustomPanelPos = () => {
+      if (onTriggerReposition) {
+        onTriggerReposition();
+      } else {
+        setStoredValue("hud_panel_pos", "");
+      }
+    };
     const resetToDefaultDock = () => {
       applyTriggerPosition(trigger, null);
       saveTriggerPosition(null);
+      clearCustomPanelPos();
       if (panel.classList.contains("open")) {
         positionPanelRelativeToTrigger(trigger, panel);
       }
@@ -4149,6 +4222,7 @@ Fix Instructions:
       if (!hasDragged) {
         hasDragged = true;
         trigger.classList.add("dragging");
+        clearCustomPanelPos();
       }
       lastPos = applyClamped(originLeft + dx, originTop + dy);
       if (panel.classList.contains("open")) {
@@ -4170,6 +4244,7 @@ Fix Instructions:
         const dy = e.clientY - startY;
         const finalPos = isCancel && lastPos ? lastPos : applyClamped(originLeft + dx, originTop + dy);
         saveTriggerPosition(finalPos);
+        clearCustomPanelPos();
         if (panel.classList.contains("open")) {
           positionPanelRelativeToTrigger(trigger, panel);
         }
@@ -4215,7 +4290,7 @@ Fix Instructions:
       }
     };
     const onResize = () => {
-      if (trigger.style.left !== "" && trigger.style.top !== "") {
+      if (trigger.style.left && trigger.style.top) {
         const parsedLeft = parseFloat(trigger.style.left);
         const parsedTop = parseFloat(trigger.style.top);
         const rect = trigger.getBoundingClientRect();
@@ -4226,7 +4301,11 @@ Fix Instructions:
         saveTriggerPosition(pos);
       }
       if (panel.classList.contains("open")) {
-        positionPanelRelativeToTrigger(trigger, panel);
+        if (onSyncPanel) {
+          onSyncPanel();
+        } else if (!getStoredValue("hud_panel_pos", "")) {
+          positionPanelRelativeToTrigger(trigger, panel);
+        }
       }
     };
     trigger.addEventListener("pointerdown", onPointerDown);
@@ -4251,6 +4330,239 @@ Fix Instructions:
       trigger.removeEventListener("click", onClick);
       trigger.removeEventListener("dblclick", onDblClick);
       trigger.removeEventListener("keydown", onKeyDown);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", onResize);
+      }
+    };
+  }
+
+  // src/ui/hudPanelDrag.ts
+  var HUD_PANEL_POS_KEY = "hud_panel_pos";
+  var DEFAULT_MARGIN_PX2 = 8;
+  var FALLBACK_PANEL_WIDTH2 = 440;
+  var FALLBACK_PANEL_HEIGHT2 = 480;
+  function getViewportSize() {
+    return {
+      width: typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280,
+      height: typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800
+    };
+  }
+  function getPanelDimensions(panel, viewportW, viewportH, margin = DEFAULT_MARGIN_PX2) {
+    const rect = panel.getBoundingClientRect();
+    return {
+      width: rect.width > 0 ? rect.width : Math.min(FALLBACK_PANEL_WIDTH2, Math.max(200, viewportW - margin * 2)),
+      height: rect.height > 0 ? rect.height : Math.min(FALLBACK_PANEL_HEIGHT2, Math.max(160, viewportH - margin * 2))
+    };
+  }
+  function clampPanelPosition(x, y, panelW, panelH, viewportW, viewportH, margin = DEFAULT_MARGIN_PX2) {
+    const safeW = Number.isFinite(panelW) && panelW > 0 ? panelW : FALLBACK_PANEL_WIDTH2;
+    const safeH = Number.isFinite(panelH) && panelH > 0 ? panelH : FALLBACK_PANEL_HEIGHT2;
+    return clampTriggerPosition(x, y, safeW, safeH, viewportW, viewportH, margin);
+  }
+  function loadPanelPosition() {
+    const raw = getStoredValue(HUD_PANEL_POS_KEY, "");
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && typeof parsed.left === "number" && typeof parsed.top === "number" && Number.isFinite(parsed.left) && Number.isFinite(parsed.top)) {
+        return { left: parsed.left, top: parsed.top };
+      }
+    } catch {
+    }
+    return null;
+  }
+  function savePanelPosition(pos) {
+    if (!pos) {
+      setStoredValue(HUD_PANEL_POS_KEY, "");
+      return;
+    }
+    setStoredValue(
+      HUD_PANEL_POS_KEY,
+      JSON.stringify({ left: Math.round(pos.left), top: Math.round(pos.top) })
+    );
+  }
+  function applyPanelPosition(panel, pos) {
+    if (!pos) {
+      panel.style.left = "";
+      panel.style.top = "";
+      panel.style.right = "";
+      panel.style.bottom = "";
+      return;
+    }
+    panel.style.left = `${pos.left}px`;
+    panel.style.top = `${pos.top}px`;
+    panel.style.right = "auto";
+    panel.style.bottom = "auto";
+  }
+  function syncPanelPosition(trigger, panel, margin = DEFAULT_MARGIN_PX2) {
+    const savedPos = loadPanelPosition();
+    if (!savedPos) {
+      positionPanelRelativeToTrigger(trigger, panel, margin);
+      return;
+    }
+    const vp = getViewportSize();
+    const size = getPanelDimensions(panel, vp.width, vp.height, margin);
+    const clamped = clampPanelPosition(
+      savedPos.left,
+      savedPos.top,
+      size.width,
+      size.height,
+      vp.width,
+      vp.height,
+      margin
+    );
+    applyPanelPosition(panel, clamped);
+    if (clamped.left !== Math.round(savedPos.left) || clamped.top !== Math.round(savedPos.top)) {
+      savePanelPosition(clamped);
+    }
+  }
+  function isInteractiveHeaderTarget(target, header) {
+    let node = target;
+    while (node && node !== header) {
+      const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
+      if (tag === "BUTTON" || tag === "A" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
+        return true;
+      }
+      if (typeof node.getAttribute === "function" && node.getAttribute("role") === "button") {
+        return true;
+      }
+      node = node.parentNode;
+    }
+    return false;
+  }
+  function bindHudPanelDrag({
+    header,
+    trigger,
+    panel
+  }) {
+    const applyClamped = (x, y) => {
+      const vp = getViewportSize();
+      const size = getPanelDimensions(panel, vp.width, vp.height);
+      const clamped = clampPanelPosition(x, y, size.width, size.height, vp.width, vp.height);
+      applyPanelPosition(panel, clamped);
+      return clamped;
+    };
+    const resetToTriggerAnchor = () => {
+      savePanelPosition(null);
+      positionPanelRelativeToTrigger(trigger, panel);
+    };
+    let activePointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let originLeft = 0;
+    let originTop = 0;
+    let hasDragged = false;
+    let lastPos = null;
+    let suppressNextClick = false;
+    let suppressTimer = null;
+    const scheduleClickSuppression = () => {
+      suppressNextClick = true;
+      if (suppressTimer !== null) {
+        clearTimeout(suppressTimer);
+      }
+      suppressTimer = setTimeout(() => {
+        suppressNextClick = false;
+        suppressTimer = null;
+      }, 50);
+    };
+    const onPointerDown = (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if (isInteractiveHeaderTarget(e.target, header)) return;
+      const rect = panel.getBoundingClientRect();
+      activePointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      originLeft = rect.left;
+      originTop = rect.top;
+      hasDragged = false;
+      lastPos = null;
+      try {
+        header.setPointerCapture?.(e.pointerId);
+      } catch {
+      }
+    };
+    const onPointerMove = (e) => {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      if (e.altKey) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      if (!hasDragged && Math.hypot(dx, dy) <= DRAG_THRESHOLD_PX) return;
+      if (!hasDragged) {
+        hasDragged = true;
+        panel.classList.add("dragging");
+      }
+      lastPos = applyClamped(originLeft + dx, originTop + dy);
+    };
+    const finishPointer = (e, isCancel) => {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      activePointerId = null;
+      try {
+        header.releasePointerCapture?.(e.pointerId);
+      } catch {
+      }
+      panel.classList.remove("dragging");
+      if (hasDragged) {
+        hasDragged = false;
+        scheduleClickSuppression();
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        const finalPos = isCancel && lastPos ? lastPos : applyClamped(originLeft + dx, originTop + dy);
+        savePanelPosition(finalPos);
+        return;
+      }
+      if (!isCancel && e.altKey && !isInteractiveHeaderTarget(e.target, header)) {
+        scheduleClickSuppression();
+        resetToTriggerAnchor();
+      }
+    };
+    const onPointerUp = (e) => finishPointer(e, false);
+    const onPointerCancel = (e) => finishPointer(e, true);
+    const onClick = (e) => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        if (suppressTimer !== null) {
+          clearTimeout(suppressTimer);
+          suppressTimer = null;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (e.altKey && !isInteractiveHeaderTarget(e.target, header)) {
+        e.preventDefault();
+        resetToTriggerAnchor();
+      }
+    };
+    const onDblClick = (e) => {
+      if (isInteractiveHeaderTarget(e.target, header)) return;
+      e.preventDefault();
+      resetToTriggerAnchor();
+    };
+    const onResize = () => {
+      if (panel.classList.contains("open") && loadPanelPosition() !== null) {
+        syncPanelPosition(trigger, panel);
+      }
+    };
+    header.addEventListener("pointerdown", onPointerDown);
+    header.addEventListener("pointermove", onPointerMove);
+    header.addEventListener("pointerup", onPointerUp);
+    header.addEventListener("pointercancel", onPointerCancel);
+    header.addEventListener("click", onClick);
+    header.addEventListener("dblclick", onDblClick);
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", onResize);
+    }
+    return () => {
+      if (suppressTimer !== null) {
+        clearTimeout(suppressTimer);
+        suppressTimer = null;
+      }
+      header.removeEventListener("pointerdown", onPointerDown);
+      header.removeEventListener("pointermove", onPointerMove);
+      header.removeEventListener("pointerup", onPointerUp);
+      header.removeEventListener("pointercancel", onPointerCancel);
+      header.removeEventListener("click", onClick);
+      header.removeEventListener("dblclick", onDblClick);
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", onResize);
       }
@@ -4310,7 +4622,7 @@ Fix Instructions:
         mountParent.appendChild(dom.host);
       }
       if (dom.panel.classList?.contains("open")) {
-        positionPanelRelativeToTrigger(dom.trigger, dom.panel);
+        syncPanelPosition(dom.trigger, dom.panel);
       }
       return true;
     }
@@ -4362,7 +4674,7 @@ Fix Instructions:
     const openPanel = () => {
       dom.panel.classList.add("open");
       dom.trigger.classList.add("expanded");
-      positionPanelRelativeToTrigger(dom.trigger, dom.panel);
+      syncPanelPosition(dom.trigger, dom.panel);
     };
     const closePanel = () => {
       dom.panel.classList.remove("open");
@@ -4377,7 +4689,14 @@ Fix Instructions:
         } else {
           openPanel();
         }
-      }
+      },
+      onTriggerReposition: () => savePanelPosition(null),
+      onSyncPanel: () => syncPanelPosition(dom.trigger, dom.panel)
+    });
+    bindHudPanelDrag({
+      header: dom.header,
+      trigger: dom.trigger,
+      panel: dom.panel
     });
     dom.closeBtn.onclick = closePanel;
     const refreshRepoHistoryDropdown = bindRepoHistoryDropdown({
@@ -4655,6 +4974,15 @@ Fix Instructions:
     }
     return p.action === "delete";
   }
+  function normalizePatchOperation(p) {
+    if (!p || typeof p !== "object" || typeof p.path !== "string") return null;
+    if (p.action === "create" && typeof p.fullContent !== "string" && typeof p.content === "string") {
+      const { content, ...rest } = p;
+      const normalized = { ...rest, fullContent: content };
+      return isValidPatchOperation(normalized) ? normalized : null;
+    }
+    return isValidPatchOperation(p) ? p : null;
+  }
   function extractBalancedJsonObject(text, startIndex) {
     let depth = 0;
     let inString = false;
@@ -4694,8 +5022,11 @@ Fix Instructions:
       if (balanced) {
         try {
           const obj = JSON.parse(balanced);
-          if (obj && typeof obj === "object" && typeof obj.commitMessage === "string" && Array.isArray(obj.patches) && obj.patches.length > 0 && obj.patches.every(isValidPatchOperation)) {
-            return obj;
+          if (obj && typeof obj === "object" && typeof obj.commitMessage === "string" && Array.isArray(obj.patches) && obj.patches.length > 0) {
+            const normalizedPatches = obj.patches.map(normalizePatchOperation);
+            if (normalizedPatches.every((op) => op !== null)) {
+              return { ...obj, patches: normalizedPatches };
+            }
           }
         } catch {
         }

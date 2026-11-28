@@ -1,9 +1,9 @@
-// src/localRunner.ts
+// packages/local-cli/src/localRunner.ts
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 
-// ../edge-worker/src/modules/searchReplace.ts
+// packages/edge-worker/src/modules/searchReplace.ts
 var LLM_PLACEHOLDER_PATTERNS = [
   /\/\/\s*\.{3,}\s*(?:existing|rest of|remaining|other)?\s*code\s*\.{0,3}/i,
   /#\s*\.{3,}\s*(?:existing|rest of|remaining|other)?\s*code\s*\.{0,3}/i,
@@ -77,7 +77,7 @@ function applySearchReplace(original, search, replace, filePath = "") {
 ${snippet}`);
 }
 
-// ../../shared/repoPaths.ts
+// shared/repoPaths.ts
 function normalizeRepoPath(input) {
   return (input || "").trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
 }
@@ -99,7 +99,7 @@ function findRepoPathIssue(input) {
   return null;
 }
 
-// ../edge-worker/src/modules/patchDiagnostics.ts
+// packages/edge-worker/src/modules/patchDiagnostics.ts
 var MAX_DIAGNOSTIC_FILE_CHARS = 2e5;
 var MAX_CANDIDATE_STARTS = 320;
 function stripTargetSnippetTail(message) {
@@ -222,7 +222,7 @@ function findClosestSearchMatch(fileContent, search) {
   };
 }
 
-// ../edge-worker/src/modules/syntaxScanner.ts
+// packages/edge-worker/src/modules/syntaxScanner.ts
 var registeredOxcParser = null;
 var SUPPORTED_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json"];
 var REGEX_PRECEDING_KEYWORDS = /* @__PURE__ */ new Set([
@@ -772,7 +772,7 @@ async function validateSyntaxInWorker(filePath, content) {
   return errors;
 }
 
-// ../edge-worker/src/modules/linter.ts
+// packages/edge-worker/src/modules/linter.ts
 async function validateSyntaxInWorker2(filePath, content) {
   return validateSyntaxInWorker(filePath, content);
 }
@@ -814,7 +814,7 @@ async function runPreflightLinter(files, preflight) {
   return deduplicated;
 }
 
-// ../edge-worker/src/modules/preflightRules.ts
+// packages/edge-worker/src/modules/preflightRules.ts
 var MAX_FORBID_PATTERNS = 25;
 var MAX_FORBID_PATTERN_LENGTH = 200;
 var MAX_REQUIRE_EXPORTS_SYMBOLS = 50;
@@ -1002,7 +1002,7 @@ function runBuiltinPreflightRules(files, preflight) {
   return errors;
 }
 
-// ../edge-worker/src/modules/patchInMemory.ts
+// packages/edge-worker/src/modules/patchInMemory.ts
 function isInsertStyleBlockApplied(currentContent, block) {
   if (block.search.length === 0 || block.replace.length === 0) {
     return false;
@@ -1066,7 +1066,7 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
         errors.push({
           file: op.path,
           stage: "SEARCH_REPLACE",
-          message: 'Target file does not exist at the patch base revision. Verify the path is repo-relative (no leading "/", "./" or backslashes) or use action "create" for a new file.'
+          message: 'Target file does not exist at the patch base revision. Verify the path is repo-relative (no leading "/", "./" or backslashes) or use action "create" with "fullContent" for a new file.'
         });
         continue;
       }
@@ -1196,7 +1196,7 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
   };
 }
 
-// ../../shared/patchPayloadParser.ts
+// shared/patchPayloadParser.ts
 function isValidPatchBlock(b) {
   return Boolean(b && typeof b === "object" && typeof b.search === "string" && typeof b.replace === "string");
 }
@@ -1210,6 +1210,15 @@ function isValidPatchOperation(p) {
     return typeof p.fullContent === "string";
   }
   return p.action === "delete";
+}
+function normalizePatchOperation(p) {
+  if (!p || typeof p !== "object" || typeof p.path !== "string") return null;
+  if (p.action === "create" && typeof p.fullContent !== "string" && typeof p.content === "string") {
+    const { content, ...rest } = p;
+    const normalized = { ...rest, fullContent: content };
+    return isValidPatchOperation(normalized) ? normalized : null;
+  }
+  return isValidPatchOperation(p) ? p : null;
 }
 function extractBalancedJsonObject(text, startIndex) {
   let depth = 0;
@@ -1250,8 +1259,11 @@ function tryParseGeminiPayload(candidate) {
     if (balanced) {
       try {
         const obj = JSON.parse(balanced);
-        if (obj && typeof obj === "object" && typeof obj.commitMessage === "string" && Array.isArray(obj.patches) && obj.patches.length > 0 && obj.patches.every(isValidPatchOperation)) {
-          return obj;
+        if (obj && typeof obj === "object" && typeof obj.commitMessage === "string" && Array.isArray(obj.patches) && obj.patches.length > 0) {
+          const normalizedPatches = obj.patches.map(normalizePatchOperation);
+          if (normalizedPatches.every((op) => op !== null)) {
+            return { ...obj, patches: normalizedPatches };
+          }
         }
       } catch {
       }
@@ -1296,7 +1308,7 @@ function extractJsonFromResponse(raw) {
   return candidate;
 }
 
-// src/localRunner.ts
+// packages/local-cli/src/localRunner.ts
 function loadEnvFile(cwd) {
   const envPath = path.join(cwd, ".env");
   if (!fs.existsSync(envPath)) return;
@@ -1565,7 +1577,7 @@ async function runLocalHybridTask(input, options = {}) {
   }
 }
 
-// src/cli.ts
+// packages/local-cli/src/cli.ts
 import { fileURLToPath } from "node:url";
 import * as path2 from "node:path";
 function parseCliArgs(argv) {
