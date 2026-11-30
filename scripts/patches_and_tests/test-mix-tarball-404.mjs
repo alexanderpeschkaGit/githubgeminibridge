@@ -33,6 +33,17 @@ function tarballNotFound() {
   };
 }
 
+function tarballAuthFailure(status, message) {
+  return {
+    ok: false,
+    status,
+    statusText: status === 401 ? 'Unauthorized' : 'Forbidden',
+    text: async () => JSON.stringify({ message, diagnostic: TEST_SECRET_SENTINEL }),
+  };
+}
+
+const TEST_SECRET_SENTINEL = 'must-not-appear-in-hud';
+
 const entry = path.join(ROOT, 'packages/edge-worker/src/modules/mixer.ts');
 const build = await esbuild.build({
   entryPoints: [entry],
@@ -133,7 +144,37 @@ try {
   assert.match(unexpected.errorMessage, /The branch exists \(HEAD aaaaaaa\)/);
   assert.match(unexpected.errorMessage, /failed unexpectedly/);
 
-  // 4. A qualified or blank branch field is normalized before it reaches the tarball route.
+  // 4. Known auth failures give recovery guidance without falling through to GraphQL or exposing response data.
+  for (const authCase of [
+    { status: 401, message: 'Bad credentials' },
+    { status: 403, message: 'Resource not accessible by personal access token' },
+    // Shared-classifier parity fixture (pattern lives in githubError.ts).
+    { status: 403, message: 'HTTP error 403' },
+  ]) {
+    let graphqlCalls = 0;
+    globalThis.fetch = async (url) => {
+      const target = String(url);
+      if (target.includes('/tarball/')) return tarballAuthFailure(authCase.status, authCase.message);
+      if (target.includes('/graphql')) graphqlCalls += 1;
+      throw new Error(`unexpected URL ${target}`);
+    };
+
+    const authFailure = await handleMixRequest(
+      { repo: 'alexanderpeschkaGit/githubgeminibridge', branch: 'main' },
+      'test-token-must-not-leak'
+    );
+    assert.equal(authFailure.status, 'ERROR');
+    assert.match(authFailure.errorMessage, new RegExp(`HTTP ${authCase.status}`));
+    assert.match(authFailure.errorMessage, /GITHUB_PAT \/ GITHUB_TOKEN/);
+    assert.match(authFailure.errorMessage, /Contents: Read and write/);
+    assert.match(authFailure.errorMessage, /alexanderpeschkaGit\/githubgeminibridge/);
+    assert.match(authFailure.errorMessage, /active HUD Account/);
+    assert.doesNotMatch(authFailure.errorMessage, new RegExp(TEST_SECRET_SENTINEL));
+    assert.doesNotMatch(authFailure.errorMessage, /test-token-must-not-leak/);
+    assert.equal(graphqlCalls, 0, `HTTP ${authCase.status} must not use GraphQL fallback`);
+  }
+
+  // 5. A qualified or blank branch field is normalized before it reaches the tarball route.
   const tarUrls = [];
   globalThis.fetch = async (url) => {
     const target = String(url);
@@ -156,5 +197,5 @@ try {
 }
 
 console.log(
-  'PASS: tarball 404 diagnoses missing branch, repo access and unexpected failures'
+  'PASS: tarball 404 and known auth failures produce safe actionable diagnoses'
 );

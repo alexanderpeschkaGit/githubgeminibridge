@@ -85,6 +85,15 @@ const RATE_LIMIT_PATTERN =
 const AUTH_FORBIDDEN_PATTERN =
   /Bad credentials|Resource not accessible by personal access token|INSUFFICIENT_SCOPES|requires one of the following scopes|must have push access|write access to repository not granted|HTTP error 401|HTTP error 403/i;
 
+export function isAuthFailureBody(body: string): boolean {
+  return AUTH_FORBIDDEN_PATTERN.test(body);
+}
+
+export function buildAuthFixHint(repo?: string): string {
+  const repoLabel = repo ? ` for "${repo}"` : '';
+  return ` [Actionable Fix: Verify that the Worker's GITHUB_PAT / GITHUB_TOKEN has "Contents: Read and write" permission${repoLabel} and that the active HUD Account matches the repository owner.]`;
+}
+
 const REPO_NOT_FOUND_PATTERN =
   /Could not resolve to a Repository|Repository .* was not found|not accessible with the provided token/i;
 
@@ -161,8 +170,7 @@ export function classifyGitHubError(
     graphqlTypes.includes('FORBIDDEN') ||
     AUTH_FORBIDDEN_PATTERN.test(rawMessage)
   ) {
-    const repoLabel = context?.repo ? ` for "${context.repo}"` : '';
-    const hint = ` [Actionable Fix: Verify that the Worker's GITHUB_PAT / GITHUB_TOKEN has "Contents: Read and write" permission${repoLabel} and that the active HUD Account matches the repository owner.]`;
+    const hint = buildAuthFixHint(context?.repo);
     return {
       code: 'AUTH_FORBIDDEN',
       httpStatus: /HTTP error 401|Bad credentials/i.test(rawMessage) ? 401 : 403,
