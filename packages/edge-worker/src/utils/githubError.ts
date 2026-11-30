@@ -94,6 +94,20 @@ export function buildAuthFixHint(repo?: string): string {
   return ` [Actionable Fix: Verify that the Worker's GITHUB_PAT / GITHUB_TOKEN has "Contents: Read and write" permission${repoLabel} and that the active HUD Account matches the repository owner.]`;
 }
 
+export function isRateLimitBody(body: string): boolean {
+  return RATE_LIMIT_PATTERN.test(body);
+}
+
+export function buildRateLimitHint(repo?: string): string {
+  const repoLabel = repo ? ` for "${repo}"` : '';
+  return ` [Actionable Fix: GitHub API rate limit reached${repoLabel}. Wait 30-60 seconds and retry.]`;
+}
+
+export function buildForbiddenFixHint(repo?: string): string {
+  const repoLabel = repo ? ` for "${repo}"` : '';
+  return ` [Actionable Fix: Verify that the Worker's GITHUB_PAT / GITHUB_TOKEN has "Contents: Read and write" permission${repoLabel}, that SSO is authorized for the organization, that the token can access the repository, and that the GitHub rate limit is not exhausted.]`;
+}
+
 const REPO_NOT_FOUND_PATTERN =
   /Could not resolve to a Repository|Repository .* was not found|not accessible with the provided token/i;
 

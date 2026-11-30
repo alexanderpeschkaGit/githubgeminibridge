@@ -2,7 +2,13 @@ import type { MixRequest, MixResponse } from '../types';
 import { clampLastCommitsCount } from '../../../../shared/mixLimits';
 import { normalizeIncludeFileList, normalizeRepoPath } from '../../../../shared/repoPaths';
 import { parseRepoOwner, getBranchHeadOid, commitSingleFileViaGraphQL, BranchNotFoundError } from '../utils/github';
-import { buildAuthFixHint, isAuthFailureBody } from '../utils/githubError';
+import {
+  buildAuthFixHint,
+  buildForbiddenFixHint,
+  buildRateLimitHint,
+  isAuthFailureBody,
+  isRateLimitBody,
+} from '../utils/githubError';
 import {
   buildChunkedMixXml,
   DEFAULT_MIX_INSTRUCTIONS,
@@ -60,7 +66,7 @@ async function describeTarballNotFound(
 
 /**
  * GitHub's tarball endpoint may expose credential or scope failures in its response
- * body. Keep the body out of the HUD for known auth failures while giving users a
+ * body. Keep the body out of the HUD for every 401/403 while giving users a
  * safe recovery path.
  */
 function describeTarballAuthFailure(
@@ -69,11 +75,15 @@ function describeTarballAuthFailure(
   owner: string,
   repo: string
 ): string {
-  const isAuthStatus = status === 401 || status === 403;
-  const isKnownAuthFailure = isAuthFailureBody(errorBody);
-  if (!isAuthStatus || !isKnownAuthFailure) return '';
-
-  return buildAuthFixHint(`${owner}/${repo}`);
+  if (status !== 401 && status !== 403) return '';
+  const repoLabel = `${owner}/${repo}`;
+  if (status === 401 || isAuthFailureBody(errorBody)) {
+    return buildAuthFixHint(repoLabel);
+  }
+  if (isRateLimitBody(errorBody)) {
+    return buildRateLimitHint(repoLabel);
+  }
+  return buildForbiddenFixHint(repoLabel);
 }
 
 /**
@@ -186,11 +196,12 @@ export async function handleMixRequest(
 
   if (!res.ok) {
     const errorBody = await res.text().catch(() => '');
+    const isAuthStatus = res.status === 401 || res.status === 403;
     const authDiagnosis = describeTarballAuthFailure(res.status, errorBody, owner, repo);
     const diagnosis = authDiagnosis || (res.status === 404
       ? await describeTarballNotFound(owner, repo, resolvedBranch, githubToken)
       : '');
-    const safeErrorBody = authDiagnosis ? '' : errorBody;
+    const safeErrorBody = isAuthStatus ? '' : errorBody;
     return {
       status: 'ERROR',
       headOid: '',

@@ -174,6 +174,48 @@ try {
     assert.equal(graphqlCalls, 0, `HTTP ${authCase.status} must not use GraphQL fallback`);
   }
 
+  // 4b. Every 401/403 tarball body is suppressed, even when it matches no known auth pattern.
+  for (const unmatchedCase of [
+    {
+      status: 401,
+      message: 'Requires authentication',
+      hint: /GITHUB_PAT \/ GITHUB_TOKEN/,
+      label: '401 unmatched body falls back to the auth hint',
+    },
+    {
+      status: 403,
+      message: 'Resource protected by organization SAML enforcement.',
+      hint: /SSO is authorized/,
+      label: '403 unmatched body falls back to the generic forbidden hint',
+    },
+    {
+      status: 403,
+      message: 'API rate limit exceeded for user ID 12345.',
+      hint: /rate limit reached/,
+      label: '403 rate-limit body uses the rate-limit hint',
+    },
+  ]) {
+    let graphqlCalls = 0;
+    globalThis.fetch = async (url) => {
+      const target = String(url);
+      if (target.includes('/tarball/')) return tarballAuthFailure(unmatchedCase.status, unmatchedCase.message);
+      if (target.includes('/graphql')) graphqlCalls += 1;
+      throw new Error(`unexpected URL ${target}`);
+    };
+
+    const unmatched = await handleMixRequest(
+      { repo: 'alexanderpeschkaGit/githubgeminibridge', branch: 'main' },
+      'test-token-must-not-leak'
+    );
+    assert.equal(unmatched.status, 'ERROR', unmatchedCase.label);
+    assert.match(unmatched.errorMessage, new RegExp(`HTTP ${unmatchedCase.status}`), unmatchedCase.label);
+    assert.match(unmatched.errorMessage, unmatchedCase.hint, unmatchedCase.label);
+    assert.match(unmatched.errorMessage, /alexanderpeschkaGit\/githubgeminibridge/, unmatchedCase.label);
+    assert.doesNotMatch(unmatched.errorMessage, new RegExp(TEST_SECRET_SENTINEL), unmatchedCase.label);
+    assert.doesNotMatch(unmatched.errorMessage, /test-token-must-not-leak/, unmatchedCase.label);
+    assert.equal(graphqlCalls, 0, `${unmatchedCase.label}: no GraphQL fallback`);
+  }
+
   // 5. A qualified or blank branch field is normalized before it reaches the tarball route.
   const tarUrls = [];
   globalThis.fetch = async (url) => {
@@ -197,5 +239,5 @@ try {
 }
 
 console.log(
-  'PASS: tarball 404 and known auth failures produce safe actionable diagnoses'
+  'PASS: tarball 404 and 401/403 failures produce safe actionable diagnoses'
 );
