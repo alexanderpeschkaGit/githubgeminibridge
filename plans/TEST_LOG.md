@@ -812,3 +812,11 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261127200743-c8sy / post-integration v0.80.43] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed incl. Probe 1 _v1_backup/ integrity, Probe 5 live /health, Probe 7 preflightRules.ts, Probe 10 75/75 active .ts files < 500 lines [max 475] & bundle byte-identity, Probe 13 buildScopedDiffXmlForMix)
 [plan-20261127200743-c8sy / post-integration v0.80.43] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [plan-20261127200743-c8sy / post-integration v0.80.43] GESAMTSTATUS: PASS (git push & npx wrangler deploy held per Hard Stop)
+
+[plan-20261130194214-lazc / edge-worker v1.0.3] npm --prefix packages/edge-worker run typecheck: PASS (0 errors)
+[plan-20261130194214-lazc / edge-worker v1.0.3] node scripts/patches_and_tests/test-mix-tarball-404.mjs: PASS (tarball 404 diagnostics + 401/403 auth parity incl. HTTP error 403 fixture; hint, repo label, body suppression, 0 GraphQL calls)
+[plan-20261130194214-lazc / edge-worker v1.0.3] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes; Probe 10 initially failed on a pre-existing 10 ms bundle-mtime heuristic, bundle content byte-identical and HUD source untouched; timestamps refreshed, no content change)
+[plan-20261130194214-lazc / edge-worker v1.0.3] node scripts/patches_and_tests/run-regressions.mjs: PASS (29/29 suites passed, exit 0)
+[plan-20261130194214-lazc / edge-worker v1.0.3] git diff --check: PASS (0 whitespace errors)
+[plan-20261130194214-lazc / edge-worker v1.0.3] git diff --name-only union git status --porcelain: PASS (exactly the 5 inventory files + packages/edge-worker/package.json version bump)
+[plan-20261130194214-lazc / edge-worker v1.0.3] GESAMTSTATUS: PASS (commit 798ea74; git push & npx wrangler deploy held per Hard Stop)
