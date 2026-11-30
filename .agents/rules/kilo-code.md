@@ -11,8 +11,8 @@ description: "Apply this rule when running in Kilo Code (Mode E) to enforce cont
 
 - **Subagenten:** Nutze das `task`-Tool. `subagent_type: explore` für Read-Only-Audits, `general` für Implementierer.
 - **Modell-Vererbung:** `model`, `provider`, `variant` weglassen (erbt aktives Modell). Overrides nur auf ausdrücklichen Nutzerwunsch.
-- **Hintergrund:** `background: true` nur für disjunkte, nicht-blockierende Arbeit.
-- **Keine Agent-Manager-Links:** Kein `conversation://`, kein Transcript-Fallback. `task` liefert `task_id`. Agent-Manager-Sessions (`ses_...`) nur bei explizitem Start durch Nutzer.
+- **Hintergrund & Pacing:** `background: true` nur für disjunkte, nicht-blockierende Arbeit mit klarem Dateiinventar. Bei strikten Rate-Limits, Quota-Druck oder fehlendem sicherem Parallelismus parallele Batches sequenziell als FIFO abarbeiten; keine konkurrierenden Writes auf denselben Dateien.
+- **Keine Agent-Manager-Links/Transkripte:** Kein `conversation://`, kein Transcript-Fallback. `task` liefert `task_id`. Agent-Manager-Sessions (`ses_...`) nur bei explizitem Start durch Nutzer.
 - **Skills:** `#...`-Tags sind Prompt-Marker, keine Slash-Commands. Skills über `skill`-Tool laden.
 
 ## 2. Shell & Ausführung (PowerShell 5.1)

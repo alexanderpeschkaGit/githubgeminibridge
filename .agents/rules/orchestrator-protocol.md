@@ -16,6 +16,7 @@ description: "Apply this rule when orchestrating multi-stage tasks, delegating t
    - **Tier 3 (`pro` / `inherit` — Score 7–10):** Hohe Komplexität, architekturkritische Eingriffe, Cross-Package-Refactorings oder Pro Decomposition.
 3. **Multi-IDE & Live-Streaming Deep-Links:**
    - In Mode A (Google Antigravity) erzeugt der Orchestrator bei jedem Subagent-Start sofort einen klickbaren Stream-Link: `[⚡ Watch Stream](conversation://<conversation-id>)`. In Mode E (Kilo Code) entfällt der Link; der `task`-Aufruf liefert eine `task_id`, die im Bericht genannt wird.
+   - Bei strikten Rate-Limits, Quota-Druck oder fehlendem sicherem Parallelismus (Mode B/E) werden parallele Batches sequenziell als FIFO abgearbeitet; disjunkte Dateiinventare bleiben Pflicht.
    - Die Multi-IDE-Betriebsmodi (Mode A-E) sind verbindlich in [.agents/rules/multi-ide-setup.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/rules/multi-ide-setup.md) definiert.
 
 ---
