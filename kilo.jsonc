@@ -1,4 +1,8 @@
 {
   "$schema": "https://app.kilo.ai/config.json",
-  "instructions": [".agents/WORKFLOWS.md"]
+  "instructions": [
+    "agents.md",
+    ".agents/WORKFLOWS.md",
+    ".agents/rules/kilo-code.md"
+  ]
 }
