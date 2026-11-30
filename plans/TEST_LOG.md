@@ -820,3 +820,11 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261130194214-lazc / edge-worker v1.0.3] git diff --check: PASS (0 whitespace errors)
 [plan-20261130194214-lazc / edge-worker v1.0.3] git diff --name-only union git status --porcelain: PASS (exactly the 5 inventory files + packages/edge-worker/package.json version bump)
 [plan-20261130194214-lazc / edge-worker v1.0.3] GESAMTSTATUS: PASS (commit 798ea74; git push & npx wrangler deploy held per Hard Stop)
+
+[plan-20261130210517-t3yl / edge-worker v1.0.4] node scripts/patches_and_tests/test-mix-tarball-404.mjs: PASS (404 + known-auth parity + unmatched 401/403 + 403 rate-limit; sentinel/token absent, 0 GraphQL calls, safe hints)
+[plan-20261130210517-t3yl / edge-worker v1.0.4] npm --prefix packages/edge-worker run typecheck: PASS (0 errors)
+[plan-20261130210517-t3yl / edge-worker v1.0.4] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed)
+[plan-20261130210517-t3yl / edge-worker v1.0.4] node scripts/patches_and_tests/run-regressions.mjs: PASS (29/29 suites passed, exit 0)
+[plan-20261130210517-t3yl / edge-worker v1.0.4] git diff --check: PASS (0 whitespace errors)
+[plan-20261130210517-t3yl / edge-worker v1.0.4] git diff --name-only union git status --porcelain: PASS (exactly the 5 inventory files + packages/edge-worker/package.json version bump; unrelated kilo.jsonc left unstaged)
+[plan-20261130210517-t3yl / edge-worker v1.0.4] GESAMTSTATUS: PASS (commit 4fcc7eb; git push & npx wrangler deploy held per Hard Stop)
