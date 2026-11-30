@@ -113,6 +113,24 @@ var BRANCH_PROTECTION_PATTERN = /protected branch|repository rule violations|Cha
 var GIT_CONFLICT_PATTERN = /expectedHeadOid|Expected branch to point to|but it points to|fast[- ]forward|Head sha|reference update failed|cannot lock ref|was at [0-9a-f]{7,40} but expected|stale (?:ref|head|branch|commit)|merge conflict/i;
 var RATE_LIMIT_PATTERN = /rate limit|secondary rate limit|abuse detection|HTTP error 429/i;
 var AUTH_FORBIDDEN_PATTERN = /Bad credentials|Resource not accessible by personal access token|INSUFFICIENT_SCOPES|requires one of the following scopes|must have push access|write access to repository not granted|HTTP error 401|HTTP error 403/i;
+function isAuthFailureBody(body) {
+  return AUTH_FORBIDDEN_PATTERN.test(body);
+}
+function buildAuthFixHint(repo) {
+  const repoLabel = repo ? ` for "${repo}"` : "";
+  return ` [Actionable Fix: Verify that the Worker's GITHUB_PAT / GITHUB_TOKEN has "Contents: Read and write" permission${repoLabel} and that the active HUD Account matches the repository owner.]`;
+}
+function isRateLimitBody(body) {
+  return RATE_LIMIT_PATTERN.test(body);
+}
+function buildRateLimitHint(repo) {
+  const repoLabel = repo ? ` for "${repo}"` : "";
+  return ` [Actionable Fix: GitHub API rate limit reached${repoLabel}. Wait 30-60 seconds and retry.]`;
+}
+function buildForbiddenFixHint(repo) {
+  const repoLabel = repo ? ` for "${repo}"` : "";
+  return ` [Actionable Fix: Verify that the Worker's GITHUB_PAT / GITHUB_TOKEN has "Contents: Read and write" permission${repoLabel}, that SSO is authorized for the organization, that the token can access the repository, and that the GitHub rate limit is not exhausted.]`;
+}
 var REPO_NOT_FOUND_PATTERN = /Could not resolve to a Repository|Repository .* was not found|not accessible with the provided token/i;
 var BRANCH_NOT_FOUND_PATTERN = /Branch .* was not found|Reference does not exist|ref .* not found/i;
 function classifyGitHubError(err, context) {
@@ -160,8 +178,7 @@ function classifyGitHubError(err, context) {
     };
   }
   if (graphqlTypes.includes("INSUFFICIENT_SCOPES") || graphqlTypes.includes("FORBIDDEN") || AUTH_FORBIDDEN_PATTERN.test(rawMessage)) {
-    const repoLabel = context?.repo ? ` for "${context.repo}"` : "";
-    const hint = ` [Actionable Fix: Verify that the Worker's GITHUB_PAT / GITHUB_TOKEN has "Contents: Read and write" permission${repoLabel} and that the active HUD Account matches the repository owner.]`;
+    const hint = buildAuthFixHint(context?.repo);
     return {
       code: "AUTH_FORBIDDEN",
       httpStatus: /HTTP error 401|Bad credentials/i.test(rawMessage) ? 401 : 403,
@@ -4683,6 +4700,17 @@ async function describeTarballNotFound(owner, repo, branch, token) {
     return ` Could not verify "${owner}/${repo}@${branch}": ${message}`;
   }
 }
+function describeTarballAuthFailure(status, errorBody, owner, repo) {
+  if (status !== 401 && status !== 403) return "";
+  const repoLabel = `${owner}/${repo}`;
+  if (status === 401 || isAuthFailureBody(errorBody)) {
+    return buildAuthFixHint(repoLabel);
+  }
+  if (isRateLimitBody(errorBody)) {
+    return buildRateLimitHint(repoLabel);
+  }
+  return buildForbiddenFixHint(repoLabel);
+}
 async function handleMixRequest(req, githubToken) {
   let owner = "";
   let repo = "";
@@ -4774,13 +4802,16 @@ async function handleMixRequest(req, githubToken) {
   });
   if (!res.ok) {
     const errorBody = await res.text().catch(() => "");
-    const diagnosis = res.status === 404 ? await describeTarballNotFound(owner, repo, resolvedBranch, githubToken) : "";
+    const isAuthStatus = res.status === 401 || res.status === 403;
+    const authDiagnosis = describeTarballAuthFailure(res.status, errorBody, owner, repo);
+    const diagnosis = authDiagnosis || (res.status === 404 ? await describeTarballNotFound(owner, repo, resolvedBranch, githubToken) : "");
+    const safeErrorBody = isAuthStatus ? "" : errorBody;
     return {
       status: "ERROR",
       headOid: "",
       xmlContent: "",
       stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: `GitHub tarball fetch failed with HTTP ${res.status} (${res.statusText}) for ${owner}/${repo}@${resolvedBranch}: ${errorBody}${diagnosis}`
+      errorMessage: `GitHub tarball fetch failed with HTTP ${res.status} (${res.statusText}) for ${owner}/${repo}@${resolvedBranch}: ${safeErrorBody}${diagnosis}`
     };
   }
   if (!res.body) {
