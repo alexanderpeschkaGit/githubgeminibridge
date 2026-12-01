@@ -83,6 +83,8 @@ export function appendMixInstructions(baseInstructionsXml: string, extraLines?: 
 export function computeEffectiveDiffBudget(params: {
   platformMaxDiffChars: number;
   platformMaxFileChars: number;
+  platformMaxDiffHeadroomChars?: number;
+  platformMaxDiffFileHeadroomChars?: number;
   maxPackBudget: number;
   baseOverheadEstimate: number;
   filesTotalChars?: number;
@@ -96,9 +98,13 @@ export function computeEffectiveDiffBudget(params: {
   if (typeof params.filesTotalChars === 'number' && params.filesTotalChars >= 0) {
     const remainingAfterFiles = remaining - params.filesTotalChars;
     if (remainingAfterFiles > params.platformMaxDiffChars) {
+      const headroomCap = Math.max(
+        params.platformMaxDiffChars,
+        params.platformMaxDiffHeadroomChars ?? params.platformMaxDiffChars * 2
+      );
       const expandedMaxChars = Math.min(
         Math.floor(remainingAfterFiles * 0.6),
-        params.platformMaxDiffChars * 2,
+        headroomCap,
         Math.floor(remaining * 0.4)
       );
       maxChars = Math.max(baseMaxChars, expandedMaxChars);
@@ -107,7 +113,11 @@ export function computeEffectiveDiffBudget(params: {
   if (maxChars < MIN_EFFECTIVE_DIFF_CHARS) {
     return { maxChars: 0, maxFileChars: 0 };
   }
-  const maxFileChars = Math.min(params.platformMaxFileChars, Math.max(500, Math.floor(maxChars * 0.5)));
+  const maxFileCap =
+    maxChars > params.platformMaxDiffChars
+      ? (params.platformMaxDiffFileHeadroomChars ?? params.platformMaxFileChars)
+      : params.platformMaxFileChars;
+  const maxFileChars = Math.min(maxFileCap, Math.max(500, Math.floor(maxChars * 0.5)));
   return { maxChars, maxFileChars };
 }
 
@@ -444,6 +454,8 @@ export function buildScopedDiffXmlForMix(params: ScopedDiffForMixParams): {
   const diffBudget = computeEffectiveDiffBudget({
     platformMaxDiffChars: limits.maxDiffChars,
     platformMaxFileChars: limits.maxDiffFileChars,
+    platformMaxDiffHeadroomChars: limits.maxDiffHeadroomChars,
+    platformMaxDiffFileHeadroomChars: limits.maxDiffFileHeadroomChars,
     maxPackBudget,
     baseOverheadEstimate,
     filesTotalChars: params.filesTotalChars,

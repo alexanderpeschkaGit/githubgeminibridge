@@ -312,8 +312,11 @@ const mixSerializer = await import(await bundleUrl('packages/edge-worker/src/mod
   const ais = platformLimits.getPlatformMixLimits('aistudio');
   assert.equal(gem.maxDiffChars, 24_000);
   assert.equal(gem.maxDiffFileChars, 6_000);
+  assert.equal(gem.maxDiffHeadroomChars, 48_000);
   assert.equal(ais.maxDiffChars, 80_000);
   assert.equal(ais.maxDiffFileChars, 20_000);
+  assert.equal(ais.maxDiffHeadroomChars, 320_000);
+  assert.equal(ais.maxDiffFileHeadroomChars, 40_000);
 
   const tightBudget = mixDiff.computeEffectiveDiffBudget({
     platformMaxDiffChars: gem.maxDiffChars,
@@ -351,6 +354,31 @@ const mixSerializer = await import(await bundleUrl('packages/edge-worker/src/mod
     filesTotalChars: 5_000,
   });
   assert.equal(expanded2x.maxChars, 48_000, 'caps headroom expansion at 2x platformMaxDiffChars');
+  assert.equal(expanded2x.maxFileChars, 6_000, 'preserves Gemini 6k per-file cap on headroom expansion');
+
+  const aisExpanded = mixDiff.computeEffectiveDiffBudget({
+    platformMaxDiffChars: ais.maxDiffChars,
+    platformMaxFileChars: ais.maxDiffFileChars,
+    platformMaxDiffHeadroomChars: ais.maxDiffHeadroomChars,
+    platformMaxDiffFileHeadroomChars: ais.maxDiffFileHeadroomChars,
+    maxPackBudget: 1_000_000,
+    baseOverheadEstimate: 30_000,
+    filesTotalChars: 300_000,
+  });
+  assert.equal(aisExpanded.maxChars, 320_000, 'expands AI Studio diff budget up to 320k headroom cap');
+  assert.equal(aisExpanded.maxFileChars, 40_000, 'expands AI Studio per-file cap up to 40k on headroom');
+
+  const aisTightFiles = mixDiff.computeEffectiveDiffBudget({
+    platformMaxDiffChars: ais.maxDiffChars,
+    platformMaxFileChars: ais.maxDiffFileChars,
+    platformMaxDiffHeadroomChars: ais.maxDiffHeadroomChars,
+    platformMaxDiffFileHeadroomChars: ais.maxDiffFileHeadroomChars,
+    maxPackBudget: 1_000_000,
+    baseOverheadEstimate: 30_000,
+    filesTotalChars: 890_000,
+  });
+  assert.equal(aisTightFiles.maxChars, 80_000, 'falls back to 80k AI Studio base cap when remainingAfterFiles <= 80k');
+  assert.equal(aisTightFiles.maxFileChars, 20_000, 'falls back to 20k AI Studio per-file cap when files are tight');
 
   const tightFilesBudget = mixDiff.computeEffectiveDiffBudget({
     platformMaxDiffChars: gem.maxDiffChars,
@@ -653,6 +681,31 @@ try {
   assert.equal(aistudioRes.stats.diffTruncated, false, '36k diff fits untrunacted on AI Studio (80k/20k)');
   assert.ok((aistudioRes.stats.diffChars ?? 0) > gemLimitCheck());
   function gemLimitCheck() { return platformLimits.PLATFORM_MIX_LIMITS.gemini.maxDiffChars; }
+
+  // 6b-bis. AI Studio headroom expansion fits ~220k total diff without truncation
+  activeCompareFiles = [
+    { filename: 'packages/edge-worker/src/foo.ts', status: 'modified', patch: largePatch.slice(0, 22_000) },
+    { filename: 'packages/edge-worker/src/foo.test.ts', status: 'modified', patch: largePatch.slice(0, 22_000) },
+    ...Array.from({ length: 10 }, (_, idx) => ({
+      filename: `packages/edge-worker/src/extra-${idx}.ts`,
+      status: 'modified',
+      patch: largePatch.slice(0, 18_500),
+    })),
+  ];
+  resetCalls();
+  const aistudioHeadroomRes = await handleMixRequest(
+    {
+      repo: 'test/repo',
+      branch: 'main',
+      clientPlatform: 'aistudio',
+      onlyLastCommits: true,
+      includeDiffs: true,
+    },
+    'token'
+  );
+  assert.equal(aistudioHeadroomRes.status, 'OK');
+  assert.equal(aistudioHeadroomRes.stats.diffTruncated, false, '~229k diff fits untruncated on AI Studio via 320k/40k headroom');
+  assert.ok((aistudioHeadroomRes.stats.diffChars ?? 0) > 160_000, 'AI Studio headroom diff exceeds previous 160k (2x) cap');
 
   // 6c. includeDiffs without onlyLastCommits is a zero-extra-call no-op
   resetCalls();

@@ -11,6 +11,8 @@ export interface PlatformMixLimits {
   maxTreeChars: number;
   maxDiffChars: number;
   maxDiffFileChars: number;
+  maxDiffHeadroomChars?: number;
+  maxDiffFileHeadroomChars?: number;
 }
 
 export const PLATFORM_MIX_LIMITS: Record<ClientPlatform, PlatformMixLimits> = {
@@ -25,6 +27,7 @@ export const PLATFORM_MIX_LIMITS: Record<ClientPlatform, PlatformMixLimits> = {
     maxTreeChars: 14_000,
     maxDiffChars: 24_000,
     maxDiffFileChars: 6_000,
+    maxDiffHeadroomChars: 48_000,
   },
   aistudio: {
     platform: 'aistudio',
@@ -37,6 +40,8 @@ export const PLATFORM_MIX_LIMITS: Record<ClientPlatform, PlatformMixLimits> = {
     maxTreeChars: 40_000,
     maxDiffChars: 80_000,
     maxDiffFileChars: 20_000,
+    maxDiffHeadroomChars: 320_000,
+    maxDiffFileHeadroomChars: 40_000,
   },
 };
 
