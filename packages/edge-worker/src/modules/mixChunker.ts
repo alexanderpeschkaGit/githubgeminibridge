@@ -98,6 +98,7 @@ export interface ChunkMixResult {
   parts?: MixPart[];
   continuationParts?: MixPart[];
   isChunked: boolean;
+  diffDropped?: boolean;
   truncation?: MixTruncation;
   stats: {
     fileCount: number;
@@ -189,7 +190,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
     partNum?: number; totalParts?: number; instructionsText: string; truncationNoticeText?: string;
     metadata: string; diffText?: string; treeText: string; omittedManifestText?: string;
     fileEntries: Array<{ path: string; content: string; fileXml: string }>;
-  }): { xml: string; entries: Array<{ path: string; content: string; fileXml: string }>; metadata: string } {
+  }): { xml: string; entries: Array<{ path: string; content: string; fileXml: string }>; metadata: string; diffDropped: boolean } {
     return fitPartXml({
       owner, repo, branch, headOid,
       partNum: params.partNum, totalParts: params.totalParts,
@@ -229,6 +230,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
       return {
         xmlContent: single.xml,
         isChunked: false,
+        ...(single.diffDropped ? { diffDropped: true } : {}),
         stats: {
           fileCount: single.entries.length,
           totalFileCount: files.length,
@@ -370,6 +372,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   const parts: MixPart[] = [];
   let totalChars = 0;
   let emittedFileCount = 0;
+  let part1DiffDropped = false;
 
   for (let i = 0; i < totalParts; i++) {
     const bucket = chunkBuckets[i];
@@ -387,6 +390,9 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
       omittedManifestText: partNum === 1 ? part1Extras.manifest || undefined : undefined,
       fileEntries: bucket,
     });
+    if (partNum === 1) {
+      part1DiffDropped = fitted.diffDropped;
+    }
 
     const partXml = fitted.xml;
     if (limits.platform === 'gemini' && partXml.length > HARD_GEMINI_CHAR_LIMIT) {
@@ -434,6 +440,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
     parts,
     ...(continuationParts.length > 0 ? { continuationParts } : {}),
     isChunked: true,
+    ...(part1DiffDropped ? { diffDropped: true } : {}),
     ...(truncation ? { truncation } : {}),
     stats: {
       fileCount: emittedFileCount,

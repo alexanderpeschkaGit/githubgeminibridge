@@ -220,6 +220,16 @@ export async function executeWorkerWorkflow(
 
   const commentsUrl = resolveSafeGithubCommentsUrl(payload, repo);
 
+  const rawModel = (env.GEMINI_MODEL || '').trim();
+  if (rawModel && !/^[a-zA-Z0-9._-]+$/.test(rawModel)) {
+    const err = 'Invalid GEMINI_MODEL configuration';
+    if (commentsUrl) {
+      await postGithubComment(commentsUrl, `❌ **Gemini Bridge Error:** ${err}`, githubToken);
+    }
+    return { mode: 'worker', status: 'ERROR', message: err };
+  }
+  const model = rawModel || 'gemini-2.0-flash';
+
   try {
     // 1. Repo Mix
     const mixResult = await handleMixRequest({ repo, branch }, githubToken);
@@ -253,7 +263,7 @@ Do NOT output markdown fences or additional text.`;
     const userQuery = `Task Instruction:\n${prompt}\n\nRepository Context:\n${contextText}`;
 
     const geminiRes = await fetch(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiApiKey },

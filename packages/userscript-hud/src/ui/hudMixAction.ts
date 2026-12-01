@@ -105,6 +105,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
           );
           updateState({
             status: 'IDLE',
+            headOid: state.headOid,
             continuationQueue: nextContinuation,
             statusMessage: `✅ Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`,
           });
@@ -113,6 +114,7 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
           const charLen = res.stats.charCount ?? res.xmlContent.length;
           updateState({
             status: 'IDLE',
+            headOid: state.headOid,
             continuationQueue: nextContinuation,
             statusMessage: `✅ Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`,
           });

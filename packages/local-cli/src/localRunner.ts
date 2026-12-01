@@ -48,11 +48,14 @@ export function loadEnvFile(cwd: string): void {
   }
 }
 
+export type GenAiModuleLoader = () => Promise<{ GoogleGenAI?: new (opts: { apiKey: string }) => any } | null>;
+
 export async function callGeminiForPatch(
   prompt: string,
   contextFiles: { path: string; content: string }[],
   apiKey: string,
-  model = 'gemini-2.0-flash'
+  model = 'gemini-2.0-flash',
+  loadGenAiModule?: GenAiModuleLoader
 ): Promise<GeminiPatchPayload> {
   const fileContextString = contextFiles
     .map((f) => `### File: ${f.path}\n\`\`\`\n${f.content}\n\`\`\``)
@@ -62,21 +65,25 @@ export async function callGeminiForPatch(
 
   const userContent = `Task Prompt:\n${prompt}\n\nContext Files:\n${fileContextString}`;
 
+  const loader: GenAiModuleLoader = loadGenAiModule || (() => import('@google/genai' as any));
+  let genaiMod: { GoogleGenAI?: new (opts: { apiKey: string }) => any } | null = null;
   try {
-    const genaiMod = await import('@google/genai' as any).catch(() => null);
-    if (genaiMod && genaiMod.GoogleGenAI) {
-      const ai = new genaiMod.GoogleGenAI({ apiKey });
-      const response = await ai.models.generateContent({
-        model,
-        contents: `${systemInstruction}\n\n${userContent}`
-      });
-      const text = response.text || '';
-      const parsed = parseV2PatchPayloadFromCode(text);
-      if (parsed) return parsed;
-      const jsonStr = extractJsonFromResponse(text);
-      return JSON.parse(jsonStr) as GeminiPatchPayload;
-    }
+    genaiMod = await loader();
   } catch {
+    genaiMod = null;
+  }
+
+  if (genaiMod?.GoogleGenAI) {
+    const ai = new genaiMod.GoogleGenAI({ apiKey });
+    const response = await ai.models.generateContent({
+      model,
+      contents: `${systemInstruction}\n\n${userContent}`
+    });
+    const text = response.text || '';
+    const parsed = parseV2PatchPayloadFromCode(text);
+    if (parsed) return parsed;
+    const jsonStr = extractJsonFromResponse(text);
+    return JSON.parse(jsonStr) as GeminiPatchPayload;
   }
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;

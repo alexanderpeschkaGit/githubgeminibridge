@@ -80,7 +80,7 @@ export function fitPartXml<
   fileEntries: T[];
   hardLimit: number;
   capMetadataFn?: (metadata: string, budget: number) => string;
-}): { xml: string; entries: T[]; metadata: string } {
+}): { xml: string; entries: T[]; metadata: string; diffDropped: boolean } {
   const build = (meta: string, diff?: string): string =>
     buildPartXml({
       owner: params.owner,
@@ -118,7 +118,7 @@ export function fitPartXml<
     diffText = '';
     xml = build(metadata, diffText);
   }
-  return { xml, entries: params.fileEntries, metadata };
+  return { xml, entries: params.fileEntries, metadata, diffDropped: Boolean(params.diffText) && !diffText };
 }
 
 export function canFileFitContinuationPart(params: {

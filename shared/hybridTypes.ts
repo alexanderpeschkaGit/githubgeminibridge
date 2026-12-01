@@ -31,6 +31,7 @@ export interface HybridWorkerEnv extends WorkerEnv {
   EXECUTION_MODE?: ExecutionMode;
   ENVIRONMENT?: string;
   GEMINI_API_KEY: string;
+  GEMINI_MODEL?: string;
   GITHUB_WEBHOOK_SECRET: string;
 }
 

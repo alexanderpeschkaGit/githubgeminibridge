@@ -85,12 +85,25 @@ export function computeEffectiveDiffBudget(params: {
   platformMaxFileChars: number;
   maxPackBudget: number;
   baseOverheadEstimate: number;
+  filesTotalChars?: number;
 }): { maxChars: number; maxFileChars: number } {
   const remaining = params.maxPackBudget - params.baseOverheadEstimate;
   if (remaining < MIN_REMAINING_FOR_DIFF) {
     return { maxChars: 0, maxFileChars: 0 };
   }
-  const maxChars = Math.min(params.platformMaxDiffChars, Math.floor(remaining * 0.4));
+  const baseMaxChars = Math.min(params.platformMaxDiffChars, Math.floor(remaining * 0.4));
+  let maxChars = baseMaxChars;
+  if (typeof params.filesTotalChars === 'number' && params.filesTotalChars >= 0) {
+    const remainingAfterFiles = remaining - params.filesTotalChars;
+    if (remainingAfterFiles > params.platformMaxDiffChars) {
+      const expandedMaxChars = Math.min(
+        Math.floor(remainingAfterFiles * 0.6),
+        params.platformMaxDiffChars * 2,
+        Math.floor(remaining * 0.4)
+      );
+      maxChars = Math.max(baseMaxChars, expandedMaxChars);
+    }
+  }
   if (maxChars < MIN_EFFECTIVE_DIFF_CHARS) {
     return { maxChars: 0, maxFileChars: 0 };
   }
@@ -392,6 +405,7 @@ export interface ScopedDiffForMixParams {
   includeFiles?: ReadonlySet<string>;
   ignorePatterns?: string[];
   isDefaultIgnored?: (normalizedPath: string) => boolean;
+  filesTotalChars?: number;
 }
 
 /**
@@ -432,6 +446,7 @@ export function buildScopedDiffXmlForMix(params: ScopedDiffForMixParams): {
     platformMaxFileChars: limits.maxDiffFileChars,
     maxPackBudget,
     baseOverheadEstimate,
+    filesTotalChars: params.filesTotalChars,
   });
   return formatChangedFilesDiffXml(params.changedFiles, {
     baseOid: params.baseOid,

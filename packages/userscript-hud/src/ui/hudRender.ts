@@ -219,6 +219,7 @@ export function renderHudState({
       if (patch.reviewStatus === 'revision-pending') {
         const restoreBtn = createHudElement('button', 'hud-btn hud-btn-secondary', 'Restore');
         restoreBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
+        restoreBtn.disabled = isBusy;
         restoreBtn.onclick = () => {
           try {
             const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
@@ -232,6 +233,7 @@ export function renderHudState({
         const checkBtn = createHudElement('button', 'hud-btn hud-btn-secondary', 'Check');
         checkBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
         checkBtn.title = 'Check this patch only (dry-run)';
+        checkBtn.disabled = isBusy;
         checkBtn.onclick = () => {
           onCheckPatch?.(patch);
         };
@@ -245,6 +247,7 @@ export function renderHudState({
 
         const reviseBtn = createHudElement('button', 'hud-btn hud-btn-secondary', 'Revise');
         reviseBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
+        reviseBtn.disabled = isBusy;
         reviseBtn.onclick = () => {
           try {
             const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
