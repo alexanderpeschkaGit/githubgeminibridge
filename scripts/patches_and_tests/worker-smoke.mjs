@@ -6,6 +6,18 @@ const ROOT_DIR = process.cwd();
 const DEFAULT_LIVE_URL = 'https://gemini-git-bridge.sikanda.workers.dev';
 const DEFAULT_ACCOUNT2_URL = 'https://gemini-git-bridge-account2.sikanda.workers.dev';
 const DEFAULT_BASELINE_FILE = 'scripts/patches_and_tests/worker-baseline.json';
+const DEFAULT_HEALTH_RETRY_ATTEMPTS = 12;
+const DEFAULT_HEALTH_RETRY_DELAY_MS = 10_000;
+
+function readPositiveInt(value, fallback) {
+  const parsed = Number.parseInt(String(value ?? '').trim(), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function readNonNegativeInt(value, fallback) {
+  const parsed = Number.parseInt(String(value ?? '').trim(), 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
 
 function readArgValue(argv, flag) {
   for (let i = 0; i < argv.length; i += 1) {
@@ -43,6 +55,14 @@ export function parseSmokeOptions(argv = process.argv.slice(2), env = process.en
     env.CHECK_ACCOUNT2 === 'true' ||
     Boolean(account2UrlArg);
   const account2Url = account2UrlArg || DEFAULT_ACCOUNT2_URL;
+  const healthRetryAttempts = readPositiveInt(
+    readArgValue(argv, '--health-retry-attempts') || env.HEALTH_RETRY_ATTEMPTS,
+    DEFAULT_HEALTH_RETRY_ATTEMPTS
+  );
+  const healthRetryDelayMs = readNonNegativeInt(
+    readArgValue(argv, '--health-retry-delay-ms') || env.HEALTH_RETRY_DELAY_MS,
+    DEFAULT_HEALTH_RETRY_DELAY_MS
+  );
 
   return {
     liveUrl,
@@ -51,8 +71,14 @@ export function parseSmokeOptions(argv = process.argv.slice(2), env = process.en
     matchLocalVersion,
     expectedVersion,
     checkAccount2,
-    account2Url
+    account2Url,
+    healthRetryAttempts,
+    healthRetryDelayMs
   };
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function probeWorkerHealth(baseUrl, expectedVersion = '', fetchImpl = fetch) {
@@ -84,6 +110,33 @@ export async function probeWorkerHealth(baseUrl, expectedVersion = '', fetchImpl
   };
 }
 
+// Retries a live /health probe so a deploy that is still propagating
+// (Cloudflare returning the previous version for a short window) does not fail
+// the release pipeline. Intended for version-parity checks right after deploy.
+export async function probeWorkerHealthWithRetry(baseUrl, expectedVersion = '', fetchImpl = fetch, options = {}) {
+  const attempts = readPositiveInt(options.attempts, DEFAULT_HEALTH_RETRY_ATTEMPTS);
+  const delayMs = readNonNegativeInt(options.delayMs, DEFAULT_HEALTH_RETRY_DELAY_MS);
+  let last = { pass: false, error: 'not probed' };
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      last = await probeWorkerHealth(baseUrl, expectedVersion, fetchImpl);
+    } catch (err) {
+      last = { pass: false, error: err?.message || String(err) };
+    }
+    if (last.pass) {
+      return { ...last, attempts: attempt };
+    }
+    if (attempt < attempts) {
+      const versionNote = last.version ? ` (serving ${last.version}, expected ${expectedVersion})` : '';
+      console.log(`  [RETRY ${attempt}/${attempts}] ${baseUrl}/health not ready${versionNote}; waiting ${delayMs}ms...`);
+      await delay(delayMs);
+    }
+  }
+
+  return { ...last, attempts };
+}
+
 async function runProbe(id, name, fn) {
   try {
     const res = await fn();
@@ -97,6 +150,13 @@ async function main() {
   const options = parseSmokeOptions();
   const LIVE_URL = options.liveUrl;
   const OUTPUT_FILE = options.outputFile;
+  const probeLiveHealth = (url) =>
+    options.expectedVersion
+      ? probeWorkerHealthWithRetry(url, options.expectedVersion, fetch, {
+          attempts: options.healthRetryAttempts,
+          delayMs: options.healthRetryDelayMs
+        })
+      : probeWorkerHealth(url);
   console.log(`Running githubgeminibridge Smoke Suite (Root: ${ROOT_DIR})...`);
   if (options.expectedVersion) {
     console.log(`  Enforcing live /health version parity: v${options.expectedVersion}`);
@@ -208,7 +268,7 @@ async function main() {
 
   // Probe 5: Live Worker Health Endpoint Probe
   results.push(await runProbe(5, `Live Worker GET ${LIVE_URL}/health`, async () => {
-    return probeWorkerHealth(LIVE_URL, options.expectedVersion);
+    return probeLiveHealth(LIVE_URL);
   }));
 
   // Probe 6: Stage 1 Mixer Module & Filter/CDATA Contracts
@@ -1136,7 +1196,7 @@ async function main() {
   // Optional Probe 15: Account 2 Live Worker Health & Version Parity Probe
   if (options.checkAccount2) {
     results.push(await runProbe(15, `Live Worker Account 2 GET ${options.account2Url}/health`, async () => {
-      return probeWorkerHealth(options.account2Url, options.expectedVersion);
+      return probeLiveHealth(options.account2Url);
     }));
   }
 

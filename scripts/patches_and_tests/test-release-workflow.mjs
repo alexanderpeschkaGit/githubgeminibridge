@@ -348,9 +348,12 @@ try {
 // 4. Verify worker-smoke.mjs version-parity & dual-worker Account 2 probing
 // ---------------------------------------------------------------------------
 console.log('\n[4/4] Testing worker-smoke.mjs version-parity & Account 2 health probes...');
-const { parseSmokeOptions, probeWorkerHealth, readLocalEdgeWorkerVersion } = await import(
-  pathToFileURL(WORKER_SMOKE_PATH).href
-);
+const {
+  parseSmokeOptions,
+  probeWorkerHealth,
+  probeWorkerHealthWithRetry,
+  readLocalEdgeWorkerVersion,
+} = await import(pathToFileURL(WORKER_SMOKE_PATH).href);
 
 const localVer = readLocalEdgeWorkerVersion(ROOT);
 check(/^\d+\.\d+\.\d+$/.test(localVer), `readLocalEdgeWorkerVersion reads valid semver (${localVer})`);
@@ -422,6 +425,34 @@ const workerMissingSecret = await startHealthServer({
   hasGithubToken: false,
 });
 
+// Simulates Cloudflare serving the previous version for the first requests after
+// a deploy, then switching to the new version (propagation window).
+let propagatingRequests = 0;
+const workerPropagating = await new Promise((resolve) => {
+  const server = http.createServer((req, res) => {
+    if (req.url !== '/health') {
+      res.writeHead(404);
+      res.end();
+      return;
+    }
+    propagatingRequests += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        status: 'ok',
+        service: 'gemini-git-bridge',
+        version: propagatingRequests >= 3 ? '0.80.49' : '0.80.48',
+        hasBridgeSecret: true,
+        hasGithubToken: true,
+      })
+    );
+  });
+  server.listen(0, '127.0.0.1', () => {
+    const addr = server.address();
+    resolve({ server, url: `http://127.0.0.1:${addr.port}` });
+  });
+});
+
 try {
   const okRes = await probeWorkerHealth(worker1.url, '0.80.49');
   check(
@@ -440,11 +471,36 @@ try {
     secretFailRes.pass === false && secretFailRes.hasGithubToken === false,
     'probeWorkerHealth fails when a required Worker secret binding is missing'
   );
+
+  const retryRes = await probeWorkerHealthWithRetry(workerPropagating.url, '0.80.49', fetch, {
+    attempts: 5,
+    delayMs: 10,
+  });
+  check(
+    retryRes.pass === true && retryRes.version === '0.80.49' && retryRes.attempts === 3,
+    'probeWorkerHealthWithRetry waits out the deploy propagation window'
+  );
+
+  const retryGiveUpRes = await probeWorkerHealthWithRetry(worker2Stale.url, '0.80.49', fetch, {
+    attempts: 3,
+    delayMs: 5,
+  });
+  check(
+    retryGiveUpRes.pass === false && retryGiveUpRes.attempts === 3,
+    'probeWorkerHealthWithRetry fails after bounded attempts on a genuinely stale Worker'
+  );
+
+  const defaultRetryOpts = parseSmokeOptions([], {}, ROOT);
+  check(
+    defaultRetryOpts.healthRetryAttempts > 1 && defaultRetryOpts.healthRetryDelayMs > 0,
+    'smoke options expose bounded health retry defaults for release deployments'
+  );
 } finally {
   await Promise.all([
     new Promise((r) => worker1.server.close(r)),
     new Promise((r) => worker2Stale.server.close(r)),
     new Promise((r) => workerMissingSecret.server.close(r)),
+    new Promise((r) => workerPropagating.server.close(r)),
   ]);
 }
 
