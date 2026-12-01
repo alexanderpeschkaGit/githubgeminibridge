@@ -62,7 +62,7 @@ Worker lokal entwickeln oder deployen:
 # Lokale Entwicklung
 npx wrangler dev
 
-# Auf Cloudflare deployen
+# Auf Cloudflare deployen (nur Worker, ohne Build/Test/Release)
 npx wrangler deploy
 ```
 
@@ -81,6 +81,18 @@ npm run build
 1. Tampermonkey/Violentmonkey installieren
 2. Öffne [`gemini-bridge.user.js`](./gemini-bridge.user.js) im Browser – Tampermonkey bietet direkt die Installation an
 3. Nach der Installation öffne Gemini oder AI Studio und konfiguriere im HUD: Worker-URL, Bridge-Secret, Repository und Branch
+
+## Release / Deploy (kanonisch)
+
+**Kanonischer lokaler Release-Pfad:** [`release-all.bat`](./release-all.bat) → [`scripts/deploy-all.mjs`](./scripts/deploy-all.mjs)
+
+```bat
+release-all.bat
+```
+
+Die Pipeline führt in Reihenfolge aus: Userscript-Bump+Build (Lockstep-Versionen), Edge-Worker+Local-CLI-Build, lokale Regressionen, Deploy Worker 1+2, Live-Smoke inkl. Account-2-Parität, gezieltes `git add/commit/push` auf den aktuellen Branch. Bei Detached HEAD bricht die Pipeline vor dem Release ab.
+
+**Deploy-only-Shortcut:** [`deploy-worker.bat`](./deploy-worker.bat) deployt nur beide Cloudflare Worker (`gemini-git-bridge` + `gemini-git-bridge-account2`) ohne Build, Tests, Version-Bump oder Git-Operationen. Nur verwenden, wenn Build/Test/Artefakte bereits aktuell sind.
 
 ## Beta-Status
 
