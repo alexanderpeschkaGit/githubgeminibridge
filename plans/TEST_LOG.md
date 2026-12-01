@@ -835,3 +835,10 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261201105637-1sac / Plan 25 v1.0.4] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed; Probe 5 live /health PASS; Probe 10 0 active .ts files >= 500 lines & bundle parity PASS)
 [plan-20261201105637-1sac / Plan 25 v1.0.4] git diff --check & hygiene grep: PASS (0 whitespace/conflict errors; 0 `file:///y:` links in AGENTS.md; 0 `?key=` matches in edge-worker/src and local-cli/src)
 [plan-20261201105637-1sac / Plan 25 v1.0.4] GESAMTSTATUS: PASS (waves 1-3 committed as 19f34eb, dbd2882, 8fceccb; git push & deploy held per Hard Stop)
+
+[plan-20261201160741-ag4k / edge-worker v1.0.5] npm --prefix packages/edge-worker|userscript-hud|local-cli run typecheck: PASS (0 errors across all 3 packages; edge-worker re-verified after 1.0.5 bump)
+[plan-20261201160741-ag4k / edge-worker v1.0.5] node scripts/patches_and_tests/test-only-last-commits-diff.mjs: PASS (AI Studio 320k/40k headroom expansion, 80k/20k tight-file fallback, Gemini 48k/6k parity, handleMixRequest 220k multi-file diff without truncation)
+[plan-20261201160741-ag4k / edge-worker v1.0.5] node scripts/patches_and_tests/run-regressions.mjs: PASS (29/29 suites passed, exit 0; live /health probe excluded by design)
+[plan-20261201160741-ag4k / edge-worker v1.0.5] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed incl. Probe 5 live /health and Probe 10 < 500 lines modularity check; re-verified after 1.0.5 bump)
+[plan-20261201160741-ag4k / edge-worker v1.0.5] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
+[plan-20261201160741-ag4k / edge-worker v1.0.5] GESAMTSTATUS: PASS (checkpoint commit faebe6a on main; git push & npx wrangler deploy held per Hard Stop)
