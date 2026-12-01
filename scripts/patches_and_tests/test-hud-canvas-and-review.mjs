@@ -1204,7 +1204,7 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
     assert.equal(globalThis.GM_getValue('head_oid', ''), normalHeadOid, 'normal mix persists head_oid');
     assert.equal(
       globalThis.GM_getValue('head_oid_scope', ''),
-      'alexanderpeschkaGit/DemoRepo@main',
+      'alexanderpeschkagit/demorepo#main',
       'normal mix persists scoped head_oid_scope'
     );
     assert.equal(oidBadge.textContent, normalHeadOid, 'normal mix renders dom.oidBadge with res.headOid');
@@ -1235,7 +1235,7 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
     assert.equal(globalThis.GM_getValue('head_oid', ''), onlyModeHeadOid, 'onlyLastCommits mix persists head_oid');
     assert.equal(
       globalThis.GM_getValue('head_oid_scope', ''),
-      'alexanderpeschkaGit/DemoRepo@main',
+      'alexanderpeschkagit/demorepo#main',
       'onlyLastCommits mix persists scoped head_oid_scope'
     );
     assert.equal(oidBadge.textContent, onlyModeHeadOid, 'onlyLastCommits mix renders dom.oidBadge with res.headOid');

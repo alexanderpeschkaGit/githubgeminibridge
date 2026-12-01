@@ -297,12 +297,12 @@ const contentFiles = (xml) =>
   assert.equal(result.xmlContent.includes('<volatile_files>'), false, 'only-mode omits <volatile_files>');
   assert.deepEqual(
     contentFiles(result.xmlContent).sort(),
-    ['.repomixignore', CHANGED_ONE, CHANGED_TWO].sort(),
-    'only changed tarball files (plus the ignore config) are emitted'
+    [CHANGED_ONE, CHANGED_TWO].sort(),
+    'only changed tarball files are emitted (.repomixignore stays parse-only)'
   );
   assert.equal(result.xmlContent.includes(`<file path="${UNCHANGED}"><![CDATA[`), false, 'unchanged file content is excluded');
   const tree = result.xmlContent.match(/<file_tree>\n([\s\S]*?)\n<\/file_tree>/)[1];
-  assert.ok(tree.includes(CHANGED_ONE) && tree.includes(CHANGED_TWO) && tree.includes('.repomixignore'), 'file_tree lists only included files');
+  assert.ok(tree.includes(CHANGED_ONE) && tree.includes(CHANGED_TWO) && !tree.includes('.repomixignore'), 'file_tree lists only included files');
   assert.equal(tree.includes(UNCHANGED), false, 'file_tree omits unchanged files');
   assert.equal(result.stats.changedFileCount, 3, 'changedFileCount reports the union of changed paths');
   assert.equal(result.stats.recentCommitsCount, 2, 'metadata commit count is reported');
@@ -363,7 +363,7 @@ const contentFiles = (xml) =>
   assert.equal(detailCalls.length, 0, 'first-page compare issues zero detail calls');
   assert.deepEqual(
     contentFiles(result.xmlContent).sort(),
-    ['.repomixignore', CHANGED_ONE].sort(),
+    [CHANGED_ONE].sort(),
     'collects only first-page changed files'
   );
   console.log('PASS: compare Link rel="next" is ignored (first page only)');
@@ -381,7 +381,7 @@ const contentFiles = (xml) =>
   assert.equal(detailCalls.length, 0);
   assert.deepEqual(
     contentFiles(result.xmlContent).sort(),
-    ['.repomixignore', CHANGED_ONE, CHANGED_TWO].sort(),
+    [CHANGED_ONE, CHANGED_TWO].sort(),
     'includes both filename and previous_filename on renames'
   );
   assert.equal(result.stats.changedFileCount, 2);

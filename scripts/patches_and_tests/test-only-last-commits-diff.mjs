@@ -48,7 +48,25 @@ function writeOctal(buffer, offset, length, value) {
 
 function tarHeader({ name, size, typeflag }) {
   const header = Buffer.alloc(512, 0);
-  header.write(name, 0, 100, 'utf8');
+  let tarName = name;
+  let tarPrefix = '';
+  if (Buffer.byteLength(name, 'utf8') > 100) {
+    let splitIdx = name.lastIndexOf('/');
+    while (splitIdx > 0 && Buffer.byteLength(name.slice(splitIdx + 1), 'utf8') <= 100) {
+      const candidatePrefix = name.slice(0, splitIdx);
+      const candidateName = name.slice(splitIdx + 1);
+      if (Buffer.byteLength(candidatePrefix, 'utf8') <= 155) {
+        tarPrefix = candidatePrefix;
+        tarName = candidateName;
+        break;
+      }
+      splitIdx = name.lastIndexOf('/', splitIdx - 1);
+    }
+  }
+  header.write(tarName, 0, 100, 'utf8');
+  if (tarPrefix) {
+    header.write(tarPrefix, 345, 155, 'utf8');
+  }
   writeOctal(header, 100, 8, 0o644);
   writeOctal(header, 108, 8, 0);
   writeOctal(header, 116, 8, 0);
@@ -788,7 +806,7 @@ try {
     },
     'token'
   );
-  assert.equal(webhookMixRes.status, 'OK');
+  assert.equal(webhookMixRes.status, 'OK', webhookMixRes.errorMessage || 'webhookMixRes status should be OK');
   assert.deepEqual(calls, { tarball: 1, list: 1, compare: 1, detail: 0 }, '0 extra GitHub calls for conventional test discovery');
   assert.ok(webhookMixRes.xmlContent.includes('scripts/patches_and_tests/test-webhook-worker.mjs'), 'includes test-webhook-worker.mjs');
   assert.equal(webhookMixRes.xmlContent.includes('scripts/patches_and_tests/worker-smoke.mjs'), false, 'excludes worker-smoke.mjs');
