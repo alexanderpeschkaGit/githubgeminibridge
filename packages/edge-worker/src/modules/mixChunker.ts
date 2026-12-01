@@ -131,12 +131,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
     input.maxChunkBytes === undefined &&
     input.maxChunkTokens === undefined;
 
-  const effectiveMaxChars = Math.min(
-    maxChunkChars,
-    maxChunkBytes,
-    maxChunkTokens * 4,
-    limits.hardLimit
-  );
+  const effectiveMaxChars = Math.min(maxChunkChars, maxChunkBytes, maxChunkTokens * 4, limits.hardLimit);
   // Absolute ceiling: a user budget may tighten but never raise the platform hard limit.
   const maxPackBudget = canEscalateBudget ? limits.hardLimit : effectiveMaxChars;
 
@@ -149,12 +144,9 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   for (const f of files) {
     const fileXml = formatFileXml(f);
     const fits = canFileFitContinuationPart({
-      owner, repo, branch, headOid,
-      maxParts: limits.maxParts,
-      file: { path: f.path, content: f.content, fileXml },
-      maxPartChars: maxPackBudget,
+      owner, repo, branch, headOid, maxParts: limits.maxParts,
+      file: { path: f.path, content: f.content, fileXml }, maxPartChars: maxPackBudget,
     });
-
     if (!fits) {
       omitted.push({ path: f.path, reason: 'file_over_hard_limit', chars: f.content.length });
       continue;
@@ -213,20 +205,14 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   // 3. Single-part fast path
   if (splitOutput !== true && omitted.length === 0 && part1OverheadChars + rawFilesChars <= limits.hardLimit) {
     const singleRawXml = buildPartXml({
-      owner, repo, branch, headOid,
-      instructionsText: part1Instructions,
-      recentCommitsText: cappedRecentCommitsText || undefined,
-      diffText: part1DiffText,
-      treeText: fullTreeXml,
-      fileXmlList: validFiles.map((f) => f.fileXml),
+      owner, repo, branch, headOid, instructionsText: part1Instructions,
+      recentCommitsText: cappedRecentCommitsText || undefined, diffText: part1DiffText,
+      treeText: fullTreeXml, fileXmlList: validFiles.map((f) => f.fileXml),
     });
 
     const single = fitPart({
-      instructionsText: part1Instructions,
-      metadata: cappedRecentCommitsText,
-      diffText: part1DiffText,
-      treeText: fullTreeXml,
-      fileEntries: validFiles,
+      instructionsText: part1Instructions, metadata: cappedRecentCommitsText,
+      diffText: part1DiffText, treeText: fullTreeXml, fileEntries: validFiles,
     });
 
     const shouldSplit =
@@ -256,17 +242,11 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   function partitionFiles(budgetChars: number, source: FsEntry[] = validFiles, part1ReserveChars = 0) {
     const partBudget = Math.min(budgetChars, maxPackBudget, limits.hardLimit);
     return packFilesIntoBuckets({
-      owner, repo, branch, headOid,
-      maxParts: limits.maxParts,
-      partBudget,
-      part1Instructions,
-      part1Notice: part1Extras.notice || undefined,
-      part1RecentCommits: cappedRecentCommitsText || undefined,
-      part1Diff: part1DiffText,
-      part1TreeText: fullTreeXml,
-      part1Manifest: part1Extras.manifest || undefined,
-      part1ReserveChars,
-      files: source,
+      owner, repo, branch, headOid, maxParts: limits.maxParts, partBudget,
+      part1Instructions, part1Notice: part1Extras.notice || undefined,
+      part1RecentCommits: cappedRecentCommitsText || undefined, part1Diff: part1DiffText,
+      part1TreeText: fullTreeXml, part1Manifest: part1Extras.manifest || undefined,
+      part1ReserveChars, files: source,
     });
   }
 
@@ -317,7 +297,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
     keptFiles = selection.kept;
     omitted.push(...selection.omitted);
     if (keptFiles.length === 0) {
-      throw new Error(`RepoMix cannot include any file within ${limits.maxParts} parts and the ${limits.hardLimit}-character limit.`);
+      throw new Error(`RepoMix cannot include any file within ${limits.maxParts} parts and the ${maxPackBudget}-character limit.`);
     }
     const keptPaths = new Set(keptFiles.map((file) => file.path));
     fullTreeXml = capFileTree(treeEntries.filter((entry) => keptPaths.has(entry)), maxTreeChars);
@@ -401,7 +381,6 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
     const bucket = chunkBuckets[i];
     const partNum = i + 1;
     const partTreeText = i === 0 ? fullTreeXml : '';
-
     const partInstructions = partNum === 1 ? part1Instructions : CONTINUATION_MIX_INSTRUCTIONS(partNum, totalParts);
 
     const fitted = fitPart({
@@ -448,14 +427,10 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   }
 
   const truncation = buildMixTruncation({
-    omitted,
-    requiredParts,
-    maxParts: limits.maxParts,
-    includedFiles: emittedFileCount,
-    totalFiles: files.length,
+    omitted, requiredParts, maxParts: limits.maxParts,
+    includedFiles: emittedFileCount, totalFiles: files.length,
     enableContinuation: input.enableContinuation,
-    continuationPartsCount,
-    continuationFilesCount,
+    continuationPartsCount, continuationFilesCount,
   });
 
   return {
