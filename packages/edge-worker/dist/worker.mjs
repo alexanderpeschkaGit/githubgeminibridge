@@ -2598,7 +2598,8 @@ var PLATFORM_MIX_LIMITS = {
     maxContinuationParts: 40,
     maxTreeChars: 14e3,
     maxDiffChars: 24e3,
-    maxDiffFileChars: 6e3
+    maxDiffFileChars: 6e3,
+    maxDiffHeadroomChars: 48e3
   },
   aistudio: {
     platform: "aistudio",
@@ -2610,7 +2611,9 @@ var PLATFORM_MIX_LIMITS = {
     maxContinuationParts: 100,
     maxTreeChars: 4e4,
     maxDiffChars: 8e4,
-    maxDiffFileChars: 2e4
+    maxDiffFileChars: 2e4,
+    maxDiffHeadroomChars: 32e4,
+    maxDiffFileHeadroomChars: 4e4
   }
 };
 function getPlatformMixLimits(platform) {
@@ -3602,9 +3605,13 @@ function computeEffectiveDiffBudget(params) {
   if (typeof params.filesTotalChars === "number" && params.filesTotalChars >= 0) {
     const remainingAfterFiles = remaining - params.filesTotalChars;
     if (remainingAfterFiles > params.platformMaxDiffChars) {
+      const headroomCap = Math.max(
+        params.platformMaxDiffChars,
+        params.platformMaxDiffHeadroomChars ?? params.platformMaxDiffChars * 2
+      );
       const expandedMaxChars = Math.min(
         Math.floor(remainingAfterFiles * 0.6),
-        params.platformMaxDiffChars * 2,
+        headroomCap,
         Math.floor(remaining * 0.4)
       );
       maxChars = Math.max(baseMaxChars, expandedMaxChars);
@@ -3613,7 +3620,8 @@ function computeEffectiveDiffBudget(params) {
   if (maxChars < MIN_EFFECTIVE_DIFF_CHARS) {
     return { maxChars: 0, maxFileChars: 0 };
   }
-  const maxFileChars = Math.min(params.platformMaxFileChars, Math.max(500, Math.floor(maxChars * 0.5)));
+  const maxFileCap = maxChars > params.platformMaxDiffChars ? params.platformMaxDiffFileHeadroomChars ?? params.platformMaxFileChars : params.platformMaxFileChars;
+  const maxFileChars = Math.min(maxFileCap, Math.max(500, Math.floor(maxChars * 0.5)));
   return { maxChars, maxFileChars };
 }
 function cleanRepoPath(rawPath) {
@@ -3842,6 +3850,8 @@ function buildScopedDiffXmlForMix(params) {
   const diffBudget = computeEffectiveDiffBudget({
     platformMaxDiffChars: limits.maxDiffChars,
     platformMaxFileChars: limits.maxDiffFileChars,
+    platformMaxDiffHeadroomChars: limits.maxDiffHeadroomChars,
+    platformMaxDiffFileHeadroomChars: limits.maxDiffFileHeadroomChars,
     maxPackBudget,
     baseOverheadEstimate,
     filesTotalChars: params.filesTotalChars
