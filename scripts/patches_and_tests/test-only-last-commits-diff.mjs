@@ -517,6 +517,50 @@ const mixSerializer = await import(await bundleUrl('packages/edge-worker/src/mod
     capMetadataFn: mixChunker.capRecentCommitsText,
   });
   assert.equal(keptDiff.diffDropped, false, 'fitPartXml returns diffDropped: false when diffText fits');
+
+  // Tight custom maxChunkChars (< limits.hardLimit): fitPart must obey maxPackBudget and drop diffText cleanly instead of throwing
+  const tightDiffXml = `<changed_files_diff base="${BASE_OID}" head="${HEAD_OID}" commitCount="1" truncated="false" capped="false">\n  <file path="src/tight.ts" status="modified"><![CDATA[${'D'.repeat(13_500)}]]></file>\n</changed_files_diff>`;
+  const tightSingleFile = [{ path: 'src/tight.ts', content: 'export const tight = "' + 'T'.repeat(2_000) + '";\n' }];
+  const tightResult = mixChunker.buildChunkedMixXml({
+    owner: 'test',
+    repo: 'repo',
+    branch: 'main',
+    headOid: HEAD_OID,
+    fileTreeEntries: ['src/tight.ts'],
+    files: tightSingleFile,
+    diffText: tightDiffXml,
+    extraInstructions: [mixDiff.DIFF_REVIEW_INSTRUCTION],
+    maxChunkChars: 15_000,
+  });
+  assert.equal(tightResult.diffDropped, true, 'tight maxChunkChars=15_000 drops oversized diffText cleanly instead of throwing');
+  assert.ok(tightResult.xmlContent.length <= 15_000, `tight maxChunkChars output stays <= 15_000 (got ${tightResult.xmlContent.length})`);
+  assert.equal(tightResult.xmlContent.includes('<changed_files_diff'), false, 'dropped diff is omitted from tight-budget XML');
+  assert.ok(tightResult.xmlContent.includes('src/tight.ts'), 'file content survives after tight-budget diff drop');
+
+  const tightMultiFiles = [
+    { path: 'src/tight-a.ts', content: 'export const tightA = "' + 'A'.repeat(6_500) + '";\n' },
+    { path: 'src/tight-b.ts', content: 'export const tightB = "' + 'B'.repeat(6_500) + '";\n' },
+  ];
+  const tightMultiResult = mixChunker.buildChunkedMixXml({
+    owner: 'test',
+    repo: 'repo',
+    branch: 'main',
+    headOid: HEAD_OID,
+    fileTreeEntries: ['src/tight-a.ts', 'src/tight-b.ts'],
+    files: tightMultiFiles,
+    diffText: tightDiffXml,
+    extraInstructions: [mixDiff.DIFF_REVIEW_INSTRUCTION],
+    maxChunkChars: 15_000,
+  });
+  assert.equal(tightMultiResult.isChunked, true, '2-file tight maxChunkChars=15_000 partitions across multiple parts');
+  assert.equal(tightMultiResult.diffDropped, true, '2-file tight maxChunkChars=15_000 drops oversized diffText during multi-part packing');
+  assert.equal(tightMultiResult.parts?.length, 2, '2-file tight maxChunkChars=15_000 packs both 6.5k files into 2 parts');
+  assert.ok(
+    tightMultiResult.parts.every((p) => p.xmlContent.length <= 15_000),
+    'every part in 2-file tight maxChunkChars=15_000 stays <= 15_000 chars'
+  );
+  assert.equal(tightMultiResult.xmlContent.includes('<changed_files_diff'), false, 'dropped diff is omitted from Part 1 in multi-part tight mix');
+
   console.log('PASS: platform limits, headroom expansion, tight maxChunkChars=15_000 truncation, and fitPartXml diff drop safety');
 }
 
