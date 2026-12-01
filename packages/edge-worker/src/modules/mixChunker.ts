@@ -206,7 +206,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
       instructionsText: params.instructionsText, truncationNoticeText: params.truncationNoticeText,
       metadata: params.metadata, diffText: params.diffText, treeText: params.treeText,
       omittedManifestText: params.omittedManifestText, fileEntries: params.fileEntries,
-      hardLimit: limits.hardLimit, capMetadataFn: capRecentCommitsText,
+      hardLimit: Math.min(maxPackBudget, limits.hardLimit), capMetadataFn: capRecentCommitsText,
     });
   }
 
