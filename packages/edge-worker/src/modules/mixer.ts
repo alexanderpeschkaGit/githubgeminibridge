@@ -13,7 +13,7 @@ import {
   DIFF_REVIEW_INSTRUCTION,
   type ChangedFileDiff,
 } from './mixDiff';
-import { expandRelatedPaths } from './mixRelated';
+import { createRelatedTestMatcher, expandRelatedPaths } from './mixRelated';
 import { capFileTree } from './mixSelection';
 import { fetchOnlyLastCommits, fetchRecentCommitsAndVolatileFiles } from './recentCommits';
 import { describeTarballAuthFailure, describeTarballNotFound } from './mixerTarErrors';
@@ -60,7 +60,8 @@ export async function handleMixRequest(
 
   let onlyPaths: ReadonlySet<string> | undefined;
   let changedSet: ReadonlySet<string> | undefined;
-  let relatedSet: ReadonlySet<string> | undefined;
+  let relatedSet: Set<string> | undefined;
+  let relatedTestMatcher: ((normalizedPath: string) => number) | undefined;
   let onlyCommitsText = '';
   let onlyCommitsCount = 0;
   let changedFilesCapped = false;
@@ -107,6 +108,7 @@ export async function handleMixRequest(
     }
     changedSet = new Set(changedPaths);
     relatedSet = includeRelatedFiles ? new Set(expandRelatedPaths(changedPaths)) : new Set<string>();
+    relatedTestMatcher = includeRelatedFiles ? createRelatedTestMatcher(changedPaths) : undefined;
     onlyPaths = relatedSet.size > 0 ? new Set([...changedPaths, ...relatedSet]) : changedSet;
     onlyCommitsText = commitsResult.xmlContent;
     onlyCommitsCount = commitsResult.commits.length;
@@ -164,6 +166,7 @@ export async function handleMixRequest(
       disableRepomixIgnoreCf: req.disableRepomixIgnoreCf === true,
       onlyPaths,
       includeFiles: includeFileSet,
+      matchRelatedTest: relatedTestMatcher,
     });
   } catch (err: any) {
     if (err instanceof TarScanError) {
@@ -176,6 +179,12 @@ export async function handleMixRequest(
       };
     }
     throw err;
+  }
+
+  if (scan.matchedRelatedTestPaths?.length && relatedSet) {
+    for (const matchedPath of scan.matchedRelatedTestPaths) {
+      relatedSet.add(normalizeRepoPath(matchedPath));
+    }
   }
 
   let headOid = scan.headOid;

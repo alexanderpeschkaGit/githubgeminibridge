@@ -12,6 +12,7 @@ export interface TarScanOptions {
   disableRepomixIgnoreCf?: boolean;
   onlyPaths?: ReadonlySet<string>;
   includeFiles?: ReadonlySet<string>;
+  matchRelatedTest?: (normalizedPath: string) => number;
 }
 
 export interface TarScanResult {
@@ -21,6 +22,7 @@ export interface TarScanResult {
   skippedFiles?: Array<{ path: string; reason: 'too_large' | 'stream_cap'; bytes?: number; chars?: number }>;
   missingIncludePaths?: string[];
   ignorePatterns?: string[];
+  matchedRelatedTestPaths?: string[];
 }
 
 /**
@@ -96,6 +98,49 @@ export function isDefaultIgnoredPath(normalizedPath: string): boolean {
 }
 
 /**
+ * Checks whether a normalized repo-relative path points to `.repomixignore` or `.repomixignore.cf`.
+ */
+export function isIgnoreConfigPath(normalizedPath: string): boolean {
+  const canonical = normalizeRepoPath(normalizedPath);
+  return canonical === '.repomixignore' || canonical === '.repomixignore.cf';
+}
+
+/**
+ * Checks whether a path would be selected under the caller's `includePaths`,
+ * `onlyPaths`, and `includeFiles` filters (used to keep active ignore files
+ * parse-only unless explicitly selected).
+ */
+export function matchesSelectionFilters(
+  normalizedPath: string,
+  includePaths?: string[],
+  onlyPaths?: ReadonlySet<string>,
+  includeFiles?: ReadonlySet<string>
+): boolean {
+  const canonical = normalizeRepoPath(normalizedPath);
+  if (!canonical) {
+    return false;
+  }
+  if (includeFiles?.has(canonical) === true) {
+    return true;
+  }
+  if (includePaths && includePaths.length > 0) {
+    const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
+    if (negativeExcludes.length > 0 && matchesIgnorePattern(canonical, negativeExcludes)) {
+      return false;
+    }
+    if (positiveIncludes.length > 0 && !positiveIncludes.some((prefix) => canonical.startsWith(prefix))) {
+      return false;
+    }
+  }
+  if (onlyPaths && onlyPaths.size > 0) {
+    if (!onlyPaths.has(canonical)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Filter decision helper to avoid allocating buffer or string memory for ignored entries.
  * Evaluates TAR entry metadata at the 512-byte header level.
  */
@@ -105,7 +150,12 @@ export function shouldSkipTarEntry(
   typeflag: string,
   includePaths?: string[],
   onlyPaths?: ReadonlySet<string>,
-  includeFiles?: ReadonlySet<string>
+  includeFiles?: ReadonlySet<string>,
+  options?: {
+    disableRepomixIgnore?: boolean;
+    disableRepomixIgnoreCf?: boolean;
+    matchRelatedTest?: (normalizedPath: string) => number;
+  }
 ): { skip: boolean; reason?: 'DIR_OR_NON_FILE' | 'IGNORED_PATH' | 'OVERSIZED' | 'NOT_INCLUDED' | 'GENERATED_BUNDLE' } {
   // 1. Directories, extended headers or non-regular files
   // In POSIX/USTAR tar: '0', '', '\0' are regular files. '5' is directory, 'g' PAX global, 'x' PAX extended.
@@ -127,6 +177,9 @@ export function shouldSkipTarEntry(
 
   const canonicalPath = normalizeRepoPath(normalized);
   const explicitlyIncluded = includeFiles?.has(canonicalPath) === true;
+  const isActiveIgnoreConfig =
+    (canonicalPath === '.repomixignore' && options?.disableRepomixIgnore !== true) ||
+    (canonicalPath === '.repomixignore.cf' && options?.disableRepomixIgnoreCf !== true);
 
   const segments = normalized.split('/');
   const filename = segments[segments.length - 1];
@@ -143,7 +196,7 @@ export function shouldSkipTarEntry(
 
     // 6. Whitelist / Negation includePaths filter
     if (includePaths && includePaths.length > 0) {
-      if (normalized !== '.repomixignore.cf' && normalized !== '.repomixignore') {
+      if (!isActiveIgnoreConfig) {
         const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
         if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
           return { skip: true, reason: 'IGNORED_PATH' };
@@ -158,8 +211,11 @@ export function shouldSkipTarEntry(
     }
 
     if (onlyPaths && onlyPaths.size > 0) {
-      if (normalized !== '.repomixignore.cf' && normalized !== '.repomixignore') {
-        if (!onlyPaths.has(normalized)) {
+      if (!isActiveIgnoreConfig) {
+        if (
+          !onlyPaths.has(normalized) &&
+          !(options?.matchRelatedTest && options.matchRelatedTest(normalized) > 0)
+        ) {
           return { skip: true, reason: 'NOT_INCLUDED' };
         }
       }

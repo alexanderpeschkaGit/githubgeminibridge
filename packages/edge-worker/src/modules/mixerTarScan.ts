@@ -6,11 +6,13 @@ import {
   partitionIncludeExcludePaths,
 } from '../utils/tarUtils';
 import { normalizeRepoPath } from '../../../../shared/repoPaths';
+import { MAX_RELATED_TEST_FILES, MAX_RELATED_TEST_SCAN_CANDIDATES } from './mixRelated';
 import {
   type TarScanOptions,
   type TarScanResult,
   TarScanError,
   MAX_TOTAL_TAR_BYTES,
+  matchesSelectionFilters,
   shouldSkipTarEntry,
   extractHeadOidFromPaxHeader,
 } from './mixerTarFilters';
@@ -26,9 +28,13 @@ export async function scanTarGzipStream(
   includePaths?: string[],
   options?: TarScanOptions
 ): Promise<TarScanResult> {
-  const isActiveIgnoreConfig = (path: string): boolean =>
-    (path === '.repomixignore' && options?.disableRepomixIgnore !== true) ||
-    (path === '.repomixignore.cf' && options?.disableRepomixIgnoreCf !== true);
+  const isActiveIgnoreConfig = (path: string): boolean => {
+    const canonical = normalizeRepoPath(path);
+    return (
+      (canonical === '.repomixignore' && options?.disableRepomixIgnore !== true) ||
+      (canonical === '.repomixignore.cf' && options?.disableRepomixIgnoreCf !== true)
+    );
+  };
   const isExplicitlyIncluded = (path: string): boolean =>
     options?.includeFiles?.has(normalizeRepoPath(path)) === true;
   const decompressedStream = stream.pipeThrough(new DecompressionStream('gzip'));
@@ -43,6 +49,7 @@ export async function scanTarGzipStream(
   const fileTreeEntries: string[] = [];
   const files: { path: string; content: string; bytes?: number }[] = [];
   const dynamicIgnorePatterns: string[] = [];
+  const relatedTestCandidates: Array<{ path: string; score: number }> = [];
   const textDecoder = new TextDecoder();
   const skippedFiles: Array<{ path: string; reason: 'too_large' | 'stream_cap'; bytes?: number; chars?: number }> = [];
   let totalCollectedBytes = 0;
@@ -226,7 +233,12 @@ export async function scanTarGzipStream(
         typeflag,
         includePaths,
         options?.onlyPaths,
-        options?.includeFiles
+        options?.includeFiles,
+        {
+          disableRepomixIgnore: options?.disableRepomixIgnore,
+          disableRepomixIgnoreCf: options?.disableRepomixIgnoreCf,
+          matchRelatedTest: options?.matchRelatedTest,
+        }
       );
 
       if (filterDecision.skip) {
@@ -241,12 +253,28 @@ export async function scanTarGzipStream(
       }
 
       const isIgnoreConfig = isActiveIgnoreConfig(relPath);
-        if (!isIgnoreConfig && totalCollectedBytes + size > MAX_TOTAL_TAR_BYTES) {
-          fileTreeEntries.push(`${relPath} [SKIPPED: total mix >24MB]`);
-          skippedFiles.push({ path: relPath, reason: 'stream_cap', bytes: size });
-          await discardBytes(paddedSize);
-          continue;
-        }
+      const canonicalPath = normalizeRepoPath(relPath);
+      const relatedTestScore =
+        !isIgnoreConfig &&
+        !isExplicitlyIncluded(relPath) &&
+        options?.onlyPaths &&
+        options.onlyPaths.size > 0 &&
+        !options.onlyPaths.has(canonicalPath) &&
+        options.matchRelatedTest
+          ? options.matchRelatedTest(canonicalPath)
+          : 0;
+
+      if (relatedTestScore > 0 && relatedTestCandidates.length >= MAX_RELATED_TEST_SCAN_CANDIDATES) {
+        await discardBytes(paddedSize);
+        continue;
+      }
+
+      if (!isIgnoreConfig && totalCollectedBytes + size > MAX_TOTAL_TAR_BYTES) {
+        fileTreeEntries.push(`${relPath} [SKIPPED: total mix >24MB]`);
+        skippedFiles.push({ path: relPath, reason: 'stream_cap', bytes: size });
+        await discardBytes(paddedSize);
+        continue;
+      }
 
       // Read file content
       const fileBytes = await readEntryBytes(size, paddedSize);
@@ -259,7 +287,7 @@ export async function scanTarGzipStream(
       }
 
       // Dynamically load ignore rules from .repomixignore.cf or .repomixignore
-      if (isActiveIgnoreConfig(relPath)) {
+      if (isIgnoreConfig) {
         const newPatterns = parseIgnoreLines(content);
         if (newPatterns.length > 0) {
           dynamicIgnorePatterns.push(...newPatterns);
@@ -276,6 +304,9 @@ export async function scanTarGzipStream(
             }
           }
         }
+        if (!matchesSelectionFilters(relPath, includePaths, options?.onlyPaths, options?.includeFiles)) {
+          continue;
+        }
       }
 
       if (
@@ -286,6 +317,9 @@ export async function scanTarGzipStream(
         continue;
       }
 
+      if (relatedTestScore > 0) {
+        relatedTestCandidates.push({ path: relPath, score: relatedTestScore });
+      }
       totalCollectedBytes += size;
       fileTreeEntries.push(relPath);
       files.push({ path: relPath, content, bytes: size });
@@ -300,6 +334,37 @@ export async function scanTarGzipStream(
     }
   }
 
+  let matchedRelatedTestPaths: string[] | undefined;
+  if (relatedTestCandidates.length > 0) {
+    const survivingFilePaths = new Set(files.map((f) => normalizeRepoPath(f.path)));
+    const survivingCandidates = relatedTestCandidates
+      .filter((c) => survivingFilePaths.has(normalizeRepoPath(c.path)))
+      .sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+    const kept = survivingCandidates.slice(0, MAX_RELATED_TEST_FILES);
+    const prunedSet = new Set(
+      survivingCandidates.slice(MAX_RELATED_TEST_FILES).map((c) => normalizeRepoPath(c.path))
+    );
+
+    if (prunedSet.size > 0) {
+      for (let i = files.length - 1; i >= 0; i--) {
+        if (prunedSet.has(normalizeRepoPath(files[i].path))) {
+          files.splice(i, 1);
+        }
+      }
+      for (let i = fileTreeEntries.length - 1; i >= 0; i--) {
+        const entryPath = fileTreeEntries[i].replace(/\s+\[SKIPPED:.*\]$/, '');
+        if (prunedSet.has(normalizeRepoPath(entryPath))) {
+          fileTreeEntries.splice(i, 1);
+        }
+      }
+    }
+
+    if (kept.length > 0) {
+      matchedRelatedTestPaths = kept.map((c) => normalizeRepoPath(c.path));
+    }
+  }
+
   return {
     headOid,
     fileTreeEntries,
@@ -307,5 +372,6 @@ export async function scanTarGzipStream(
     skippedFiles: skippedFiles.length > 0 ? skippedFiles : undefined,
     ...(pendingIncludes.size > 0 ? { missingIncludePaths: [...pendingIncludes] } : {}),
     ...(dynamicIgnorePatterns.length > 0 ? { ignorePatterns: dynamicIgnorePatterns } : {}),
+    ...(matchedRelatedTestPaths ? { matchedRelatedTestPaths } : {}),
   };
 }
