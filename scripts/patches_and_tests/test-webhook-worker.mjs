@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { createRequire } from 'module';
 import { fileURLToPath, pathToFileURL } from 'url';
 
@@ -301,7 +302,7 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
     platform: 'node'
   });
   const whUrl = `data:text/javascript;base64,${Buffer.from(whBuild.outputFiles[0].text).toString('base64')}`;
-  const { handleGithubWebhookRequest, postGithubComment, resolveSafeGithubCommentsUrl } = await import(whUrl);
+  const { handleGithubWebhookRequest, postGithubComment, resolveSafeGithubCommentsUrl, executeWorkerWorkflow } = await import(whUrl);
 
   const realFetch = globalThis.fetch;
   let fetchCalled = 0;
@@ -433,6 +434,179 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
     const data = await res.json();
     assert(data.status === 'ACCEPTED', 'legitimate issues event remains accepted');
     await settle();
+  }
+
+  // 19. Test env.GEMINI_MODEL override, default fallback, invalid-model guard, and x-goog-api-key header
+  {
+    const HEAD_OID = 'abcdef0123456789abcdef0123456789abcdef01';
+    const NEW_OID = '1234567890abcdef1234567890abcdef12345678';
+    const makeTarHeader = (name, size, typeflag) => {
+      const h = Buffer.alloc(512, 0);
+      h.write(name, 0, 100, 'utf8');
+      h.write('0000644\0', 100, 8, 'ascii');
+      h.write('0000000\0', 108, 8, 'ascii');
+      h.write('0000000\0', 116, 8, 'ascii');
+      h.write(size.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii');
+      h.write('00000000000\0', 136, 12, 'ascii');
+      h.fill(0x20, 148, 156);
+      h.write(typeflag, 156, 1, 'ascii');
+      h.write('ustar', 257, 6, 'ascii');
+      h.write('00', 263, 2, 'ascii');
+      let sum = 0;
+      for (const b of h) sum += b;
+      h.write(sum.toString(8).padStart(6, '0'), 148, 6, 'ascii');
+      h[154] = 0;
+      h[155] = 0x20;
+      return h;
+    };
+    const buildSmallTarGz = () => {
+      const pax = Buffer.from(`52 comment=${HEAD_OID}\n`, 'utf8');
+      const fileContent = Buffer.from('export const x = 1;\n', 'utf8');
+      return zlib.gzipSync(
+        Buffer.concat([
+          makeTarHeader('pax_global_header', pax.length, 'g'),
+          pax,
+          Buffer.alloc((512 - (pax.length % 512)) % 512, 0),
+          makeTarHeader(`sikanda-test-repo-${HEAD_OID}/src/app.ts`, fileContent.length, '0'),
+          fileContent,
+          Buffer.alloc((512 - (fileContent.length % 512)) % 512, 0),
+          Buffer.alloc(1024, 0),
+        ])
+      );
+    };
+
+    const tarGz = buildSmallTarGz();
+    const webhookPayload = {
+      action: 'created',
+      repository: { full_name: 'sikanda/test-repo', default_branch: 'main' },
+      issue: {
+        number: 404,
+        comments_url: 'https://api.github.com/repos/sikanda/test-repo/issues/404/comments',
+      },
+      comment: {
+        body: '@gemini update x to 2',
+        author_association: 'OWNER',
+      },
+    };
+
+    const savedFetch = globalThis.fetch;
+    let geminiUrls = [];
+    let geminiHeaders = [];
+    let tarballCalls = 0;
+    let commentBodies = [];
+
+    globalThis.fetch = async (url, init) => {
+      const target = String(url);
+      if (target.includes('/tarball/')) {
+        tarballCalls++;
+        return new Response(tarGz, { status: 200, headers: { 'content-type': 'application/gzip' } });
+      }
+      if (target.startsWith('https://generativelanguage.googleapis.com/')) {
+        geminiUrls.push(target);
+        geminiHeaders.push(init?.headers || {});
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        commitMessage: 'feat: set x to 2',
+                        patches: [
+                          {
+                            path: 'src/app.ts',
+                            action: 'modify',
+                            blocks: [{ search: 'export const x = 1;', replace: 'export const x = 2;' }],
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (target === 'https://api.github.com/graphql') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              repository: {
+                id: 'R_1',
+                defaultBranchRef: { name: 'main' },
+                ref: { name: 'refs/heads/main', target: { oid: HEAD_OID } },
+                f0: { text: 'export const x = 1;\n', isTruncated: false, byteSize: 20 },
+              },
+              createCommitOnBranch: {
+                commit: { oid: NEW_OID, url: 'https://github.com/sikanda/test-repo/commit/next', messageHeadline: 'feat: set x to 2' },
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (target.endsWith('/comments')) {
+        commentBodies.push(String(init?.body || ''));
+        return new Response('{}', { status: 201, headers: { 'content-type': 'application/json' } });
+      }
+      throw new Error(`Unexpected fetch URL in webhook test: ${target}`);
+    };
+
+    try {
+      // 19a. Invalid GEMINI_MODEL fails cleanly without calling tarball or Gemini
+      geminiUrls = [];
+      geminiHeaders = [];
+      tarballCalls = 0;
+      commentBodies = [];
+      const invalidRes = await executeWorkerWorkflow(webhookPayload, {
+        ...TEST_ENV,
+        GEMINI_API_KEY: 'gem-secret-key',
+        GEMINI_MODEL: 'foo/bar?x=1',
+      });
+      assert(invalidRes.status === 'ERROR', 'Invalid GEMINI_MODEL returns ERROR');
+      assert(invalidRes.message === 'Invalid GEMINI_MODEL configuration', 'Invalid GEMINI_MODEL reports explicit configuration error');
+      assert(geminiUrls.length === 0 && tarballCalls === 0, 'Invalid GEMINI_MODEL never calls Gemini or GitHub tarball');
+      assert(commentBodies.length === 1 && commentBodies[0].includes('Invalid GEMINI_MODEL configuration'), 'Invalid GEMINI_MODEL posts comment back to GitHub');
+
+      // 19b. Custom env.GEMINI_MODEL override hits /models/<custom-model>:generateContent with x-goog-api-key header
+      geminiUrls = [];
+      geminiHeaders = [];
+      tarballCalls = 0;
+      const customRes = await executeWorkerWorkflow(webhookPayload, {
+        ...TEST_ENV,
+        GEMINI_API_KEY: 'gem-secret-key',
+        GEMINI_MODEL: 'gemini-2.5-pro',
+      });
+      assert(customRes.status === 'SUCCESS', `Custom GEMINI_MODEL workflow succeeds (got ${customRes.status}: ${customRes.message || ''})`);
+      assert(geminiUrls.length === 1, 'Custom GEMINI_MODEL calls Gemini once');
+      assert(
+        geminiUrls[0] === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent',
+        'Custom GEMINI_MODEL targets /models/gemini-2.5-pro:generateContent'
+      );
+      assert(!geminiUrls[0].includes('?key='), 'Custom GEMINI_MODEL URL never embeds ?key=');
+      assert(geminiHeaders[0]['x-goog-api-key'] === 'gem-secret-key', 'Custom GEMINI_MODEL sends x-goog-api-key header');
+
+      // 19c. Empty/unset GEMINI_MODEL defaults to gemini-2.0-flash with x-goog-api-key header
+      geminiUrls = [];
+      geminiHeaders = [];
+      const defaultRes = await executeWorkerWorkflow(webhookPayload, {
+        ...TEST_ENV,
+        GEMINI_API_KEY: 'gem-secret-key',
+        GEMINI_MODEL: '   ',
+      });
+      assert(defaultRes.status === 'SUCCESS', 'Whitespace/unset GEMINI_MODEL defaults cleanly and succeeds');
+      assert(
+        geminiUrls[0] === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
+        'Default GEMINI_MODEL targets /models/gemini-2.0-flash:generateContent'
+      );
+      assert(!geminiUrls[0].includes('?key='), 'Default GEMINI_MODEL URL never embeds ?key=');
+      assert(geminiHeaders[0]['x-goog-api-key'] === 'gem-secret-key', 'Default GEMINI_MODEL sends x-goog-api-key header');
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
   }
 }
 

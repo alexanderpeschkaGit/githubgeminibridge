@@ -314,6 +314,71 @@ const mixSerializer = await import(await bundleUrl('packages/edge-worker/src/mod
   });
   assert.deepEqual(tinyBudget, { maxChars: 0, maxFileChars: 0 }, 'returns zero when remaining < 1000');
 
+  // Headroom expansion: small filesTotalChars expands up to min(2x, 40% remaining); tight/omitted stay unchanged
+  const expanded40 = mixDiff.computeEffectiveDiffBudget({
+    platformMaxDiffChars: gem.maxDiffChars,
+    platformMaxFileChars: gem.maxDiffFileChars,
+    maxPackBudget: 100_000,
+    baseOverheadEstimate: 5_000,
+    filesTotalChars: 5_000,
+  });
+  assert.equal(expanded40.maxChars, 38_000, 'expands to 40% remaining (38k) when files leave headroom');
+  assert.equal(expanded40.maxFileChars, 6_000);
+
+  const expanded2x = mixDiff.computeEffectiveDiffBudget({
+    platformMaxDiffChars: gem.maxDiffChars,
+    platformMaxFileChars: gem.maxDiffFileChars,
+    maxPackBudget: 130_000,
+    baseOverheadEstimate: 5_000,
+    filesTotalChars: 5_000,
+  });
+  assert.equal(expanded2x.maxChars, 48_000, 'caps headroom expansion at 2x platformMaxDiffChars');
+
+  const tightFilesBudget = mixDiff.computeEffectiveDiffBudget({
+    platformMaxDiffChars: gem.maxDiffChars,
+    platformMaxFileChars: gem.maxDiffFileChars,
+    maxPackBudget: 100_000,
+    baseOverheadEstimate: 5_000,
+    filesTotalChars: 75_000,
+  });
+  assert.equal(tightFilesBudget.maxChars, 24_000, 'leaves budget unchanged when remainingAfterFiles <= platformMaxDiffChars');
+
+  const headroomChangedFiles = Array.from({ length: 6 }, (_, i) => ({
+    path: `src/mod-${i}.ts`,
+    status: 'modified',
+    patch: `@@ -1 +1 @@\n-${'a'.repeat(2_400)}\n+${'b'.repeat(2_400)}`,
+  }));
+  const scopedNoHeadroom = mixDiff.buildScopedDiffXmlForMix({
+    changedFiles: headroomChangedFiles,
+    request: { clientPlatform: 'gemini' },
+    fileTreeEntries: ['src/mod-0.ts'],
+    recentCommitsLength: 400,
+    defaultInstructionsLength: 1_200,
+    maxRecentCommitsChars: 8_000,
+    capFileTree: (entries) => entries.join('\n'),
+    baseOid: BASE_OID,
+    headOid: HEAD_OID,
+    commitCount: 1,
+    capped: false,
+  });
+  const scopedWithHeadroom = mixDiff.buildScopedDiffXmlForMix({
+    changedFiles: headroomChangedFiles,
+    request: { clientPlatform: 'gemini' },
+    fileTreeEntries: ['src/mod-0.ts'],
+    recentCommitsLength: 400,
+    defaultInstructionsLength: 1_200,
+    maxRecentCommitsChars: 8_000,
+    capFileTree: (entries) => entries.join('\n'),
+    baseOid: BASE_OID,
+    headOid: HEAD_OID,
+    commitCount: 1,
+    capped: false,
+    filesTotalChars: 200,
+  });
+  assert.equal(scopedNoHeadroom.truncated, true, 'without filesTotalChars, ~29k diff truncates at 24k Gemini base cap');
+  assert.equal(scopedWithHeadroom.truncated, false, 'with small filesTotalChars, ~29k diff fits via headroom expansion');
+  assert.ok(scopedWithHeadroom.xml.length > 24_000 && scopedWithHeadroom.xml.length <= 38_000);
+
   // Tight maxChunkChars=15_000 + truncation + manifestBudget (fitPart) + diffText stays <= 15_000
   const manySrcFiles = Array.from({ length: 65 }, (_, i) => ({
     path: `src/file-${String(i).padStart(2, '0')}.ts`,
@@ -390,7 +455,23 @@ const mixSerializer = await import(await bundleUrl('packages/edge-worker/src/mod
   });
   assert.ok(dropped.xml.length <= 600, 'fitPartXml drops diffText as last resort to obey hardLimit');
   assert.equal(dropped.xml.includes('<changed_files_diff'), false);
-  console.log('PASS: platform limits, tight maxChunkChars=15_000 truncation, and fitPartXml diff drop safety');
+  assert.equal(dropped.diffDropped, true, 'fitPartXml returns diffDropped: true when diffText is dropped');
+
+  const keptDiff = mixSerializer.fitPartXml({
+    owner: 'test',
+    repo: 'repo',
+    branch: 'main',
+    headOid: HEAD_OID,
+    instructionsText: '<instructions>\nok\n</instructions>',
+    metadata: '',
+    diffText: `<changed_files_diff base="${BASE_OID}" head="${HEAD_OID}" commitCount="1" truncated="false" capped="false">\n  <file path="a.ts" status="modified"><![CDATA[ok]]></file>\n</changed_files_diff>`,
+    treeText: 'a.ts',
+    fileEntries: [{ path: 'a.ts', content: 'x', fileXml: '  <file path="a.ts"><![CDATA[x]]></file>' }],
+    hardLimit: 10_000,
+    capMetadataFn: mixChunker.capRecentCommitsText,
+  });
+  assert.equal(keptDiff.diffDropped, false, 'fitPartXml returns diffDropped: false when diffText fits');
+  console.log('PASS: platform limits, headroom expansion, tight maxChunkChars=15_000 truncation, and fitPartXml diff drop safety');
 }
 
 // --- 6 & 7. Mixer integration & 0-changed-files guard --------------------------
@@ -611,7 +692,187 @@ try {
   assert.equal(deletionErr.status, 'ERROR', 'pure-deletion commit returns ERROR even when related files match TAR');
   assert.equal(deletionErr.xmlContent, '');
   assert.equal(deletionErr.stats.fileCount, 0);
-  console.log('PASS: mixer integration, subrequest counts, AI Studio cap, no-op normal mode, and 0-changed-files guard');
+
+  // 7b. .repomixignore* parse-only isolation in onlyLastCommits, disableRepomixIgnore, and includePaths modes
+  activeTarGz = buildTarGz([
+    { path: 'src/app.ts', content: 'export const app = 1;\n' },
+    { path: 'src/app.secret.ts', content: 'export const secret = 1;\n' },
+    { path: 'src/ignored-by-repo.ts', content: 'export const ignored = 1;\n' },
+    { path: '.repomixignore.cf', content: '*.secret.ts\n' },
+    { path: '.repomixignore', content: 'src/ignored-by-repo.ts\n' },
+  ]);
+  activeCommits = makeCommits(1);
+  activeCompareFiles = [
+    { filename: 'src/app.ts', status: 'modified', patch: '@@ -1 +1 @@\n-0\n+1' },
+    { filename: 'src/app.secret.ts', status: 'modified', patch: '@@ -1 +1 @@\n-0\n+1' },
+    { filename: 'src/ignored-by-repo.ts', status: 'modified', patch: '@@ -1 +1 @@\n-0\n+1' },
+  ];
+
+  resetCalls();
+  const cfParseOnlyRes = await handleMixRequest(
+    {
+      repo: 'test/repo',
+      branch: 'main',
+      onlyLastCommits: true,
+      disableRepomixIgnoreCf: false,
+      disableRepomixIgnore: false,
+    },
+    'token'
+  );
+  assert.equal(cfParseOnlyRes.status, 'OK');
+  assert.ok(cfParseOnlyRes.xmlContent.includes('src/app.ts'), 'keeps non-ignored changed file');
+  assert.equal(cfParseOnlyRes.xmlContent.includes('src/app.secret.ts'), false, '.repomixignore.cf enforces rules in onlyLastCommits');
+  assert.equal(cfParseOnlyRes.xmlContent.includes('src/ignored-by-repo.ts'), false, '.repomixignore enforces rules in onlyLastCommits');
+  assert.equal(cfParseOnlyRes.xmlContent.includes('.repomixignore.cf'), false, '.repomixignore.cf is parse-only and never emitted');
+  assert.equal(cfParseOnlyRes.xmlContent.includes('.repomixignore'), false, '.repomixignore is parse-only and never emitted');
+
+  resetCalls();
+  const disabledIgnoreRes = await handleMixRequest(
+    {
+      repo: 'test/repo',
+      branch: 'main',
+      onlyLastCommits: true,
+      disableRepomixIgnore: true,
+      disableRepomixIgnoreCf: false,
+    },
+    'token'
+  );
+  assert.equal(disabledIgnoreRes.status, 'OK');
+  assert.ok(disabledIgnoreRes.xmlContent.includes('src/ignored-by-repo.ts'), 'disableRepomixIgnore: true ignores .repomixignore rules');
+  assert.equal(disabledIgnoreRes.xmlContent.includes('src/app.secret.ts'), false, 'active .repomixignore.cf still applies');
+  assert.equal(disabledIgnoreRes.xmlContent.includes('.repomixignore'), false, 'disabled .repomixignore is never leaked');
+
+  resetCalls();
+  const includePathsIgnoreRes = await handleMixRequest(
+    {
+      repo: 'test/repo',
+      branch: 'main',
+      onlyLastCommits: false,
+      includePaths: ['src/'],
+      disableRepomixIgnore: false,
+      disableRepomixIgnoreCf: false,
+    },
+    'token'
+  );
+  assert.equal(includePathsIgnoreRes.status, 'OK');
+  assert.ok(includePathsIgnoreRes.xmlContent.includes('src/app.ts'));
+  assert.equal(includePathsIgnoreRes.xmlContent.includes('src/app.secret.ts'), false, '.repomixignore.cf rules apply in includePaths mode');
+  assert.equal(includePathsIgnoreRes.xmlContent.includes('src/ignored-by-repo.ts'), false, '.repomixignore rules apply in includePaths mode');
+  assert.equal(includePathsIgnoreRes.xmlContent.includes('.repomixignore'), false, 'ignore files stay parse-only under includePaths');
+
+  // 7c. createRelatedTestMatcher + handleMixRequest streaming conventional test matching & MAX_RELATED_TEST_FILES=8 cap
+  const webhookMatcher = mixRelated.createRelatedTestMatcher([
+    'packages/edge-worker/src/modules/webhookHandler.ts',
+  ]);
+  assert.ok(webhookMatcher('scripts/patches_and_tests/test-webhook-worker.mjs') > 0, 'matches test-webhook-worker.mjs');
+  assert.equal(webhookMatcher('scripts/patches_and_tests/worker-smoke.mjs'), 0, 'excludes worker-smoke.mjs');
+  assert.equal(webhookMatcher('scripts/patches_and_tests/run-regressions.mjs'), 0, 'excludes run-regressions.mjs');
+
+  activeTarGz = buildTarGz([
+    { path: 'packages/edge-worker/src/modules/webhookHandler.ts', content: 'export const wh = 1;\n' },
+    { path: 'scripts/patches_and_tests/test-webhook-worker.mjs', content: '// webhook test\n' },
+    { path: 'scripts/patches_and_tests/worker-smoke.mjs', content: '// smoke\n' },
+    { path: 'scripts/patches_and_tests/run-regressions.mjs', content: '// runner\n' },
+  ]);
+  activeCommits = makeCommits(1);
+  activeCompareFiles = [
+    { filename: 'packages/edge-worker/src/modules/webhookHandler.ts', status: 'modified', patch: '@@ -1 +1 @@\n-0\n+1' },
+  ];
+  resetCalls();
+  const webhookMixRes = await handleMixRequest(
+    {
+      repo: 'test/repo',
+      branch: 'main',
+      onlyLastCommits: true,
+      includeRelatedFiles: true,
+    },
+    'token'
+  );
+  assert.equal(webhookMixRes.status, 'OK');
+  assert.deepEqual(calls, { tarball: 1, list: 1, compare: 1, detail: 0 }, '0 extra GitHub calls for conventional test discovery');
+  assert.ok(webhookMixRes.xmlContent.includes('scripts/patches_and_tests/test-webhook-worker.mjs'), 'includes test-webhook-worker.mjs');
+  assert.equal(webhookMixRes.xmlContent.includes('scripts/patches_and_tests/worker-smoke.mjs'), false, 'excludes worker-smoke.mjs');
+  assert.equal(webhookMixRes.xmlContent.includes('scripts/patches_and_tests/run-regressions.mjs'), false, 'excludes run-regressions.mjs');
+
+  const tenTests = Array.from({ length: 10 }, (_, i) => ({
+    path: `tests/test-webhookHandler-${String(i + 1).padStart(2, '0')}.mjs`,
+    content: `// test ${i + 1}\n`,
+  }));
+  activeTarGz = buildTarGz([
+    { path: 'packages/edge-worker/src/modules/webhookHandler.ts', content: 'export const wh = 1;\n' },
+    ...tenTests,
+  ]);
+  resetCalls();
+  const cappedTestsRes = await handleMixRequest(
+    {
+      repo: 'test/repo',
+      branch: 'main',
+      onlyLastCommits: true,
+      includeRelatedFiles: true,
+    },
+    'token'
+  );
+  assert.equal(cappedTestsRes.status, 'OK');
+  assert.deepEqual(calls, { tarball: 1, list: 1, compare: 1, detail: 0 });
+  assert.equal(cappedTestsRes.stats.relatedFileCount, mixRelated.MAX_RELATED_TEST_FILES, 'caps matched related tests at MAX_RELATED_TEST_FILES=8');
+  const includedTestMatches = tenTests.filter((t) => cappedTestsRes.xmlContent.includes(`<file path="${t.path}">`));
+  assert.equal(includedTestMatches.length, 8, 'exactly 8 conventional tests survive into <files>');
+
+  // 7d. handleMixRequest zeroes diff stats and sets diffTruncated: true when mixResult.diffDropped is true
+  const dropMixerBuild = await esbuild.build({
+    entryPoints: [path.join(ROOT, 'packages/edge-worker/src/modules/mixer.ts')],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node',
+    plugins: [{
+      name: 'mock-github-and-diff-drop',
+      setup(build) {
+        build.onResolve({ filter: /\.\.\/utils\/github$/ }, () => ({ path: 'github-mocks', namespace: 'test-mock' }));
+        build.onLoad({ filter: /^github-mocks$/, namespace: 'test-mock' }, () => ({
+          contents: `
+            export const parseRepoOwner = (value) => { const [owner, repo] = value.split('/'); return { owner, repo }; };
+            export const getBranchHeadOid = async () => ({ headOid: '${HEAD_OID}', resolvedBranch: 'main', repositoryId: 'repo-id' });
+            export const commitSingleFileViaGraphQL = async () => ({ oid: '${HEAD_OID}', url: 'https://github.com/test/repo/commit/next' });
+            export class BranchNotFoundError extends Error { constructor(o, r, b, d) { super(); this.defaultBranch = d; } }
+          `,
+          loader: 'js',
+        }));
+        build.onResolve({ filter: /\.\/mixChunker$/ }, () => ({ path: 'chunker-drop-mock', namespace: 'test-mock' }));
+        build.onLoad({ filter: /^chunker-drop-mock$/, namespace: 'test-mock' }, () => ({
+          contents: `
+            export const DEFAULT_MIX_INSTRUCTIONS = '<instructions>ok</instructions>';
+            export const MAX_RECENT_COMMITS_CHARS = 8000;
+            export const ONLY_LAST_COMMITS_METADATA_CHARS = 24000;
+            export const capFileTree = (entries) => entries.join('\\n');
+            export const buildChunkedMixXml = (input) => ({
+              xmlContent: '<repository></repository>',
+              isChunked: false,
+              diffDropped: true,
+              stats: { fileCount: input.files.length, totalFileCount: input.files.length, estimatedTokens: 10, charCount: 25 },
+            });
+          `,
+          loader: 'js',
+        }));
+      },
+    }],
+  });
+  const { handleMixRequest: handleMixDrop } = await import(
+    `data:text/javascript;base64,${Buffer.from(dropMixerBuild.outputFiles[0].text).toString('base64')}`
+  );
+  activeTarGz = buildTarGz([{ path: 'src/a.ts', content: 'export const a = 1;\n' }]);
+  activeCommits = makeCommits(1);
+  activeCompareFiles = [{ filename: 'src/a.ts', status: 'modified', patch: '@@ -1 +1 @@\n-0\n+1' }];
+  const diffDropMixRes = await handleMixDrop(
+    { repo: 'test/repo', branch: 'main', onlyLastCommits: true, includeDiffs: true },
+    'token'
+  );
+  assert.equal(diffDropMixRes.status, 'OK');
+  assert.equal(diffDropMixRes.stats.diffFileCount, 0, 'reports diffFileCount === 0 when diffDropped is true');
+  assert.equal(diffDropMixRes.stats.diffChars, 0, 'reports diffChars === 0 when diffDropped is true');
+  assert.equal(diffDropMixRes.stats.diffTruncated, true, 'reports diffTruncated === true when diffDropped is true');
+
+  console.log('PASS: mixer integration, subrequest counts, AI Studio cap, no-op normal mode, ignore isolation, related test discovery, diffDropped stats, and 0-changed-files guard');
 } finally {
   globalThis.fetch = realFetch;
 }

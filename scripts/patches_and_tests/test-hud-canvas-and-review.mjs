@@ -1045,4 +1045,209 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   console.log(`PASS: Case 5 — Zero default TT policy, zero target_branch_stale CSS, harvester.ts=${harvesterLines}, harvesterCanvas.ts=${harvesterCanvasLines}, hudApplyPatch.ts=${hudApplyLines}, hudPatchStatus.ts=${hudPatchStatusLines}`);
 }
 
+/* ========================================================================== */
+/* Case 6: Queue Button isBusy Locks & Load Repo Mix HEAD OID Sync            */
+/* ========================================================================== */
+{
+  const { doc } = setupEnv({ pathname: '/app/busy-and-oid-sync' });
+  globalThis.GM_setValue('active_profile', 'account1');
+  globalThis.GM_setValue('account_profiles_migration_v1', 'true');
+  globalThis.GM_setValue('account1_worker_url', 'https://edge.example.com');
+  globalThis.GM_setValue('account1_worker_secret', 'sec');
+  globalThis.GM_setValue('account1_owner', 'alexanderpeschkaGit');
+  globalThis.GM_setValue('account1_owner_repo', 'alexanderpeschkaGit/DemoRepo');
+  globalThis.GM_setValue('account1_branch', 'main');
+  globalThis.GM_setValue('account1_target_branch', '');
+
+  const reviewUrl = await bundleModule('packages/userscript-hud/src/services/patchReviewStore.ts');
+  const shadowHudUrl = await bundleModule('packages/userscript-hud/src/ui/shadowHud.ts');
+  const { buildHudReviewScope, markRevisionPending } = await import(reviewUrl);
+  const { mountShadowHud } = await import(shadowHudUrl);
+
+  const scope = buildHudReviewScope({
+    workerUrl: 'https://edge.example.com',
+    workerSecret: 'sec',
+    owner: 'alexanderpeschkaGit',
+    repo: 'DemoRepo',
+    branch: 'main',
+    targetBranch: '',
+    includePaths: [],
+    includeFiles: [],
+    persistToGitHub: false,
+    maxChunkChars: 85000,
+    includeRecentCommits: false,
+    onlyLastCommits: false,
+    lastCommitsCount: 30,
+    includeDiffs: true,
+    includeRelatedFiles: false,
+    disableRepomixIgnore: false,
+    disableRepomixIgnoreCf: false,
+  });
+
+  const activePatch = {
+    id: 'patch-active-busy-1',
+    mode: 'v2_json',
+    commitMessage: 'feat: active patch',
+    payload: {
+      commitMessage: 'feat: active patch',
+      patches: [{ path: 'src/active.ts', action: 'modify', blocks: [{ search: 'a', replace: 'b' }] }],
+    },
+    timestamp: '10:00:00',
+  };
+  const parkedPatch = {
+    id: 'patch-parked-busy-2',
+    mode: 'v2_json',
+    commitMessage: 'fix: parked patch',
+    payload: {
+      commitMessage: 'fix: parked patch',
+      patches: [{ path: 'src/parked.ts', action: 'modify', blocks: [{ search: 'c', replace: 'd' }] }],
+    },
+    timestamp: '10:01:00',
+  };
+  markRevisionPending(parkedPatch.id, scope, ['src/parked.ts']);
+
+  const hud = mountShadowHud();
+  hud.addHarvestedPatch(activePatch);
+  hud.addHarvestedPatch(parkedPatch);
+
+  const shadowRoot = hud.getHostElement().shadowRoot;
+  const getQueueButtons = () => {
+    const btns = shadowRoot.querySelectorAll('button');
+    return {
+      checkBtn: btns.find((b) => b.textContent === 'Check'),
+      applyBtn: btns.find((b) => b.textContent === 'Apply'),
+      reviseBtn: btns.find((b) => b.textContent === 'Revise'),
+      restoreBtn: btns.find((b) => b.textContent === 'Restore'),
+    };
+  };
+
+  for (const busyStatus of ['PATCHING', 'MIXING']) {
+    hud.updateState({ status: busyStatus });
+    const { checkBtn, applyBtn, reviseBtn, restoreBtn } = getQueueButtons();
+    assert.ok(checkBtn && applyBtn && reviseBtn && restoreBtn, `all 4 queue buttons exist during ${busyStatus}`);
+    assert.equal(checkBtn.disabled, true, `Check button disabled during ${busyStatus}`);
+    assert.equal(applyBtn.disabled, true, `Apply button disabled during ${busyStatus}`);
+    assert.equal(reviseBtn.disabled, true, `Revise button disabled during ${busyStatus}`);
+    assert.equal(restoreBtn.disabled, true, `Restore button disabled during ${busyStatus}`);
+  }
+
+  hud.updateState({ status: 'IDLE' });
+  {
+    const { checkBtn, applyBtn, reviseBtn, restoreBtn } = getQueueButtons();
+    assert.equal(checkBtn.disabled, false, 'Check button re-enabled on IDLE');
+    assert.equal(applyBtn.disabled, false, 'Apply button re-enabled on IDLE');
+    assert.equal(reviseBtn.disabled, false, 'Revise button re-enabled on IDLE');
+    assert.equal(restoreBtn.disabled, false, 'Restore button re-enabled on IDLE');
+  }
+
+  // Load Repo Mix (normal + onlyLastCommits) updates persisted scoped head_oid and dom.oidBadge
+  const promptEl = doc.createElement('div');
+  promptEl.setAttribute('contenteditable', 'true');
+  promptEl.dispatchEvent = () => true;
+  doc.body.appendChild(promptEl);
+
+  const origGmXhr = globalThis.GM_xmlhttpRequest;
+  const origDataTransfer = globalThis.DataTransfer;
+  const origClipboardEvent = globalThis.ClipboardEvent;
+  const origFile = globalThis.File;
+
+  globalThis.File = class FakeFile {
+    constructor(parts, name, opts) {
+      this.parts = parts;
+      this.name = name;
+      this.type = opts?.type || '';
+    }
+  };
+  globalThis.DataTransfer = class FakeDataTransfer {
+    constructor() {
+      const files = [];
+      this.files = files;
+      this.items = { add: (file) => files.push(file) };
+    }
+  };
+  globalThis.ClipboardEvent = class FakeClipboardEvent {
+    constructor(type, init) {
+      this.type = type;
+      this.clipboardData = init?.clipboardData;
+    }
+  };
+
+  const normalHeadOid = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const onlyModeHeadOid = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  let queuedMixResponse = null;
+
+  globalThis.GM_xmlhttpRequest = (opts) => {
+    opts.onload({
+      status: 200,
+      statusText: 'OK',
+      responseText: JSON.stringify(queuedMixResponse),
+      responseHeaders: '',
+    });
+  };
+
+  try {
+    const mixBtn = shadowRoot.querySelectorAll('button').find((b) => b.textContent.includes('Load Repo Mix'));
+    const oidBadge = shadowRoot.querySelector('.hud-badge-oid');
+    assert.ok(mixBtn, 'Load Repo Mix button exists');
+    assert.ok(oidBadge, 'oidBadge exists');
+
+    // Normal single-part mix
+    queuedMixResponse = {
+      status: 'OK',
+      headOid: normalHeadOid,
+      xmlContent: '<repository><files><file path="a.ts">ok</file></files></repository>',
+      isChunked: false,
+      stats: { fileCount: 1, estimatedTokens: 10, charCount: 68 },
+    };
+    await mixBtn.onclick();
+    assert.equal(hud.getState().headOid, normalHeadOid, 'normal mix updates state.headOid');
+    assert.equal(globalThis.GM_getValue('head_oid', ''), normalHeadOid, 'normal mix persists head_oid');
+    assert.equal(
+      globalThis.GM_getValue('head_oid_scope', ''),
+      'alexanderpeschkaGit/DemoRepo@main',
+      'normal mix persists scoped head_oid_scope'
+    );
+    assert.equal(oidBadge.textContent, normalHeadOid, 'normal mix renders dom.oidBadge with res.headOid');
+    assert.equal(oidBadge.style.color, '#6ee7b7', 'normal mix renders oidBadge with #6ee7b7');
+
+    // onlyLastCommits multi-part mix
+    const onlyToggle = shadowRoot
+      .querySelectorAll('label')
+      .find((lbl) => lbl.textContent.includes('Only Last Commits'))
+      ?.querySelector('input');
+    assert.ok(onlyToggle, 'Only Last Commits checkbox exists');
+    onlyToggle.checked = true;
+    onlyToggle.onchange();
+
+    queuedMixResponse = {
+      status: 'OK',
+      headOid: onlyModeHeadOid,
+      xmlContent: '<repository part="1" totalParts="2"></repository>',
+      isChunked: true,
+      parts: [
+        { partIndex: 1, totalParts: 2, fileName: 'repo-mix.part1.txt', xmlContent: '<repository>1</repository>', stats: { fileCount: 1, estimatedTokens: 5, charCount: 25 } },
+        { partIndex: 2, totalParts: 2, fileName: 'repo-mix.part2.txt', xmlContent: '<repository>2</repository>', stats: { fileCount: 1, estimatedTokens: 5, charCount: 25 } },
+      ],
+      stats: { fileCount: 2, estimatedTokens: 10, charCount: 50, changedFileCount: 1, diffFileCount: 1, diffChars: 120 },
+    };
+    await mixBtn.onclick();
+    assert.equal(hud.getState().headOid, onlyModeHeadOid, 'onlyLastCommits mix updates state.headOid');
+    assert.equal(globalThis.GM_getValue('head_oid', ''), onlyModeHeadOid, 'onlyLastCommits mix persists head_oid');
+    assert.equal(
+      globalThis.GM_getValue('head_oid_scope', ''),
+      'alexanderpeschkaGit/DemoRepo@main',
+      'onlyLastCommits mix persists scoped head_oid_scope'
+    );
+    assert.equal(oidBadge.textContent, onlyModeHeadOid, 'onlyLastCommits mix renders dom.oidBadge with res.headOid');
+    assert.equal(oidBadge.style.color, '#6ee7b7', 'onlyLastCommits mix renders oidBadge with #6ee7b7');
+  } finally {
+    globalThis.GM_xmlhttpRequest = origGmXhr;
+    globalThis.DataTransfer = origDataTransfer;
+    globalThis.ClipboardEvent = origClipboardEvent;
+    globalThis.File = origFile;
+  }
+
+  console.log('PASS: Case 6 — Queue button isBusy locks (Check/Apply/Revise/Restore) and Load Repo Mix oidBadge + scoped OID sync');
+}
+
 console.log('HUD Canvas, Review Scope & Apply-All regression suite: PASS');

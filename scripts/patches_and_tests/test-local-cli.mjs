@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createRequire } from 'module';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { execSync, execFileSync } from 'child_process';
 
@@ -315,6 +316,131 @@ try {
     !/git\s+push\s+origin\s+\$\{/.test(deployAllSrc) && !/execSync\(\s*['"`]git\b/.test(deployAllSrc),
     'deploy-all.mjs does not shell-interpolate git commands via execSync'
   );
+}
+
+// 9. Narrow @google/genai SDK fallback & x-goog-api-key REST header
+{
+  const require = createRequire(import.meta.url);
+  const esbuild = require(path.join(ROOT_DIR, 'packages/edge-worker/node_modules/esbuild'));
+  const runnerBuild = await esbuild.build({
+    entryPoints: [path.join(ROOT_DIR, 'packages/local-cli/src/localRunner.ts')],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node',
+    external: ['@google/genai'],
+  });
+  const runnerUrl = `data:text/javascript;base64,${Buffer.from(runnerBuild.outputFiles[0].text).toString('base64')}`;
+  const { callGeminiForPatch } = await import(runnerUrl);
+
+  const savedFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let capturedUrl = '';
+  let capturedInit = null;
+
+  globalThis.fetch = async (url, init) => {
+    fetchCalls++;
+    capturedUrl = String(url);
+    capturedInit = init;
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    commitMessage: 'chore: rest fallback',
+                    patches: [
+                      { path: 'a.ts', action: 'modify', blocks: [{ search: 'a = 1', replace: 'a = 2' }] },
+                    ],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    };
+  };
+
+  try {
+    // 9a. SDK runtime error propagates without REST fetch fallback
+    fetchCalls = 0;
+    let sdkErr = null;
+    try {
+      await callGeminiForPatch(
+        'Fix bug',
+        [{ path: 'a.ts', content: 'export const a = 1;' }],
+        'secret-local-cli-key',
+        'gemini-2.5-flash',
+        async () => ({
+          GoogleGenAI: class {
+            constructor() {
+              this.models = {
+                generateContent: async () => {
+                  throw new Error('SDK runtime quota exceeded');
+                },
+              };
+            }
+          },
+        })
+      );
+    } catch (err) {
+      sdkErr = err;
+    }
+    assert(Boolean(sdkErr && /SDK runtime quota exceeded/.test(sdkErr.message)), 'SDK runtime error surfaces directly');
+    assert(fetchCalls === 0, 'SDK runtime error triggers 0 REST fetch fallback calls');
+
+    // 9b. SDK invalid payload parse error propagates without REST fetch fallback
+    fetchCalls = 0;
+    let parseErr = null;
+    try {
+      await callGeminiForPatch(
+        'Fix bug',
+        [{ path: 'a.ts', content: 'export const a = 1;' }],
+        'secret-local-cli-key',
+        'gemini-2.5-flash',
+        async () => ({
+          GoogleGenAI: class {
+            constructor() {
+              this.models = {
+                generateContent: async () => ({ text: 'not valid json response' }),
+              };
+            }
+          },
+        })
+      );
+    } catch (err) {
+      parseErr = err;
+    }
+    assert(parseErr instanceof SyntaxError, 'SDK invalid JSON parse error surfaces directly');
+    assert(fetchCalls === 0, 'SDK parse error triggers 0 REST fetch fallback calls');
+
+    // 9c. Missing SDK module (null loader) falls back to REST with x-goog-api-key and no ?key=
+    fetchCalls = 0;
+    capturedUrl = '';
+    capturedInit = null;
+    const restPayload = await callGeminiForPatch(
+      'Fix bug',
+      [{ path: 'a.ts', content: 'export const a = 1;' }],
+      'secret-local-cli-key',
+      'gemini-2.5-flash',
+      async () => null
+    );
+    assert(fetchCalls === 1, 'Null SDK loader falls back cleanly to 1 REST fetch call');
+    assert(
+      capturedUrl === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+      'REST fallback hits expected model endpoint'
+    );
+    assert(!capturedUrl.includes('?key='), 'REST fallback URL never embeds ?key= query parameter');
+    assert(capturedInit?.headers?.['x-goog-api-key'] === 'secret-local-cli-key', 'REST fallback sends x-goog-api-key header');
+    assert(restPayload.commitMessage === 'chore: rest fallback', 'REST fallback parses GeminiPatchPayload');
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
 }
 
 console.log(`\n🎉 Stufe II Test abgeschlossen: ${passCount}/${totalCount} Assertions bestanden!`);
