@@ -1,4 +1,4 @@
-﻿# Gemini-to-GitHub Bridge
+﻿# Gemini to GitHub Bridge over Cloudflare
 
 [![Beta](https://img.shields.io/badge/Status-Beta-orange.svg)](#beta-status)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](#lizenz)
