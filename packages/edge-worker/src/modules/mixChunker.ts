@@ -70,6 +70,7 @@ export const DEFAULT_MIX_INSTRUCTIONS = [
   '     V1 PATH PLACEMENT: never put the filename outside the code block. No markdown heading, no numbered list item such as "3. src/file.ts", and no path backticks above the block.',
   '     V1 GRANULARITY: exactly one code block per file. A multi-file change needs one block per file, each carrying its own filepath header.',
   '     V1 MARKERS: use the established SEARCH, separator, and REPLACE markers, each one alone on its own line.',
+  '   - TRUNCATION GUARD: If a file targeted for modification is listed in the <truncation_notice> at the bottom of the file tree, you MUST actively read the file from disk or request its full contents before attempting to patch it.',
   '</instructions>',
 ].join('\n');
 
