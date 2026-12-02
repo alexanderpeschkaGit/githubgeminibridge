@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadHarvesterModules, loadTypeScript } from './harvester-modules.mjs';
+import { loadBatchFormulaModule, loadHarvesterModules, loadTypeScript } from './harvester-modules.mjs';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const ts = loadTypeScript(ROOT_DIR);
@@ -90,8 +90,28 @@ const standalone = fs.readFileSync(path.join(ROOT_DIR, 'gemini_prompt_instructio
 
 assert.match(embedded, /^<instructions>\n[\s\S]*\n<\/instructions>$/, 'embedded text has its XML wrapper');
 const embeddedBody = embedded.slice('<instructions>\n'.length, -'\n</instructions>'.length);
-assert.ok(!embeddedBody.includes('<') && !embeddedBody.includes('&'), 'embedded body has no unescaped XML markup or entities');
+const embeddedBodyWithoutKnownTags = embeddedBody.replaceAll('<truncation_notice>', '');
+assert.ok(
+  !embeddedBodyWithoutKnownTags.includes('<') && !embeddedBodyWithoutKnownTags.includes('&'),
+  'embedded body has no unescaped XML markup or entities (other than <truncation_notice>)'
+);
+assert.ok(
+  embedded.includes('TRUNCATION GUARD: If a file targeted for modification is listed in the <truncation_notice>'),
+  'embedded instructions include TRUNCATION GUARD rule'
+);
 assert.ok(!embedded.includes(']]>'), 'embedded text has no invalid CDATA terminator');
+
+{
+  const { buildBatchFormulaPrompt } = await loadBatchFormulaModule(ROOT_DIR);
+  const formula = buildBatchFormulaPrompt(
+    { repo: 'owner/repo', branch: 'main', targetBranch: '', includePaths: [] },
+    { headOid: '1234567890abcdef1234567890abcdef12345678' }
+  );
+  assert.ok(
+    formula.includes('You must extract this directly from the file system or snapshot using grep/read; never rely on your memory of the file.'),
+    'batchFormula includes grep/read extractive anchoring rule'
+  );
+}
 
 for (const [label, prompt, expectedExamples] of [
   ['embedded', embedded, 1],
