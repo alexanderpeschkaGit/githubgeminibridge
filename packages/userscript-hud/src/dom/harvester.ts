@@ -21,12 +21,6 @@ export {
 } from './patchParser';
 export { processCanvasCards } from './harvesterCanvas';
 
-export interface DetectedContext {
-  repo: string;
-  branch: string;
-  headOid: string;
-}
-
 function hasInlineBtn(root: Element | DocumentFragment | null | undefined): boolean {
   if (!root || typeof root.querySelector !== 'function') return false;
   return Boolean(root.querySelector('.ggb-inline-btn'));
@@ -167,11 +161,9 @@ export type DomHarvesterObserver = MutationObserver & { rescan?: () => void };
 export function startDomHarvester(
   onPatchHarvested: (patch: HarvestedPatch) => void,
   onInlineApply: (patch: HarvestedPatch) => void,
-  onInlineCheck?: (patch: HarvestedPatch) => void,
-  onContextDetected?: (context: DetectedContext) => void
+  onInlineCheck?: (patch: HarvestedPatch) => void
 ): DomHarvesterObserver {
   const processedSet = new WeakSet<Element>();
-  let lastDetectedContextKey = '';
   const pendingPathFills: Array<{
     element: HTMLElement;
     codeText: string;
@@ -376,49 +368,6 @@ export function startDomHarvester(
     onPatchHarvested(currentPatch);
   }
 
-  function scanForRepositoryContext() {
-    if (!onContextDetected) return;
-    try {
-      const chatArea = document.querySelector('chat-app, ms-chat-window, main') || document.body;
-      if (!chatArea) return;
-      let latestContext: DetectedContext | null = null;
-
-      const repoElements = chatArea.querySelectorAll('repository');
-      if (repoElements && repoElements.length > 0) {
-        const latest = repoElements[repoElements.length - 1];
-      const repo = latest.getAttribute('repo');
-      const branch = latest.getAttribute('branch');
-      const headOid = latest.getAttribute('headOid');
-      if (repo && branch && headOid) {
-        latestContext = { repo, branch, headOid };
-      }
-    }
-
-    if (!latestContext) {
-      const html = chatArea.innerHTML || '';
-      const regex = /&lt;repository\s+repo=(?:&quot;|"|')([^"&']+)(?:&quot;|"|')\s+branch=(?:&quot;|"|')([^"&']+)(?:&quot;|"|')\s+headOid=(?:&quot;|"|')([^"&']+)(?:&quot;|"|')/g;
-      let m;
-      while ((m = regex.exec(html)) !== null) {
-        latestContext = { repo: m[1], branch: m[2], headOid: m[3] };
-      }
-      const rawRegex = /<repository\s+repo="([^"]+)"\s+branch="([^"]+)"\s+headOid="([^"]+)"/g;
-      while ((m = rawRegex.exec(html)) !== null) {
-        latestContext = { repo: m[1], branch: m[2], headOid: m[3] };
-      }
-    }
-
-      if (latestContext) {
-        const key = `${latestContext.repo}|${latestContext.branch}|${latestContext.headOid}`;
-        if (key !== lastDetectedContextKey) {
-          lastDetectedContextKey = key;
-          onContextDetected(latestContext);
-        }
-      }
-    } catch (e) {
-      // Fail silently in DOM scanners
-    }
-  }
-
   function scanDOM() {
     refreshPendingPathFills();
     const blocks = document.querySelectorAll<HTMLElement>(
@@ -433,7 +382,6 @@ export function startDomHarvester(
       processCodeBlock(el);
     });
     processCanvasCards(onInlineApply);
-    scanForRepositoryContext();
   }
 
   let scanScheduled = false;
