@@ -4,12 +4,15 @@ import type {
 } from '../types';
 import {
   loadHudConfig,
+  saveHudConfig,
+  formatFullRepoName,
 } from '../services/storage';
 import { getRunningScriptVersion } from '../services/runtimeInfo';
 import {
   clearPatchOidState,
   clearTargetOidState,
   loadPatchOidState,
+  setSourceHeadOid,
 } from '../services/patchOidStore';
 import {
   enqueueHarvestedPatch,
@@ -53,6 +56,7 @@ export interface ShadowHudController {
   handleApplyPatch: (patch: HarvestedPatch) => Promise<boolean>;
   handleCheckPatch?: (patch: HarvestedPatch) => Promise<boolean>;
   addHarvestedPatch: (patch: HarvestedPatch) => void;
+  handleContextDetected?: (context: { repo: string; branch: string; headOid: string }) => void;
   ensureMounted?: () => boolean;
   getHostElement?: () => HTMLDivElement;
 }
@@ -338,6 +342,51 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     handleCheckPatch,
     ensureMounted,
     getHostElement: () => dom.host,
+    handleContextDetected: (context) => {
+      const currentFullRepo = formatFullRepoName(config.repo, config.owner).toLowerCase();
+      const contextFullRepo = context.repo.toLowerCase();
+      
+      let changed = false;
+      
+      if (currentFullRepo !== contextFullRepo || config.branch !== context.branch) {
+        const parts = context.repo.split('/');
+        if (parts.length === 2) {
+          config.owner = parts[0];
+          config.repo = parts[1];
+        } else {
+          config.repo = context.repo;
+        }
+        config.branch = context.branch;
+        
+        if (dom.repoInput) dom.repoInput.value = config.repo;
+        if (dom.branchInput) dom.branchInput.value = config.branch;
+        if (dom.ownerInput && parts.length === 2) dom.ownerInput.value = config.owner;
+        
+        saveHudConfig({ owner: config.owner, repo: config.repo, branch: config.branch });
+        changed = true;
+      }
+      
+      if (state.headOid !== context.headOid) {
+        setSourceHeadOid(config, state, context.headOid);
+        changed = true;
+      }
+      
+      if (changed) {
+        updateState({
+          statusMessage: `🔄 Auto-synced context to ${context.repo}@${context.branch} (Snapshot: ${context.headOid.slice(0, 7)})`
+        });
+        
+        const full = formatFullRepoName(config.repo, config.owner);
+        const tip = full ? `Repository: ${full}` : 'GitHub Repository (owner/repo)';
+        if (dom.repoInput) dom.repoInput.title = tip;
+        if (dom.inputCombo) dom.inputCombo.title = tip;
+        if (dom.trigger) {
+          dom.trigger.title = full
+            ? `Gemini Edge HUD (${full}${config.branch ? ` @ ${config.branch}` : ''})`
+            : 'Gemini Edge HUD';
+        }
+      }
+    },
     addHarvestedPatch: (patch: HarvestedPatch) => {
       const duplicateId = findDuplicatePatchId(state.harvestedPatches, patch);
       if (duplicateId !== null) {

@@ -1,5 +1,5 @@
 import { mountShadowHud, ShadowHudController } from './ui/shadowHud';
-import { startDomHarvester } from './dom/harvester';
+import { startDomHarvester, type DetectedContext } from './dom/harvester';
 import { resolveHudMountParent, startHudMountGuard } from './dom/spaMountGuard';
 import { loadHudConfig } from './services/storage';
 import { getRunningScriptVersion, reportHudInitFailure } from './services/runtimeInfo';
@@ -70,6 +70,9 @@ export function initGeminiEdgeHud(): ShadowHudController | null {
       (patch) => {
         // Trigger focused check via controller if available
         (controllerInstance as any)?.handleCheckPatch?.(patch);
+      },
+      (context: DetectedContext) => {
+        (controllerInstance as any)?.handleContextDetected?.(context);
       }
     );
 

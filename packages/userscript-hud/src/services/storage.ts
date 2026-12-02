@@ -192,6 +192,12 @@ export function loadHudConfig(): HudConfig {
   const profile = getActiveProfileId();
   const a2 = profile === 'account2';
   const readProfile = (key: string, fallback: string) => {
+    try {
+      if ((key === 'owner_repo' || key === 'owner' || key === 'branch') && typeof sessionStorage !== 'undefined') {
+        const sessionVal = sessionStorage.getItem(`gemini_bridge_${profile}_${key}`);
+        if (sessionVal) return sanitizeNoGithubPat(sessionVal, key);
+      }
+    } catch {}
     const stored = getStoredValue(`${profile}_${key}`, '');
     if (stored) return stored;
     if (profile === 'account1') return getStoredValue(key, fallback);
@@ -285,14 +291,17 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
     setStoredValue(`${profile}_worker_secret`, sanitizeNoGithubPat(updated.workerSecret, 'workerSecret'));
   }
   if (cfg.owner !== undefined) {
+    try { sessionStorage?.setItem(`gemini_bridge_${profile}_owner`, sanitizeNoGithubPat(updated.owner, 'owner')); } catch {}
     setStoredValue('owner', sanitizeNoGithubPat(updated.owner, 'owner'));
     setStoredValue(`${profile}_owner`, sanitizeNoGithubPat(updated.owner, 'owner'));
   }
   if (cfg.repo !== undefined) {
+    try { sessionStorage?.setItem(`gemini_bridge_${profile}_owner_repo`, sanitizeRepo(sanitizeNoGithubPat(updated.repo, 'repo'))); } catch {}
     setStoredValue('owner_repo', sanitizeRepo(sanitizeNoGithubPat(updated.repo, 'repo')));
     setStoredValue(`${profile}_owner_repo`, sanitizeRepo(sanitizeNoGithubPat(updated.repo, 'repo')));
   }
   if (cfg.branch !== undefined) {
+    try { sessionStorage?.setItem(`gemini_bridge_${profile}_branch`, sanitizeNoGithubPat(updated.branch, 'branch')); } catch {}
     setStoredValue('branch', sanitizeNoGithubPat(updated.branch, 'branch'));
     setStoredValue(`${profile}_branch`, sanitizeNoGithubPat(updated.branch, 'branch'));
   }
