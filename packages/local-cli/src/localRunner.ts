@@ -11,6 +11,11 @@ import { applyPatchesInMemory } from '../../edge-worker/src/modules/patchInMemor
 import { findRepoPathIssue, normalizeRepoPath } from '../../../shared/repoPaths';
 export { applyPatchesInMemory };
 import { extractJsonFromResponse, parseV2PatchPayloadFromCode } from '../../../shared/patchPayloadParser';
+import {
+  PLACEHOLDER_BAN_EXAMPLES,
+  PLACEHOLDER_BAN_RULE_SHORT,
+  VERBATIM_ANCHOR_RULE,
+} from '../../../shared/promptContracts';
 export { extractJsonFromResponse };
 
 export interface LocalRunnerOptions {
@@ -61,7 +66,34 @@ export async function callGeminiForPatch(
     .map((f) => `### File: ${f.path}\n\`\`\`\n${f.content}\n\`\`\``)
     .join('\n\n');
 
-  const systemInstruction = `You are a high-precision code modification agent.\nYou must respond ONLY with a valid JSON matching the GeminiPatchPayload schema.\nDo NOT include explanations outside of the JSON block.\nSchema:\n{\n  "commitMessage": "string",\n  "preflight": {\n    "forbidPatterns": ["optional regex string"],\n    "requireExports": { "path/to/file.ts": ["exportName"] }\n  },\n  "patches": [\n    {\n      "path": "string",\n      "action": "modify" | "create" | "delete",\n      "blocks": [\n        {\n          "search": "exact string to replace",\n          "replace": "new replacement string (never use placeholders like // ... existing code ...)"\n        }\n      ],\n      "fullContent": "full content for create or full replacement"\n    }\n  ]\n}`;
+  const systemInstruction = [
+    'You are a high-precision code modification agent.',
+    'You must respond ONLY with a valid JSON matching the GeminiPatchPayload schema.',
+    'Do NOT include explanations outside of the JSON block.',
+    PLACEHOLDER_BAN_RULE_SHORT,
+    VERBATIM_ANCHOR_RULE,
+    'Schema:',
+    '{',
+    '  "commitMessage": "string",',
+    '  "preflight": {',
+    '    "forbidPatterns": ["optional regex string"],',
+    '    "requireExports": { "path/to/file.ts": ["exportName"] }',
+    '  },',
+    '  "patches": [',
+    '    {',
+    '      "path": "string",',
+    '      "action": "modify" | "create" | "delete",',
+    '      "blocks": [',
+    '        {',
+    '          "search": "exact string to replace",',
+    `          "replace": "new replacement string (never use placeholders like ${PLACEHOLDER_BAN_EXAMPLES.replace(/"/g, "'")})"` ,
+    '        }',
+    '      ],',
+    '      "fullContent": "full content for create or full replacement"',
+    '    }',
+    '  ]',
+    '}',
+  ].join('\n');
 
   const userContent = `Task Prompt:\n${prompt}\n\nContext Files:\n${fileContextString}`;
 

@@ -842,3 +842,10 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261201160741-ag4k / edge-worker v1.0.5] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed incl. Probe 5 live /health and Probe 10 < 500 lines modularity check; re-verified after 1.0.5 bump)
 [plan-20261201160741-ag4k / edge-worker v1.0.5] git diff --check: PASS (0 whitespace errors, 0 conflict markers)
 [plan-20261201160741-ag4k / edge-worker v1.0.5] GESAMTSTATUS: PASS (checkpoint commit faebe6a on main; git push & npx wrangler deploy held per Hard Stop)
+
+[plan-20261202014719-1d8f / v3.0.1 in place] npm run typecheck: PASS (0 errors across edge-worker, userscript-hud, local-cli)
+[plan-20261202014719-1d8f / v3.0.1 in place] npm run build: PASS (in-place v3.0.1; dist/ & root gemini-bridge.user.js byte-identical at 246,718 bytes; worker.mjs & cli.mjs rebuilt)
+[plan-20261202014719-1d8f / v3.0.1 in place] npm test: PASS (29/29 suites passed, exit 0; live /health probe excluded by design)
+[plan-20261202014719-1d8f / v3.0.1 in place] npm test -- --filter v2-prompt-contract: PASS (1/1 suite passed via runtime ts-loader.mjs, strict zero-< / & / ]]> XML check, selfHealing + REPOMIX_INSTRUCTIONS parity)
+[plan-20261202014719-1d8f / v3.0.1 in place] npm run test:smoke: PASS (14/14 probes passed incl. Probe 1 Monorepo Structural Integrity, Probe 5 live /health, Probe 10 < 500 lines & bundle identity)
+[plan-20261202014719-1d8f / v3.0.1 in place] git diff --check & Combo Anti-Phantom Diff Audit: PASS (0 whitespace/conflict errors; _v1_backup & cf-gemini-git-bridge removed; Hard Stop before git push / wrangler deploy)

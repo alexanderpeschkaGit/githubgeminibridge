@@ -1,9 +1,9 @@
-// packages/local-cli/src/localRunner.ts
+// src/localRunner.ts
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 
-// packages/edge-worker/src/modules/searchReplace.ts
+// ../edge-worker/src/modules/searchReplace.ts
 var LLM_PLACEHOLDER_PATTERNS = [
   /\/\/\s*\.{3,}\s*(?:existing|rest of|remaining|other)?\s*code\s*\.{0,3}/i,
   /#\s*\.{3,}\s*(?:existing|rest of|remaining|other)?\s*code\s*\.{0,3}/i,
@@ -77,7 +77,7 @@ function applySearchReplace(original, search, replace, filePath = "") {
 ${snippet}`);
 }
 
-// shared/repoPaths.ts
+// ../../shared/repoPaths.ts
 function normalizeRepoPath(input) {
   return (input || "").trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
 }
@@ -99,7 +99,7 @@ function findRepoPathIssue(input) {
   return null;
 }
 
-// packages/edge-worker/src/modules/patchDiagnostics.ts
+// ../edge-worker/src/modules/patchDiagnostics.ts
 var MAX_DIAGNOSTIC_FILE_CHARS = 2e5;
 var MAX_CANDIDATE_STARTS = 320;
 function stripTargetSnippetTail(message) {
@@ -222,7 +222,7 @@ function findClosestSearchMatch(fileContent, search) {
   };
 }
 
-// packages/edge-worker/src/modules/syntaxScannerHelpers.ts
+// ../edge-worker/src/modules/syntaxScannerHelpers.ts
 var registeredOxcParser = null;
 var SUPPORTED_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json"];
 var REGEX_PRECEDING_KEYWORDS = /* @__PURE__ */ new Set([
@@ -409,7 +409,7 @@ function handleClosingBracket(ch, filePath, currentLine, currentCol, bracketStac
   return { forHeadDepth, state };
 }
 
-// packages/edge-worker/src/modules/syntaxScanner.ts
+// ../edge-worker/src/modules/syntaxScanner.ts
 async function validateSyntaxInWorker(filePath, content) {
   const ext = filePath.includes(".") ? filePath.slice(filePath.lastIndexOf(".")).toLowerCase() : "";
   if (!SUPPORTED_EXTENSIONS.includes(ext)) {
@@ -790,7 +790,7 @@ async function validateSyntaxInWorker(filePath, content) {
   );
 }
 
-// packages/edge-worker/src/modules/linter.ts
+// ../edge-worker/src/modules/linter.ts
 async function validateSyntaxInWorker2(filePath, content) {
   return validateSyntaxInWorker(filePath, content);
 }
@@ -832,7 +832,7 @@ async function runPreflightLinter(files, preflight) {
   return deduplicated;
 }
 
-// packages/edge-worker/src/modules/preflightRules.ts
+// ../edge-worker/src/modules/preflightRules.ts
 var MAX_FORBID_PATTERNS = 25;
 var MAX_FORBID_PATTERN_LENGTH = 200;
 var MAX_REQUIRE_EXPORTS_SYMBOLS = 50;
@@ -1020,7 +1020,7 @@ function runBuiltinPreflightRules(files, preflight) {
   return errors;
 }
 
-// packages/edge-worker/src/modules/patchInMemory.ts
+// ../edge-worker/src/modules/patchInMemory.ts
 function isInsertStyleBlockApplied(currentContent, block) {
   if (block.search.length === 0 || block.replace.length === 0) {
     return false;
@@ -1214,7 +1214,7 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
   };
 }
 
-// shared/patchPayloadParser.ts
+// ../../shared/patchPayloadParser.ts
 function isValidPatchBlock(b) {
   return Boolean(b && typeof b === "object" && typeof b.search === "string" && typeof b.replace === "string");
 }
@@ -1326,7 +1326,13 @@ function extractJsonFromResponse(raw) {
   return candidate;
 }
 
-// packages/local-cli/src/localRunner.ts
+// ../../shared/promptContracts.ts
+var PLACEHOLDER_BAN_EXAMPLES = '"// ... existing code ...", "/* rest unchanged */"';
+var PLACEHOLDER_BAN_RULE_SHORT = `Never use placeholders (e.g. ${PLACEHOLDER_BAN_EXAMPLES}).`;
+var PLACEHOLDER_BAN_RULE_STRICT = `NEVER use placeholders (${PLACEHOLDER_BAN_EXAMPLES}) or unclosed brackets/JSX tags.`;
+var VERBATIM_ANCHOR_RULE = 'Every "search" string MUST include 2-4 lines of unique verbatim surrounding context. You must extract this directly from the file system or snapshot using grep/read; never rely on your memory of the file.';
+
+// src/localRunner.ts
 function loadEnvFile(cwd) {
   const envPath = path.join(cwd, ".env");
   if (!fs.existsSync(envPath)) return;
@@ -1356,30 +1362,34 @@ async function callGeminiForPatch(prompt, contextFiles, apiKey, model = "gemini-
 \`\`\`
 ${f.content}
 \`\`\``).join("\n\n");
-  const systemInstruction = `You are a high-precision code modification agent.
-You must respond ONLY with a valid JSON matching the GeminiPatchPayload schema.
-Do NOT include explanations outside of the JSON block.
-Schema:
-{
-  "commitMessage": "string",
-  "preflight": {
-    "forbidPatterns": ["optional regex string"],
-    "requireExports": { "path/to/file.ts": ["exportName"] }
-  },
-  "patches": [
-    {
-      "path": "string",
-      "action": "modify" | "create" | "delete",
-      "blocks": [
-        {
-          "search": "exact string to replace",
-          "replace": "new replacement string (never use placeholders like // ... existing code ...)"
-        }
-      ],
-      "fullContent": "full content for create or full replacement"
-    }
-  ]
-}`;
+  const systemInstruction = [
+    "You are a high-precision code modification agent.",
+    "You must respond ONLY with a valid JSON matching the GeminiPatchPayload schema.",
+    "Do NOT include explanations outside of the JSON block.",
+    PLACEHOLDER_BAN_RULE_SHORT,
+    VERBATIM_ANCHOR_RULE,
+    "Schema:",
+    "{",
+    '  "commitMessage": "string",',
+    '  "preflight": {',
+    '    "forbidPatterns": ["optional regex string"],',
+    '    "requireExports": { "path/to/file.ts": ["exportName"] }',
+    "  },",
+    '  "patches": [',
+    "    {",
+    '      "path": "string",',
+    '      "action": "modify" | "create" | "delete",',
+    '      "blocks": [',
+    "        {",
+    '          "search": "exact string to replace",',
+    `          "replace": "new replacement string (never use placeholders like ${PLACEHOLDER_BAN_EXAMPLES.replace(/"/g, "'")})"`,
+    "        }",
+    "      ],",
+    '      "fullContent": "full content for create or full replacement"',
+    "    }",
+    "  ]",
+    "}"
+  ].join("\n");
   const userContent = `Task Prompt:
 ${prompt}
 
@@ -1598,7 +1608,7 @@ async function runLocalHybridTask(input, options = {}) {
   }
 }
 
-// packages/local-cli/src/cli.ts
+// src/cli.ts
 import { fileURLToPath } from "node:url";
 import * as path2 from "node:path";
 function parseCliArgs(argv) {

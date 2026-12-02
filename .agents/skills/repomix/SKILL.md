@@ -120,9 +120,7 @@ This repository has no committed `repomix.config.json`; pass flags on the CLI in
       "*.zip",
       "*bundle*.txt",
       "repomix-output/**",
-      "repomix-output*",
-      "_v1_backup/**",
-      "cf-gemini-git-bridge/**"
+      "repomix-output*"
     ]
   },
   "security": {
@@ -130,8 +128,6 @@ This repository has no committed `repomix.config.json`; pass flags on the CLI in
   }
 }
 ```
-
-> [!WARNING] `_v1_backup/` and `cf-gemini-git-bridge/` are read-only legacy trees. Always exclude them from bundles so the model never proposes edits there.
 
 ---
 

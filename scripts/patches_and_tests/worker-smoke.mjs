@@ -166,8 +166,8 @@ async function main() {
   }
   const results = [];
 
-  // Probe 1: Monorepo & V1 Backup Structural Integrity
-  results.push(await runProbe(1, 'Monorepo & V1 Backup Structural Integrity', async () => {
+  // Probe 1: Monorepo Structural Integrity
+  results.push(await runProbe(1, 'Monorepo Structural Integrity', async () => {
     const requiredFiles = [
       'agents.md',
       'GEMINI.md',
@@ -176,6 +176,8 @@ async function main() {
       '.agents/rules/userscript-shadow-hud.md',
       '.agents/rules/orchestrator-protocol.md',
       'shared/types.ts',
+      'shared/promptContracts.ts',
+      'package.json',
       'packages/edge-worker/package.json',
       'packages/edge-worker/tsconfig.json',
       'packages/edge-worker/wrangler.jsonc',
@@ -190,18 +192,11 @@ async function main() {
       'packages/local-cli/src/localRunner.ts',
       'packages/local-cli/src/cli.ts'
     ];
-    const optionalLegacyBackupFiles = [
-      '_v1_backup/gemini-bridge.user.js',
-      '_v1_backup/cf-gemini-git-bridge/src/patch.ts'
-    ];
     const missing = requiredFiles.filter((rel) => !fs.existsSync(path.join(ROOT_DIR, rel)));
-    const missingOptionalLegacy = optionalLegacyBackupFiles.filter((rel) => !fs.existsSync(path.join(ROOT_DIR, rel)));
     return {
       pass: missing.length === 0,
       checkedCount: requiredFiles.length,
-      missing,
-      v1BackupPresent: missingOptionalLegacy.length === 0,
-      missingOptionalLegacy
+      missing
     };
   }));
 

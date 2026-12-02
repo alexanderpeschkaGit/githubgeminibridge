@@ -1,4 +1,10 @@
 import type { HudConfig, HudState } from '../types';
+import {
+  PLACEHOLDER_BAN_RULE_STRICT,
+  PRESERVE_API_NO_UNION_REORDER_RULE,
+  V2_ACTION_SHAPE_LINES,
+  VERBATIM_ANCHOR_RULE,
+} from '../../../../shared/promptContracts';
 
 /**
  * Builds the prompt that makes Gemini emit one integratable V2 batch payload:
@@ -23,11 +29,9 @@ export function buildBatchFormulaPrompt(
     'Batch Integration Rules:',
     '1. Emit exactly ONE ```json block with top-level keys "commitMessage" and "patches" (do NOT include worker request fields like branch or expectedHeadOid).',
     '2. Consolidate edits so each file path appears at most ONCE in "patches":',
-    '   - Existing files: { "path": "repo/relative/path.ts", "action": "modify", "blocks": [{ "search": "...", "replace": "..." }] }',
-    '   - New files: { "path": "repo/relative/new.ts", "action": "create", "fullContent": "..." }',
-    '   - Deleted files: { "path": "repo/relative/old.ts", "action": "delete" }',
-    '3. Every "search" string MUST include 2-4 lines of unique verbatim surrounding context. You must extract this directly from the file system or snapshot using grep/read; never rely on your memory of the file.',
-    '4. NEVER use placeholders ("// ... existing code ...", "/* rest unchanged */") or unclosed brackets/JSX tags.',
-    '5. Preserve existing API/behavior: do not rename exports, reorder union types, or change function/type signatures unless explicitly required; prefer minimal, localized edits without reordering union types.',
+    ...V2_ACTION_SHAPE_LINES,
+    `3. ${VERBATIM_ANCHOR_RULE}`,
+    `4. ${PLACEHOLDER_BAN_RULE_STRICT}`,
+    `5. ${PRESERVE_API_NO_UNION_REORDER_RULE}`,
   ].join('\n');
 }

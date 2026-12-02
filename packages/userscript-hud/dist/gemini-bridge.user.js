@@ -2715,6 +2715,62 @@ ${promptText}` : promptText).replace(/\u200B/g, "");
     return true;
   }
 
+  // ../../shared/promptContracts.ts
+  var CANONICAL_V2_PATCH_EXAMPLE = {
+    commitMessage: "feat: describe the change",
+    patches: [
+      {
+        path: "src/example.ts",
+        action: "modify",
+        blocks: [
+          {
+            search: "export const oldValue = 1;",
+            replace: "export const newValue = 2;"
+          }
+        ]
+      },
+      {
+        path: "src/new-file.ts",
+        action: "create",
+        fullContent: "export const helper = () => true;\n"
+      },
+      {
+        path: "src/obsolete.ts",
+        action: "delete"
+      }
+    ]
+  };
+  function formatCanonicalV2PatchExampleJson(options) {
+    const payload = {
+      commitMessage: options?.commitMessage ?? CANONICAL_V2_PATCH_EXAMPLE.commitMessage,
+      patches: CANONICAL_V2_PATCH_EXAMPLE.patches
+    };
+    if (options?.compact) {
+      const patchLines = payload.patches.map((patch) => `    ${JSON.stringify(patch)}`);
+      return [
+        "{",
+        `  "commitMessage": ${JSON.stringify(payload.commitMessage)},`,
+        '  "patches": [',
+        patchLines.join(",\n"),
+        "  ]",
+        "}"
+      ].join("\n");
+    }
+    return JSON.stringify(payload, null, options?.indent ?? 2);
+  }
+  var PLACEHOLDER_BAN_EXAMPLES = '"// ... existing code ...", "/* rest unchanged */"';
+  var PLACEHOLDER_BAN_EXAMPLES_EXTENDED = '"// ... existing code ...", "/* remaining code */", or "# ... existing code ..."';
+  var PLACEHOLDER_BAN_RULE_SHORT = `Never use placeholders (e.g. ${PLACEHOLDER_BAN_EXAMPLES}).`;
+  var PLACEHOLDER_BAN_RULE_STRICT = `NEVER use placeholders (${PLACEHOLDER_BAN_EXAMPLES}) or unclosed brackets/JSX tags.`;
+  var VERBATIM_ANCHOR_RULE = 'Every "search" string MUST include 2-4 lines of unique verbatim surrounding context. You must extract this directly from the file system or snapshot using grep/read; never rely on your memory of the file.';
+  var PRESERVE_API_NO_UNION_REORDER_RULE = "Preserve existing API/behavior: do not rename exports, reorder union types, or change function/type signatures unless explicitly required; prefer minimal, localized edits without reordering union types.";
+  var ANCHOR_CONTEXT_RULE_SELF_HEALING = "Anchor Context: Provide 2\u20134 lines of verbatim surrounding context in each search block copied directly from LIVE FILE GROUND TRUTH below so patches match unambiguously. Never reorder or alter union types in unmodified signature anchors.";
+  var V2_ACTION_SHAPE_LINES = [
+    '   - Existing files: { "path": "repo/relative/path.ts", "action": "modify", "blocks": [{ "search": "...", "replace": "..." }] }',
+    '   - New files: { "path": "repo/relative/new.ts", "action": "create", "fullContent": "..." }',
+    '   - Deleted files: { "path": "repo/relative/old.ts", "action": "delete" }'
+  ];
+
   // src/services/selfHealing.ts
   var MAX_SELF_HEALING_PROMPT_CHARS = 24e3;
   function stripTargetSnippetTail(message) {
@@ -2919,34 +2975,11 @@ Aggregated Preflight & Snippet Errors (${errors.length}):
 
 Fix Instructions:
 1. Fix ALL listed syntax, missing-path, and rule errors across all affected files in a single cohesive response, keeping any already-valid files intact in the consolidated batch.
-2. Hard Guardrail: NEVER use placeholder comments like "// ... existing code ...", "/* remaining code */", or "# ... existing code ...". Always provide complete search/replace blocks or full file content.
-3. Anchor Context: Provide 2\u20134 lines of verbatim surrounding context in each search block copied directly from LIVE FILE GROUND TRUTH below so patches match unambiguously. Never reorder or alter union types in unmodified signature anchors.
+2. Hard Guardrail: NEVER use placeholder comments like ${PLACEHOLDER_BAN_EXAMPLES_EXTENDED}. Always provide complete search/replace blocks or full file content.
+3. ${ANCHOR_CONTEXT_RULE_SELF_HEALING}
 4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object. Every patch in "patches" MUST include an exact repo-relative "path" (e.g. "src/App.tsx") and at most one entry per file ("modify" requires "blocks", "create" requires "fullContent" \u2014 never "content", "delete" takes no content fields):
 \`\`\`json
-{
-  "commitMessage": ${JSON.stringify(commitMessage)},
-  "patches": [
-    {
-      "path": "path/to/file.ext",
-      "action": "modify",
-      "blocks": [
-        {
-          "search": "exact string to replace",
-          "replace": "replacement string"
-        }
-      ]
-    },
-    {
-      "path": "path/to/new-file.ext",
-      "action": "create",
-      "fullContent": "complete new file content (use fullContent, never content)"
-    },
-    {
-      "path": "path/to/old-file.ext",
-      "action": "delete"
-    }
-  ]
-}
+${formatCanonicalV2PatchExampleJson({ commitMessage })}
 \`\`\`${escalationInstruction}${syntaxInstruction}
 `;
     const headerBudget = maxChars - MIN_ERROR_BUDGET;
@@ -3347,12 +3380,10 @@ Fix Instructions:
       "Batch Integration Rules:",
       '1. Emit exactly ONE ```json block with top-level keys "commitMessage" and "patches" (do NOT include worker request fields like branch or expectedHeadOid).',
       '2. Consolidate edits so each file path appears at most ONCE in "patches":',
-      '   - Existing files: { "path": "repo/relative/path.ts", "action": "modify", "blocks": [{ "search": "...", "replace": "..." }] }',
-      '   - New files: { "path": "repo/relative/new.ts", "action": "create", "fullContent": "..." }',
-      '   - Deleted files: { "path": "repo/relative/old.ts", "action": "delete" }',
-      '3. Every "search" string MUST include 2-4 lines of unique verbatim surrounding context from the RepoMix snapshot.',
-      '4. NEVER use placeholders ("// ... existing code ...", "/* rest unchanged */") or unclosed brackets/JSX tags.',
-      "5. Preserve existing API/behavior: do not rename exports, reorder union types, or change function/type signatures unless explicitly required; prefer minimal, localized edits without reordering union types."
+      ...V2_ACTION_SHAPE_LINES,
+      `3. ${VERBATIM_ANCHOR_RULE}`,
+      `4. ${PLACEHOLDER_BAN_RULE_STRICT}`,
+      `5. ${PRESERVE_API_NO_UNION_REORDER_RULE}`
     ].join("\n");
   }
 

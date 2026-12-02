@@ -71,8 +71,6 @@ temp/
 *.bak
 *.old
 *_backup/
-*_v1_backup/
-cf-gemini-git-bridge/
 
 # Agent & IDE State
 .kilo/

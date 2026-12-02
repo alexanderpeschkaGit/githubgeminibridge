@@ -2,7 +2,6 @@
 # .repomixignore.cf — Cloudflare Worker-specific overrides
 # ==============================================================================
 gemini-bridge.user.js
-cf-gemini-git-bridge/
 session-changes.diff
 repo-mix*.txt
 public/assets/aistudio/

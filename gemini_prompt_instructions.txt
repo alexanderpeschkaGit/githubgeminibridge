@@ -82,6 +82,7 @@ exakter neuer Code
 --- STRIKTE GUARDRAIL (KEINE PLATZHALTER) ---
 Verwende NIEMALS Platzhalter wie "// ... existing code ...", "/* ... rest of code ... */" oder "# ... remaining code".
 Der Server lehnt solche Commits automatisch mit "400 Bad Request" ab, um versehentlichen Datenverlust zu verhindern. Wenn du nicht die gesamte Datei ausgeben willst, verwende immer Search/Replace!
+TRUNCATION GUARD: Wenn eine zu ändernde Datei in der truncation_notice am Ende des Dateibaums aufgeführt ist, lies die Datei vor dem Patchen aktiv von der Festplatte oder fordere ihren vollständigen Inhalt an.
 
 
 # ------------------------------------------------------------------------------
@@ -146,3 +147,4 @@ exact new code
 --- STRICT GUARDRAIL (NO PLACEHOLDERS) ---
 NEVER use comments like "// ... existing code ...", "/* ... rest of code ... */", or "# ... remaining code".
 The edge worker automatically rejects commits with placeholders (400 Bad Request) to prevent irreversible code loss. If you do not want to output the entire file, always use Search/Replace!
+TRUNCATION GUARD: If a file targeted for modification is listed in the truncation_notice at the bottom of the file tree, actively read the file from disk or request its full contents before attempting to patch it.

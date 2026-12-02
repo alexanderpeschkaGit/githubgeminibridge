@@ -1,0 +1,14 @@
+{
+  "name": "githubgeminibridge-monorepo",
+  "private": true,
+  "scripts": {
+    "test": "node scripts/patches_and_tests/run-regressions.mjs",
+    "test:smoke": "node scripts/patches_and_tests/worker-smoke.mjs",
+    "test:all": "node scripts/patches_and_tests/run-regressions.mjs --include-smoke",
+    "typecheck": "node -e \"const { execSync } = require('child_process'); for (const p of ['edge-worker', 'userscript-hud', 'local-cli']) execSync('npm --prefix packages/' + p + ' run typecheck', { stdio: 'inherit' });\"",
+    "build:hud": "npm --prefix packages/userscript-hud run build",
+    "build:worker": "npm --prefix packages/edge-worker run build",
+    "build:cli": "npm --prefix packages/local-cli run build",
+    "build": "node -e \"const { execSync } = require('child_process'); for (const s of ['build:hud', 'build:worker', 'build:cli']) execSync('npm run ' + s, { stdio: 'inherit' });\""
+  }
+}

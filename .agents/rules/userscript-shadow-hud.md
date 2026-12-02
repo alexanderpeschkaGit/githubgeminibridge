@@ -5,7 +5,7 @@ description: "Apply this rule whenever working on packages/userscript-hud/ or ge
 
 # Tampermonkey Userscript & Shadow-DOM HUD (`packages/userscript-hud/`)
 
-> **Historischer Kontext:** Verbindet die bewährten DOM-Scanner-, Diff-Parser- und `GM_*`-Storage-Mechanismen aus `_v1_backup/gemini-bridge.user.js` mit der neuen React Shadow-DOM HUD-Architektur (Stufe 3 bis 6.3).
+> **Historischer Kontext:** Verbindet die bewährten DOM-Scanner-, Diff-Parser- und `GM_*`-Storage-Mechanismen (erhaltbar in der Git-Historie) mit der neuen Shadow-DOM HUD-Architektur (Stufe 3 bis 7.6).
 
 ---
 

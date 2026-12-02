@@ -1,5 +1,6 @@
 import { getPlatformMixLimits, PLATFORM_MIX_LIMITS, type ClientPlatform } from '../types';
 import type { MixOmittedFile, MixPart, MixTruncation } from '../types';
+import { buildDefaultMixInstructions } from '../../../../shared/promptContracts';
 import {
   buildMixTruncation, buildOmittedManifest, buildTruncationNotice,
   capFileTree, rankFilesForOmission, selectFilesWithinPartLimit,
@@ -43,36 +44,7 @@ export function capRecentCommitsText(text?: string, maxChars: number = MAX_RECEN
  * Grounding the AI on codebase structure, distinguishing read-only vs modification tasks,
  * and enforcing bridge-compatible patch formatting without placeholders.
  */
-export const DEFAULT_MIX_INSTRUCTIONS = [
-  '<instructions>',
-  '# REPOSITORY CONTEXT AND PROTOCOL',
-  '1. CONTEXT: The files below represent the authoritative codebase snapshot at commit headOid.',
-  '2. MULTI-PART: If split across parts, all parts form the complete repository (Part 1 contains the master file_tree).',
-  '3. READ-ONLY TASKS: If the user asks questions, explains logic, or reviews code: Answer naturally in the requested language. Do NOT emit patches.',
-  '4. MODIFICATION TASKS: If and only if the user explicitly requests code changes, bugfixes, or new files:',
-  '   - Never rewrite whole existing files.',
-  '   - Never use placeholders (e.g. "// ... existing code ...", "/* rest unchanged */").',
-  '   - Search snippets must match existing code verbatim (including whitespace/indentation).',
-  '   - Prefer the V2 GeminiPatchPayload JSON format below. It is a payload only; worker request fields are supplied separately.',
-  '     ```json',
-  '     {',
-  '       "commitMessage": "feat: describe the change",',
-  '       "patches": [',
-  '         { "path": "src/example.ts", "action": "modify", "blocks": [{ "search": "export const oldValue = 1;", "replace": "export const newValue = 2;" }] },',
-  '         { "path": "src/new-file.ts", "action": "create", "fullContent": "export const helper = () => true;\\n" },',
-  '         { "path": "src/obsolete.ts", "action": "delete" }',
-  '       ]',
-  '     }',
-  '     ```',
-  '   - For V2 modify operations, use blocks with exact search and replace strings; create operations use fullContent; delete operations need no content fields.',
-  '   - Keep the classic V1 Search/Replace block format as a separate fallback, not as a V2 JSON variant.',
-  '     V1 BLOCK LAYOUT: the "// filepath: relative/path.ext" line must be the FIRST line INSIDE the code block, above the SEARCH marker.',
-  '     V1 PATH PLACEMENT: never put the filename outside the code block. No markdown heading, no numbered list item such as "3. src/file.ts", and no path backticks above the block.',
-  '     V1 GRANULARITY: exactly one code block per file. A multi-file change needs one block per file, each carrying its own filepath header.',
-  '     V1 MARKERS: use the established SEARCH, separator, and REPLACE markers, each one alone on its own line.',
-  '   - TRUNCATION GUARD: If a file targeted for modification is listed in the <truncation_notice> at the bottom of the file tree, you MUST actively read the file from disk or request its full contents before attempting to patch it.',
-  '</instructions>',
-].join('\n');
+export const DEFAULT_MIX_INSTRUCTIONS = buildDefaultMixInstructions();
 
 export interface ChunkMixInput {
   owner: string;

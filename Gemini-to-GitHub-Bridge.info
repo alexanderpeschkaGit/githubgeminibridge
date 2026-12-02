@@ -23,7 +23,7 @@ To use the 1-click commit buttons and HUD drawer in Google Gemini and Google AI 
 
 ## 2. Cloudflare Worker Setup & Deployment
 
-Worker source code resides in `packages/edge-worker/` (legacy deployment folder `cf-gemini-git-bridge/`).
+Worker source code resides in `packages/edge-worker/`.
 
 ### Wrangler CLI Quick Commands
 ```bash

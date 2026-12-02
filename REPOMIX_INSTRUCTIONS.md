@@ -28,7 +28,8 @@ Jede generierte Textdatei enthält eine strukturierte XML-Momentaufnahme:
 3. `<file_tree>`: Vollständiger Dateibaum des Projekts (in Part 1).
 4. `<files><file path="...">...<![CDATA[...]]></file></files>`: Reale Dateiinhalte.
 5. **Multi-Part Splitting:** Bei großen Repositories teilen sich die Dateien auf Parts 1 bis N auf; alle Parts gehören zusammen.
-6. **Opt-in-Metadaten:** `<recent_commits>` und `<volatile_files>` erscheinen nur, wenn der Client `includeRecentCommits: true` angefordert hat (Standard: `false`); die Metadaten sind auf 8.000 Zeichen gedeckelt.
+6. **Opt-in-Metadaten & Commit-Filter:** `<recent_commits>` und `<volatile_files>` erscheinen nur bei `includeRecentCommits: true` (Standard: `false`, gedeckelt auf 8.000 Zeichen). Im opt-in `onlyLastCommits`-Modus (1–50 Commits, Standard 30) liefert Part 1 `<recent_commits>` ohne `<volatile_files>` mit bis zu 24.000 Zeichen Metadaten-Cap (8.000 Zeichen bei aktivem `<changed_files_diff>`).
+7. **Truncation-Hinweis (`truncation_notice`):** Überschreitet ein Repository das Part- oder Zeichenlimit, listet `truncation_notice` am Ende des Dateibaums ausgelassene bzw. in Continuation-Parts verschobene Dateien.
 
 ---
 
@@ -63,7 +64,7 @@ Jede generierte Textdatei enthält eine strukturierte XML-Momentaufnahme:
 ```
 `modify` benötigt `blocks` mit einem oder mehreren exakten `search`/`replace`-Paaren, `create` benötigt den vollständigen `fullContent`, `delete` benötigt keine Inhaltsfelder. `branch`, `expectedHeadOid`, `expectedTargetHeadOid` und `targetBranch` sind Worker-Request-Felder und dürfen nicht im Payload stehen.
 
-### Format B: Search/Replace Blöcke (Für Einzelfiles)
+### Format B: V1 SEARCH/REPLACE Blöcke (Separater Fallback für Einzelfiles)
 ```text
 // filepath: relativer/pfad/zur/datei.ts
 <<<<<<< SEARCH
@@ -81,3 +82,4 @@ neuer ersetzter Code
 * **Verbot von Auslassungen:** Niemals `// ... existing code ...`, `/* rest unchanged */` oder `# ...` verwenden.
 * **Exakte Übereinstimmung:** Der `search`-Block muss exakt Zeichen für Zeichen mit dem RepoMix übereinstimmen (inkl. Einrückung).
 * **Single Source of Truth:** Nur vorhandene Pfade und Signaturen aus dem `<file_tree>` verwenden.
+* **TRUNCATION GUARD (`truncation_notice`):** Wenn eine zu ändernde Datei in der `truncation_notice` am Ende des Dateibaums aufgeführt ist, musst du die Datei vor dem Patchen aktiv von der Festplatte lesen oder ihren vollständigen Inhalt anfordern.

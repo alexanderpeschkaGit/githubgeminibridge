@@ -205,6 +205,8 @@ Options:
                     mode. Needs a GitHub token (GITHUB_TOKEN or \`gh auth token\`);
                     the write path stays opt-in via that script's \`--commit\` flag.
   --verbose         Print full child output instead of the concise tail.
+  --filter <pat>    Run only local suites whose id or script contains <pat>
+  -t <pat>          (case-insensitive). Exits with code 2 if zero suites match.
   --timeout <ms>    Per-suite timeout, default ${DEFAULT_TIMEOUT_MS}.
   --help            Show this help.
 `;
@@ -215,6 +217,7 @@ function parseArgs(argv) {
     skipSmoke: false,
     includeLive: false,
     verbose: false,
+    filter: '',
     timeoutMs: DEFAULT_TIMEOUT_MS,
     help: false,
   };
@@ -231,6 +234,18 @@ function parseArgs(argv) {
       options.verbose = true;
     } else if (arg === '--help' || arg === '-h') {
       options.help = true;
+    } else if (arg === '--filter' || arg === '-t') {
+      const value = argv[++index];
+      if (!value || value.startsWith('-')) {
+        throw new Error(`${arg} expects a non-empty pattern`);
+      }
+      options.filter = value;
+    } else if (arg.startsWith('--filter=')) {
+      const value = arg.slice('--filter='.length);
+      if (!value) {
+        throw new Error('--filter expects a non-empty pattern');
+      }
+      options.filter = value;
     } else if (arg === '--timeout') {
       const value = Number(argv[++index]);
       if (!Number.isFinite(value) || value <= 0) {
@@ -340,7 +355,19 @@ function main() {
     return 2;
   }
 
-  const suites = [...LOCAL_SUITES];
+  let suites = [...LOCAL_SUITES];
+  if (options.filter) {
+    const needle = options.filter.toLowerCase();
+    suites = suites.filter(
+      (suite) =>
+        suite.id.toLowerCase().includes(needle) ||
+        suite.script.toLowerCase().includes(needle)
+    );
+    if (suites.length === 0) {
+      console.error(`[run-regressions] No local suites matched --filter "${options.filter}".`);
+      return 2;
+    }
+  }
   if (options.includeLive) {
     suites.push(LIVE_SUITE);
   }
