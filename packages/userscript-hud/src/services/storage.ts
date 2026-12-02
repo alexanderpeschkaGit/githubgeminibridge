@@ -291,17 +291,17 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
     setStoredValue(`${profile}_worker_secret`, sanitizeNoGithubPat(updated.workerSecret, 'workerSecret'));
   }
   if (cfg.owner !== undefined) {
-    try { sessionStorage?.setItem(`gemini_bridge_${profile}_owner`, sanitizeNoGithubPat(updated.owner, 'owner')); } catch {}
+    try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(`gemini_bridge_${profile}_owner`, sanitizeNoGithubPat(updated.owner, 'owner')); } catch {}
     setStoredValue('owner', sanitizeNoGithubPat(updated.owner, 'owner'));
     setStoredValue(`${profile}_owner`, sanitizeNoGithubPat(updated.owner, 'owner'));
   }
   if (cfg.repo !== undefined) {
-    try { sessionStorage?.setItem(`gemini_bridge_${profile}_owner_repo`, sanitizeRepo(sanitizeNoGithubPat(updated.repo, 'repo'))); } catch {}
+    try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(`gemini_bridge_${profile}_owner_repo`, sanitizeRepo(sanitizeNoGithubPat(updated.repo, 'repo'))); } catch {}
     setStoredValue('owner_repo', sanitizeRepo(sanitizeNoGithubPat(updated.repo, 'repo')));
     setStoredValue(`${profile}_owner_repo`, sanitizeRepo(sanitizeNoGithubPat(updated.repo, 'repo')));
   }
   if (cfg.branch !== undefined) {
-    try { sessionStorage?.setItem(`gemini_bridge_${profile}_branch`, sanitizeNoGithubPat(updated.branch, 'branch')); } catch {}
+    try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(`gemini_bridge_${profile}_branch`, sanitizeNoGithubPat(updated.branch, 'branch')); } catch {}
     setStoredValue('branch', sanitizeNoGithubPat(updated.branch, 'branch'));
     setStoredValue(`${profile}_branch`, sanitizeNoGithubPat(updated.branch, 'branch'));
   }

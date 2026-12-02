@@ -378,12 +378,14 @@ export function startDomHarvester(
 
   function scanForRepositoryContext() {
     if (!onContextDetected) return;
-    const chatArea = document.querySelector('chat-app, ms-chat-window, main') || document.body;
-    let latestContext: DetectedContext | null = null;
+    try {
+      const chatArea = document.querySelector('chat-app, ms-chat-window, main') || document.body;
+      if (!chatArea) return;
+      let latestContext: DetectedContext | null = null;
 
-    const repoElements = chatArea.querySelectorAll('repository');
-    if (repoElements.length > 0) {
-      const latest = repoElements[repoElements.length - 1];
+      const repoElements = chatArea.querySelectorAll('repository');
+      if (repoElements && repoElements.length > 0) {
+        const latest = repoElements[repoElements.length - 1];
       const repo = latest.getAttribute('repo');
       const branch = latest.getAttribute('branch');
       const headOid = latest.getAttribute('headOid');
@@ -405,12 +407,15 @@ export function startDomHarvester(
       }
     }
 
-    if (latestContext) {
-      const key = `${latestContext.repo}|${latestContext.branch}|${latestContext.headOid}`;
-      if (key !== lastDetectedContextKey) {
-        lastDetectedContextKey = key;
-        onContextDetected(latestContext);
+      if (latestContext) {
+        const key = `${latestContext.repo}|${latestContext.branch}|${latestContext.headOid}`;
+        if (key !== lastDetectedContextKey) {
+          lastDetectedContextKey = key;
+          onContextDetected(latestContext);
+        }
       }
+    } catch (e) {
+      // Fail silently in DOM scanners
     }
   }
 
