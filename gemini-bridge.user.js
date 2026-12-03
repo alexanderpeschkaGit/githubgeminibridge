@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.0.2
+// @version      3.0.3
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -190,11 +190,6 @@
       console.warn(`[Gemini Bridge Storage] localStorage.setItem error for ${key}:`, err);
     }
   }
-  var PROFILE_FIELDS = ["worker_url", "worker_secret", "owner", "owner_repo", "branch", "target_branch"];
-  var PROFILE_MIGRATION_KEY = "account_profiles_migration_v1";
-  function getActiveProfileId() {
-    return getStoredValue("active_profile", "account1") === "account2" ? "account2" : "account1";
-  }
   var DEFAULT_HUD_CONFIG = {
     workerUrl: "https://gemini-git-bridge.sikanda.workers.dev",
     // No bundled credential: the WORKER_SECRET is entered once in the HUD panel and kept
@@ -218,22 +213,6 @@
     disableRepomixIgnoreCf: false
   };
   var RECENT_COMMITS_MIGRATION_KEY = "recent_commits_opt_in_migration_v1";
-  function migrateAccountProfiles() {
-    if (getStoredValue(PROFILE_MIGRATION_KEY, "") === "true") return;
-    for (const key of PROFILE_FIELDS) {
-      const legacy = getStoredValue(key, "");
-      if (legacy) setStoredValue(`account1_${key}`, legacy);
-    }
-    if (!getStoredValue("account1_owner", "")) {
-      const legacyRepo = sanitizeRepo(getStoredValue("owner_repo", ""));
-      const ownerFromRepo = legacyRepo.split("/")[0].trim();
-      setStoredValue("account1_owner", ownerFromRepo || "alexanderpeschkaGit");
-    }
-    if (!getStoredValue("account2_owner", "")) {
-      setStoredValue("account2_owner", "vijaysikanda");
-    }
-    setStoredValue(PROFILE_MIGRATION_KEY, "true");
-  }
   function migrateRecentCommitsOptIn() {
     if (getStoredValue(RECENT_COMMITS_MIGRATION_KEY, "") === "true") {
       return;
@@ -255,22 +234,20 @@
     }
   }
   function loadHudConfig() {
-    migrateAccountProfiles();
     migrateRecentCommitsOptIn();
-    const profile = getActiveProfileId();
-    const a2 = profile === "account2";
-    const readProfile = (key, fallback) => {
-      const stored = getStoredValue(`${profile}_${key}`, "");
-      if (stored) return stored;
-      if (profile === "account1") return getStoredValue(key, fallback);
+    const readFlat = (key, fallback) => {
+      const flat = getStoredValue(key, "");
+      if (flat) return flat;
+      const legacy = getStoredValue(`account1_${key}`, "");
+      if (legacy) return legacy;
       return fallback;
     };
-    const workerUrl = readProfile("worker_url", a2 ? "" : DEFAULT_HUD_CONFIG.workerUrl);
-    const workerSecret = readProfile("worker_secret", a2 ? "" : DEFAULT_HUD_CONFIG.workerSecret);
-    const owner = readProfile("owner", a2 ? "" : DEFAULT_HUD_CONFIG.owner);
-    const repo = sanitizeRepo(readProfile("owner_repo", a2 ? "" : DEFAULT_HUD_CONFIG.repo));
-    const branch = readProfile("branch", a2 ? "" : DEFAULT_HUD_CONFIG.branch);
-    const targetBranch = readProfile("target_branch", a2 ? "" : DEFAULT_HUD_CONFIG.targetBranch ?? "");
+    const workerUrl = readFlat("worker_url", DEFAULT_HUD_CONFIG.workerUrl);
+    const workerSecret = readFlat("worker_secret", DEFAULT_HUD_CONFIG.workerSecret);
+    const owner = readFlat("owner", DEFAULT_HUD_CONFIG.owner);
+    const repo = sanitizeRepo(readFlat("owner_repo", DEFAULT_HUD_CONFIG.repo));
+    const branch = readFlat("branch", DEFAULT_HUD_CONFIG.branch);
+    const targetBranch = readFlat("target_branch", DEFAULT_HUD_CONFIG.targetBranch ?? "");
     const persistStr = getStoredValue("persist_to_github", "false");
     const includePathsStr = getStoredValue("include_paths", "");
     const includeFilesStr = getStoredValue("include_files", "");
@@ -333,30 +310,23 @@
   function saveHudConfig(cfg) {
     const current = loadHudConfig();
     const updated = { ...current, ...cfg };
-    const profile = getActiveProfileId();
     if (cfg.workerUrl !== void 0) {
       setStoredValue("worker_url", sanitizeNoGithubPat(updated.workerUrl, "workerUrl"));
-      setStoredValue(`${profile}_worker_url`, sanitizeNoGithubPat(updated.workerUrl, "workerUrl"));
     }
     if (cfg.workerSecret !== void 0) {
       setStoredValue("worker_secret", sanitizeNoGithubPat(updated.workerSecret, "workerSecret"));
-      setStoredValue(`${profile}_worker_secret`, sanitizeNoGithubPat(updated.workerSecret, "workerSecret"));
     }
     if (cfg.owner !== void 0) {
       setStoredValue("owner", sanitizeNoGithubPat(updated.owner, "owner"));
-      setStoredValue(`${profile}_owner`, sanitizeNoGithubPat(updated.owner, "owner"));
     }
     if (cfg.repo !== void 0) {
       setStoredValue("owner_repo", sanitizeRepo(sanitizeNoGithubPat(updated.repo, "repo")));
-      setStoredValue(`${profile}_owner_repo`, sanitizeRepo(sanitizeNoGithubPat(updated.repo, "repo")));
     }
     if (cfg.branch !== void 0) {
       setStoredValue("branch", sanitizeNoGithubPat(updated.branch, "branch"));
-      setStoredValue(`${profile}_branch`, sanitizeNoGithubPat(updated.branch, "branch"));
     }
     if (cfg.targetBranch !== void 0) {
       setStoredValue("target_branch", sanitizeNoGithubPat(updated.targetBranch || "", "targetBranch"));
-      setStoredValue(`${profile}_target_branch`, sanitizeNoGithubPat(updated.targetBranch || "", "targetBranch"));
     }
     if (cfg.persistToGitHub !== void 0) {
       setStoredValue("persist_to_github", updated.persistToGitHub ? "true" : "false");
@@ -1162,11 +1132,6 @@
   }
   .hud-repo-menu-item:hover { background: #1e293b; color: #38bdf8; }
   .hud-repo-menu-item:focus { outline: none; background: #1e293b; color: #38bdf8; }
-  .hud-account-worker-grid {
-    display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start;
-  }
-  .hud-account-btns { display: flex; gap: 6px; }
-  .hud-account-btns .hud-btn { padding: 7px 9px; font-size: 11px; white-space: nowrap; }
   .hud-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
   .hud-toggle-cluster { display: inline-flex; align-items: center; gap: 8px; }
   .hud-commits-count {
@@ -1234,12 +1199,6 @@
   .hud-patch-item-sub {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: #94a3b8;
   }
-  .hud-account-hint {
-    margin-top: 4px; padding: 5px 8px; font-size: 11px; border-left: 3px solid #38bdf8;
-    background: rgba(56, 189, 248, 0.08); color: #e2e8f0;
-  }
-  .hud-account-hint.foreign { border-color: #fbbf24; background: rgba(251, 191, 36, 0.08); }
-  .hud-account-hint .hud-btn { margin-left: 6px; padding: 2px 6px; font-size: 10px; }
 `;
   var HUD_SHADOW_STYLES = HUD_STYLES;
   function createHudElement(tag, className, textContent) {
@@ -1359,16 +1318,13 @@
     repoOwnerGrid.appendChild(repoComboWrap);
     const ownerRow = createHudElement("div", "hud-form-row");
     const ownerLabel = createHudElement("span", "hud-label", "GitHub Owner");
-    ownerLabel.title = "GitHub Owner (active account)";
+    ownerLabel.title = "GitHub Owner (default for bare repo names)";
     const ownerInput = createHudElement("input", "hud-input");
     ownerInput.value = config.owner;
     ownerRow.appendChild(ownerLabel);
     ownerRow.appendChild(ownerInput);
     repoOwnerGrid.appendChild(ownerRow);
     body.appendChild(repoOwnerGrid);
-    const ownerHintEl = createHudElement("div", "hud-account-hint");
-    ownerHintEl.style.display = "none";
-    body.appendChild(ownerHintEl);
     const branchGrid = createHudElement("div", "hud-form-grid");
     const branchRow = createHudElement("div", "hud-form-row");
     const branchLabel = createHudElement("span", "hud-label", "Branch");
@@ -1419,22 +1375,7 @@
     includeFilesRow.appendChild(includeFilesLabel);
     includeFilesRow.appendChild(includeFilesInput);
     body.appendChild(includeFilesRow);
-    const accountWorkerGrid = createHudElement("div", "hud-account-worker-grid");
-    const accountCol = createHudElement("div", "hud-form-row");
-    const accountLabel = createHudElement("span", "hud-label", "Account");
-    accountLabel.title = "GitHub Account Profile (active)";
-    const accountBtnGroup = createHudElement("div", "hud-account-btns");
-    const accountBtn1 = createHudElement("button", "hud-btn hud-btn-secondary", "\u{1F464} Acc 1");
-    accountBtn1.type = "button";
-    accountBtn1.title = "Switch to GitHub Account Profile 1";
-    const accountBtn2 = createHudElement("button", "hud-btn hud-btn-secondary", "\u{1F464} Acc 2");
-    accountBtn2.type = "button";
-    accountBtn2.title = "Switch to GitHub Account Profile 2";
-    accountBtnGroup.appendChild(accountBtn1);
-    accountBtnGroup.appendChild(accountBtn2);
-    accountCol.appendChild(accountLabel);
-    accountCol.appendChild(accountBtnGroup);
-    const workerUrlCol = createHudElement("div", "hud-form-row");
+    const workerUrlRow = createHudElement("div", "hud-form-row");
     const workerUrlLabel = createHudElement("span", "hud-label", "Worker URL");
     workerUrlLabel.title = "Worker URL (Edge Worker Endpoint)";
     const workerUrlInput = createHudElement("input", "hud-input");
@@ -1442,11 +1383,9 @@
     workerUrlInput.placeholder = "https://<your-worker>.workers.dev";
     workerUrlInput.value = config.workerUrl;
     workerUrlInput.style.minWidth = "0";
-    workerUrlCol.appendChild(workerUrlLabel);
-    workerUrlCol.appendChild(workerUrlInput);
-    accountWorkerGrid.appendChild(accountCol);
-    accountWorkerGrid.appendChild(workerUrlCol);
-    body.appendChild(accountWorkerGrid);
+    workerUrlRow.appendChild(workerUrlLabel);
+    workerUrlRow.appendChild(workerUrlInput);
+    body.appendChild(workerUrlRow);
     const secretGrid = createHudElement("div", "hud-form-grid");
     const secretRow = createHudElement("div", "hud-form-row");
     const secretLabel = createHudElement("span", "hud-label", "Worker Secret (WORKER_SECRET)");
@@ -1469,14 +1408,11 @@
       repoHistoryBtn,
       repoHistoryMenu,
       ownerInput,
-      ownerHintEl,
       branchInput,
       targetBranchInput,
       includePathsInput,
       includeFilesInput,
       maxChunkCharsInput,
-      accountBtn1,
-      accountBtn2,
       workerUrlInput,
       secretInput,
       oidBadge
@@ -2164,14 +2100,8 @@
 
   // src/services/repoHistory.ts
   var HISTORY_KEY = "repo_history_v1";
+  var LEGACY_ACCOUNT1_HISTORY_KEY = "repo_history_v1_account1";
   var MAX_ENTRIES = 4;
-  function historyKey() {
-    try {
-      return `${HISTORY_KEY}_${getActiveProfileId()}`;
-    } catch {
-      return HISTORY_KEY;
-    }
-  }
   function normalizeEntry(entry) {
     const cleanedRepo = sanitizeRepo(entry.repo || "");
     const slashIdx = cleanedRepo.indexOf("/");
@@ -2190,7 +2120,7 @@
   }
   function loadRepoHistory() {
     try {
-      const raw = getStoredValue(historyKey(), "");
+      const raw = getStoredValue(HISTORY_KEY, "") || getStoredValue(LEGACY_ACCOUNT1_HISTORY_KEY, "");
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
@@ -2213,7 +2143,7 @@
   function saveRepoHistory(entries) {
     try {
       const cleaned = entries.map(normalizeEntry).filter((e) => e.repo).slice(0, MAX_ENTRIES);
-      setStoredValue(historyKey(), JSON.stringify(cleaned));
+      setStoredValue(HISTORY_KEY, JSON.stringify(cleaned));
     } catch {
     }
   }
@@ -2245,7 +2175,7 @@
     return `${repoLabel} @ ${entry.branch}${target}`;
   }
   function bindRepoHistoryDropdown(deps) {
-    const { dom, config, state, resetPatchOidState, clearTargetOidState: clearTargetOidState2, refreshAccountHint: refreshAccountHint2, renderState } = deps;
+    const { dom, config, state, resetPatchOidState, clearTargetOidState: clearTargetOidState2, renderState } = deps;
     if (activeDocumentClickHandler) {
       document.removeEventListener("click", activeDocumentClickHandler);
       activeDocumentClickHandler = null;
@@ -2294,7 +2224,6 @@
       recordFromConfig(config);
       refresh();
       closeMenu();
-      refreshAccountHint2();
       renderState();
     };
     const refresh = () => {
@@ -2373,153 +2302,6 @@
       }
     );
     return refresher;
-  }
-
-  // src/services/accountProfiles.ts
-  var ACCOUNT_PROFILES = [
-    { id: "account1", label: "Account 1", workerName: "gemini-git-bridge" },
-    { id: "account2", label: "Account 2", workerName: "gemini-git-bridge-account2" }
-  ];
-  function isProfileConfigured(cfg) {
-    return Boolean(cfg.workerUrl && cfg.workerSecret);
-  }
-  function switchAccountProfile(target) {
-    setStoredValue("active_profile", target);
-    return loadHudConfig();
-  }
-  function switchAccountProfileWithRepo(target, repo) {
-    const cleaned = sanitizeRepo(repo);
-    if (cleaned) setStoredValue(`${target}_owner_repo`, cleaned);
-    setStoredValue("active_profile", target);
-    return loadHudConfig();
-  }
-  function ownerOfRepo(repo, fallbackOwner) {
-    const cleaned = (repo || "").trim().replace(/^https?:\/\/github\.com\//i, "").replace(/^git@github\.com:/i, "");
-    if (!cleaned) return (fallbackOwner || "").trim().toLowerCase();
-    if (cleaned.includes("/")) {
-      return cleaned.split("/")[0].trim().toLowerCase();
-    }
-    return (fallbackOwner || "").trim().toLowerCase();
-  }
-  function classifyRepoOwner(cfg) {
-    if (!(cfg.repo || "").trim()) return "empty";
-    const owner = ownerOfRepo(cfg.repo, cfg.owner);
-    if (!owner) return "empty";
-    if (owner === (cfg.owner || "").trim().toLowerCase()) return "active";
-    const active = getActiveProfileId();
-    const other = active === "account1" ? "account2" : "account1";
-    const otherOwner = getStoredValue(`${other}_owner`, "").trim().toLowerCase();
-    if (otherOwner && owner === otherOwner) return other;
-    return "foreign";
-  }
-
-  // src/ui/hudAccountSwitch.ts
-  var activeDeps = null;
-  function profileInfo(id) {
-    return ACCOUNT_PROFILES.find((p) => p.id === id) ?? ACCOUNT_PROFILES[0];
-  }
-  function updateAccountButtons() {
-    if (!activeDeps) return;
-    const active = getActiveProfileId();
-    const setBtn = (btn, id) => {
-      if (id === active) {
-        btn.className = "hud-btn hud-btn-primary";
-        btn.setAttribute("aria-pressed", "true");
-      } else {
-        btn.className = "hud-btn hud-btn-secondary";
-        btn.setAttribute("aria-pressed", "false");
-      }
-    };
-    setBtn(activeDeps.dom.accountBtn1, "account1");
-    setBtn(activeDeps.dom.accountBtn2, "account2");
-  }
-  function refreshAccountHint() {
-    if (!activeDeps) return;
-    const { dom, config } = activeDeps;
-    const hint = dom.ownerHintEl;
-    const match = classifyRepoOwner(config);
-    if (match === "active" || match === "empty") {
-      hint.textContent = "";
-      hint.className = "hud-account-hint";
-      hint.style.display = "none";
-      return;
-    }
-    hint.textContent = "";
-    hint.className = match === "foreign" ? "hud-account-hint foreign" : "hud-account-hint";
-    hint.style.display = "block";
-    if (match === "foreign") {
-      hint.textContent = `\u26A0\uFE0F Owner "${ownerOfRepo(config.repo, config.owner)}" ist keiner der registrierten GitHub-Accounts. \xD6ffentliche Repos k\xF6nnen weiterhin gemischt werden; Patches sind blockiert (kein PAT f\xFCr diesen Owner). Private Fremd-Repos scheitern auch beim Mix.`;
-      return;
-    }
-    const info = profileInfo(match);
-    const text = createHudElement("span", void 0, `\u26A0\uFE0F Dieses Repo geh\xF6rt zu ${info.label} (${info.workerName}).`);
-    const switchBtn = createHudElement("button", "hud-btn hud-btn-secondary", `\u{1F501} Zu ${info.label} wechseln`);
-    switchBtn.type = "button";
-    switchBtn.onclick = () => switchViaHint(match);
-    hint.appendChild(text);
-    hint.appendChild(switchBtn);
-  }
-  function confirmSwitchDiscard(target) {
-    if (!activeDeps) return false;
-    const count = activeDeps.state.harvestedPatches.length;
-    if (count === 0) return true;
-    const info = profileInfo(target);
-    return window.confirm(
-      `${count} geerntete Patches geh\xF6ren zum aktiven Account und werden beim Wechsel zu ${info.label} verworfen. Trotzdem wechseln?`
-    );
-  }
-  function switchViaHint(target) {
-    if (!activeDeps) return;
-    if (!confirmSwitchDiscard(target)) return;
-    applySwitched(switchAccountProfileWithRepo(target, activeDeps.dom.repoInput.value), target);
-  }
-  function applySwitched(next, target) {
-    if (!activeDeps) return;
-    const { dom, config, state, resetPatchOidState, renderState } = activeDeps;
-    const info = profileInfo(target);
-    Object.assign(config, next);
-    dom.ownerInput.value = next.owner;
-    dom.workerUrlInput.value = next.workerUrl;
-    dom.secretInput.value = next.workerSecret;
-    dom.repoInput.value = next.repo;
-    dom.branchInput.value = next.branch;
-    dom.targetBranchInput.value = next.targetBranch || "";
-    const full = formatFullRepoName(next.repo, next.owner);
-    const tip = full ? `Repository: ${full}` : "GitHub Repository (owner/repo)";
-    dom.repoInput.title = tip;
-    dom.inputCombo.title = tip;
-    dom.trigger.title = full ? `Gemini Edge HUD (${full}${next.branch ? ` @ ${next.branch}` : ""})` : "Gemini Edge HUD";
-    state.harvestedPatches = [];
-    if (!isProfileConfigured(next)) {
-      resetPatchOidState(
-        `\u26A0\uFE0F ${info.label} ist noch nicht konfiguriert \u2014 Worker URL, Secret, Owner und Repo eintragen (Felder speichern beim Verlassen).`
-      );
-    } else {
-      resetPatchOidState(`Account gewechselt zu ${info.label} (${info.workerName}) \u2014 Snapshot-OIDs zur\xFCckgesetzt.`);
-    }
-    updateAccountButtons();
-    refreshAccountHint();
-    recordFromConfig(config);
-    refreshRepoHistorySelectNow();
-    renderState();
-  }
-  function bindAccountSwitch(deps) {
-    activeDeps = deps;
-    const { dom } = deps;
-    dom.accountBtn1.onclick = () => {
-      if (!confirmSwitchDiscard("account1")) return;
-      applySwitched(switchAccountProfile("account1"), "account1");
-    };
-    dom.accountBtn2.onclick = () => {
-      if (!confirmSwitchDiscard("account2")) return;
-      applySwitched(switchAccountProfile("account2"), "account2");
-    };
-    dom.repoInput.addEventListener("change", refreshAccountHint);
-    dom.ownerInput.addEventListener("change", refreshAccountHint);
-    return () => {
-      updateAccountButtons();
-      refreshAccountHint();
-    };
   }
 
   // src/dom/injector.ts
@@ -3086,7 +2868,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
   }
   function buildHudReviewScope(config) {
     return {
-      profileKey: getActiveProfileId(),
+      profileKey: "default",
       repoFullName: formatFullRepoName(config.repo, config.owner),
       sourceBranch: config.branch,
       targetBranch: config.targetBranch || config.branch,
@@ -3772,14 +3554,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
   }
 
   // src/ui/hudPatchStatus.ts
-  function checkForeignOwnerBlocked(config, updateState) {
-    if (classifyRepoOwner(config) !== "foreign") return false;
-    updateState({
-      status: "ERROR",
-      statusMessage: `\u274C Patch blockiert: "${ownerOfRepo(config.repo, config.owner)}" ist keiner der registrierten GitHub-Accounts. \xD6ffentliche Repos k\xF6nnen weiterhin gemischt werden, aber Commits brauchen einen PAT f\xFCr diesen Owner.`
-    });
-    return true;
-  }
   function handleConflictOrError(res, config, state, updateState) {
     const scopeHint = res.status === "GIT_CONFLICT" ? ` [validated ${config.repo}@${config.branch}]` : "";
     const resetScope = resolveConflictOidReset(res, config);
@@ -3873,9 +3647,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       return onApplyPatchCustom(patch);
     }
     openPanel();
-    if (checkForeignOwnerBlocked(config, updateState)) {
-      return false;
-    }
     const resolvedPaths = resolvePatchPaths(patch.payload, (index, total) => {
       if (typeof window === "undefined" || typeof window.prompt !== "function") {
         return null;
@@ -3984,9 +3755,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
   }
   async function runHolisticQueuePatch(deps) {
     deps.openPanel();
-    if (!deps.dryRun && checkForeignOwnerBlocked(deps.config, deps.updateState)) {
-      return false;
-    }
     const focusedPatch = deps.focusedPatch ?? (deps.isFocused && deps.focusedPatchId ? deps.state.harvestedPatches.find((entry) => entry.id === deps.focusedPatchId) ?? null : null);
     const queue = focusedPatch ? [focusedPatch] : deps.state.harvestedPatches;
     if (queue.length === 0) {
@@ -4803,7 +4571,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       state,
       resetPatchOidState,
       clearTargetOidState,
-      refreshAccountHint,
       renderState
     });
     bindHudConfigInputs({
@@ -4815,8 +4582,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       renderState
     });
     setRepoHistorySelectRefresher(refreshRepoHistoryDropdown);
-    const applyAccountSwitch = bindAccountSwitch({ dom, config, state, resetPatchOidState, renderState });
-    applyAccountSwitch();
     bindMixAction({
       dom,
       config,
