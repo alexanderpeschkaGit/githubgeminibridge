@@ -20,7 +20,6 @@ import { refreshRepoHistorySelectNow } from './hudConfigBindings';
 import { buildHudReviewScope, markRevisionPending } from '../services/patchReviewStore';
 import {
   buildRepairMeta,
-  checkForeignOwnerBlocked,
   formatDryRunPassedMessage,
   formatLiveHeadMoveHint,
   handleConflictOrError,
@@ -71,12 +70,6 @@ export async function applyHudPatch(
   }
 
   openPanel();
-
-  // Foreign-owner guard: mixing public foreign repos stays allowed, but commits
-  // need a PAT for that owner which no registered account provides.
-  if (checkForeignOwnerBlocked(config, updateState)) {
-    return false;
-  }
 
   // A patch without a detected path can never succeed. Ask once, keep the answer in
   // the queue entry so a retry/self-healing round does not prompt again.
@@ -215,10 +208,6 @@ export interface HolisticQueuePatchDeps extends HudApplyPatchDeps {
    */
 export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promise<boolean> {
   deps.openPanel();
-
-  if (!deps.dryRun && checkForeignOwnerBlocked(deps.config, deps.updateState)) {
-    return false;
-  }
 
   const focusedPatch =
     deps.focusedPatch ??

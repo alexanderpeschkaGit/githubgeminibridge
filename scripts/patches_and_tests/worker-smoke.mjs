@@ -4,7 +4,6 @@ import { fileURLToPath } from 'url';
 
 const ROOT_DIR = process.cwd();
 const DEFAULT_LIVE_URL = 'https://gemini-git-bridge.sikanda.workers.dev';
-const DEFAULT_ACCOUNT2_URL = 'https://gemini-git-bridge-account2.sikanda.workers.dev';
 const DEFAULT_BASELINE_FILE = 'scripts/patches_and_tests/worker-baseline.json';
 const DEFAULT_HEALTH_RETRY_ATTEMPTS = 12;
 const DEFAULT_HEALTH_RETRY_DELAY_MS = 10_000;
@@ -48,13 +47,6 @@ export function parseSmokeOptions(argv = process.argv.slice(2), env = process.en
     env.MATCH_LOCAL_VERSION === 'true';
   const explicitExpectVersion = readArgValue(argv, '--expect-version') || String(env.EXPECT_VERSION || '').trim();
   const expectedVersion = explicitExpectVersion || (matchLocalVersion ? readLocalEdgeWorkerVersion(rootDir) : '');
-  const account2UrlArg = (readArgValue(argv, '--account2-url') || String(env.TEST_ACCOUNT2_URL || '').trim()).replace(/\/+$/, '');
-  const checkAccount2 =
-    argv.includes('--check-account2') ||
-    env.CHECK_ACCOUNT2 === '1' ||
-    env.CHECK_ACCOUNT2 === 'true' ||
-    Boolean(account2UrlArg);
-  const account2Url = account2UrlArg || DEFAULT_ACCOUNT2_URL;
   const healthRetryAttempts = readPositiveInt(
     readArgValue(argv, '--health-retry-attempts') || env.HEALTH_RETRY_ATTEMPTS,
     DEFAULT_HEALTH_RETRY_ATTEMPTS
@@ -70,8 +62,6 @@ export function parseSmokeOptions(argv = process.argv.slice(2), env = process.en
     outputFile,
     matchLocalVersion,
     expectedVersion,
-    checkAccount2,
-    account2Url,
     healthRetryAttempts,
     healthRetryDelayMs
   };
@@ -160,9 +150,6 @@ async function main() {
   console.log(`Running githubgeminibridge Smoke Suite (Root: ${ROOT_DIR})...`);
   if (options.expectedVersion) {
     console.log(`  Enforcing live /health version parity: v${options.expectedVersion}`);
-  }
-  if (options.checkAccount2) {
-    console.log(`  Account 2 live probe enabled: ${options.account2Url}/health`);
   }
   const results = [];
 
@@ -1187,13 +1174,6 @@ async function main() {
       independentHudOids
     };
   }));
-
-  // Optional Probe 15: Account 2 Live Worker Health & Version Parity Probe
-  if (options.checkAccount2) {
-    results.push(await runProbe(15, `Live Worker Account 2 GET ${options.account2Url}/health`, async () => {
-      return probeLiveHealth(options.account2Url);
-    }));
-  }
 
   const passedCount = results.filter((r) => r.pass).length;
   const allPassed = passedCount === results.length;

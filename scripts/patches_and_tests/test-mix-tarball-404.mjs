@@ -118,7 +118,8 @@ try {
   const inaccessible = await handleMixRequest({ repo: 'acme/missing', branch: 'main' }, 'token');
   assert.equal(inaccessible.status, 'ERROR');
   assert.match(inaccessible.errorMessage, /not found or is not accessible/);
-  assert.match(inaccessible.errorMessage, /Check the Repo field and the active account\/worker/);
+  assert.match(inaccessible.errorMessage, /worker's GITHUB_PAT/);
+  assert.match(inaccessible.errorMessage, /Check the Repo field and verify repository access/);
   assert.equal(accessCalls, 1, 'no fallback lookup for an inaccessible repository');
 
   // 3. The ref exists but GitHub still returned 404: report the unexpected tarball failure.
@@ -168,7 +169,8 @@ try {
     assert.match(authFailure.errorMessage, /GITHUB_PAT \/ GITHUB_TOKEN/);
     assert.match(authFailure.errorMessage, /Contents: Read and write/);
     assert.match(authFailure.errorMessage, /alexanderpeschkaGit\/githubgeminibridge/);
-    assert.match(authFailure.errorMessage, /active HUD Account/);
+    assert.match(authFailure.errorMessage, /repository access/);
+    assert.doesNotMatch(authFailure.errorMessage, /active HUD Account/i);
     assert.doesNotMatch(authFailure.errorMessage, new RegExp(TEST_SECRET_SENTINEL));
     assert.doesNotMatch(authFailure.errorMessage, /test-token-must-not-leak/);
     assert.equal(graphqlCalls, 0, `HTTP ${authCase.status} must not use GraphQL fallback`);

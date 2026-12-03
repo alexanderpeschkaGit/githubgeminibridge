@@ -129,7 +129,7 @@ export function buildHudRepoAndAccountFormSection(
 
   const ownerRow = createHudElement('div', 'hud-form-row');
   const ownerLabel = createHudElement('span', 'hud-label', 'GitHub Owner');
-  ownerLabel.title = 'GitHub Owner (active account)';
+  ownerLabel.title = 'GitHub Owner (default for bare repo names)';
   const ownerInput = createHudElement('input', 'hud-input');
   ownerInput.value = config.owner;
   ownerRow.appendChild(ownerLabel);
@@ -137,10 +137,6 @@ export function buildHudRepoAndAccountFormSection(
   repoOwnerGrid.appendChild(ownerRow);
 
   body.appendChild(repoOwnerGrid);
-
-  const ownerHintEl = createHudElement('div', 'hud-account-hint');
-  ownerHintEl.style.display = 'none';
-  body.appendChild(ownerHintEl);
 
   const branchGrid = createHudElement('div', 'hud-form-grid');
   const branchRow = createHudElement('div', 'hud-form-row');
@@ -197,24 +193,7 @@ export function buildHudRepoAndAccountFormSection(
   includeFilesRow.appendChild(includeFilesInput);
   body.appendChild(includeFilesRow);
 
-  const accountWorkerGrid = createHudElement('div', 'hud-account-worker-grid');
-
-  const accountCol = createHudElement('div', 'hud-form-row');
-  const accountLabel = createHudElement('span', 'hud-label', 'Account');
-  accountLabel.title = 'GitHub Account Profile (active)';
-  const accountBtnGroup = createHudElement('div', 'hud-account-btns');
-  const accountBtn1 = createHudElement('button', 'hud-btn hud-btn-secondary', '👤 Acc 1');
-  accountBtn1.type = 'button';
-  accountBtn1.title = 'Switch to GitHub Account Profile 1';
-  const accountBtn2 = createHudElement('button', 'hud-btn hud-btn-secondary', '👤 Acc 2');
-  accountBtn2.type = 'button';
-  accountBtn2.title = 'Switch to GitHub Account Profile 2';
-  accountBtnGroup.appendChild(accountBtn1);
-  accountBtnGroup.appendChild(accountBtn2);
-  accountCol.appendChild(accountLabel);
-  accountCol.appendChild(accountBtnGroup);
-
-  const workerUrlCol = createHudElement('div', 'hud-form-row');
+  const workerUrlRow = createHudElement('div', 'hud-form-row');
   const workerUrlLabel = createHudElement('span', 'hud-label', 'Worker URL');
   workerUrlLabel.title = 'Worker URL (Edge Worker Endpoint)';
   const workerUrlInput = createHudElement('input', 'hud-input');
@@ -222,12 +201,9 @@ export function buildHudRepoAndAccountFormSection(
   workerUrlInput.placeholder = 'https://<your-worker>.workers.dev';
   workerUrlInput.value = config.workerUrl;
   workerUrlInput.style.minWidth = '0';
-  workerUrlCol.appendChild(workerUrlLabel);
-  workerUrlCol.appendChild(workerUrlInput);
-
-  accountWorkerGrid.appendChild(accountCol);
-  accountWorkerGrid.appendChild(workerUrlCol);
-  body.appendChild(accountWorkerGrid);
+  workerUrlRow.appendChild(workerUrlLabel);
+  workerUrlRow.appendChild(workerUrlInput);
+  body.appendChild(workerUrlRow);
 
   const secretGrid = createHudElement('div', 'hud-form-grid');
   const secretRow = createHudElement('div', 'hud-form-row');
@@ -248,8 +224,8 @@ export function buildHudRepoAndAccountFormSection(
   body.appendChild(secretGrid);
 
   return {
-    inputCombo, repoInput, repoHistoryBtn, repoHistoryMenu, ownerInput, ownerHintEl,
+    inputCombo, repoInput, repoHistoryBtn, repoHistoryMenu, ownerInput,
     branchInput, targetBranchInput, includePathsInput, includeFilesInput, maxChunkCharsInput,
-    accountBtn1, accountBtn2, workerUrlInput, secretInput, oidBadge,
+    workerUrlInput, secretInput, oidBadge,
   };
 }

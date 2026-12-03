@@ -153,11 +153,6 @@ export const HUD_STYLES = `
   }
   .hud-repo-menu-item:hover { background: #1e293b; color: #38bdf8; }
   .hud-repo-menu-item:focus { outline: none; background: #1e293b; color: #38bdf8; }
-  .hud-account-worker-grid {
-    display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start;
-  }
-  .hud-account-btns { display: flex; gap: 6px; }
-  .hud-account-btns .hud-btn { padding: 7px 9px; font-size: 11px; white-space: nowrap; }
   .hud-toggles-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
   .hud-toggle-cluster { display: inline-flex; align-items: center; gap: 8px; }
   .hud-commits-count {
@@ -225,12 +220,6 @@ export const HUD_STYLES = `
   .hud-patch-item-sub {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: #94a3b8;
   }
-  .hud-account-hint {
-    margin-top: 4px; padding: 5px 8px; font-size: 11px; border-left: 3px solid #38bdf8;
-    background: rgba(56, 189, 248, 0.08); color: #e2e8f0;
-  }
-  .hud-account-hint.foreign { border-color: #fbbf24; background: rgba(251, 191, 36, 0.08); }
-  .hud-account-hint .hud-btn { margin-left: 6px; padding: 2px 6px; font-size: 10px; }
 `;
 
 export const HUD_SHADOW_STYLES = HUD_STYLES;
@@ -254,9 +243,6 @@ export interface HudDomElements {
   repoHistoryBtn: HTMLButtonElement;
   repoHistoryMenu: HTMLDivElement;
   ownerInput: HTMLInputElement;
-  accountBtn1: HTMLButtonElement;
-  accountBtn2: HTMLButtonElement;
-  ownerHintEl: HTMLDivElement;
   branchInput: HTMLInputElement;
   targetBranchInput: HTMLInputElement;
   workerUrlInput: HTMLInputElement;

@@ -1,7 +1,6 @@
 import type { HudConfig } from '../types';
 import {
   formatFullRepoName,
-  getActiveProfileId,
   getStoredValue,
   setStoredValue,
 } from './storage';
@@ -99,7 +98,7 @@ export function buildReviewScopeKey(parts: {
 
 export function buildHudReviewScope(config: HudConfig): ReviewScope {
   return {
-    profileKey: getActiveProfileId(),
+    profileKey: 'default',
     repoFullName: formatFullRepoName(config.repo, config.owner),
     sourceBranch: config.branch,
     targetBranch: config.targetBranch || config.branch,

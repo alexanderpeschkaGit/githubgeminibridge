@@ -11,7 +11,7 @@ export function setRepoHistorySelectRefresher(fn: () => void): void {
   refreshRepoHistorySelect = fn;
 }
 
-/** Invokes the registered dropdown refresher (e.g. after an account switch). */
+/** Invokes the registered dropdown refresher after repository history updates. */
 export function refreshRepoHistorySelectNow(): void {
   refreshRepoHistorySelect?.();
 }

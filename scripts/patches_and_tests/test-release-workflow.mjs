@@ -13,7 +13,7 @@
  *     plain, `--bump=patch`, `--bump=minor`, `--bump=major`, `--version=x.y.z`,
  *     and rejects invalid `--bump` values.
  *  4. `scripts/patches_and_tests/worker-smoke.mjs` opt-in version-parity and
- *     dual-worker Account 2 probing catches stale deployments and secret gaps.
+ *     single-worker probing catches stale deployments and secret gaps.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -94,8 +94,8 @@ check(
   'deploy step injects CLOUDFLARE_API_TOKEN via env: and guards with shell [ -n "$CLOUDFLARE_API_TOKEN" ]'
 );
 check(
-  deploySection.includes('npx wrangler deploy') && deploySection.includes('npx wrangler deploy --env account2'),
-  'deploy step deploys both default Worker and --env account2 Worker'
+  deploySection.includes('npx wrangler deploy') && !deploySection.includes('account2'),
+  'deploy step deploys single default Worker without --env account2'
 );
 
 // 1e. Regression gate runs before git commit/push and all 8 lockstep artifacts are staged
@@ -345,9 +345,9 @@ try {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Verify worker-smoke.mjs version-parity & dual-worker Account 2 probing
+// 4. Verify worker-smoke.mjs version-parity & single-worker health probing
 // ---------------------------------------------------------------------------
-console.log('\n[4/4] Testing worker-smoke.mjs version-parity & Account 2 health probes...');
+console.log('\n[4/4] Testing worker-smoke.mjs version-parity & health probes...');
 const {
   parseSmokeOptions,
   probeWorkerHealth,
@@ -360,28 +360,25 @@ check(/^\d+\.\d+\.\d+$/.test(localVer), `readLocalEdgeWorkerVersion reads valid 
 
 const defaultOpts = parseSmokeOptions([], {}, ROOT);
 check(
-  defaultOpts.expectedVersion === '' && defaultOpts.checkAccount2 === false,
-  'default smoke options stay backward-compatible (no forced version or Account 2 check)'
+  defaultOpts.expectedVersion === '',
+  'default smoke options stay backward-compatible (no forced version)'
 );
 
-const parityOpts = parseSmokeOptions(['--match-local-version', '--check-account2'], {}, ROOT);
+const parityOpts = parseSmokeOptions(['--match-local-version'], {}, ROOT);
 check(
-  parityOpts.expectedVersion === localVer &&
-    parityOpts.checkAccount2 === true &&
-    parityOpts.account2Url.includes('gemini-git-bridge-account2'),
-  '--match-local-version --check-account2 resolves local version and Account 2 URL'
+  parityOpts.expectedVersion === localVer && parityOpts.matchLocalVersion === true,
+  '--match-local-version resolves local Edge Worker version'
 );
 
 const explicitOpts = parseSmokeOptions(
-  ['--expect-version=0.80.99', '--account2-url', 'https://custom-acc2.workers.dev/'],
+  ['--expect-version=0.80.99', '--base-url', 'https://custom-worker.workers.dev/'],
   {},
   ROOT
 );
 check(
   explicitOpts.expectedVersion === '0.80.99' &&
-    explicitOpts.checkAccount2 === true &&
-    explicitOpts.account2Url === 'https://custom-acc2.workers.dev',
-  '--expect-version and --account2-url parse and normalize trailing slashes'
+    explicitOpts.liveUrl === 'https://custom-worker.workers.dev',
+  '--expect-version and --base-url parse and normalize trailing slashes'
 );
 
 // Spin up ephemeral local HTTP servers to verify live /health probe behavior end-to-end
@@ -457,13 +454,13 @@ try {
   const okRes = await probeWorkerHealth(worker1.url, '0.80.49');
   check(
     okRes.pass === true && okRes.versionMatches === true && okRes.expectedVersion === '0.80.49',
-    'probeWorkerHealth passes when Worker 1 version and secrets match'
+    'probeWorkerHealth passes when Worker version and secrets match'
   );
 
   const staleRes = await probeWorkerHealth(worker2Stale.url, '0.80.49');
   check(
     staleRes.pass === false && staleRes.versionMatches === false && staleRes.version === '0.80.48',
-    'probeWorkerHealth fails when Worker 2 serves stale version (catches silent deploy skip)'
+    'probeWorkerHealth fails when Worker serves stale version (catches silent deploy skip)'
   );
 
   const secretFailRes = await probeWorkerHealth(workerMissingSecret.url, '0.80.49');
@@ -506,12 +503,17 @@ try {
 
 const deployAllSource = fs.readFileSync(path.join(ROOT, 'scripts/deploy-all.mjs'), 'utf8');
 check(
-  deployAllSource.includes('--match-local-version') && deployAllSource.includes('--check-account2'),
-  'scripts/deploy-all.mjs enforces dual-worker version parity in live smoke step'
+  deployAllSource.includes('--match-local-version') && !deployAllSource.includes('account2'),
+  'scripts/deploy-all.mjs enforces single-worker version parity without account2'
 );
 check(
   deployAllSource.includes('[skip ci]'),
   'scripts/deploy-all.mjs tags local release commits with [skip ci] to prevent redundant CI deploy'
+);
+const deployBatSource = fs.readFileSync(path.join(ROOT, 'deploy-worker.bat'), 'utf8');
+check(
+  deployBatSource.includes('npx wrangler deploy') && !/account2/i.test(deployBatSource),
+  'deploy-worker.bat deploys single Worker and contains no account2 references'
 );
 
 console.log(`\nPASS: Release workflow & smoke contract suite (${passCount}/${passCount} checks passed)`);

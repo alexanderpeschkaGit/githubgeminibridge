@@ -22,7 +22,6 @@ import { buildHudDomTree } from './hudDomTree';
 import { initHudUpdateBanner } from './updateBanner';
 import { bindHudConfigInputs, setRepoHistorySelectRefresher } from './hudConfigBindings';
 import { bindRepoHistoryDropdown } from './hudRepoHistoryDropdown';
-import { bindAccountSwitch, refreshAccountHint } from './hudAccountSwitch';
 import { renderHudState } from './hudRender';
 import { bindMixAction } from './hudMixAction';
 import { applyHudPatch, runHolisticQueuePatch } from './hudApplyPatch';
@@ -226,7 +225,6 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     state,
     resetPatchOidState,
     clearTargetOidState,
-    refreshAccountHint,
     renderState,
   });
 
@@ -240,9 +238,6 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   });
 
   setRepoHistorySelectRefresher(refreshRepoHistoryDropdown);
-
-  const applyAccountSwitch = bindAccountSwitch({ dom, config, state, resetPatchOidState, renderState });
-  applyAccountSwitch();
 
   bindMixAction({
     dom,

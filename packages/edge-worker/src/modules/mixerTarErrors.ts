@@ -24,7 +24,7 @@ export async function describeTarballNotFound(
   } catch (err: any) {
     const message = err?.message || String(err);
     if (/Could not resolve to a Repository|not accessible|Repository .* not found/i.test(message)) {
-      return ` Repository "${owner}/${repo}" was not found or is not accessible with this worker's GitHub token. Check the Repo field and the active account/worker.`;
+      return ` Repository "${owner}/${repo}" was not found or is not accessible with this worker's GITHUB_PAT. Check the Repo field and verify repository access for the Worker's GITHUB_PAT.`;
     }
     if (err instanceof BranchNotFoundError || /Branch .* was not found/i.test(message)) {
       let defaultBranch = err instanceof BranchNotFoundError && err.defaultBranch ? err.defaultBranch : '';

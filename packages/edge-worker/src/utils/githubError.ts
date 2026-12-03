@@ -91,7 +91,7 @@ export function isAuthFailureBody(body: string): boolean {
 
 export function buildAuthFixHint(repo?: string): string {
   const repoLabel = repo ? ` for "${repo}"` : '';
-  return ` [Actionable Fix: Verify that the Worker's GITHUB_PAT / GITHUB_TOKEN has "Contents: Read and write" permission${repoLabel} and that the active HUD Account matches the repository owner.]`;
+  return ` [Actionable Fix: Verify that the Worker's GITHUB_PAT / GITHUB_TOKEN has "Contents: Read and write" permission and repository access${repoLabel}.]`;
 }
 
 export function isRateLimitBody(body: string): boolean {

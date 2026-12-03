@@ -12,7 +12,7 @@
  *      and reports unrecoverableFilesCount > 0.
  *    - file_over_hard_limit (>100k single file) is never placed in continuationParts.
  * 2. Compact HUD DOM & Dropdown (hudDomTree.ts + hudRepoHistoryDropdown.ts + hudRender.ts):
- *    - Single-row containers .hud-repo-owner-grid, .hud-account-worker-grid, and .hud-toggles-row exist;
+ *    - Single-row containers .hud-repo-owner-grid and .hud-toggles-row exist (account switcher removed);
  *      standalone <select> is absent.
  *    - repoHistoryBtn opens/closes repoHistoryMenu; selecting an item updates repo/owner/branch/targetBranch
  *      and resets OID state; Escape keydown closes the menu.
@@ -371,8 +371,10 @@ function findByTag(root, tag) {
   const repoOwnerGrids = findByClass(dom.host, 'hud-repo-owner-grid');
   assert.equal(repoOwnerGrids.length, 1, 'single-row container .hud-repo-owner-grid must exist');
 
-  const accountWorkerGrids = findByClass(dom.host, 'hud-account-worker-grid');
-  assert.equal(accountWorkerGrids.length, 1, 'single-row container .hud-account-worker-grid must exist');
+  assert.equal(findByClass(dom.host, 'hud-account-worker-grid').length, 0, '.hud-account-worker-grid must be removed');
+  assert.equal(findByClass(dom.host, 'hud-account-btns').length, 0, 'account switcher buttons must be removed');
+  assert.equal(findByClass(dom.host, 'hud-account-hint').length, 0, 'foreign-owner account hint must be removed');
+  assert.ok(dom.workerUrlInput, 'workerUrlInput must remain present');
 
   const togglesRows = findByClass(dom.host, 'hud-toggles-row');
   assert.equal(togglesRows.length, 1, 'single-row container .hud-toggles-row must exist');
@@ -387,9 +389,7 @@ function findByTag(root, tag) {
   const historyEntries = [
     { owner: 'histowner', repo: 'histrepo', branch: 'feat/test', targetBranch: 'target-main' },
   ];
-  gmStore.set('repo_history_v1_account1', JSON.stringify(historyEntries));
   gmStore.set('repo_history_v1', JSON.stringify(historyEntries));
-  gmStore.set('active_profile', 'account1');
 
   const config = {
     owner: 'currentowner',
@@ -421,7 +421,6 @@ function findByTag(root, tag) {
     state.headOid = '';
   };
   const clearTargetOidState = () => {};
-  const refreshAccountHint = () => {};
   const renderState = () => {};
 
   bindRepoHistoryDropdown({
@@ -430,7 +429,6 @@ function findByTag(root, tag) {
     state,
     resetPatchOidState,
     clearTargetOidState,
-    refreshAccountHint,
     renderState,
   });
 
@@ -594,31 +592,49 @@ function findByTag(root, tag) {
   console.log('PASS: dom.repoInput.onchange writes sanitized owner/repo back to dom.repoInput.value');
 }
 
-// 2.5: Repo history case-insensitive dedupe & profile scoping
+// 2.5: Repo history global key, legacy account1_* read fallback & flat storage
 {
   const historyUrl = await bundleModule('packages/userscript-hud/src/services/repoHistory.ts');
   const { pushRepoHistory, loadRepoHistory } = await import(historyUrl);
+  const storageUrl = await bundleModule('packages/userscript-hud/src/services/storage.ts');
+  const { loadHudConfig, saveHudConfig } = await import(storageUrl);
 
-  // Clear storage for test
   gmStore.clear();
+  gmStore.set('repo_history_v1_account1', JSON.stringify([{ owner: 'LegacyOrg', repo: 'LegacyRepo', branch: 'main' }]));
+  const migratedHistory = loadRepoHistory();
+  assert.equal(migratedHistory.length, 1, 'loadRepoHistory falls back to legacy repo_history_v1_account1');
+  assert.equal(migratedHistory[0].repo, 'LegacyRepo');
 
-  pushRepoHistory({
-    owner: 'MyOrg',
-    repo: 'MyOrg/MyRepo',
-    branch: 'Main',
-  });
-
-  pushRepoHistory({
-    owner: '',
-    repo: 'myorg/myrepo',
-    branch: 'main',
-  });
-
+  gmStore.clear();
+  pushRepoHistory({ owner: 'MyOrg', repo: 'MyOrg/MyRepo', branch: 'Main' });
+  pushRepoHistory({ owner: '', repo: 'myorg/myrepo', branch: 'main' });
   const history = loadRepoHistory();
   assert.equal(history.length, 1, 'case-insensitive dedupe must collapse MyOrg/MyRepo and myorg/myrepo into 1 entry');
   assert.equal(history[0].owner, 'myorg', 'owner is correctly derived or preserved lowercase');
   assert.equal(history[0].repo, 'myrepo', 'repo is normalized to pure repo name');
-  console.log('PASS: pushRepoHistory deduplicates case-insensitively and normalizes owner/repo');
+  assert.ok(gmStore.has('repo_history_v1'), 'repo history writes to single global key');
+
+  gmStore.clear();
+  gmStore.set('account1_worker_url', 'https://legacy-acc1.workers.dev');
+  gmStore.set('account1_worker_secret', 'legacy-secret');
+  gmStore.set('account1_owner', 'legacyOwner');
+  gmStore.set('account1_owner_repo', 'legacyOwner/legacyRepo');
+  gmStore.set('account1_branch', 'legacy-branch');
+  gmStore.set('account1_target_branch', 'legacy-target');
+  const loadedLegacy = loadHudConfig();
+  assert.equal(loadedLegacy.workerUrl, 'https://legacy-acc1.workers.dev');
+  assert.equal(loadedLegacy.workerSecret, 'legacy-secret');
+  assert.equal(loadedLegacy.owner, 'legacyOwner');
+  assert.equal(loadedLegacy.repo, 'legacyOwner/legacyRepo');
+  assert.equal(loadedLegacy.branch, 'legacy-branch');
+  assert.equal(loadedLegacy.targetBranch, 'legacy-target');
+
+  saveHudConfig({ workerUrl: 'https://flat.workers.dev', workerSecret: 'flat-secret' });
+  assert.equal(gmStore.get('worker_url'), 'https://flat.workers.dev', 'saveHudConfig writes flat worker_url');
+  assert.equal(gmStore.get('worker_secret'), 'flat-secret', 'saveHudConfig writes flat worker_secret');
+  assert.equal(gmStore.get('account1_worker_url'), 'https://legacy-acc1.workers.dev', 'saveHudConfig does not mutate legacy account1_* keys');
+  assert.equal(loadHudConfig().workerUrl, 'https://flat.workers.dev', 'flat key takes precedence over legacy account1_* key');
+  console.log('PASS: repo history global key, case-insensitive dedupe, and flat storage with account1_* fallback');
 }
 
 console.log('Multi-turn mix continuation & compact HUD layout suite: PASS');

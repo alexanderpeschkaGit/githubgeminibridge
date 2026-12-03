@@ -1,19 +1,6 @@
 import type { HudConfig, HudState, WorkerPatchResponse } from '../types';
 import { resolveConflictOidReset } from '../services/patchOidState';
 import { clearPatchOidState, clearTargetOidState } from '../services/patchOidStore';
-import { classifyRepoOwner, ownerOfRepo } from '../services/accountProfiles';
-
-export function checkForeignOwnerBlocked(
-  config: HudConfig,
-  updateState: (partial: Partial<HudState>) => void
-): boolean {
-  if (classifyRepoOwner(config) !== 'foreign') return false;
-  updateState({
-    status: 'ERROR',
-    statusMessage: `❌ Patch blockiert: "${ownerOfRepo(config.repo, config.owner)}" ist keiner der registrierten GitHub-Accounts. Öffentliche Repos können weiterhin gemischt werden, aber Commits brauchen einen PAT für diesen Owner.`,
-  });
-  return true;
-}
 
 export function handleConflictOrError(
   res: WorkerPatchResponse,

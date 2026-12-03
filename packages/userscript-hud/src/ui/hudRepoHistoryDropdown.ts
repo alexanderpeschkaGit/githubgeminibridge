@@ -9,7 +9,6 @@ export interface RepoHistoryDropdownDeps {
   state: HudState;
   resetPatchOidState: (reason: string) => void;
   clearTargetOidState: (state: HudState) => void;
-  refreshAccountHint: () => void;
   renderState: () => void;
 }
 
@@ -28,7 +27,7 @@ function formatRepoHistoryLabel(entry: RepoHistoryEntry): string {
 }
 
 export function bindRepoHistoryDropdown(deps: RepoHistoryDropdownDeps): RepoHistoryDropdownRefresher {
-  const { dom, config, state, resetPatchOidState, clearTargetOidState, refreshAccountHint, renderState } = deps;
+  const { dom, config, state, resetPatchOidState, clearTargetOidState, renderState } = deps;
 
   if (activeDocumentClickHandler) {
     document.removeEventListener('click', activeDocumentClickHandler);
@@ -89,7 +88,6 @@ export function bindRepoHistoryDropdown(deps: RepoHistoryDropdownDeps): RepoHist
     recordFromConfig(config);
     refresh();
     closeMenu();
-    refreshAccountHint();
     renderState();
   };
 

@@ -1,5 +1,5 @@
 import type { HudConfig } from '../types';
-import { getActiveProfileId, getStoredValue, sanitizeRepo, setStoredValue } from './storage';
+import { getStoredValue, sanitizeRepo, setStoredValue } from './storage';
 
 export interface RepoHistoryEntry {
   owner: string;
@@ -9,16 +9,8 @@ export interface RepoHistoryEntry {
 }
 
 const HISTORY_KEY = 'repo_history_v1';
+const LEGACY_ACCOUNT1_HISTORY_KEY = 'repo_history_v1_account1';
 const MAX_ENTRIES = 4;
-
-/** History is scoped per account profile so accounts never share entries. */
-function historyKey(): string {
-  try {
-    return `${HISTORY_KEY}_${getActiveProfileId()}`;
-  } catch {
-    return HISTORY_KEY;
-  }
-}
 
 function normalizeEntry(entry: RepoHistoryEntry): RepoHistoryEntry {
   const cleanedRepo = sanitizeRepo(entry.repo || '');
@@ -45,7 +37,7 @@ function entryKey(e: RepoHistoryEntry): string {
 
 export function loadRepoHistory(): RepoHistoryEntry[] {
   try {
-    const raw = getStoredValue(historyKey(), '');
+    const raw = getStoredValue(HISTORY_KEY, '') || getStoredValue(LEGACY_ACCOUNT1_HISTORY_KEY, '');
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -72,7 +64,7 @@ export function saveRepoHistory(entries: RepoHistoryEntry[]): void {
       .map(normalizeEntry)
       .filter((e) => e.repo)
       .slice(0, MAX_ENTRIES);
-    setStoredValue(historyKey(), JSON.stringify(cleaned));
+    setStoredValue(HISTORY_KEY, JSON.stringify(cleaned));
   } catch {
     // ignore
   }

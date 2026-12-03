@@ -34,7 +34,7 @@ async function main() {
   }
 
   // Step 1: Build Userscript with version bump
-  console.log('\n[1/6] Building Userscript with Version Bump...');
+  console.log('\n[1/5] Building Userscript with Version Bump...');
   run('node scripts/build-userscript.mjs --bump=patch', hudDir);
 
   // Read the new version
@@ -43,25 +43,21 @@ async function main() {
   console.log(`\n>>> New Release Version: v${version} <<<`);
 
   // Step 2: Build Edge Worker, Local CLI & Run Local Regressions
-  console.log('\n[2/6] Building Edge Worker, Local CLI & Running Local Regressions...');
+  console.log('\n[2/5] Building Edge Worker, Local CLI & Running Local Regressions...');
   run('node scripts/build-worker.mjs', workerDir);
   run('node scripts/build-cli.mjs', localCliDir);
   run('node scripts/patches_and_tests/run-regressions.mjs', rootDir);
 
-  // Step 3: Deploy Worker 1 (Default: gemini-git-bridge)
-  console.log('\n[3/6] Deploying Cloudflare Worker 1 (Default: gemini-git-bridge)...');
+  // Step 3: Deploy Cloudflare Worker (gemini-git-bridge)
+  console.log('\n[3/5] Deploying Cloudflare Worker (gemini-git-bridge)...');
   run('npx wrangler deploy', workerDir);
 
-  // Step 4: Deploy Worker 2 (Account 2: gemini-git-bridge-account2)
-  console.log('\n[4/6] Deploying Cloudflare Worker 2 (Account 2: gemini-git-bridge-account2)...');
-  run('npx wrangler deploy --env account2', workerDir);
+  // Step 4: Run Live Smoke Suite (updates worker-baseline.json & verifies Worker matches deployed version)
+  console.log('\n[4/5] Running Smoke Tests against Live Worker...');
+  run('node scripts/patches_and_tests/worker-smoke.mjs --write-baseline --match-local-version', rootDir);
 
-  // Step 5: Run Live Smoke Suite (updates worker-baseline.json & verifies both Workers match deployed version)
-  console.log('\n[5/6] Running Smoke Tests against Live Workers (Account 1 & Account 2)...');
-  run('node scripts/patches_and_tests/worker-smoke.mjs --write-baseline --match-local-version --check-account2', rootDir);
-
-  // Step 6: Git Commit & Push
-  console.log(`\n[6/6] Committing & Pushing to GitHub (${currentBranch})...`);
+  // Step 5: Git Commit & Push
+  console.log(`\n[5/5] Committing & Pushing to GitHub (${currentBranch})...`);
   runGit([
     'add',
     'gemini-bridge.user.js',
@@ -84,10 +80,9 @@ async function main() {
   console.log('\n===================================================');
   console.log(`[SUCCESS] Full Release & Deploy complete! (v${version})`);
   console.log('- Userscript, Edge Worker & Local CLI built & lockstep synced');
-  console.log('- Smoke tests verified (15/15 PASS incl. Account 2 version parity)');
+  console.log('- Smoke tests verified (14/14 PASS with version parity)');
   console.log(`- Pushed to GitHub (origin/${currentBranch})`);
-  console.log('- Cloudflare Worker 1 (gemini-git-bridge) deployed');
-  console.log('- Cloudflare Worker 2 (gemini-git-bridge-account2) deployed');
+  console.log('- Cloudflare Worker (gemini-git-bridge) deployed');
   console.log('===================================================');
 }
 

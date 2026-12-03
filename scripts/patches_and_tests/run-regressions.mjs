@@ -40,7 +40,7 @@ const LOCAL_SUITES = [
   {
     id: 'hud-canvas-and-review',
     script: 'test-hud-canvas-and-review.mjs',
-    finding: 'Scoped Canvas harvester, reload-safe revision-pending restoration, profile-scoped review keys, unified holistic Apply All, LOCAL_HEAD_MISMATCH handling, and zero default TT policy',
+    finding: 'Scoped Canvas harvester, reload-safe revision-pending restoration, default-scoped review keys, unified holistic Apply All, LOCAL_HEAD_MISMATCH handling, and zero default TT policy',
   },
   {
     id: 'self-healing-diagnostics',
@@ -76,11 +76,6 @@ const LOCAL_SUITES = [
     id: 'hud-spa-mount-guard',
     script: 'test-hud-spa-mount-guard.mjs',
     finding: 'HUD mounts on documentElement, survives SPA navigations/hydration detachment, propagates CSP nonce/adoptedStyleSheets, and cancels stale route settle timers',
-  },
-  {
-    id: 'account-profiles',
-    script: 'test-account-profiles.mjs',
-    finding: 'Profile-scoped storage, migration seeds, foreign-owner classification and typed-wins account switch',
   },
   {
     id: 'patch-idempotence',

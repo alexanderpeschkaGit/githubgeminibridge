@@ -482,10 +482,9 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
     disableRepomixIgnoreCf: false,
   };
 
-  globalThis.GM_setValue('active_profile', 'account1');
   const bareScope = buildHudReviewScope(baseConfig);
   const fullScope = buildHudReviewScope({ ...baseConfig, repo: 'alexanderpeschkaGit/Portfolio' });
-  assert.equal(bareScope.profileKey, 'account1', 'uses active profile id account1');
+  assert.equal(bareScope.profileKey, 'default', 'uses single-account default profileKey');
   assert.equal(bareScope.repoFullName, 'alexanderpeschkaGit/Portfolio', 'canonicalizes bare repo via formatFullRepoName');
   assert.equal(
     buildReviewScopeKey(bareScope),
@@ -493,16 +492,15 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
     'bare repo + owner and full owner/repo produce identical review scope keys'
   );
 
-  globalThis.GM_setValue('active_profile', 'account2');
-  const acct2Scope = buildHudReviewScope(baseConfig);
-  assert.equal(acct2Scope.profileKey, 'account2', 'switches profileKey when active_profile is account2');
+  const otherRepoScope = buildHudReviewScope({ ...baseConfig, repo: 'alexanderpeschkaGit/OtherRepo' });
+  assert.equal(otherRepoScope.profileKey, 'default', 'always uses default profileKey in single-account mode');
   assert.notEqual(
-    buildReviewScopeKey(acct2Scope),
+    buildReviewScopeKey(otherRepoScope),
     buildReviewScopeKey(bareScope),
-    'account1 and account2 scopes are strictly isolated'
+    'different repositories produce isolated review scope keys'
   );
 
-  console.log('PASS: Case 2 — buildHudReviewScope scopes by active profile and canonical owner/repo');
+  console.log('PASS: Case 2 — buildHudReviewScope uses default profileKey and canonical owner/repo');
 }
 
 /* ========================================================================== */
@@ -510,14 +508,12 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
 /* ========================================================================== */
 {
   setupEnv({ pathname: '/app/reload-parked-test' });
-  globalThis.GM_setValue('active_profile', 'account1');
-  globalThis.GM_setValue('account_profiles_migration_v1', 'true');
-  globalThis.GM_setValue('account1_worker_url', 'https://edge.example.com');
-  globalThis.GM_setValue('account1_worker_secret', 'sec');
-  globalThis.GM_setValue('account1_owner', 'alexanderpeschkaGit');
-  globalThis.GM_setValue('account1_owner_repo', 'alexanderpeschkaGit/DemoRepo');
-  globalThis.GM_setValue('account1_branch', 'main');
-  globalThis.GM_setValue('account1_target_branch', '');
+  globalThis.GM_setValue('worker_url', 'https://edge.example.com');
+  globalThis.GM_setValue('worker_secret', 'sec');
+  globalThis.GM_setValue('owner', 'alexanderpeschkaGit');
+  globalThis.GM_setValue('owner_repo', 'alexanderpeschkaGit/DemoRepo');
+  globalThis.GM_setValue('branch', 'main');
+  globalThis.GM_setValue('target_branch', '');
 
   const reviewUrl = await bundleModule('packages/userscript-hud/src/services/patchReviewStore.ts');
   const shadowHudUrl = await bundleModule('packages/userscript-hud/src/ui/shadowHud.ts');
@@ -616,10 +612,7 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
 /* ========================================================================== */
 {
   setupEnv({ pathname: '/app/apply-status-test' });
-  globalThis.GM_setValue('active_profile', 'account1');
-  globalThis.GM_setValue('account_profiles_migration_v1', 'true');
-  globalThis.GM_setValue('account1_owner', 'alexanderpeschkaGit');
-  globalThis.GM_setValue('account2_owner', 'vijaysikanda');
+  globalThis.GM_setValue('owner', 'alexanderpeschkaGit');
 
   let nextWorkerResponse = null;
   const sentBodies = [];
@@ -1050,14 +1043,12 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
 /* ========================================================================== */
 {
   const { doc } = setupEnv({ pathname: '/app/busy-and-oid-sync' });
-  globalThis.GM_setValue('active_profile', 'account1');
-  globalThis.GM_setValue('account_profiles_migration_v1', 'true');
-  globalThis.GM_setValue('account1_worker_url', 'https://edge.example.com');
-  globalThis.GM_setValue('account1_worker_secret', 'sec');
-  globalThis.GM_setValue('account1_owner', 'alexanderpeschkaGit');
-  globalThis.GM_setValue('account1_owner_repo', 'alexanderpeschkaGit/DemoRepo');
-  globalThis.GM_setValue('account1_branch', 'main');
-  globalThis.GM_setValue('account1_target_branch', '');
+  globalThis.GM_setValue('worker_url', 'https://edge.example.com');
+  globalThis.GM_setValue('worker_secret', 'sec');
+  globalThis.GM_setValue('owner', 'alexanderpeschkaGit');
+  globalThis.GM_setValue('owner_repo', 'alexanderpeschkaGit/DemoRepo');
+  globalThis.GM_setValue('branch', 'main');
+  globalThis.GM_setValue('target_branch', '');
 
   const reviewUrl = await bundleModule('packages/userscript-hud/src/services/patchReviewStore.ts');
   const shadowHudUrl = await bundleModule('packages/userscript-hud/src/ui/shadowHud.ts');
