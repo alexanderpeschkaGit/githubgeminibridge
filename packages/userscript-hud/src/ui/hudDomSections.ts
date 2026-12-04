@@ -93,7 +93,7 @@ export function buildHudHostShellSection(config: HudConfig) {
   };
 }
 
-export function buildHudRepoAndAccountFormSection(
+export function buildHudRepoFormSection(
   body: HTMLElement,
   config: HudConfig,
   state: HudState,

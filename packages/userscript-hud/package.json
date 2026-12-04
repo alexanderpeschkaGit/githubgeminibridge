@@ -1,6 +1,6 @@
 {
   "name": "gemini-edge-hud",
-  "version": "3.0.3",
+  "version": "3.1.0",
   "private": true,
   "type": "module",
   "description": "Tampermonkey Shadow-DOM HUD for Google Gemini & AI Studio (Stage 3)",
@@ -9,6 +9,6 @@
     "release:patch": "node scripts/build-userscript.mjs --bump=patch",
     "release:minor": "node scripts/build-userscript.mjs --bump=minor",
     "release:major": "node scripts/build-userscript.mjs --bump=major",
-    "typecheck": "node ../edge-worker/node_modules/typescript/bin/tsc --noEmit"
+    "typecheck": "node -e \"const fs=require('fs'),p=require('path'),{spawnSync}=require('child_process');const t=[p.resolve('../edge-worker/node_modules/typescript/bin/tsc'),p.resolve('../../node_modules/typescript/bin/tsc')].find(f=>fs.existsSync(f));if(!t){console.error('tsc not found');process.exit(1);}process.exit(spawnSync(process.execPath,[t,'--noEmit'],{stdio:'inherit'}).status??1);\""
   }
 }

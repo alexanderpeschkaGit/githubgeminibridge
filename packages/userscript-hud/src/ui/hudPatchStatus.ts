@@ -1,6 +1,7 @@
 import type { HudConfig, HudState, WorkerPatchResponse } from '../types';
 import { resolveConflictOidReset } from '../services/patchOidState';
 import { clearPatchOidState, clearTargetOidState } from '../services/patchOidStore';
+import { formatFullRepoName } from '../services/storage';
 
 export function handleConflictOrError(
   res: WorkerPatchResponse,
@@ -55,12 +56,13 @@ export function buildRepairMeta(
     res?.targetBranch?.trim() ||
     config.targetBranch?.trim() ||
     config.branch;
-  const evaluatedHeadOid =
-    res?.evaluatedHeadOid?.trim() ||
-    (state.targetHeadOid && state.targetHeadBranch === evaluatedBranch
+  const fallbackOid =
+    state.targetHeadOid && state.targetHeadBranch === evaluatedBranch
       ? state.targetHeadOid
-      : state.headOid) ||
-    undefined;
+      : evaluatedBranch === config.branch
+        ? state.headOid
+        : undefined;
+  const evaluatedHeadOid = res?.evaluatedHeadOid?.trim() || fallbackOid || undefined;
   const cleanFiles = targetFiles?.filter(Boolean);
   return {
     commitMessage: commitMessage?.trim() || undefined,
@@ -68,6 +70,19 @@ export function buildRepairMeta(
     evaluatedBranch,
     evaluatedHeadOid,
   };
+}
+
+export function formatPreflightScopeHint(
+  res: WorkerPatchResponse | undefined,
+  config: HudConfig,
+  state: HudState
+): string {
+  const meta = buildRepairMeta(res, config, state);
+  const fullRepo = formatFullRepoName(config.repo, config.owner) || config.repo;
+  const branch = meta?.evaluatedBranch || config.targetBranch?.trim() || config.branch;
+  if (!fullRepo || !branch) return '';
+  const oidSuffix = meta?.evaluatedHeadOid ? ` @ ${meta.evaluatedHeadOid.slice(0, 7)}` : '';
+  return ` [${fullRepo}@${branch}${oidSuffix}]`;
 }
 
 export function handlePreflightFailure(
@@ -79,12 +94,12 @@ export function handlePreflightFailure(
   targetFiles?: string[],
   commitMessage?: string
 ): false {
-  const errors = res.errors || [];
+  const scopeHint = formatPreflightScopeHint(res, config, state);
   updateState({
     status: 'PREFLIGHT_FAILED',
-    statusMessage: `⚠️ ${prefixLabel} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+    statusMessage: `⚠️ ${prefixLabel}${scopeHint} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
     retryCount: state.retryCount,
-    lastErrors: errors,
+    lastErrors: res.errors || [],
     lastFileContexts: res.fileContexts || [],
     lastRepairMeta: buildRepairMeta(res, config, state, targetFiles, commitMessage),
   });

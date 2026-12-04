@@ -1,7 +1,7 @@
 @echo off
 setlocal
 pushd "%~dp0"
-choice /m "Run full build, deploy both Workers, smoke tests, and git push"
+choice /m "Run full build, deploy Worker, smoke tests, and git push"
 if errorlevel 2 (
   popd
   exit /b 0

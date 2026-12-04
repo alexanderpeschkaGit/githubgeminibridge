@@ -83,7 +83,28 @@ const RATE_LIMIT_PATTERN =
   /rate limit|secondary rate limit|abuse detection|HTTP error 429/i;
 
 const AUTH_FORBIDDEN_PATTERN =
-  /Bad credentials|Resource not accessible by personal access token|INSUFFICIENT_SCOPES|requires one of the following scopes|must have push access|write access to repository not granted|HTTP error 401|HTTP error 403/i;
+  /Bad credentials|Resource not accessible by personal access token|INSUFFICIENT_SCOPES|requires one of the following scopes|must have push access|write access to repository not granted|without [`'"]?workflow[`'"]? scope|refusing to allow[^\n]*workflow|workflows?:?\s*read and write|HTTP error 401|HTTP error 403/i;
+
+const WORKFLOW_PATH_PATTERN = /(?:^|\/)\.github\/workflows\//i;
+
+const WORKFLOW_PERMISSION_ERROR_PATTERN =
+  /without [`'"]?workflow[`'"]? scope|refusing to allow[^\n]*workflow|workflows?:?\s*read and write|requires[^\n]*[`'"]workflow[`'"]/i;
+
+const NOT_FOUND_404_PATTERN =
+  /HTTP error 404|\b404\b[^\n]*not found|resource not found/i;
+
+export function hasWorkflowFilePath(paths?: readonly string[]): boolean {
+  return Array.isArray(paths) && paths.some((p) => typeof p === 'string' && WORKFLOW_PATH_PATTERN.test(p));
+}
+
+export function isWorkflowAuthFailure(body: string, paths?: readonly string[]): boolean {
+  const touchesWorkflow = hasWorkflowFilePath(paths) || WORKFLOW_PATH_PATTERN.test(body);
+  return (
+    WORKFLOW_PERMISSION_ERROR_PATTERN.test(body) ||
+    ((isAuthFailureBody(body) || NOT_FOUND_404_PATTERN.test(body) || REPO_NOT_FOUND_PATTERN.test(body)) &&
+      touchesWorkflow)
+  );
+}
 
 export function isAuthFailureBody(body: string): boolean {
   return AUTH_FORBIDDEN_PATTERN.test(body);
@@ -92,6 +113,11 @@ export function isAuthFailureBody(body: string): boolean {
 export function buildAuthFixHint(repo?: string): string {
   const repoLabel = repo ? ` for "${repo}"` : '';
   return ` [Actionable Fix: Verify that the Worker's GITHUB_PAT / GITHUB_TOKEN has "Contents: Read and write" permission and repository access${repoLabel}.]`;
+}
+
+export function buildWorkflowAuthFixHint(repo?: string): string {
+  const repoLabel = repo ? ` for "${repo}"` : '';
+  return ` [Actionable Fix: Modifying ".github/workflows/*" requires the "Workflows: Read and write" repository permission (Fine-grained PAT) or the "workflow" scope (Classic PAT) in addition to "Contents: Read and write" on the Worker's GITHUB_PAT / GITHUB_TOKEN${repoLabel}.]`;
 }
 
 export function isRateLimitBody(body: string): boolean {
@@ -119,7 +145,7 @@ const BRANCH_NOT_FOUND_PATTERN =
  */
 export function classifyGitHubError(
   err: unknown,
-  context?: { repo?: string; branch?: string; operation?: string }
+  context?: { repo?: string; branch?: string; operation?: string; paths?: readonly string[] }
 ): NormalizedGitHubError {
   const rawMessage = err instanceof Error ? err.message : String(err || 'Unknown GitHub error');
   const errName = err instanceof Error ? err.name : '';
@@ -167,7 +193,34 @@ export function classifyGitHubError(
     };
   }
 
-  // 4. Repository Not Found or Token Cannot See Private Repo
+  const touchesWorkflowPath =
+    hasWorkflowFilePath(context?.paths) || WORKFLOW_PATH_PATTERN.test(rawMessage);
+  const isWorkflowMessage = WORKFLOW_PERMISSION_ERROR_PATTERN.test(rawMessage);
+  const isAuthForbidden =
+    graphqlTypes.includes('INSUFFICIENT_SCOPES') ||
+    graphqlTypes.includes('FORBIDDEN') ||
+    AUTH_FORBIDDEN_PATTERN.test(rawMessage) ||
+    (err instanceof GitHubApiError && (err.httpStatus === 401 || err.httpStatus === 403));
+  const isNotFoundStatus =
+    graphqlTypes.includes('NOT_FOUND') ||
+    REPO_NOT_FOUND_PATTERN.test(rawMessage) ||
+    NOT_FOUND_404_PATTERN.test(rawMessage) ||
+    (err instanceof GitHubApiError && err.httpStatus === 404);
+
+  // 4. Workflow-scope PAT refusal (message-based or 403/404 when touching .github/workflows/*)
+  if (isWorkflowMessage || (touchesWorkflowPath && (isAuthForbidden || isNotFoundStatus))) {
+    const hint = buildWorkflowAuthFixHint(context?.repo);
+    const cleanedMessage = rawMessage.replace(/\s*\[Actionable Fix:[^\]]*\]/g, '');
+    return {
+      code: 'AUTH_FORBIDDEN',
+      httpStatus: /HTTP error 401|Bad credentials/i.test(rawMessage) ? 401 : 403,
+      patchStatus: 'ERROR',
+      message: `${cleanedMessage}${hint}`,
+      retryable: false,
+    };
+  }
+
+  // 5. Repository Not Found or Token Cannot See Private Repo
   if (graphqlTypes.includes('NOT_FOUND') || REPO_NOT_FOUND_PATTERN.test(rawMessage)) {
     return {
       code: 'REPO_NOT_FOUND',
@@ -178,12 +231,8 @@ export function classifyGitHubError(
     };
   }
 
-  // 5. Authentication / Fine-Grained PAT Permission Scope
-  if (
-    graphqlTypes.includes('INSUFFICIENT_SCOPES') ||
-    graphqlTypes.includes('FORBIDDEN') ||
-    AUTH_FORBIDDEN_PATTERN.test(rawMessage)
-  ) {
+  // 6. Authentication / Fine-Grained PAT Permission Scope
+  if (isAuthForbidden) {
     const hint = buildAuthFixHint(context?.repo);
     return {
       code: 'AUTH_FORBIDDEN',
