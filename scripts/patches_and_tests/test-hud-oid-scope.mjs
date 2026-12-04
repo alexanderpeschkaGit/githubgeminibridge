@@ -8,12 +8,11 @@
  */
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { resolveEsbuild } from './ts-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const require = createRequire(import.meta.url);
-const esbuild = require(path.join(ROOT, 'packages/edge-worker/node_modules/esbuild'));
+const esbuild = resolveEsbuild(ROOT);
 
 const OID_REPO_A = '639fb9e522800b24e9693bbc17558b7c4db2ec50';
 const OID_REPO_B = '715102671660f74ad289e27a1e30a154490d902b';

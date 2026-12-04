@@ -7,12 +7,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { resolveEsbuild } from './ts-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const require = createRequire(import.meta.url);
-const esbuild = require(path.join(ROOT, 'packages/edge-worker/node_modules/esbuild'));
+const esbuild = resolveEsbuild(ROOT);
 
 async function bundleModule(entryRelativePath) {
   const build = await esbuild.build({
@@ -913,6 +912,71 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   assert.equal(ok4i, false, 'live-HEAD dry-run PREFLIGHT_FAILED returns false');
   assert.equal(state4i.headOid, headOid, 'failed dry-run does not overwrite stored headOid');
   assert.match(state4i.statusMessage, /main moved: 1111111 → 511d223/);
+  assert.match(
+    state4i.statusMessage,
+    /\[alexanderpeschkaGit\/DemoRepo@main @ 511d223\]/,
+    'dry-run PREFLIGHT_FAILED displays [owner/repo@branch @ shortOid]'
+  );
+
+  const state4iApply = makeState([singlePatch]);
+  const ok4iApply = await runHolisticQueuePatch({
+    config: { ...baseConfig, repo: 'repo-a', targetBranch: 'feature/preflight' },
+    state: state4iApply,
+    openPanel() {},
+    updateState: (p) => Object.assign(state4iApply, p),
+    dryRun: false,
+    isFocused: false,
+  });
+  assert.equal(ok4iApply, false, 'apply PREFLIGHT_FAILED returns false');
+  assert.match(
+    state4iApply.statusMessage,
+    /\[alexanderpeschkaGit\/repo-a@main @ 511d223\]/,
+    'apply PREFLIGHT_FAILED displays [owner/repo@branch @ shortOid] using formatFullRepoName and evaluatedBranch'
+  );
+
+  // Single-patch applyHudPatch PREFLIGHT_FAILED displays [owner/repo@branch @ shortOid]
+  nextWorkerResponse = {
+    status: 'PREFLIGHT_FAILED',
+    errors: [{ file: 'src/a.ts', stage: 'SEARCH_REPLACE', message: 'Block not found' }],
+    evaluatedBranch: 'feature/preflight',
+    evaluatedHeadOid: '89abcdef0123456789abcdef0123456789abcdef',
+  };
+  const state4iSingle = makeState([singlePatch]);
+  const ok4iSingle = await applyHudPatch(singlePatch, {
+    config: { ...baseConfig, repo: 'repo-a', targetBranch: 'feature/preflight' },
+    state: state4iSingle,
+    openPanel() {},
+    updateState: (p) => Object.assign(state4iSingle, p),
+  });
+  assert.equal(ok4iSingle, false, 'single apply PREFLIGHT_FAILED returns false');
+  assert.match(
+    state4iSingle.statusMessage,
+    /\[alexanderpeschkaGit\/repo-a@feature\/preflight @ 89abcde\]/,
+    'single apply PREFLIGHT_FAILED displays [owner/repo@evaluatedBranch @ shortOid]'
+  );
+
+  // Graceful degradation when evaluatedBranch and evaluatedHeadOid are absent on a distinct target branch
+  nextWorkerResponse = {
+    status: 'PREFLIGHT_FAILED',
+    errors: [{ file: 'src/a.ts', stage: 'SEARCH_REPLACE', message: 'Block not found' }],
+  };
+  const state4iDegraded = makeState([singlePatch]);
+  const ok4iDegraded = await applyHudPatch(singlePatch, {
+    config: { ...baseConfig, repo: 'repo-a', targetBranch: 'feature/no-oid' },
+    state: state4iDegraded,
+    openPanel() {},
+    updateState: (p) => Object.assign(state4iDegraded, p),
+  });
+  assert.equal(ok4iDegraded, false, 'degraded PREFLIGHT_FAILED returns false');
+  assert.match(
+    state4iDegraded.statusMessage,
+    /\[alexanderpeschkaGit\/repo-a@feature\/no-oid\]/,
+    'degrades cleanly to [owner/repo@branch] without stale source OID when evaluatedHeadOid is absent'
+  );
+  assert.ok(
+    !state4iDegraded.statusMessage.includes('1111111'),
+    'does not print main source headOid as evaluatedHeadOid for an unrelated target branch'
+  );
 
   // 4j. Legacy worker returning source GIT_CONFLICT on dry-run triggers 1 auto-retry against newHeadOid
   sentBodies.length = 0;
