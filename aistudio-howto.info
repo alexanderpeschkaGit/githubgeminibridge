@@ -1,0 +1,64 @@
+# AI Studio Specialities & Custom Instructions Backup (`aistudio-howto.info`)
+
+> **Scope:** Standalone reference and backup for **Google AI Studio Build** when working on `githubgeminibridge`.
+> This file is intentionally **not** referenced by `agents.md` or other IDE configs (Cursor, Kilo, Antigravity, Cline, Windsurf) so the repository remains independent of AI Studio.
+
+---
+
+## 1. AI Studio Specialities (Why AI Studio Behaves Differently)
+
+1. **No `.git` Directory:**
+   - The AI Studio container has no `.git` history (`git status` / `git diff` do not work).
+   - Once files are edited in AI Studio, a fresh chat only sees the *already-edited* workspace files on disk.
+   - **Rule:** Before generating `#patch` / `#update` blocks in a new chat, always click **`📦 Load Repo Mix (/api/mix)`** from `main` in the Tampermonkey HUD first so the chat sees GitHub `main`'s exact pre-edit lines for verbatim `"search"` anchors.
+
+2. **Why NOT to Use AI Studio's "Export to GitHub" Button:**
+   - AI Studio adds preview-only scaffolding (`server.mjs`, `scripts/dev-server-ui.mjs`, `scripts/hud-preview-entry.mjs`, `scripts/dev-server.test.mjs`, `public/assets/aistudio/`, and `"dev"`/`"start": "node server.mjs"` in root `package.json`) that must **never** pollute `main`.
+   - AI Studio snapshots can revert or skip `.gitignore`d paths (`packages/*/dist/*`, `plans/STATE.md`, `plans/TEST_LOG.md`), causing stale `dist/` bundles and Smoke Probe 10 (`bundleContentIdentical`) drift.
+   - **Always ship changes to GitHub via the Bridge HUD (`#patch` / `#update`)**, never via AI Studio GitHub export.
+
+3. **Which HUD Version to Use in the Browser:**
+   - Always use your **installed Tampermonkey HUD** (e.g. `v3.0.3` before updating to `v3.1.0`) to apply patches.
+   - Never manually copy-paste `gemini-bridge.user.js` from AI Studio into Tampermonkey — once your PR merges to `main`, GitHub Actions rebuilds all 3 official bundles, deploys `gemini-git-bridge`, and the HUD **`⬆ Update`** button upgrades Tampermonkey cleanly.
+
+---
+
+## 2. Skills Explained (`#patch` & `#update` / `#bump`)
+
+### `#patch` (`.agents/skills/patch/SKILL.md`)
+- Emits verified, HUD-harvestable V2 `GeminiPatchPayload` JSON block(s) for `githubgeminibridge`.
+- Uses verbatim 2–4 line `"search"` anchors from the GitHub baseline (or `"action": "modify"` + `"fullContent"` for small files when no baseline is attached).
+- Automatically splits large updates (> ~10 files) into **2–3 batches** (Core + Version Lockstep → Regression Tests → Docs + `worker-baseline.json`), emitting **one JSON block per reply** and waiting for `"Next batch"`.
+- Always excludes `gemini-bridge.user.js`, `packages/*/dist/*`, gitignored logs (`plans/STATE.md`, `plans/TEST_LOG.md`, `plans/EXECUTION_LOG.md`), and AI Studio preview scaffolding (`server.mjs`, `scripts/dev-server*`, `scripts/hud-preview-entry.mjs`, `public/assets/aistudio/`, root `package.json` preview scripts).
+
+### `#update` / `#bump` / `#release` (`.agents/skills/bump/SKILL.md`)
+- Orchestrates a complete GitHub update + Cloudflare Worker release:
+  - **Small 1-batch patch:** Exclude `package.json` & `src/index.ts` version lines and push via HUD → GitHub Actions auto-bumps `+0.0.1`, rebuilds all 3 bundles, runs `28/28` regressions, commits `[skip ci]`, and deploys `gemini-git-bridge`.
+  - **Explicit version / multi-batch release:** Bump lockstep versions (`--bump=minor|major` or `--version=x.y.z`), apply batches to a HUD **`Target Branch`** (e.g. `wave-2-3.1.0`), then **Squash & Merge** to `main` → GitHub Actions sees `bump_arg=none` (no double-bump), rebuilds all 3 fresh bundles, runs tests, and deploys `gemini-git-bridge` in one shot.
+
+---
+
+## 3. Standard AI Studio → GitHub Update Flow
+
+1. Make and verify code changes inside AI Studio (`npm run typecheck`, `npm test`).
+2. When ready to update GitHub, open a fresh chat (or stay in the same chat if small), set HUD **Branch = `main`** and **Target Branch = `<feature-or-release-branch>`**, and click **`📦 Load Repo Mix`** from `main`.
+3. Trigger **`#patch`** (code-only) or **`#update`** (release/version bump).
+4. For each batch JSON emitted: click **`🔍 Check All`** → **`⚡ Apply All`** → reply `"Next batch"` until done.
+5. Open the HUD's **`🔗 PR:`** compare link on GitHub → **Create pull request** → verify **Files changed** → **Squash and merge** → **Delete branch**.
+6. Wait for **Actions → Release Userscript & Deploy Edge Worker** to finish → check `https://gemini-git-bridge.sikanda.workers.dev/health` → click `⟳` / **`⬆ Update`** in the HUD and reload.
+
+---
+
+## 4. Backup: AI Studio Custom Instructions (Copy-Paste)
+
+Paste the block below into **AI Studio → Custom Instructions** for `githubgeminibridge`:
+
+```text
+read agents.md
+
+AI Studio Bridge Rules (githubgeminibridge only):
+- Never recommend or rely on AI Studio's built-in "Export to GitHub" — this workspace has no .git directory and contains AI Studio preview files (server.mjs, scripts/dev-server*, scripts/hud-preview-entry.mjs, public/assets/aistudio/, root package.json dev/start) plus potentially stale packages/*/dist/* bundles.
+- Do NOT auto-emit V2 patch JSON after every edit. Only emit Bridge patches when I trigger #patch, #update, or #bump (or explicitly ask for a patch).
+- After completing meaningful, verified code changes (typecheck/tests passing) where syncing to GitHub makes sense, ask me in one short line whether I want to run #patch or #update.
+- When #patch or #update/#bump is triggered, follow .agents/skills/patch/SKILL.md or .agents/skills/bump/SKILL.md: exclude gemini-bridge.user.js, packages/*/dist/*, plans/STATE.md, plans/TEST_LOG.md, and all AI Studio preview scaffolding; if > ~10 files changed, split into 2–3 batches onto a HUD Target Branch (one JSON block per reply) and guide Squash & Merge into main afterwards. If I have not attached a main Repo Mix snapshot in a new chat without .git, remind me to load Repo Mix from main first so search anchors are verbatim.
+```

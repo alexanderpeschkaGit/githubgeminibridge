@@ -1,36 +1,40 @@
 ---
 name: bump
-description: Bumps the userscript and edge-worker lockstep version, rebuilds gemini-bridge.user.js in AI Studio, and emits a HUD-compatible V2 JSON patch to trigger the release update on GitHub.
+description: Prepares a githubgeminibridge release or GitHub update via HUD V2 patch batches (lockstep version bump or CI auto-bump) and guides Target Branch Squash & Merge, CI bundle rebuild, single-Worker deploy, and Tampermonkey update.
 ---
 
-# `#bump` / `#release` — Lockstep Version Bump & Release Patch Generator
+# `#update` / `#bump` / `#release` — GitHub Update & Lockstep Release Workflow
 
-Use this workflow whenever the user types `#bump` (or `/bump`, `#release`, `/release`).
+Use this workflow whenever the user invokes `#update`, `#bump`, or `#release` (or `/update`, `/bump`, `/release`).
 
-## Execution Rules
+## Choose the Right Update Path
 
-1. **Run the Userscript Lockstep Build & Version Bump (in AI Studio Workspace):**
-   - Execute:
-     ```bash
-     node packages/userscript-hud/scripts/build-userscript.mjs --bump=patch
-     ```
-     *(Or `--bump=minor` / `--bump=major` if requested by the user).*
-   - Also rebuild the Edge Worker bundle:
-     ```bash
-     node packages/edge-worker/scripts/build-worker.mjs
-     ```
-   - This updates in lockstep:
-     - `packages/userscript-hud/package.json`
-     - `packages/edge-worker/package.json`
-     - `packages/edge-worker/src/index.ts`
-     - `packages/local-cli/package.json`
-     - `/gemini-bridge.user.js` (ready for direct local Copy & Paste into Tampermonkey if desired)
+### Path A — Small 1-Batch Patch Update (Let CI Auto-Bump)
+Best when pushing a small source/test fix directly to `main` (or a single-commit PR) and you only need a standard `+0.0.1` patch bump:
+1. Emit **one** V2 `GeminiPatchPayload` JSON block (following `#patch` rules) containing **only** the changed source/test/doc files.
+2. **Exclude** `packages/*/package.json`, `packages/edge-worker/src/index.ts`, `gemini-bridge.user.js`, and `packages/*/dist/*`.
+3. When committed/merged to `main`, `.github/workflows/release-and-deploy.yml` detects code changes without a version bump (`bump_arg=patch`), auto-bumps lockstep versions, rebuilds all 3 bundles, runs `28/28` regressions, commits `[skip ci]`, and deploys the single Cloudflare Worker (`gemini-git-bridge`).
 
-2. **Emit a HUD-Compatible V2 JSON Patch Block in Chat:**
-   - Emit **exactly ONE** ````json` V2 `GeminiPatchPayload` code block in the chat response containing the version bump changes for:
-     - `packages/userscript-hud/package.json`
-     - `packages/edge-worker/package.json`
-     - `packages/edge-worker/src/index.ts`
-     - `packages/local-cli/package.json`
-     *(Plus any source `.ts` files modified in the current task if not yet patched).*
-   - Once the user clicks **`⚡ Apply All`** in the HUD on this patch, GitHub receives the commit, `.github/workflows/release-and-deploy.yml` automatically builds and commits the new `gemini-bridge.user.js` bundle + deploys the Cloudflare Workers, and the HUD `⬆` button immediately installs the new Tampermonkey version.
+### Path B — Explicit Lockstep Release (`--bump=minor|major`, `--version=x.y.z`, or Multi-Batch Wave)
+Best when setting a specific version (e.g. `3.1.0`) or shipping a multi-batch wave:
+1. Run the lockstep version bump in the workspace:
+   ```bash
+   node packages/userscript-hud/scripts/build-userscript.mjs --bump=patch
+   ```
+   *(Or `--bump=minor`, `--bump=major`, or `--version=x.y.z` as requested.)*
+   This updates all 4 version targets in lockstep:
+   - `packages/userscript-hud/package.json`
+   - `packages/edge-worker/package.json`
+   - `packages/edge-worker/src/index.ts`
+   - `packages/local-cli/package.json`
+2. Emit V2 patch batch(es) (using `#patch` rules) including those 4 version files plus all source/test/doc edits — still **excluding** `gemini-bridge.user.js`, `packages/*/dist/*`, gitignored `plans/*.md` logs, and host-preview scaffolding (`server.mjs`, `scripts/dev-server*`, `scripts/hud-preview-entry.mjs`, `public/assets/aistudio/`).
+3. Instruct the user to apply batches via the HUD onto a **`Target Branch`** (e.g. `release-3.1.0`), then **Squash & Merge** the PR into `main`.
+4. Because `packages/userscript-hud/package.json` is already updated in the squashed commit, CI resolves `bump_arg=none` (no double-bump), rebuilds all 3 byte-identical bundles, runs `28/28` regressions, commits `[skip ci]`, and deploys the Cloudflare Worker (`gemini-git-bridge`).
+
+## Post-Merge Verification Checklist (Always Include in Reply)
+1. **GitHub Actions:** Confirm **Release Userscript & Deploy Edge Worker** succeeded on `main`.
+2. **Live Worker Health:** Open `https://gemini-git-bridge.sikanda.workers.dev/health` and verify `"version"` matches the new release.
+3. **Tampermonkey HUD Update:** Click `⟳` → **`⬆ Update`** in the HUD (or update via Tampermonkey) and reload the tab.
+4. **Reset Target Branch:** Clear the HUD `Target Branch` field once the PR branch is merged and deleted.
+
+> **Local Git Clone Alternative:** When running locally with Git + Wrangler credentials (outside chat/HUD), use the canonical local pipeline `release-all.bat` (`node scripts/deploy-all.mjs`) — always respecting the Hard Stop before `npx wrangler deploy` and `git push`.

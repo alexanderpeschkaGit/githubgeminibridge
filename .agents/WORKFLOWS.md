@@ -20,5 +20,5 @@ When a user request begins with a command or tag, read the corresponding local s
 - `#repomix` (or `/repomix`): `.agents/skills/repomix/SKILL.md`
 - `#bundle` (or `/bundle`, `#repomix-split`, `/repomix-split`): `.agents/skills/repomix/SKILL.md`
 - `#fetch-skill` (or `/fetch-skill`): `.agents/skills/fetch-skill/SKILL.md`
-- `#patch` (or `/patch`, `#hud-patch`, `/hud-patch`): `.agents/skills/patch/SKILL.md` — Automatically emits a HUD-compatible V2 `GeminiPatchPayload` JSON block in chat after making code changes in AI Studio so the HUD can harvest and commit them via `⚡ Apply All`.
-- `#bump` (or `/bump`, `#release`, `/release`): `.agents/skills/bump/SKILL.md` — Runs `build-userscript.mjs --bump=patch` in AI Studio (updating `/gemini-bridge.user.js` + lockstep package versions) and outputs the V2 release patch block in chat.
+- `#patch` (or `/patch`, `#hud-patch`, `/hud-patch`): `.agents/skills/patch/SKILL.md` — Emits HUD-compatible V2 `GeminiPatchPayload` JSON block(s) (single or multi-batch onto a Target Branch) so the Shadow-DOM HUD can verify (`🔍 Check All`) and commit (`⚡ Apply All`) without leaking generated bundles or host scaffolding.
+- `#update` (or `/update`, `#bump`, `/bump`, `#release`, `/release`): `.agents/skills/bump/SKILL.md` — Guides `githubgeminibridge` GitHub updates & lockstep releases (CI auto-bump or explicit version bump via HUD batches + Target Branch Squash & Merge, CI bundle rebuild, single-Worker deploy, and Tampermonkey update).
