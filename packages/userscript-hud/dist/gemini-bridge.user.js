@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.0
+// @version      3.1.1
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -108,15 +108,16 @@
       rawList = input.split(",");
     }
     const results = [];
-    const seen = /* @__PURE__ */ new Set();
+    const seenLower = /* @__PURE__ */ new Set();
     for (const raw of rawList) {
       const trimmed = raw.trim();
       if (!trimmed) continue;
       if (findRepoPathIssue(trimmed) !== null) continue;
       const canonical = normalizeRepoPath(trimmed);
       if (!canonical) continue;
-      if (!seen.has(canonical)) {
-        seen.add(canonical);
+      const lower = canonical.toLowerCase();
+      if (!seenLower.has(lower)) {
+        seenLower.add(lower);
         results.push(canonical);
       }
     }

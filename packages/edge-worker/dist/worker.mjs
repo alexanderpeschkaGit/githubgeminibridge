@@ -39,19 +39,34 @@ function normalizeIncludeFileList(input) {
     rawList = input.split(",");
   }
   const results = [];
-  const seen = /* @__PURE__ */ new Set();
+  const seenLower = /* @__PURE__ */ new Set();
   for (const raw of rawList) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
     if (findRepoPathIssue(trimmed) !== null) continue;
     const canonical = normalizeRepoPath(trimmed);
     if (!canonical) continue;
-    if (!seen.has(canonical)) {
-      seen.add(canonical);
+    const lower = canonical.toLowerCase();
+    if (!seenLower.has(lower)) {
+      seenLower.add(lower);
       results.push(canonical);
     }
   }
   return results;
+}
+function hasRepoPathIgnoreCase(paths, targetPath) {
+  if (!paths || paths.size === 0) return false;
+  const canonical = normalizeRepoPath(targetPath);
+  if (!canonical) return false;
+  if (paths.has(canonical)) return true;
+  const lower = canonical.toLowerCase();
+  if (paths.has(lower)) return true;
+  for (const candidate of paths) {
+    if (normalizeRepoPath(candidate).toLowerCase() === lower) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // packages/edge-worker/src/utils/githubRepo.ts
@@ -2763,7 +2778,7 @@ function capFileTree(entries, maxChars) {
   return tree;
 }
 function priorityTier(filePath, priorityPaths) {
-  if (priorityPaths?.has(filePath)) return -1;
+  if (hasRepoPathIgnoreCase(priorityPaths, filePath)) return -1;
   const segments = filePath.split("/");
   const baseName = segments[segments.length - 1] ?? "";
   if (segments.length === 1 && ROOT_CONFIG_FILES.has(baseName)) return 0;
@@ -3301,7 +3316,7 @@ function matchesSelectionFilters(normalizedPath, includePaths, onlyPaths, includ
   if (!canonical) {
     return false;
   }
-  if (includeFiles?.has(canonical) === true) {
+  if (hasRepoPathIgnoreCase(includeFiles, canonical)) {
     return true;
   }
   if (includePaths && includePaths.length > 0) {
@@ -3329,7 +3344,7 @@ function shouldSkipTarEntry(relPath, size, typeflag, includePaths, onlyPaths, in
     return { skip: true, reason: "DIR_OR_NON_FILE" };
   }
   const canonicalPath = normalizeRepoPath(normalized);
-  const explicitlyIncluded = includeFiles?.has(canonicalPath) === true;
+  const explicitlyIncluded = hasRepoPathIgnoreCase(includeFiles, canonicalPath);
   const isActiveIgnoreConfig = canonicalPath === ".repomixignore" && options?.disableRepomixIgnore !== true || canonicalPath === ".repomixignore.cf" && options?.disableRepomixIgnoreCf !== true;
   const segments = normalized.split("/");
   const filename = segments[segments.length - 1];
@@ -3378,7 +3393,7 @@ async function scanTarGzipStream(stream, includePaths, options) {
     const canonical = normalizeRepoPath(path);
     return canonical === ".repomixignore" && options?.disableRepomixIgnore !== true || canonical === ".repomixignore.cf" && options?.disableRepomixIgnoreCf !== true;
   };
-  const isExplicitlyIncluded = (path) => options?.includeFiles?.has(normalizeRepoPath(path)) === true;
+  const isExplicitlyIncluded = (path) => hasRepoPathIgnoreCase(options?.includeFiles, path);
   const decompressedStream = stream.pipeThrough(new DecompressionStream("gzip"));
   const reader = decompressedStream.getReader();
   const chunks = [];
@@ -3871,7 +3886,7 @@ function formatChangedFilesDiffXml(files, options) {
     if (!path || isGeneratedBundlePath(path)) {
       continue;
     }
-    const explicitlyIncluded = options.includeFiles?.has(path) === true;
+    const explicitlyIncluded = hasRepoPathIgnoreCase(options.includeFiles, path);
     if (!explicitlyIncluded) {
       if (options.isDefaultIgnored?.(path)) {
         continue;
@@ -5066,7 +5081,7 @@ async function handleMixRequest(req, githubToken) {
   }
   const resolvedBranch = (req.branch || "").trim().replace(/^refs\/heads\//, "") || "main";
   const requestedIncludeFiles = normalizeIncludeFileList(req.includeFiles);
-  const includeFileSet = requestedIncludeFiles.length > 0 ? new Set(requestedIncludeFiles) : void 0;
+  const includeFileSet = requestedIncludeFiles.length > 0 ? new Set(requestedIncludeFiles.map((p) => p.toLowerCase())) : void 0;
   const onlyLastCommits = req.onlyLastCommits === true;
   const includeDiffs = req.includeDiffs === true && onlyLastCommits;
   const includeRelatedFiles = req.includeRelatedFiles === true && onlyLastCommits;
@@ -5192,14 +5207,15 @@ async function handleMixRequest(req, githubToken) {
   const fileTreeEntries = scan.fileTreeEntries;
   const files = scan.files;
   const missingIncludePaths = scan.missingIncludePaths;
-  const includedPaths = new Set(files.map((f) => normalizeRepoPath(f.path)));
-  const skippedPaths = new Set((scan.skippedFiles || []).map((s) => normalizeRepoPath(s.path)));
-  const missingIncludeFiles = requestedIncludeFiles.filter(
-    (p) => !includedPaths.has(p) && !skippedPaths.has(p)
-  );
+  const includedPaths = new Set(files.map((f) => normalizeRepoPath(f.path).toLowerCase()));
+  const skippedPaths = new Set((scan.skippedFiles || []).map((s) => normalizeRepoPath(s.path).toLowerCase()));
+  const missingIncludeFiles = requestedIncludeFiles.filter((p) => {
+    const lower = p.toLowerCase();
+    return !includedPaths.has(lower) && !skippedPaths.has(lower);
+  });
   const isIncludableFile = (filePath) => {
     const canonical = normalizeRepoPath(filePath);
-    return canonical !== ".repomixignore" && canonical !== ".repomixignore.cf" || includeFileSet?.has(canonical) === true;
+    return canonical !== ".repomixignore" && canonical !== ".repomixignore.cf" || hasRepoPathIgnoreCase(includeFileSet, canonical);
   };
   if ((!headOid || !/^[0-9a-fA-F]{40}$/.test(headOid)) && onlyLastCommits && /^[0-9a-fA-F]{40}$/.test(diffNewestOid)) {
     headOid = diffNewestOid.toLowerCase();
@@ -5222,7 +5238,7 @@ async function handleMixRequest(req, githubToken) {
     const survivingChangedCount = files.filter((file) => {
       if (!isIncludableFile(file.path)) return false;
       const canonical = normalizeRepoPath(file.path);
-      return changedSet.has(canonical) || includeFileSet?.has(canonical) === true;
+      return changedSet.has(canonical) || hasRepoPathIgnoreCase(includeFileSet, canonical);
     }).length;
     if (survivingChangedCount === 0) {
       const emptyScanSkippedFiles = scan.skippedFiles && scan.skippedFiles.length > 0 ? scan.skippedFiles : void 0;
@@ -5859,7 +5875,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "3.1.0",
+        version: "3.1.1",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))
