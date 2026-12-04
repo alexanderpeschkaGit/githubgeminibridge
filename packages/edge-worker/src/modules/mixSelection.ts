@@ -1,4 +1,5 @@
 import type { MixOmittedFile, MixTruncation } from '../types';
+import { hasRepoPathIgnoreCase } from '../../../../shared/repoPaths';
 
 export interface OmissionFile {
   path: string;
@@ -42,7 +43,7 @@ export function capFileTree(entries: string[], maxChars: number): string {
 }
 
 function priorityTier(filePath: string, priorityPaths?: ReadonlySet<string>): number {
-  if (priorityPaths?.has(filePath)) return -1;
+  if (hasRepoPathIgnoreCase(priorityPaths, filePath)) return -1;
   const segments = filePath.split('/');
   const baseName = segments[segments.length - 1] ?? '';
   if (segments.length === 1 && ROOT_CONFIG_FILES.has(baseName)) return 0;

@@ -5,7 +5,7 @@ import {
   DEFAULT_IGNORED_FILES,
   DEFAULT_IGNORED_EXTENSIONS,
 } from '../utils/tarUtils';
-import { normalizeRepoPath } from '../../../../shared/repoPaths';
+import { hasRepoPathIgnoreCase, normalizeRepoPath } from '../../../../shared/repoPaths';
 
 export interface TarScanOptions {
   disableRepomixIgnore?: boolean;
@@ -120,7 +120,7 @@ export function matchesSelectionFilters(
   if (!canonical) {
     return false;
   }
-  if (includeFiles?.has(canonical) === true) {
+  if (hasRepoPathIgnoreCase(includeFiles, canonical)) {
     return true;
   }
   if (includePaths && includePaths.length > 0) {
@@ -176,7 +176,7 @@ export function shouldSkipTarEntry(
   }
 
   const canonicalPath = normalizeRepoPath(normalized);
-  const explicitlyIncluded = includeFiles?.has(canonicalPath) === true;
+  const explicitlyIncluded = hasRepoPathIgnoreCase(includeFiles, canonicalPath);
   const isActiveIgnoreConfig =
     (canonicalPath === '.repomixignore' && options?.disableRepomixIgnore !== true) ||
     (canonicalPath === '.repomixignore.cf' && options?.disableRepomixIgnoreCf !== true);

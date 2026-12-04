@@ -5,7 +5,7 @@ import {
   matchesIgnorePattern,
   partitionIncludeExcludePaths,
 } from '../utils/tarUtils';
-import { normalizeRepoPath } from '../../../../shared/repoPaths';
+import { hasRepoPathIgnoreCase, normalizeRepoPath } from '../../../../shared/repoPaths';
 import { MAX_RELATED_TEST_FILES, MAX_RELATED_TEST_SCAN_CANDIDATES } from './mixRelated';
 import {
   type TarScanOptions,
@@ -36,7 +36,7 @@ export async function scanTarGzipStream(
     );
   };
   const isExplicitlyIncluded = (path: string): boolean =>
-    options?.includeFiles?.has(normalizeRepoPath(path)) === true;
+    hasRepoPathIgnoreCase(options?.includeFiles, path);
   const decompressedStream = stream.pipeThrough(new DecompressionStream('gzip'));
   const reader = decompressedStream.getReader();
 

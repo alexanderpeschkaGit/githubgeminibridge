@@ -1,6 +1,10 @@
 import type { MixRequest, MixResponse } from '../types';
 import { clampLastCommitsCount } from '../../../../shared/mixLimits';
-import { normalizeIncludeFileList, normalizeRepoPath } from '../../../../shared/repoPaths';
+import {
+  hasRepoPathIgnoreCase,
+  normalizeIncludeFileList,
+  normalizeRepoPath,
+} from '../../../../shared/repoPaths';
 import { parseRepoOwner, getBranchHeadOid, commitSingleFileViaGraphQL } from '../utils/github';
 import {
   buildChunkedMixXml,
@@ -52,7 +56,10 @@ export async function handleMixRequest(
   const resolvedBranch =
     (req.branch || '').trim().replace(/^refs\/heads\//, '') || 'main';
   const requestedIncludeFiles = normalizeIncludeFileList(req.includeFiles);
-  const includeFileSet = requestedIncludeFiles.length > 0 ? new Set(requestedIncludeFiles) : undefined;
+  const includeFileSet =
+    requestedIncludeFiles.length > 0
+      ? new Set(requestedIncludeFiles.map((p) => p.toLowerCase()))
+      : undefined;
   const onlyLastCommits = req.onlyLastCommits === true;
   const includeDiffs = req.includeDiffs === true && onlyLastCommits;
   const includeRelatedFiles = req.includeRelatedFiles === true && onlyLastCommits;
@@ -191,16 +198,17 @@ export async function handleMixRequest(
   const fileTreeEntries = scan.fileTreeEntries;
   const files = scan.files;
   const missingIncludePaths = scan.missingIncludePaths;
-  const includedPaths = new Set(files.map((f) => normalizeRepoPath(f.path)));
-  const skippedPaths = new Set((scan.skippedFiles || []).map((s) => normalizeRepoPath(s.path)));
-  const missingIncludeFiles = requestedIncludeFiles.filter(
-    (p) => !includedPaths.has(p) && !skippedPaths.has(p)
-  );
+  const includedPaths = new Set(files.map((f) => normalizeRepoPath(f.path).toLowerCase()));
+  const skippedPaths = new Set((scan.skippedFiles || []).map((s) => normalizeRepoPath(s.path).toLowerCase()));
+  const missingIncludeFiles = requestedIncludeFiles.filter((p) => {
+    const lower = p.toLowerCase();
+    return !includedPaths.has(lower) && !skippedPaths.has(lower);
+  });
   const isIncludableFile = (filePath: string): boolean => {
     const canonical = normalizeRepoPath(filePath);
     return (
       (canonical !== '.repomixignore' && canonical !== '.repomixignore.cf') ||
-      includeFileSet?.has(canonical) === true
+      hasRepoPathIgnoreCase(includeFileSet, canonical)
     );
   };
 
@@ -232,7 +240,7 @@ export async function handleMixRequest(
     const survivingChangedCount = files.filter((file) => {
       if (!isIncludableFile(file.path)) return false;
       const canonical = normalizeRepoPath(file.path);
-      return changedSet!.has(canonical) || includeFileSet?.has(canonical) === true;
+      return changedSet!.has(canonical) || hasRepoPathIgnoreCase(includeFileSet, canonical);
     }).length;
     if (survivingChangedCount === 0) {
       const emptyScanSkippedFiles =

@@ -129,6 +129,12 @@ assert.deepEqual(
   'normalizeIncludeFileList supports comma-separated string input'
 );
 
+assert.deepEqual(
+  normalizeIncludeFileList(['AGENTS.md', 'agents.md', './Agents.md']),
+  ['AGENTS.md'],
+  'normalizeIncludeFileList deduplicates case-insensitively while preserving first casing'
+);
+
 assert.deepEqual(normalizeIncludeFileList(undefined), []);
 assert.deepEqual(normalizeIncludeFileList(null), []);
 console.log('PASS: normalizeIncludeFileList canonicalization, deduplication, and invalid-path rejection');
@@ -214,6 +220,11 @@ assert.equal(
   '5-argument call remains backward compatible (included)'
 );
 assert.equal(
+  shouldSkipTarEntry('agents.md', 100, '0', ['src/'], new Set(['other']), new Set(['AGENTS.md'])).skip,
+  false,
+  'explicit file matches case-insensitively against includeFiles'
+);
+assert.equal(
   shouldSkipTarEntry('src/b.ts', 100, '0', ['src/'], new Set(['src/a.ts'])).reason,
   'NOT_INCLUDED',
   '5-argument call remains backward compatible (excluded)'
@@ -271,6 +282,15 @@ console.log('PASS: shouldSkipTarEntry filter precedence, canonical path parity, 
     new Set(['docs/pinned.md'])
   );
   assert.equal(ranked[0].path, 'docs/pinned.md', 'priorityPaths ranks tier -1 ahead of root configs and src/');
+
+  const rankedIgnoreCase = rankFilesForOmission(
+    [
+      { path: 'package.json', content: '{}', fileXml: '<file path="package.json"><![CDATA[{}]]></file>' },
+      { path: 'docs/pinned.md', content: '# pinned', fileXml: '<file path="docs/pinned.md"><![CDATA[# pinned]]></file>' },
+    ],
+    new Set(['Docs/Pinned.md'])
+  );
+  assert.equal(rankedIgnoreCase[0].path, 'docs/pinned.md', 'priorityPaths ranks tier -1 case-insensitively');
 
   const largeBody = 'x'.repeat(9_500);
   const files = [
@@ -463,6 +483,40 @@ try {
   assert.equal(ignoreOnly.status, 'OK', `explicit .repomixignore counts as includable: ${ignoreOnly.errorMessage || ''}`);
   assert.ok(ignoreOnly.xmlContent.includes('<file path=".repomixignore"><![CDATA['), 'explicit .repomixignore is emitted');
   assert.deepEqual(ignoreOnly.missingIncludeFiles, undefined, 'no missingIncludeFiles when .repomixignore is collected');
+
+  // 5e. Case-insensitive includeFiles matching across normal and onlyLastCommits modes
+  activeTarball = buildTarGz([
+    { path: '.repomixignore', content: 'agents.md\n' },
+    { path: 'agents.md', content: '# Agent instructions\n' },
+    { path: 'src/changed.ts', content: 'export const changed = 1;\n' },
+  ]);
+  activeCompareFiles = ['src/changed.ts'];
+
+  const caseInsensitiveNormal = await handleMixRequest(
+    {
+      repo: 'test/repo',
+      branch: 'main',
+      includePaths: ['src/'],
+      includeFiles: ['AGENTS.md', 'MissingFile.ts'],
+    },
+    'token'
+  );
+  assert.equal(caseInsensitiveNormal.status, 'OK', 'case-insensitive normal mix succeeds');
+  assert.ok(caseInsensitiveNormal.xmlContent.includes('<file path="agents.md"><![CDATA['), 'AGENTS.md matches agents.md despite includePaths and .repomixignore');
+  assert.deepEqual(caseInsensitiveNormal.missingIncludeFiles, ['MissingFile.ts'], 'missingIncludeFiles excludes matched agents.md and preserves casing for absent files');
+
+  const caseInsensitiveOnly = await handleMixRequest(
+    {
+      repo: 'test/repo',
+      branch: 'main',
+      onlyLastCommits: true,
+      includeFiles: ['AGENTS.md'],
+    },
+    'token'
+  );
+  assert.equal(caseInsensitiveOnly.status, 'OK', 'case-insensitive onlyLastCommits mix succeeds');
+  assert.ok(caseInsensitiveOnly.xmlContent.includes('<file path="agents.md"><![CDATA['), 'onlyLastCommits includes agents.md when AGENTS.md is requested');
+  assert.equal(caseInsensitiveOnly.missingIncludeFiles, undefined, 'no missingIncludeFiles for case-variant match');
   console.log('PASS: handleMixRequest only-mode merge, missingIncludeFiles on OK/ERROR, and explicit .repomixignore includability');
 } finally {
   globalThis.fetch = realFetch;

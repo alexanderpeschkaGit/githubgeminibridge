@@ -1,5 +1,5 @@
 import { getPlatformMixLimits, PLATFORM_MIX_LIMITS, type ClientPlatform } from '../../../../shared/platformLimits';
-import { normalizeRepoPath } from '../../../../shared/repoPaths';
+import { hasRepoPathIgnoreCase, normalizeRepoPath } from '../../../../shared/repoPaths';
 import { matchesIgnorePattern, partitionIncludeExcludePaths } from '../utils/tarUtils';
 import { escapeCdata } from './mixerTarScan';
 
@@ -300,7 +300,7 @@ export function formatChangedFilesDiffXml(
     if (!path || isGeneratedBundlePath(path)) {
       continue;
     }
-    const explicitlyIncluded = options.includeFiles?.has(path) === true;
+    const explicitlyIncluded = hasRepoPathIgnoreCase(options.includeFiles, path);
     if (!explicitlyIncluded) {
       if (options.isDefaultIgnored?.(path)) {
         continue;

@@ -43,7 +43,7 @@ export function findRepoPathIssue(input: string | null | undefined): string | nu
 /**
  * Normalizes an array or comma-separated string of additional file paths,
  * filtering out invalid entries (absolute drive paths, `.` or `..` segments, empty strings)
- * and deduplicating while preserving insertion order.
+ * and deduplicating case-insensitively while preserving insertion order and first casing.
  */
 export function normalizeIncludeFileList(input: unknown): string[] {
   let rawList: string[] = [];
@@ -54,7 +54,7 @@ export function normalizeIncludeFileList(input: unknown): string[] {
   }
 
   const results: string[] = [];
-  const seen = new Set<string>();
+  const seenLower = new Set<string>();
 
   for (const raw of rawList) {
     const trimmed = raw.trim();
@@ -62,11 +62,34 @@ export function normalizeIncludeFileList(input: unknown): string[] {
     if (findRepoPathIssue(trimmed) !== null) continue;
     const canonical = normalizeRepoPath(trimmed);
     if (!canonical) continue;
-    if (!seen.has(canonical)) {
-      seen.add(canonical);
+    const lower = canonical.toLowerCase();
+    if (!seenLower.has(lower)) {
+      seenLower.add(lower);
       results.push(canonical);
     }
   }
 
   return results;
+}
+
+/**
+ * Checks whether `targetPath` matches any entry in `paths` case-insensitively
+ * after repo-relative canonicalization. Fast-paths exact and pre-lowercased sets.
+ */
+export function hasRepoPathIgnoreCase(
+  paths: ReadonlySet<string> | undefined,
+  targetPath: string | null | undefined
+): boolean {
+  if (!paths || paths.size === 0) return false;
+  const canonical = normalizeRepoPath(targetPath);
+  if (!canonical) return false;
+  if (paths.has(canonical)) return true;
+  const lower = canonical.toLowerCase();
+  if (paths.has(lower)) return true;
+  for (const candidate of paths) {
+    if (normalizeRepoPath(candidate).toLowerCase() === lower) {
+      return true;
+    }
+  }
+  return false;
 }
