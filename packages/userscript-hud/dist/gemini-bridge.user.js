@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.0.3
+// @version      3.1.0
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1294,7 +1294,7 @@
       initialFullRepo
     };
   }
-  function buildHudRepoAndAccountFormSection(body, config, state, initialFullRepo) {
+  function buildHudRepoFormSection(body, config, state, initialFullRepo) {
     const repoOwnerGrid = createHudElement("div", "hud-repo-owner-grid");
     const repoComboWrap = createHudElement("div", "hud-repo-combo-wrap");
     const repoLabel = createHudElement("span", "hud-label", "GitHub Repository");
@@ -1567,7 +1567,7 @@
   }
   function buildHudDomTree(config, state) {
     const shell = buildHudHostShellSection(config);
-    const form = buildHudRepoAndAccountFormSection(shell.body, config, state, shell.initialFullRepo);
+    const form = buildHudRepoFormSection(shell.body, config, state, shell.initialFullRepo);
     const controls = buildHudMixTogglesAndQueueSection(shell.body, config, state);
     shell.panel.appendChild(shell.body);
     shell.shadowRoot.appendChild(shell.panel);
@@ -3579,7 +3579,8 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
   }
   function buildRepairMeta(res, config, state, targetFiles, commitMessage) {
     const evaluatedBranch = res?.evaluatedBranch?.trim() || res?.targetBranch?.trim() || config.targetBranch?.trim() || config.branch;
-    const evaluatedHeadOid = res?.evaluatedHeadOid?.trim() || (state.targetHeadOid && state.targetHeadBranch === evaluatedBranch ? state.targetHeadOid : state.headOid) || void 0;
+    const fallbackOid = state.targetHeadOid && state.targetHeadBranch === evaluatedBranch ? state.targetHeadOid : evaluatedBranch === config.branch ? state.headOid : void 0;
+    const evaluatedHeadOid = res?.evaluatedHeadOid?.trim() || fallbackOid || void 0;
     const cleanFiles = targetFiles?.filter(Boolean);
     return {
       commitMessage: commitMessage?.trim() || void 0,
@@ -3588,13 +3589,21 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       evaluatedHeadOid
     };
   }
+  function formatPreflightScopeHint(res, config, state) {
+    const meta = buildRepairMeta(res, config, state);
+    const fullRepo = formatFullRepoName(config.repo, config.owner) || config.repo;
+    const branch = meta?.evaluatedBranch || config.targetBranch?.trim() || config.branch;
+    if (!fullRepo || !branch) return "";
+    const oidSuffix = meta?.evaluatedHeadOid ? ` @ ${meta.evaluatedHeadOid.slice(0, 7)}` : "";
+    return ` [${fullRepo}@${branch}${oidSuffix}]`;
+  }
   function handlePreflightFailure(res, config, state, updateState, prefixLabel, targetFiles, commitMessage) {
-    const errors = res.errors || [];
+    const scopeHint = formatPreflightScopeHint(res, config, state);
     updateState({
       status: "PREFLIGHT_FAILED",
-      statusMessage: `\u26A0\uFE0F ${prefixLabel} Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+      statusMessage: `\u26A0\uFE0F ${prefixLabel}${scopeHint} Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
       retryCount: state.retryCount,
-      lastErrors: errors,
+      lastErrors: res.errors || [],
       lastFileContexts: res.fileContexts || [],
       lastRepairMeta: buildRepairMeta(res, config, state, targetFiles, commitMessage)
     });
@@ -3812,9 +3821,10 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
             }
           }
           const moveHint2 = formatLiveHeadMoveHint(workerRes, deps.config, true);
+          const scopeHint = formatPreflightScopeHint(workerRes, deps.config, deps.state);
           deps.updateState({
             status: "PREFLIGHT_FAILED",
-            statusMessage: focusedPatch ? `\u26A0\uFE0F Check failed for this patch (${allErrors.length} error(s))${moveHint2}. No commit was made; review errors below or click "\u{1F527} Send Repair Prompt to Chat".` : `\u26A0\uFE0F Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint2}. Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+            statusMessage: focusedPatch ? `\u26A0\uFE0F Check failed for this patch (${allErrors.length} error(s))${moveHint2}.${scopeHint} No commit was made; review errors below or click "\u{1F527} Send Repair Prompt to Chat".` : `\u26A0\uFE0F Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint2}.${scopeHint} Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
             retryCount: deps.state.retryCount,
             lastErrors: allErrors,
             lastFileContexts: workerRes?.fileContexts || [],

@@ -112,13 +112,23 @@ function extractConflictingHeadOid(message) {
 var BRANCH_PROTECTION_PATTERN = /protected branch|repository rule violations|Changes must be made through a pull request|Required status check|GH006|GH013|push declined due to repository rule|ruleset/i;
 var GIT_CONFLICT_PATTERN = /expectedHeadOid|Expected branch to point to|but it points to|fast[- ]forward|Head sha|reference update failed|cannot lock ref|was at [0-9a-f]{7,40} but expected|stale (?:ref|head|branch|commit)|merge conflict/i;
 var RATE_LIMIT_PATTERN = /rate limit|secondary rate limit|abuse detection|HTTP error 429/i;
-var AUTH_FORBIDDEN_PATTERN = /Bad credentials|Resource not accessible by personal access token|INSUFFICIENT_SCOPES|requires one of the following scopes|must have push access|write access to repository not granted|HTTP error 401|HTTP error 403/i;
+var AUTH_FORBIDDEN_PATTERN = /Bad credentials|Resource not accessible by personal access token|INSUFFICIENT_SCOPES|requires one of the following scopes|must have push access|write access to repository not granted|without [`'"]?workflow[`'"]? scope|refusing to allow[^\n]*workflow|workflows?:?\s*read and write|HTTP error 401|HTTP error 403/i;
+var WORKFLOW_PATH_PATTERN = /(?:^|\/)\.github\/workflows\//i;
+var WORKFLOW_PERMISSION_ERROR_PATTERN = /without [`'"]?workflow[`'"]? scope|refusing to allow[^\n]*workflow|workflows?:?\s*read and write|requires[^\n]*[`'"]workflow[`'"]/i;
+var NOT_FOUND_404_PATTERN = /HTTP error 404|\b404\b[^\n]*not found|resource not found/i;
+function hasWorkflowFilePath(paths) {
+  return Array.isArray(paths) && paths.some((p) => typeof p === "string" && WORKFLOW_PATH_PATTERN.test(p));
+}
 function isAuthFailureBody(body) {
   return AUTH_FORBIDDEN_PATTERN.test(body);
 }
 function buildAuthFixHint(repo) {
   const repoLabel = repo ? ` for "${repo}"` : "";
   return ` [Actionable Fix: Verify that the Worker's GITHUB_PAT / GITHUB_TOKEN has "Contents: Read and write" permission and repository access${repoLabel}.]`;
+}
+function buildWorkflowAuthFixHint(repo) {
+  const repoLabel = repo ? ` for "${repo}"` : "";
+  return ` [Actionable Fix: Modifying ".github/workflows/*" requires the "Workflows: Read and write" repository permission (Fine-grained PAT) or the "workflow" scope (Classic PAT) in addition to "Contents: Read and write" on the Worker's GITHUB_PAT / GITHUB_TOKEN${repoLabel}.]`;
 }
 function isRateLimitBody(body) {
   return RATE_LIMIT_PATTERN.test(body);
@@ -168,6 +178,21 @@ function classifyGitHubError(err, context) {
       retryable: true
     };
   }
+  const touchesWorkflowPath = hasWorkflowFilePath(context?.paths) || WORKFLOW_PATH_PATTERN.test(rawMessage);
+  const isWorkflowMessage = WORKFLOW_PERMISSION_ERROR_PATTERN.test(rawMessage);
+  const isAuthForbidden = graphqlTypes.includes("INSUFFICIENT_SCOPES") || graphqlTypes.includes("FORBIDDEN") || AUTH_FORBIDDEN_PATTERN.test(rawMessage) || err instanceof GitHubApiError && (err.httpStatus === 401 || err.httpStatus === 403);
+  const isNotFoundStatus = graphqlTypes.includes("NOT_FOUND") || REPO_NOT_FOUND_PATTERN.test(rawMessage) || NOT_FOUND_404_PATTERN.test(rawMessage) || err instanceof GitHubApiError && err.httpStatus === 404;
+  if (isWorkflowMessage || touchesWorkflowPath && (isAuthForbidden || isNotFoundStatus)) {
+    const hint = buildWorkflowAuthFixHint(context?.repo);
+    const cleanedMessage = rawMessage.replace(/\s*\[Actionable Fix:[^\]]*\]/g, "");
+    return {
+      code: "AUTH_FORBIDDEN",
+      httpStatus: /HTTP error 401|Bad credentials/i.test(rawMessage) ? 401 : 403,
+      patchStatus: "ERROR",
+      message: `${cleanedMessage}${hint}`,
+      retryable: false
+    };
+  }
   if (graphqlTypes.includes("NOT_FOUND") || REPO_NOT_FOUND_PATTERN.test(rawMessage)) {
     return {
       code: "REPO_NOT_FOUND",
@@ -177,7 +202,7 @@ function classifyGitHubError(err, context) {
       retryable: false
     };
   }
-  if (graphqlTypes.includes("INSUFFICIENT_SCOPES") || graphqlTypes.includes("FORBIDDEN") || AUTH_FORBIDDEN_PATTERN.test(rawMessage)) {
+  if (isAuthForbidden) {
     const hint = buildAuthFixHint(context?.repo);
     return {
       code: "AUTH_FORBIDDEN",
@@ -615,7 +640,8 @@ function toUpstreamError(err, repoSlug, branch, messagePrefix, options) {
   const classified = classifyGitHubError(err, {
     repo: repoSlug,
     branch,
-    ...options?.operation ? { operation: options.operation } : {}
+    ...options?.operation ? { operation: options.operation } : {},
+    ...options?.paths ? { paths: options.paths } : {}
   });
   const prefixedMessage = `${messagePrefix}${classified.message}`;
   return {
@@ -793,7 +819,17 @@ async function executeGitPatchPipeline(params) {
       filesChanged: decision.additions.length + decision.deletions.length
     };
   } catch (err) {
-    const classified = classifyGitHubError(err, { repo: repoSlug, branch: commitBranch, operation: "commit" });
+    const touchedPaths = [
+      ...decision.additions.map((a) => a.path),
+      ...decision.deletions.map((d) => d.path),
+      ...allTargetPaths
+    ];
+    const classified = classifyGitHubError(err, {
+      repo: repoSlug,
+      branch: commitBranch,
+      operation: "commit",
+      paths: touchedPaths
+    });
     if (classified.code === "GIT_CONFLICT") {
       const latestHead = classified.actualHeadOid ? { headOid: classified.actualHeadOid } : await getBranchHeadOid(owner, repo, commitBranch, githubToken).catch(() => ({
         headOid: commitExpectedHeadOid
@@ -809,6 +845,7 @@ async function executeGitPatchPipeline(params) {
     }
     return toUpstreamError(err, repoSlug, commitBranch, "Commit execution failed: ", {
       operation: "commit",
+      paths: touchedPaths,
       includeTargetBranch: isDistinctTarget,
       preservePrefixInRaw: true
     });
@@ -5822,7 +5859,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "3.0.3",
+        version: "3.1.0",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))
