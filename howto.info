@@ -1,6 +1,6 @@
 # How-To Guide: Gemini-to-GitHub Bridge (.info)
 
-> **Deep Technical & Endpoint Reference:** [`Gemini-to-GitHub-Bridge.info`](file:///Y:/projekte2026/website/gitTrans/githubgeminibridge/Gemini-to-GitHub-Bridge.info)
+> **Deep Technical & Endpoint Reference:** [`Gemini-to-GitHub-Bridge.info`](./Gemini-to-GitHub-Bridge.info)
 
 A practical step-by-step operational guide for the daily development workflow: from ingesting repository context with Repomix to AI prompting in Gemini / AI Studio and executing 1-click Git commits via the browser Userscript & Cloudflare Edge Worker.
 
@@ -9,16 +9,16 @@ A practical step-by-step operational guide for the daily development workflow: f
 ## 1. Prerequisites & One-Time Setup
 
 1. **Userscript in the Browser:**
-   - Install or update [`gemini-bridge.user.js`](file:///Y:/projekte2026/website/gitTrans/githubgeminibridge/gemini-bridge.user.js) in Tampermonkey or Violentmonkey.
+   - Install or update [`gemini-bridge.user.js`](./gemini-bridge.user.js) in Tampermonkey or Violentmonkey.
    - Navigate to `gemini.google.com` or `aistudio.google.com` (or reload with `F5`).
 2. **HUD Drawer Configuration (Browser Interface):**
    - Click the floating `⚡ Gemini Edge HUD` button to open the settings panel.
    - **Worker URL:** e.g. `https://gemini-git-bridge.sikanda.workers.dev`
    - **Bridge Secret:** Your shared secret configured in Cloudflare (never bundled or exposed in code).
+   - **GitHub Owner:** Default GitHub username or organization used to expand bare repository names.
    - **Repo:** Target repository as `owner/repo` (e.g. `myUser/myProject`). Hovering over the field displays the full name; the dropdown arrow (`▾`) opens recent history.
    - **Branch:** Source branch (base revision for diff checks and commits).
    - **Target Branch (optional):** Separate destination branch for commits. If left empty, commits are applied directly to `Branch`.
-   - **Account Switch (`👤 Account 1 / 2`):** Quick 1-click toggling between configured accounts with automatic owner-classification. Commits to unauthenticated foreign owners are blocked in the UI.
    - **Toggles:** `Include Paths` (comma-separated subfolder filter), `Max Chunk Chars` (default 85,000), `🕒 Last Commits` (opt-in recent-commit metadata) and `🕒 Only Last Commits` with a 1–50 count (default 30; both modes are mutually exclusive).
 
 ---
@@ -133,7 +133,7 @@ As Gemini streams its answer, the userscript automatically harvests valid patche
 - *Rationale:* Protects your codebase from AI-induced deletions where incomplete code snippets overwrite existing implementations.
 
 ### 🔄 Optimistic Concurrency & HEAD OID
-- The worker verifies the remote Git HEAD OID of the branch before applying any commit (see [`Gemini-to-GitHub-Bridge.info`](file:///Y:/projekte2026/website/gitTrans/githubgeminibridge/Gemini-to-GitHub-Bridge.info#5-head-oid--optimistic-concurrency-control-occ) for architectural details).
+- The worker verifies the remote Git HEAD OID of the branch before applying any commit (see [`Gemini-to-GitHub-Bridge.info`](./Gemini-to-GitHub-Bridge.info#5-head-oid--optimistic-concurrency-control-occ) for architectural details).
 - During an atomic `Apply All`, all patches commit in one transaction against the expected snapshot revision.
 - If remote commits were pushed by others while Gemini was generating code, the worker halts with `status: "GIT_CONFLICT"`, preventing silent overwrite collisions.
 
@@ -160,3 +160,4 @@ As Gemini streams its answer, the userscript automatically harvests valid patche
 | `401 Unauthorized` | Bridge Secret is incorrect or missing | Check HUD Drawer `Bridge Secret` against Cloudflare Worker `BRIDGE_SECRET`. |
 | Branch does not exist | Target branch not found on GitHub | Create branch on GitHub or switch HUD to an existing branch (e.g. `main`). The worker can only create branches when branch-not-found is verified. |
 | `GIT_CONFLICT` with unchanged branch | Mismatched repo/branch scoped snapshot OID | Re-select Repo/Branch in HUD or reset OID state; HUD will automatically trigger Live HEAD Recovery. |
+| `403/404` when editing `.github/workflows/*` | Fine-grained `GITHUB_PAT` missing `Workflows: Read and write` | Enable **`Workflows: Read and write`** in addition to **`Contents: Read and write`** on the Worker's `GITHUB_PAT`. |

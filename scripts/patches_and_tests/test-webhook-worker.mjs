@@ -1,8 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
-import { createRequire } from 'module';
 import { fileURLToPath, pathToFileURL } from 'url';
+import { resolveEsbuild } from './ts-loader.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -292,8 +292,7 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
 
 // 17. Test comments_url origin & path lock (SSRF / Bearer token exfiltration guard)
 {
-  const require = createRequire(import.meta.url);
-  const esbuild = require(path.join(ROOT_DIR, 'packages/edge-worker/node_modules/esbuild'));
+  const esbuild = resolveEsbuild(ROOT_DIR);
   const whBuild = await esbuild.build({
     entryPoints: [path.join(ROOT_DIR, 'packages/edge-worker/src/modules/webhookHandler.ts')],
     bundle: true,

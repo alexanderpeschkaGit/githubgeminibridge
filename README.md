@@ -32,7 +32,7 @@ Universelle Edge-Brücke und Browser-Integration für atomare 1-Click-Git-Commit
 - [Node.js](https://nodejs.org/) (aktuelle LTS-Version)
 - [npm](https://www.npmjs.com/) oder kompatibler Paketmanager
 - [Cloudflare Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/)
-- Ein GitHub Personal Access Token (PAT) mit `Contents: Read and write`
+- Ein GitHub Personal Access Token (PAT) mit `Contents: Read and write` (sowie `Workflows: Read and write` für Änderungen unter `.github/workflows/`)
 - Tampermonkey oder Violentmonkey im Browser
 
 ### 1. Repository klonen
@@ -90,9 +90,9 @@ npm run build
 release-all.bat
 ```
 
-Die Pipeline führt in Reihenfolge aus: Userscript-Bump+Build (Lockstep-Versionen), Edge-Worker+Local-CLI-Build, lokale Regressionen, Deploy Worker 1+2, Live-Smoke inkl. Account-2-Parität, gezieltes `git add/commit/push` auf den aktuellen Branch. Bei Detached HEAD bricht die Pipeline vor dem Release ab.
+Die Pipeline führt in Reihenfolge aus: Userscript-Bump+Build (Lockstep-Versionen), Edge-Worker+Local-CLI-Build, lokale Regressionen, Deploy des Cloudflare Edge Workers (`gemini-git-bridge`), Live-Smoke inkl. Versionsparität, gezieltes `git add/commit/push` auf den aktuellen Branch. Bei Detached HEAD bricht die Pipeline vor dem Release ab.
 
-**Deploy-only-Shortcut:** [`deploy-worker.bat`](./deploy-worker.bat) deployt nur beide Cloudflare Worker (`gemini-git-bridge` + `gemini-git-bridge-account2`) ohne Build, Tests, Version-Bump oder Git-Operationen. Nur verwenden, wenn Build/Test/Artefakte bereits aktuell sind.
+**Deploy-only-Shortcut:** [`deploy-worker.bat`](./deploy-worker.bat) deployt nur den Cloudflare Edge Worker (`gemini-git-bridge`) ohne Build, Tests, Version-Bump oder Git-Operationen. Nur verwenden, wenn Build/Test/Artefakte bereits aktuell sind.
 
 ## Beta-Status
 

@@ -1,9 +1,9 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { createRequire } from 'module';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { execSync, execFileSync } from 'child_process';
+import { resolveEsbuild } from './ts-loader.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -99,7 +99,7 @@ assert(extractJsonFromResponse(jsonInGenericFences) === '{"commitMessage":"gener
 // 6. Test In-Memory Preflight Integration in local runner (via applyPatchesInMemory)
 
 
-// 6a. Hard Guardrail: Reject LLM Placeholders (// ... existing code ...)
+// 6a. Hard Guardrail: Reject LLM Placeholders
 const placeholderPatch = [
   {
     path: 'test.ts',
@@ -107,7 +107,7 @@ const placeholderPatch = [
     blocks: [
       {
         search: 'const a = 1;',
-        replace: 'const a = 1;\n// ... existing code ...\nconst b = 2;'
+        replace: 'const a = 1;\n/' + '/ ... existing code ...\nconst b = 2;'
       }
     ]
   }
@@ -320,8 +320,7 @@ try {
 
 // 9. Narrow @google/genai SDK fallback & x-goog-api-key REST header
 {
-  const require = createRequire(import.meta.url);
-  const esbuild = require(path.join(ROOT_DIR, 'packages/edge-worker/node_modules/esbuild'));
+  const esbuild = resolveEsbuild(ROOT_DIR);
   const runnerBuild = await esbuild.build({
     entryPoints: [path.join(ROOT_DIR, 'packages/local-cli/src/localRunner.ts')],
     bundle: true,

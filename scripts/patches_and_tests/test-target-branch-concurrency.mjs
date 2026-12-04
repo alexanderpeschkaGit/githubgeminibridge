@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { resolveEsbuild } from './ts-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const require = createRequire(import.meta.url);
-const esbuild = require(path.join(ROOT, 'packages/edge-worker/node_modules/esbuild'));
+const esbuild = resolveEsbuild(ROOT);
 const OID_SOURCE = '1111111111111111111111111111111111111111';
 const OID_SOURCE_NEXT = '2222222222222222222222222222222222222222';
 const OID_TARGET = '3333333333333333333333333333333333333333';
@@ -409,7 +408,52 @@ function request(overrides = {}) {
   assert.equal(authRes.status, 'ERROR');
   assert.equal(authRes.errorCode, 'AUTH_FORBIDDEN');
   assert.equal(authRes.retryable, false);
-  console.log('PASS: GitHub GraphQL errors normalize into GIT_CONFLICT, BRANCH_PROTECTED, and AUTH_FORBIDDEN');
+  assert.match(authRes.errorMessage, /Contents: Read and write/);
+
+  reset({
+    main: {
+      headOid: OID_SOURCE,
+      files: { '.github/workflows/release.yml': 'name: Release\n' },
+    },
+    feature: {
+      headOid: OID_TARGET,
+      files: { '.github/workflows/release.yml': 'name: Release\n' },
+    },
+  });
+  globalThis.__patchMocks.commitError = new Error(
+    'GitHub GraphQL error: Resource not accessible by personal access token'
+  );
+  const workflowPathAuthRes = await handlePatchRequest(
+    request({
+      payload: {
+        commitMessage: 'ci: update release workflow',
+        patches: [
+          {
+            path: '.github/workflows/release.yml',
+            action: 'modify',
+            blocks: [{ search: 'name: Release', replace: 'name: Release Pipeline' }],
+          },
+        ],
+      },
+    }),
+    'token',
+    async () => []
+  );
+  assert.equal(workflowPathAuthRes.status, 'ERROR');
+  assert.equal(workflowPathAuthRes.errorCode, 'AUTH_FORBIDDEN');
+  assert.equal(workflowPathAuthRes.retryable, false);
+  assert.match(workflowPathAuthRes.errorMessage, /Workflows: Read and write/);
+  assert.match(workflowPathAuthRes.errorMessage, /"workflow" scope/);
+
+  reset({ main: sourceEntry, feature: targetEntry });
+  globalThis.__patchMocks.commitError = new Error(
+    'GitHub GraphQL error: refusing to allow a Personal Access Token to create or update workflow `.github/workflows/release.yml` without `workflow` scope'
+  );
+  const workflowMsgAuthRes = await handlePatchRequest(request(), 'token', async () => []);
+  assert.equal(workflowMsgAuthRes.status, 'ERROR');
+  assert.equal(workflowMsgAuthRes.errorCode, 'AUTH_FORBIDDEN');
+  assert.match(workflowMsgAuthRes.errorMessage, /Workflows: Read and write/);
+  console.log('PASS: GitHub GraphQL errors normalize into GIT_CONFLICT, BRANCH_PROTECTED, and AUTH_FORBIDDEN (including workflow PAT hints)');
 }
 
 {

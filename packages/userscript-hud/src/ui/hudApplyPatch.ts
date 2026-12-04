@@ -22,6 +22,7 @@ import {
   buildRepairMeta,
   formatDryRunPassedMessage,
   formatLiveHeadMoveHint,
+  formatPreflightScopeHint,
   handleConflictOrError,
   handlePreflightFailure,
 } from './hudPatchStatus';
@@ -285,11 +286,12 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
           } catch {}
         }
         const moveHint = formatLiveHeadMoveHint(workerRes, deps.config, true);
+        const scopeHint = formatPreflightScopeHint(workerRes, deps.config, deps.state);
         deps.updateState({
           status: 'PREFLIGHT_FAILED',
           statusMessage: focusedPatch
-            ? `⚠️ Check failed for this patch (${allErrors.length} error(s))${moveHint}. No commit was made; review errors below or click "🔧 Send Repair Prompt to Chat".`
-            : `⚠️ Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint}. Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+            ? `⚠️ Check failed for this patch (${allErrors.length} error(s))${moveHint}.${scopeHint} No commit was made; review errors below or click "🔧 Send Repair Prompt to Chat".`
+            : `⚠️ Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint}.${scopeHint} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
           retryCount: deps.state.retryCount,
           lastErrors: allErrors,
           lastFileContexts: workerRes?.fileContexts || [],

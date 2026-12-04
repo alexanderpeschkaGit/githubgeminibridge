@@ -90,12 +90,18 @@ function toUpstreamError(
   repoSlug: string,
   branch: string,
   messagePrefix: string,
-  options?: { operation?: string; includeTargetBranch?: boolean; preservePrefixInRaw?: boolean }
+  options?: {
+    operation?: string;
+    paths?: readonly string[];
+    includeTargetBranch?: boolean;
+    preservePrefixInRaw?: boolean;
+  }
 ): Extract<GitPipelineOutcome<never>, { kind: 'UPSTREAM_ERROR' }> {
   const classified = classifyGitHubError(err, {
     repo: repoSlug,
     branch,
-    ...(options?.operation ? { operation: options.operation } : {})
+    ...(options?.operation ? { operation: options.operation } : {}),
+    ...(options?.paths ? { paths: options.paths } : {})
   });
   const prefixedMessage = `${messagePrefix}${classified.message}`;
   return {
@@ -297,7 +303,17 @@ export async function executeGitPatchPipeline<TEarly>(
       filesChanged: decision.additions.length + decision.deletions.length
     };
   } catch (err: any) {
-    const classified = classifyGitHubError(err, { repo: repoSlug, branch: commitBranch, operation: 'commit' });
+    const touchedPaths = [
+      ...decision.additions.map((a) => a.path),
+      ...decision.deletions.map((d) => d.path),
+      ...allTargetPaths
+    ];
+    const classified = classifyGitHubError(err, {
+      repo: repoSlug,
+      branch: commitBranch,
+      operation: 'commit',
+      paths: touchedPaths
+    });
     if (classified.code === 'GIT_CONFLICT') {
       const latestHead = classified.actualHeadOid
         ? { headOid: classified.actualHeadOid }
@@ -315,6 +331,7 @@ export async function executeGitPatchPipeline<TEarly>(
     }
     return toUpstreamError(err, repoSlug, commitBranch, 'Commit execution failed: ', {
       operation: 'commit',
+      paths: touchedPaths,
       includeTargetBranch: isDistinctTarget,
       preservePrefixInRaw: true
     });

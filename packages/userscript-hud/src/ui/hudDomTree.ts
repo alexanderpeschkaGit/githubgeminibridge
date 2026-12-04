@@ -1,7 +1,7 @@
 import type { HudConfig, HudState } from '../types';
 import { MIN_LAST_COMMITS_COUNT, MAX_LAST_COMMITS_COUNT } from '../../../../shared/mixLimits';
 import { createHudElement, type HudDomElements } from './hudStylesAndDom';
-import { buildHudHostShellSection, buildHudRepoAndAccountFormSection } from './hudDomSections';
+import { buildHudHostShellSection, buildHudRepoFormSection } from './hudDomSections';
 
 export function buildHudMixTogglesAndQueueSection(body: HTMLElement, config: HudConfig, state: HudState) {
   // Action Buttons Row: Mix Repo
@@ -187,7 +187,7 @@ export function buildHudMixTogglesAndQueueSection(body: HTMLElement, config: Hud
 
 export function buildHudDomTree(config: HudConfig, state: HudState): HudDomElements {
   const shell = buildHudHostShellSection(config);
-  const form = buildHudRepoAndAccountFormSection(shell.body, config, state, shell.initialFullRepo);
+  const form = buildHudRepoFormSection(shell.body, config, state, shell.initialFullRepo);
   const controls = buildHudMixTogglesAndQueueSection(shell.body, config, state);
 
   shell.panel.appendChild(shell.body);

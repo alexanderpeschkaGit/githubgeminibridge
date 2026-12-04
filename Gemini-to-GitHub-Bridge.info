@@ -36,7 +36,7 @@ npx wrangler secret put BRIDGE_SECRET  # Shared secret for browser-to-worker aut
 ```
 
 ### Credentials & Cloudflare Secrets
-- `GITHUB_TOKEN`: Fine-Grained Personal Access Token (Repository permissions: `Contents: Read and write`). Stored encrypted in Cloudflare, never sent to the browser.
+- `GITHUB_TOKEN` / `GITHUB_PAT`: Fine-Grained Personal Access Token (Repository permissions: `Contents: Read and write`, plus `Workflows: Read and write` when committing changes under `.github/workflows/`). Stored encrypted in Cloudflare, never sent to the browser.
 - `BRIDGE_SECRET`: Shared secret used to authenticate incoming API requests (`Authorization: Bearer <token>` or `x-bridge-secret: <token>`).
 
 ---
@@ -102,7 +102,7 @@ Before any change is committed to GitHub, the worker runs an in-memory validatio
 
 When preflight validation fails, the bridge offers a manual error-recovery path:
 
-- **Failure Packaging:** If linter errors exist, `/api/patch` responds with `status: "PREFLIGHT_FAILED"` along with file paths, line numbers, and error descriptions.
+- **Failure Packaging:** If linter errors exist, `/api/patch` responds with `status: "PREFLIGHT_FAILED"` along with `evaluatedBranch`, `evaluatedHeadOid`, file paths, line numbers, and error descriptions. The HUD displays `[owner/repo@branch @ shortOid]` directly in the preflight failure status message.
 - **Manual Prompt Injection:** The HUD parses the errors and builds a targeted `#solve` correction prompt (`injectManualRepairPrompt`). Clicking `🔧 Send Repair Prompt to Chat` inserts it into the Gemini / AI Studio chat input with `autoSubmit = false`; the user reviews and confirms sending. There is no automatic retry loop.
 - **Repair Counter:** Each inserted manual repair prompt increments the visible `Repair #N` indicator.
 - **Queue Replacement:** When Gemini provides a corrected patch, the HUD deduplicates and replaces the superseded faulty queue items with the new consolidated patch.
@@ -127,12 +127,10 @@ When preflight validation fails, the bridge offers a manual error-recovery path:
 
 ---
 
-## 11. Multi-Account Profiles & Foreign-Owner Protection
+## 11. Single-Account Configuration & Single-Worker Topology
 
-- **Dual-Account Switching (`👤 Account 1 / 2`):** Enables instant 1-click toggling between two separate GitHub accounts (e.g. personal vs. organization) with fully isolated local configuration keys (`account1_*`, `account2_*`). Switching automatically clears the queue and resets snapshot OIDs.
-- **Foreign Owner Classification:** The HUD verifies whether the selected repository matches the active profile owner:
-  - If a foreign owner is detected, an amber warning banner is displayed.
-  - Mix operations remain allowed (read-only), but patch commits are blocked in the UI to prevent accidental pushes to third-party repositories.
+- **Single Edge Worker (`gemini-git-bridge`):** All browser HUD requests route to one consolidated Cloudflare Edge Worker configured via the HUD **Worker URL** and **Worker Secret** fields.
+- **Owner & Repository Canonicalization:** The HUD stores a default **GitHub Owner** alongside the **GitHub Repository** field so bare repo names resolve canonically (`owner/repo`). Legacy `account1_*` browser storage keys remain supported as a read-only migration fallback during upgrades.
 
 ---
 

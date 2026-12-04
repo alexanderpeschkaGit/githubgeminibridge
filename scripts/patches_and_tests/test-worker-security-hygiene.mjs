@@ -17,12 +17,11 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { resolveEsbuild } from './ts-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const require = createRequire(import.meta.url);
-const esbuild = require(path.join(ROOT, 'packages/edge-worker/node_modules/esbuild'));
+const esbuild = resolveEsbuild(ROOT);
 
 async function bundleModule(entryRelativePath) {
   const build = await esbuild.build({
