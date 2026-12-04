@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { resolveEsbuild } from './ts-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const require = createRequire(import.meta.url);
-const esbuild = require(path.join(ROOT, 'packages/edge-worker/node_modules/esbuild'));
+const esbuild = resolveEsbuild(ROOT);
 
 const OID_MAIN = '1111111111111111111111111111111111111111';
 const OID_LOWBAND = '3b5166503b5166503b5166503b5166503b516650';
@@ -993,4 +992,92 @@ assert.deepEqual(
 );
 assert.equal(typeof parsedExample.patches.find((p) => p.action === 'create')?.fullContent, 'string');
 
-console.log('PASS: self-healing ground-truth diagnostics and manual-only repair prompt contracts verified');
+// 10. Actionable .github/workflows/ PAT error diagnostics (message-based and path-based 403/404)
+const githubErrorBuild = await esbuild.build({
+  entryPoints: [path.join(ROOT, 'packages/edge-worker/src/utils/githubError.ts')],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+});
+const githubErrorModule = await import(
+  `data:text/javascript;base64,${Buffer.from(githubErrorBuild.outputFiles[0].text).toString('base64')}`
+);
+const { classifyGitHubError, GitHubApiError } = githubErrorModule;
+
+const msgScopeErr = classifyGitHubError(
+  new Error('GitHub GraphQL error: refusing to allow a Personal Access Token to create or update workflow without `workflow` scope'),
+  { repo: 'owner/repo', branch: 'main', operation: 'commit' }
+);
+assert.equal(msgScopeErr.code, 'AUTH_FORBIDDEN');
+assert.equal(msgScopeErr.httpStatus, 403);
+assert.match(msgScopeErr.message, /Workflows: Read and write/);
+assert.match(msgScopeErr.message, /Contents: Read and write/);
+
+const msgOAuthErr = classifyGitHubError(
+  new Error('GitHub GraphQL error: refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml`'),
+  { repo: 'owner/repo', branch: 'main' }
+);
+assert.equal(msgOAuthErr.code, 'AUTH_FORBIDDEN');
+assert.match(msgOAuthErr.message, /Workflows: Read and write/);
+
+const path403Err = classifyGitHubError(
+  new Error('GitHub GraphQL HTTP error 403 (Forbidden): Resource not accessible by personal access token'),
+  { repo: 'owner/repo', branch: 'main', operation: 'commit', paths: ['.github/workflows/release-and-deploy.yml'] }
+);
+assert.equal(path403Err.code, 'AUTH_FORBIDDEN');
+assert.equal(path403Err.httpStatus, 403);
+assert.match(path403Err.message, /Workflows: Read and write/);
+assert.match(path403Err.message, /Contents: Read and write/);
+
+const path404HttpErr = classifyGitHubError(
+  new Error('GitHub GraphQL HTTP error 404 (Not Found): Not Found'),
+  { repo: 'owner/repo', branch: 'main', operation: 'commit', paths: ['.github/workflows/ci.yml'] }
+);
+assert.equal(path404HttpErr.code, 'AUTH_FORBIDDEN');
+assert.equal(path404HttpErr.httpStatus, 403);
+assert.match(path404HttpErr.message, /Workflows: Read and write/);
+assert.match(path404HttpErr.message, /Contents: Read and write/);
+
+const path404GraphqlErr = classifyGitHubError(
+  new GitHubApiError({
+    message: 'GitHub GraphQL error: Could not resolve to a Repository with the name owner/repo',
+    code: 'REPO_NOT_FOUND',
+    httpStatus: 404,
+    graphqlTypes: ['NOT_FOUND'],
+    retryable: false,
+  }),
+  { repo: 'owner/repo', branch: 'main', operation: 'commit', paths: ['.github/workflows/ci.yml'] }
+);
+assert.equal(path404GraphqlErr.code, 'AUTH_FORBIDDEN');
+assert.match(path404GraphqlErr.message, /Workflows: Read and write/);
+
+const nonWorkflow403Err = classifyGitHubError(
+  new Error('GitHub GraphQL HTTP error 403 (Forbidden): Resource not accessible by personal access token'),
+  { repo: 'owner/repo', branch: 'main', operation: 'commit', paths: ['src/app.ts'] }
+);
+assert.equal(nonWorkflow403Err.code, 'AUTH_FORBIDDEN');
+assert.match(nonWorkflow403Err.message, /Contents: Read and write/);
+assert.ok(!/Workflows: Read and write/.test(nonWorkflow403Err.message), 'non-workflow 403 preserves standard Contents-only diagnostic');
+
+const nonWorkflow404Err = classifyGitHubError(
+  new GitHubApiError({
+    message: 'GitHub GraphQL error: Could not resolve to a Repository with the name owner/missing',
+    code: 'REPO_NOT_FOUND',
+    httpStatus: 404,
+    graphqlTypes: ['NOT_FOUND'],
+    retryable: false,
+  }),
+  { repo: 'owner/missing', branch: 'main', paths: ['src/app.ts'] }
+);
+assert.equal(nonWorkflow404Err.code, 'REPO_NOT_FOUND');
+assert.equal(nonWorkflow404Err.httpStatus, 404);
+assert.ok(!/Workflows: Read and write/.test(nonWorkflow404Err.message), 'non-workflow 404 stays REPO_NOT_FOUND');
+
+const workflowConflictErr = classifyGitHubError(
+  new Error(`GitHub GraphQL error: Expected branch to point to "${OID_MAIN}" but it points to "${OID_LOWBAND}" for .github/workflows/ci.yml`),
+  { repo: 'owner/repo', branch: 'main', operation: 'commit', paths: ['.github/workflows/ci.yml'] }
+);
+assert.equal(workflowConflictErr.code, 'GIT_CONFLICT', 'GIT_CONFLICT touching .github/workflows/ is not misclassified as AUTH_FORBIDDEN');
+
+console.log('PASS: self-healing ground-truth diagnostics, workflow PAT classification, and manual-only repair prompt contracts verified');
