@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.2
+// @version      3.1.3
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1881,10 +1881,10 @@
       try {
         const sanitized = sanitizeRepo(sanitizeNoGithubPat(dom.repoInput.value.trim(), "repo"));
         const previousRepo = config.repo;
+        saveHudConfig({ repo: sanitized });
         config.repo = sanitized;
         dom.repoInput.value = sanitized;
         updateRepoTooltips();
-        saveHudConfig({ repo: sanitized });
         if (sanitized !== previousRepo) resetPatchOidState(`Repository changed to "${sanitized}".`);
         recordCurrentHistory();
       } catch (e) {
@@ -1899,9 +1899,10 @@
     dom.ownerInput.onchange = () => {
       try {
         const sanitized = sanitizeNoGithubPat(dom.ownerInput.value.trim(), "owner");
-        config.owner = sanitized;
-        updateRepoTooltips();
         saveHudConfig({ owner: sanitized });
+        config.owner = sanitized;
+        dom.ownerInput.value = sanitized;
+        updateRepoTooltips();
         recordCurrentHistory();
       } catch (e) {
         alert(e.message);
@@ -1914,23 +1915,26 @@
       try {
         const sanitized = sanitizeNoGithubPat(dom.branchInput.value.trim(), "branch");
         const previousBranch = config.branch;
-        config.branch = sanitized;
-        updateRepoTooltips();
         saveHudConfig({ branch: sanitized });
+        config.branch = sanitized;
+        dom.branchInput.value = sanitized;
+        updateRepoTooltips();
         if (sanitized !== previousBranch) resetPatchOidState(`Branch changed to "${sanitized}".`);
         recordCurrentHistory();
       } catch (e) {
         alert(e.message);
         dom.branchInput.value = config.branch;
+        updateRepoTooltips();
       }
     };
     dom.targetBranchInput.onchange = () => {
       try {
         const sanitized = sanitizeNoGithubPat(dom.targetBranchInput.value.trim(), "targetBranch");
         const previousTarget = config.targetBranch || "";
-        config.targetBranch = sanitized;
-        if (sanitized !== previousTarget) clearTargetOidState2(state);
         saveHudConfig({ targetBranch: sanitized });
+        config.targetBranch = sanitized;
+        dom.targetBranchInput.value = sanitized;
+        if (sanitized !== previousTarget) clearTargetOidState2(state);
         recordCurrentHistory();
         renderState();
       } catch (e) {
@@ -1942,8 +1946,9 @@
       try {
         const raw = dom.includePathsInput.value.trim();
         const paths = raw.split(",").map((s) => s.trim()).filter(Boolean);
-        config.includePaths = paths;
-        saveHudConfig({ includePaths: paths });
+        const saved = saveHudConfig({ includePaths: paths });
+        config.includePaths = saved.includePaths;
+        dom.includePathsInput.value = saved.includePaths.join(", ");
       } catch (e) {
         alert(e.message);
         dom.includePathsInput.value = (config.includePaths || []).join(", ");
@@ -1965,9 +1970,9 @@
       try {
         const val = parseInt(dom.maxChunkCharsInput.value, 10);
         const safe = Math.max(1e4, Math.min(limits.hardLimit, Number.isFinite(val) ? val : limits.defaultChars));
+        saveHudConfig({ maxChunkChars: safe });
         config.maxChunkChars = safe;
         dom.maxChunkCharsInput.value = String(safe);
-        saveHudConfig({ maxChunkChars: safe });
       } catch (e) {
         alert(e.message);
         dom.maxChunkCharsInput.value = String(config.maxChunkChars || limits.defaultChars);
@@ -1977,9 +1982,9 @@
       try {
         const sanitized = sanitizeNoGithubPat(dom.workerUrlInput.value.trim(), "workerUrl");
         const normalized = sanitized.replace(/\/+$/, "");
+        saveHudConfig({ workerUrl: normalized });
         config.workerUrl = normalized;
         dom.workerUrlInput.value = normalized;
-        saveHudConfig({ workerUrl: normalized });
       } catch (e) {
         alert(e.message);
         dom.workerUrlInput.value = config.workerUrl;
@@ -1988,8 +1993,8 @@
     dom.secretInput.onchange = () => {
       try {
         const sanitized = sanitizeNoGithubPat(dom.secretInput.value.trim(), "workerSecret");
-        config.workerSecret = sanitized;
         saveHudConfig({ workerSecret: sanitized });
+        config.workerSecret = sanitized;
       } catch (e) {
         alert(e.message);
         dom.secretInput.value = config.workerSecret;
@@ -2995,6 +3000,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     dom.statusBox.textContent = "";
     const mainMsg = createHudElement("div", void 0, state.statusMessage);
     dom.statusBox.appendChild(mainMsg);
+    const isBusy = state.status === "PATCHING" || state.status === "MIXING";
     if (state.lastErrors && state.lastErrors.length > 0) {
       const errList = createHudElement("ul");
       errList.style.cssText = "margin: 6px 0 0 16px; padding: 0; font-size: 11px;";
@@ -3006,7 +3012,9 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       const healBtn = createHudElement("button", "hud-btn hud-btn-secondary", "\u{1F527} Send Repair Prompt to Chat");
       healBtn.title = "Insert ground-truth repair prompt into chat composer (manual review & Send required)";
       healBtn.style.cssText = "margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;";
+      healBtn.disabled = isBusy;
       healBtn.onclick = () => {
+        if (isBusy) return;
         const queueTargetFiles = [];
         for (const p of state.harvestedPatches) {
           for (const op of p.payload?.patches || []) {
@@ -3036,7 +3044,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     }
     const activeCount = activeQueue(state.harvestedPatches).length;
     const patchCount = state.harvestedPatches.length;
-    const isBusy = state.status === "PATCHING" || state.status === "MIXING";
     if (dom.checkAllBtn && dom.applyAllBtn) {
       let hintEl = dom.patchQueueEl.parentElement?.querySelector(".hud-queue-hint");
       if (!hintEl) {
