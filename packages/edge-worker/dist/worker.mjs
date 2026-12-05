@@ -3409,6 +3409,17 @@ async function scanTarGzipStream(stream, includePaths, options) {
   let totalCollectedBytes = 0;
   const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
   const pendingIncludes = new Set(positiveIncludes);
+  function findLowestRelatedCandidateIndex() {
+    let lowestIdx = 0;
+    for (let i = 1; i < relatedTestCandidates.length; i++) {
+      const cur = relatedTestCandidates[i];
+      const low = relatedTestCandidates[lowestIdx];
+      if (cur.score < low.score || cur.score === low.score && cur.path > low.path) {
+        lowestIdx = i;
+      }
+    }
+    return lowestIdx;
+  }
   function compactQueue() {
     if (headIdx > 0 && headIdx >= chunks.length) {
       chunks.length = 0;
@@ -3606,11 +3617,18 @@ async function scanTarGzipStream(stream, includePaths, options) {
       const isIgnoreConfig = isActiveIgnoreConfig(relPath);
       const canonicalPath = normalizeRepoPath(relPath);
       const relatedTestScore = !isIgnoreConfig && !isExplicitlyIncluded(relPath) && options?.onlyPaths && options.onlyPaths.size > 0 && !options.onlyPaths.has(canonicalPath) && options.matchRelatedTest ? options.matchRelatedTest(canonicalPath) : 0;
+      let evictRelatedIdx = -1;
+      let evictRelatedBytes = 0;
       if (relatedTestScore > 0 && relatedTestCandidates.length >= MAX_RELATED_TEST_SCAN_CANDIDATES) {
-        await discardBytes(paddedSize);
-        continue;
+        const lowestIdx = findLowestRelatedCandidateIndex();
+        if (relatedTestScore <= relatedTestCandidates[lowestIdx].score) {
+          await discardBytes(paddedSize);
+          continue;
+        }
+        evictRelatedIdx = lowestIdx;
+        evictRelatedBytes = relatedTestCandidates[lowestIdx].bytes;
       }
-      if (!isIgnoreConfig && totalCollectedBytes + size > MAX_TOTAL_TAR_BYTES) {
+      if (!isIgnoreConfig && totalCollectedBytes - evictRelatedBytes + size > MAX_TOTAL_TAR_BYTES) {
         fileTreeEntries.push(`${relPath} [SKIPPED: total mix >24MB]`);
         skippedFiles.push({ path: relPath, reason: "stream_cap", bytes: size });
         await discardBytes(paddedSize);
@@ -3637,6 +3655,11 @@ async function scanTarGzipStream(stream, includePaths, options) {
               fileTreeEntries.splice(i, 1);
             }
           }
+          for (let i = relatedTestCandidates.length - 1; i >= 0; i--) {
+            if (matchesIgnorePattern(relatedTestCandidates[i].path, dynamicIgnorePatterns)) {
+              relatedTestCandidates.splice(i, 1);
+            }
+          }
         }
         if (!matchesSelectionFilters(relPath, includePaths, options?.onlyPaths, options?.includeFiles)) {
           continue;
@@ -3646,7 +3669,26 @@ async function scanTarGzipStream(stream, includePaths, options) {
         continue;
       }
       if (relatedTestScore > 0) {
-        relatedTestCandidates.push({ path: relPath, score: relatedTestScore });
+        if (evictRelatedIdx !== -1 && evictRelatedIdx < relatedTestCandidates.length) {
+          const evicted = relatedTestCandidates[evictRelatedIdx];
+          relatedTestCandidates[evictRelatedIdx] = { path: relPath, score: relatedTestScore, bytes: size };
+          const evictedCanon = normalizeRepoPath(evicted.path);
+          for (let i = files.length - 1; i >= 0; i--) {
+            if (normalizeRepoPath(files[i].path) === evictedCanon) {
+              totalCollectedBytes = Math.max(0, totalCollectedBytes - (files[i].bytes ?? evicted.bytes));
+              files.splice(i, 1);
+              break;
+            }
+          }
+          for (let i = fileTreeEntries.length - 1; i >= 0; i--) {
+            if (normalizeRepoPath(fileTreeEntries[i]) === evictedCanon) {
+              fileTreeEntries.splice(i, 1);
+              break;
+            }
+          }
+        } else {
+          relatedTestCandidates.push({ path: relPath, score: relatedTestScore, bytes: size });
+        }
       }
       totalCollectedBytes += size;
       fileTreeEntries.push(relPath);
@@ -3696,37 +3738,28 @@ async function scanTarGzipStream(stream, includePaths, options) {
   };
 }
 
-// packages/edge-worker/src/modules/mixDiff.ts
+// packages/edge-worker/src/modules/mixDiffFormat.ts
 var MAX_DIFF_CHARS = PLATFORM_MIX_LIMITS.gemini.maxDiffChars;
 var MAX_DIFF_FILE_CHARS = PLATFORM_MIX_LIMITS.gemini.maxDiffFileChars;
-var DIFF_REVIEW_INSTRUCTION = "CHANGED-FILE DIFF: When a changed_files_diff section is present, it shows the exact commit changes; use it to focus the review. It never replaces the authoritative file contents below.";
 var DIFF_PATCH_TRUNCATION_MARKER = "\n... [diff truncated]";
 var MIN_EFFECTIVE_DIFF_CHARS = 400;
 var MIN_REMAINING_FOR_DIFF = 1e3;
-function escapeXml(str) {
+var DIFF_DOC_EXT_RE = /\.(?:md|mdx|txt|info)$/i;
+var DIFF_TEST_FILE_RE = /(?:^|\/)(?:test-[^/]+|worker-smoke\.mjs|run-regressions\.mjs|worker-baseline\.json)$|\.(?:test|spec)\.[^/]+$/i;
+var DIFF_TEST_DIR_RE = /(?:^|\/)(?:__tests__|tests?|patches_and_tests)\//i;
+function escapeXmlValue(str) {
   if (!str) return "";
   return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
-function appendMixInstructions(baseInstructionsXml, extraLines) {
-  if (!extraLines || extraLines.length === 0) {
-    return baseInstructionsXml;
+function cleanDiffRepoPath(rawPath) {
+  if (typeof rawPath !== "string") {
+    return "";
   }
-  const filtered = extraLines.map((line) => line.trim()).filter((line) => line.length > 0);
-  if (filtered.length === 0) {
-    return baseInstructionsXml;
+  const normalized = normalizeRepoPath(rawPath);
+  if (!normalized) {
+    return "";
   }
-  const extraBlock = filtered.join("\n");
-  const closingTag = "</instructions>";
-  const closingIdx = baseInstructionsXml.lastIndexOf(closingTag);
-  if (closingIdx === -1) {
-    return baseInstructionsXml ? `${baseInstructionsXml}
-${extraBlock}` : extraBlock;
-  }
-  const before = baseInstructionsXml.slice(0, closingIdx);
-  const after = baseInstructionsXml.slice(closingIdx);
-  const separator = before.length === 0 || before.endsWith("\n") ? "" : "\n";
-  return `${before}${separator}${extraBlock}
-${after}`;
+  return normalized.split("/").filter((segment) => segment !== "" && segment !== "." && segment !== "..").join("/");
 }
 function computeEffectiveDiffBudget(params) {
   const remaining = params.maxPackBudget - params.baseOverheadEstimate;
@@ -3757,52 +3790,6 @@ function computeEffectiveDiffBudget(params) {
   const maxFileChars = Math.min(maxFileCap, Math.max(500, Math.floor(maxChars * 0.5)));
   return { maxChars, maxFileChars };
 }
-function cleanRepoPath(rawPath) {
-  if (typeof rawPath !== "string") {
-    return "";
-  }
-  const normalized = normalizeRepoPath(rawPath);
-  if (!normalized) {
-    return "";
-  }
-  return normalized.split("/").filter((segment) => segment !== "" && segment !== "." && segment !== "..").join("/");
-}
-function collectChangedFilesFromFiles(files) {
-  const byPath = /* @__PURE__ */ new Map();
-  if (!Array.isArray(files)) {
-    return [];
-  }
-  for (const file of files) {
-    if (!file) {
-      continue;
-    }
-    const path = cleanRepoPath(file.filename);
-    if (!path) {
-      continue;
-    }
-    const previousPath = cleanRepoPath(file.previous_filename);
-    const rawStatus = typeof file.status === "string" ? file.status.trim() : "";
-    const status = rawStatus || "modified";
-    const rawPatch = typeof file.patch === "string" && file.patch.length > 0 ? file.patch : void 0;
-    const existing = byPath.get(path);
-    if (!existing) {
-      byPath.set(path, {
-        path,
-        status,
-        ...previousPath ? { previousPath } : {},
-        ...rawPatch ? { patch: rawPatch } : {}
-      });
-    } else {
-      if (!existing.previousPath && previousPath) {
-        existing.previousPath = previousPath;
-      }
-      if (!existing.patch && rawPatch) {
-        existing.patch = rawPatch;
-      }
-    }
-  }
-  return Array.from(byPath.values());
-}
 function capDiffPatch(patch, maxChars = MAX_DIFF_FILE_CHARS) {
   if (patch.length <= maxChars) {
     return { text: patch, truncated: false };
@@ -3830,8 +3817,8 @@ function isGeneratedBundlePath(normalizedPath) {
 }
 function formatDiffFileLine(entry, maxFileChars) {
   const status = entry.status || "modified";
-  const prevAttr = entry.previousPath ? ` previousPath="${escapeXml(entry.previousPath)}"` : "";
-  const baseAttrs = `path="${escapeXml(entry.path)}" status="${escapeXml(status)}"${prevAttr}`;
+  const prevAttr = entry.previousPath ? ` previousPath="${escapeXmlValue(entry.previousPath)}"` : "";
+  const baseAttrs = `path="${escapeXmlValue(entry.path)}" status="${escapeXmlValue(status)}"${prevAttr}`;
   if (!entry.patch) {
     return {
       line: `  <file ${baseAttrs} diff="unavailable" />`,
@@ -3853,7 +3840,7 @@ function buildDiffOmittedLine(omittedPaths, maxLineChars) {
     const shown = omittedPaths.slice(0, previewCount);
     const remaining = omittedPaths.length - previewCount;
     const pathsAttr = remaining > 0 ? `${shown.join(", ")}, +${remaining} more` : shown.join(", ");
-    const line = `  <diff_omitted count="${omittedPaths.length}" paths="${escapeXml(pathsAttr)}" reason="diff_char_budget" />`;
+    const line = `  <diff_omitted count="${omittedPaths.length}" paths="${escapeXmlValue(pathsAttr)}" reason="diff_char_budget" />`;
     if (line.length <= maxLineChars) {
       return line;
     }
@@ -3863,11 +3850,8 @@ function buildDiffOmittedLine(omittedPaths, maxLineChars) {
 }
 function buildDiffOpenTag(options, truncated) {
   const rootAttr = options.includesRootCommit ? ' includesRootCommit="true"' : "";
-  return `<changed_files_diff base="${escapeXml(options.baseOid)}" head="${escapeXml(options.headOid)}" commitCount="${Math.max(0, Math.floor(options.commitCount))}" truncated="${truncated ? "true" : "false"}" capped="${options.capped ? "true" : "false"}"${rootAttr}>`;
+  return `<changed_files_diff base="${escapeXmlValue(options.baseOid)}" head="${escapeXmlValue(options.headOid)}" commitCount="${Math.max(0, Math.floor(options.commitCount))}" truncated="${truncated ? "true" : "false"}" capped="${options.capped ? "true" : "false"}"${rootAttr}>`;
 }
-var DIFF_DOC_EXT_RE = /\.(?:md|mdx|txt|info)$/i;
-var DIFF_TEST_FILE_RE = /(?:^|\/)(?:test-[^/]+|worker-smoke\.mjs|run-regressions\.mjs|worker-baseline\.json)$|\.(?:test|spec)\.[^/]+$/i;
-var DIFF_TEST_DIR_RE = /(?:^|\/)(?:__tests__|tests?|patches_and_tests)\//i;
 function diffPriorityTier(filePath) {
   const normalized = filePath.replace(/^\.?\/+/, "");
   if (normalized.startsWith(".agents/") || normalized.startsWith("plans/") || normalized.startsWith("docs/") || DIFF_DOC_EXT_RE.test(normalized)) {
@@ -3878,11 +3862,11 @@ function diffPriorityTier(filePath) {
   }
   return 0;
 }
-function formatChangedFilesDiffXml(files, options) {
+function filterAndSortDiffEntries(files, options) {
   const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(options.includePaths);
   const scoped = [];
   for (const rawEntry of files) {
-    const path = cleanRepoPath(rawEntry.path);
+    const path = cleanDiffRepoPath(rawEntry.path);
     if (!path || isGeneratedBundlePath(path)) {
       continue;
     }
@@ -3901,7 +3885,7 @@ function formatChangedFilesDiffXml(files, options) {
         continue;
       }
     }
-    const previousPath = rawEntry.previousPath ? cleanRepoPath(rawEntry.previousPath) : "";
+    const previousPath = rawEntry.previousPath ? cleanDiffRepoPath(rawEntry.previousPath) : "";
     scoped.push({
       path,
       status: rawEntry.status || "modified",
@@ -3909,15 +3893,18 @@ function formatChangedFilesDiffXml(files, options) {
       ...rawEntry.patch ? { patch: rawEntry.patch } : {}
     });
   }
+  scoped.sort(
+    (a, b) => diffPriorityTier(a.path) - diffPriorityTier(b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+  );
+  return scoped;
+}
+function packDiffEntriesXml(scoped, options) {
   if (scoped.length === 0) {
     return { xml: "", fileCount: 0, truncated: false };
   }
   if (options.maxChars < MIN_EFFECTIVE_DIFF_CHARS) {
     return { xml: "", fileCount: 0, truncated: true };
   }
-  scoped.sort(
-    (a, b) => diffPriorityTier(a.path) - diffPriorityTier(b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
-  );
   const formatted = scoped.map((entry) => ({
     path: entry.path,
     ...formatDiffFileLine(entry, options.maxFileChars)
@@ -3962,6 +3949,73 @@ function formatChangedFilesDiffXml(files, options) {
     }
     includedIndices.pop();
   }
+}
+
+// packages/edge-worker/src/modules/mixDiff.ts
+var DIFF_REVIEW_INSTRUCTION = "CHANGED-FILE DIFF: When a changed_files_diff section is present, it shows the exact commit changes; use it to focus the review. It never replaces the authoritative file contents below.";
+function escapeXml(str) {
+  return escapeXmlValue(str);
+}
+function appendMixInstructions(baseInstructionsXml, extraLines) {
+  if (!extraLines || extraLines.length === 0) {
+    return baseInstructionsXml;
+  }
+  const filtered = extraLines.map((line) => line.trim()).filter((line) => line.length > 0);
+  if (filtered.length === 0) {
+    return baseInstructionsXml;
+  }
+  const extraBlock = filtered.join("\n");
+  const closingTag = "</instructions>";
+  const closingIdx = baseInstructionsXml.lastIndexOf(closingTag);
+  if (closingIdx === -1) {
+    return baseInstructionsXml ? `${baseInstructionsXml}
+${extraBlock}` : extraBlock;
+  }
+  const before = baseInstructionsXml.slice(0, closingIdx);
+  const after = baseInstructionsXml.slice(closingIdx);
+  const separator = before.length === 0 || before.endsWith("\n") ? "" : "\n";
+  return `${before}${separator}${extraBlock}
+${after}`;
+}
+function collectChangedFilesFromFiles(files) {
+  const byPath = /* @__PURE__ */ new Map();
+  if (!Array.isArray(files)) {
+    return [];
+  }
+  for (const file of files) {
+    if (!file) {
+      continue;
+    }
+    const path = cleanDiffRepoPath(file.filename);
+    if (!path) {
+      continue;
+    }
+    const previousPath = cleanDiffRepoPath(file.previous_filename);
+    const rawStatus = typeof file.status === "string" ? file.status.trim() : "";
+    const status = rawStatus || "modified";
+    const rawPatch = typeof file.patch === "string" && file.patch.length > 0 ? file.patch : void 0;
+    const existing = byPath.get(path);
+    if (!existing) {
+      byPath.set(path, {
+        path,
+        status,
+        ...previousPath ? { previousPath } : {},
+        ...rawPatch ? { patch: rawPatch } : {}
+      });
+    } else {
+      if (!existing.previousPath && previousPath) {
+        existing.previousPath = previousPath;
+      }
+      if (!existing.patch && rawPatch) {
+        existing.patch = rawPatch;
+      }
+    }
+  }
+  return Array.from(byPath.values());
+}
+function formatChangedFilesDiffXml(files, options) {
+  const scoped = filterAndSortDiffEntries(files, options);
+  return packDiffEntriesXml(scoped, options);
 }
 function buildScopedDiffXmlForMix(params) {
   const { request } = params;
@@ -4746,6 +4800,126 @@ function buildChunkedMixXml(input) {
   };
 }
 
+// packages/edge-worker/src/modules/mixRequestHelpers.ts
+var FULL_SHA_RE = /^[0-9a-fA-F]{40}$/;
+function isFullHexOid(value) {
+  return typeof value === "string" && FULL_SHA_RE.test(value);
+}
+function normalizeMixBranch(branch) {
+  return (branch || "").trim().replace(/^refs\/heads\//, "") || "main";
+}
+function buildIncludeFileScope(includeFiles) {
+  const requestedIncludeFiles = normalizeIncludeFileList(includeFiles);
+  const includeFileSet = requestedIncludeFiles.length > 0 ? new Set(requestedIncludeFiles.map((p) => p.toLowerCase())) : void 0;
+  return { requestedIncludeFiles, includeFileSet };
+}
+function resolveTarballRef(onlyLastCommits, diffNewestOid, resolvedBranch) {
+  return onlyLastCommits && isFullHexOid(diffNewestOid) ? diffNewestOid : resolvedBranch;
+}
+function isIncludableMixFile(filePath, includeFileSet) {
+  const canonical = normalizeRepoPath(filePath);
+  return canonical !== ".repomixignore" && canonical !== ".repomixignore.cf" || hasRepoPathIgnoreCase(includeFileSet, canonical);
+}
+function computeMissingIncludeFiles(requestedIncludeFiles, files, skippedFiles) {
+  if (requestedIncludeFiles.length === 0) {
+    return [];
+  }
+  const includedPaths = new Set(files.map((f) => normalizeRepoPath(f.path).toLowerCase()));
+  const skippedPaths = new Set((skippedFiles || []).map((s) => normalizeRepoPath(s.path).toLowerCase()));
+  return requestedIncludeFiles.filter((p) => {
+    const lower = p.toLowerCase();
+    return !includedPaths.has(lower) && !skippedPaths.has(lower);
+  });
+}
+function countSurvivingChangedFiles(files, changedSet, includeFileSet) {
+  return files.filter((file) => {
+    if (!isIncludableMixFile(file.path, includeFileSet)) return false;
+    const canonical = normalizeRepoPath(file.path);
+    return changedSet.has(canonical) || hasRepoPathIgnoreCase(includeFileSet, canonical);
+  }).length;
+}
+function countSurvivingRelatedFiles(includableFiles, relatedSet, changedSet) {
+  if (!relatedSet || !changedSet) {
+    return 0;
+  }
+  return includableFiles.filter((file) => {
+    const canonical = normalizeRepoPath(file.path);
+    return relatedSet.has(canonical) && !changedSet.has(canonical);
+  }).length;
+}
+function estimateFilesTotalChars(files) {
+  return files.reduce((sum, f) => sum + f.content.length + f.path.length + 32, 0);
+}
+function buildMixErrorResponse(errorMessage, extras) {
+  return {
+    status: "ERROR",
+    headOid: extras?.headOid ?? "",
+    xmlContent: "",
+    stats: { fileCount: 0, estimatedTokens: 0 },
+    errorMessage,
+    ...extras?.missingIncludePaths && extras.missingIncludePaths.length > 0 ? { missingIncludePaths: extras.missingIncludePaths } : {},
+    ...extras?.missingIncludeFiles && extras.missingIncludeFiles.length > 0 ? { missingIncludeFiles: extras.missingIncludeFiles } : {},
+    ...extras?.skippedFiles && extras.skippedFiles.length > 0 ? { skippedFiles: extras.skippedFiles } : {}
+  };
+}
+function buildZeroFilesErrorResponse(params) {
+  const { owner, repo, resolvedBranch, headOid, missingIncludePaths, missingIncludeFiles, skippedFiles } = params;
+  const missingIncludesClause = missingIncludePaths && missingIncludePaths.length > 0 ? ` Include path(s) not found in ${owner}/${repo}@${resolvedBranch}: ${missingIncludePaths.join(", ")}.` : "";
+  const missingFilesClause = missingIncludeFiles.length > 0 ? ` Additional file(s) not included: ${missingIncludeFiles.join(", ")}.` : "";
+  return buildMixErrorResponse(
+    `RepoMix produced 0 includable files for ${owner}/${repo}@${resolvedBranch}.${missingIncludesClause}${missingFilesClause} The repository may be empty, or all matching files are filtered out by built-in noise rules, .repomixignore, the 512 KB/file limit, or binary detection. Adjust Include Paths, .repomixignore, or choose another branch.`,
+    {
+      headOid,
+      missingIncludePaths,
+      missingIncludeFiles,
+      skippedFiles
+    }
+  );
+}
+function buildMixBaseResponse(params) {
+  const {
+    mixResult,
+    recentCommitsCount,
+    volatileFilesCount,
+    onlyLastCommits,
+    changedSet,
+    changedFilesCapped,
+    includeRelatedFiles,
+    relatedFileCount,
+    includeDiffs,
+    diffResult,
+    missingIncludePaths,
+    missingIncludeFiles,
+    skippedFiles
+  } = params;
+  const onlyModeStats = onlyLastCommits && changedSet ? {
+    changedFileCount: changedSet.size,
+    ...changedFilesCapped ? { changedFilesCapped: true } : {},
+    ...includeRelatedFiles ? { relatedFileCount } : {},
+    ...includeDiffs ? {
+      diffFileCount: mixResult.diffDropped ? 0 : diffResult.fileCount,
+      diffChars: mixResult.diffDropped ? 0 : diffResult.xml.length,
+      diffTruncated: mixResult.diffDropped ? true : diffResult.truncated
+    } : {}
+  } : {};
+  const nonEmptySkippedFiles = skippedFiles && skippedFiles.length > 0 ? skippedFiles : void 0;
+  return {
+    xmlContent: mixResult.xmlContent,
+    parts: mixResult.parts,
+    ...mixResult.continuationParts?.length ? { continuationParts: mixResult.continuationParts } : {},
+    isChunked: mixResult.isChunked,
+    ...mixResult.truncation ? { truncation: mixResult.truncation } : {},
+    stats: {
+      ...mixResult.stats,
+      ...recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {},
+      ...onlyModeStats
+    },
+    ...missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {},
+    ...missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {},
+    ...nonEmptySkippedFiles ? { skippedFiles: nonEmptySkippedFiles } : {}
+  };
+}
+
 // packages/edge-worker/src/modules/recentCommits.ts
 var MAX_COMPARE_FILE_ENTRIES = 300;
 function formatRecentCommitsXml(commits, volatileFiles) {
@@ -5071,17 +5245,10 @@ async function handleMixRequest(req, githubToken) {
     owner = parsed.owner;
     repo = parsed.repo;
   } catch (err) {
-    return {
-      status: "ERROR",
-      headOid: "",
-      xmlContent: "",
-      stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: err.message || "Invalid repository format"
-    };
+    return buildMixErrorResponse(err.message || "Invalid repository format");
   }
-  const resolvedBranch = (req.branch || "").trim().replace(/^refs\/heads\//, "") || "main";
-  const requestedIncludeFiles = normalizeIncludeFileList(req.includeFiles);
-  const includeFileSet = requestedIncludeFiles.length > 0 ? new Set(requestedIncludeFiles.map((p) => p.toLowerCase())) : void 0;
+  const resolvedBranch = normalizeMixBranch(req.branch);
+  const { requestedIncludeFiles, includeFileSet } = buildIncludeFileScope(req.includeFiles);
   const onlyLastCommits = req.onlyLastCommits === true;
   const includeDiffs = req.includeDiffs === true && onlyLastCommits;
   const includeRelatedFiles = req.includeRelatedFiles === true && onlyLastCommits;
@@ -5106,33 +5273,21 @@ async function handleMixRequest(req, githubToken) {
       requestedOnlyCount
     );
     if (commitsResult.failed) {
-      return {
-        status: "ERROR",
-        headOid: "",
-        xmlContent: "",
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Only Last Commits mode could not load the commit history for ${owner}/${repo}@${resolvedBranch}. Verify the branch and the worker's GitHub token permissions, then retry.`
-      };
+      return buildMixErrorResponse(
+        `Only Last Commits mode could not load the commit history for ${owner}/${repo}@${resolvedBranch}. Verify the branch and the worker's GitHub token permissions, then retry.`
+      );
     }
     if (commitsResult.commits.length === 0) {
-      return {
-        status: "ERROR",
-        headOid: "",
-        xmlContent: "",
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Only Last Commits mode found no commits on ${owner}/${repo}@${resolvedBranch}. Choose a branch with commit history or disable "Only Last Commits".`
-      };
+      return buildMixErrorResponse(
+        `Only Last Commits mode found no commits on ${owner}/${repo}@${resolvedBranch}. Choose a branch with commit history or disable "Only Last Commits".`
+      );
     }
     changedFilesCapped = commitsResult.changedFilesCapped === true;
     const changedPaths = commitsResult.changedPaths;
     if (changedPaths.length === 0) {
-      return {
-        status: "ERROR",
-        headOid: "",
-        xmlContent: "",
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Only Last Commits mode found no changed file paths in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}. The selected window may contain only an empty root commit; choose another branch, increase the commit count, or disable "Only Last Commits".`
-      };
+      return buildMixErrorResponse(
+        `Only Last Commits mode found no changed file paths in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}. The selected window may contain only an empty root commit; choose another branch, increase the commit count, or disable "Only Last Commits".`
+      );
     }
     changedSet = new Set(changedPaths);
     relatedSet = includeRelatedFiles ? new Set(expandRelatedPaths(changedPaths)) : /* @__PURE__ */ new Set();
@@ -5145,7 +5300,7 @@ async function handleMixRequest(req, githubToken) {
     diffNewestOid = commitsResult.newestOid;
     diffIncludesRootCommit = commitsResult.includesRootCommit;
   }
-  const tarRef = onlyLastCommits && /^[0-9a-fA-F]{40}$/.test(diffNewestOid) ? diffNewestOid : resolvedBranch;
+  const tarRef = resolveTarballRef(onlyLastCommits, diffNewestOid, resolvedBranch);
   const tarUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tarball/${encodeURIComponent(tarRef)}`;
   const res = await fetch(tarUrl, {
     headers: {
@@ -5160,22 +5315,12 @@ async function handleMixRequest(req, githubToken) {
     const authDiagnosis = describeTarballAuthFailure(res.status, errorBody, owner, repo);
     const diagnosis = authDiagnosis || (res.status === 404 ? await describeTarballNotFound(owner, repo, resolvedBranch, githubToken) : "");
     const safeErrorBody = isAuthStatus ? "" : errorBody;
-    return {
-      status: "ERROR",
-      headOid: "",
-      xmlContent: "",
-      stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: `GitHub tarball fetch failed with HTTP ${res.status} (${res.statusText}) for ${owner}/${repo}@${resolvedBranch}: ${safeErrorBody}${diagnosis}`
-    };
+    return buildMixErrorResponse(
+      `GitHub tarball fetch failed with HTTP ${res.status} (${res.statusText}) for ${owner}/${repo}@${resolvedBranch}: ${safeErrorBody}${diagnosis}`
+    );
   }
   if (!res.body) {
-    return {
-      status: "ERROR",
-      headOid: "",
-      xmlContent: "",
-      stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: "GitHub tarball response body is empty"
-    };
+    return buildMixErrorResponse("GitHub tarball response body is empty");
   }
   let scan;
   try {
@@ -5188,13 +5333,7 @@ async function handleMixRequest(req, githubToken) {
     });
   } catch (err) {
     if (err instanceof TarScanError) {
-      return {
-        status: "ERROR",
-        headOid: err.headOid || "",
-        xmlContent: "",
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: err.message
-      };
+      return buildMixErrorResponse(err.message, { headOid: err.headOid || "" });
     }
     throw err;
   }
@@ -5207,66 +5346,38 @@ async function handleMixRequest(req, githubToken) {
   const fileTreeEntries = scan.fileTreeEntries;
   const files = scan.files;
   const missingIncludePaths = scan.missingIncludePaths;
-  const includedPaths = new Set(files.map((f) => normalizeRepoPath(f.path).toLowerCase()));
-  const skippedPaths = new Set((scan.skippedFiles || []).map((s) => normalizeRepoPath(s.path).toLowerCase()));
-  const missingIncludeFiles = requestedIncludeFiles.filter((p) => {
-    const lower = p.toLowerCase();
-    return !includedPaths.has(lower) && !skippedPaths.has(lower);
-  });
-  const isIncludableFile = (filePath) => {
-    const canonical = normalizeRepoPath(filePath);
-    return canonical !== ".repomixignore" && canonical !== ".repomixignore.cf" || hasRepoPathIgnoreCase(includeFileSet, canonical);
-  };
-  if ((!headOid || !/^[0-9a-fA-F]{40}$/.test(headOid)) && onlyLastCommits && /^[0-9a-fA-F]{40}$/.test(diffNewestOid)) {
+  const missingIncludeFiles = computeMissingIncludeFiles(requestedIncludeFiles, files, scan.skippedFiles);
+  if (!isFullHexOid(headOid) && onlyLastCommits && isFullHexOid(diffNewestOid)) {
     headOid = diffNewestOid.toLowerCase();
   }
-  if (!headOid || !/^[0-9a-fA-F]{40}$/.test(headOid)) {
+  if (!isFullHexOid(headOid)) {
     try {
       const branchInfo = await getBranchHeadOid(owner, repo, resolvedBranch, githubToken);
       headOid = branchInfo.headOid;
     } catch (err) {
-      return {
-        status: "ERROR",
-        headOid: "",
-        xmlContent: "",
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Failed to resolve 40-character HEAD commit OID: ${err.message}`
-      };
+      return buildMixErrorResponse(`Failed to resolve 40-character HEAD commit OID: ${err.message}`);
     }
   }
   if (onlyLastCommits && onlyPaths && changedSet) {
-    const survivingChangedCount = files.filter((file) => {
-      if (!isIncludableFile(file.path)) return false;
-      const canonical = normalizeRepoPath(file.path);
-      return changedSet.has(canonical) || hasRepoPathIgnoreCase(includeFileSet, canonical);
-    }).length;
+    const survivingChangedCount = countSurvivingChangedFiles(files, changedSet, includeFileSet);
     if (survivingChangedCount === 0) {
-      const emptyScanSkippedFiles = scan.skippedFiles && scan.skippedFiles.length > 0 ? scan.skippedFiles : void 0;
-      return {
-        status: "ERROR",
-        headOid,
-        xmlContent: "",
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Only Last Commits mode matched ${changedSet.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,
-        ...missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {},
-        ...emptyScanSkippedFiles ? { skippedFiles: emptyScanSkippedFiles } : {}
-      };
+      return buildMixErrorResponse(
+        `Only Last Commits mode matched ${changedSet.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,
+        { headOid, missingIncludeFiles, skippedFiles: scan.skippedFiles }
+      );
     }
   }
-  const includableFiles = files.filter((file) => isIncludableFile(file.path));
+  const includableFiles = files.filter((file) => isIncludableMixFile(file.path, includeFileSet));
   if (includableFiles.length === 0) {
-    const missingIncludesClause = missingIncludePaths && missingIncludePaths.length > 0 ? ` Include path(s) not found in ${owner}/${repo}@${resolvedBranch}: ${missingIncludePaths.join(", ")}.` : "";
-    const missingFilesClause = missingIncludeFiles.length > 0 ? ` Additional file(s) not included: ${missingIncludeFiles.join(", ")}.` : "";
-    return {
-      status: "ERROR",
+    return buildZeroFilesErrorResponse({
+      owner,
+      repo,
+      resolvedBranch,
       headOid,
-      xmlContent: "",
-      stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: `RepoMix produced 0 includable files for ${owner}/${repo}@${resolvedBranch}.${missingIncludesClause}${missingFilesClause} The repository may be empty, or all matching files are filtered out by built-in noise rules, .repomixignore, the 512 KB/file limit, or binary detection. Adjust Include Paths, .repomixignore, or choose another branch.`,
-      ...missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {},
-      ...missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {},
-      ...scan.skippedFiles && scan.skippedFiles.length > 0 ? { skippedFiles: scan.skippedFiles } : {}
-    };
+      missingIncludePaths,
+      missingIncludeFiles,
+      skippedFiles: scan.skippedFiles
+    });
   }
   let recentCommitsText = onlyCommitsText;
   let recentCommitsCount = onlyCommitsCount;
@@ -5288,7 +5399,7 @@ async function handleMixRequest(req, githubToken) {
       }
     }
   }
-  const filesTotalChars = files.reduce((sum, f) => sum + f.content.length + f.path.length + 32, 0);
+  const filesTotalChars = estimateFilesTotalChars(files);
   const diffResult = includeDiffs ? buildScopedDiffXmlForMix({
     changedFiles: changedFilesForDiff,
     request: req,
@@ -5329,48 +5440,30 @@ async function handleMixRequest(req, githubToken) {
       enableContinuation: req.enableContinuation === true
     });
   } catch (err) {
-    return {
-      status: "ERROR",
+    return buildMixErrorResponse(err.message || "Failed to build chunked mix XML", {
       headOid,
-      xmlContent: "",
-      stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: err.message || "Failed to build chunked mix XML",
-      ...missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {},
-      ...missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {},
-      ...scan.skippedFiles && scan.skippedFiles.length > 0 ? { skippedFiles: scan.skippedFiles } : {}
-    };
+      missingIncludePaths,
+      missingIncludeFiles,
+      skippedFiles: scan.skippedFiles
+    });
   }
-  const relatedFileCount = includeRelatedFiles && relatedSet && changedSet ? includableFiles.filter((file) => {
-    const canonical = normalizeRepoPath(file.path);
-    return relatedSet.has(canonical) && !changedSet.has(canonical);
-  }).length : 0;
-  const onlyModeStats = onlyLastCommits && changedSet ? {
-    changedFileCount: changedSet.size,
-    ...changedFilesCapped ? { changedFilesCapped: true } : {},
-    ...includeRelatedFiles ? { relatedFileCount } : {},
-    ...includeDiffs ? {
-      diffFileCount: mixResult.diffDropped ? 0 : diffResult.fileCount,
-      diffChars: mixResult.diffDropped ? 0 : diffResult.xml.length,
-      diffTruncated: mixResult.diffDropped ? true : diffResult.truncated
-    } : {}
-  } : {};
+  const relatedFileCount = includeRelatedFiles ? countSurvivingRelatedFiles(includableFiles, relatedSet, changedSet) : 0;
+  const baseResponse = buildMixBaseResponse({
+    mixResult,
+    recentCommitsCount,
+    volatileFilesCount,
+    onlyLastCommits,
+    changedSet,
+    changedFilesCapped,
+    includeRelatedFiles,
+    relatedFileCount,
+    includeDiffs,
+    diffResult,
+    missingIncludePaths,
+    missingIncludeFiles,
+    skippedFiles: scan.skippedFiles
+  });
   let persistedCommitOid;
-  const skippedFiles = scan.skippedFiles && scan.skippedFiles.length > 0 ? scan.skippedFiles : void 0;
-  const baseResponse = {
-    xmlContent: mixResult.xmlContent,
-    parts: mixResult.parts,
-    ...mixResult.continuationParts?.length ? { continuationParts: mixResult.continuationParts } : {},
-    isChunked: mixResult.isChunked,
-    ...mixResult.truncation ? { truncation: mixResult.truncation } : {},
-    stats: {
-      ...mixResult.stats,
-      ...recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {},
-      ...onlyModeStats
-    },
-    ...missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {},
-    ...missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {},
-    ...skippedFiles ? { skippedFiles } : {}
-  };
   if (req.persistToGitHub === true) {
     try {
       const commitRes = await commitSingleFileViaGraphQL({
@@ -5580,7 +5673,7 @@ async function postGithubComment(commentsUrl, body, token) {
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
-        "User-Agent": "gemini-git-bridge/2.0.0"
+        "User-Agent": "gemini-git-bridge/3.1"
       },
       body: JSON.stringify({ body })
     });
@@ -5588,6 +5681,19 @@ async function postGithubComment(commentsUrl, body, token) {
   } catch {
     return false;
   }
+}
+function sanitizePublicErrorMessage(raw, maxChars = 240) {
+  const text = typeof raw === "string" ? raw : raw instanceof Error ? raw.message : String(raw ?? "");
+  const collapsed = text.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+  const redacted = collapsed.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]").replace(/\bAIza[0-9A-Za-z_-]{10,}\b/g, "[REDACTED]").replace(/\b(?:gh[pous]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})\b/g, "[REDACTED]").replace(/([?&]key=)[^&\s"']+/gi, "$1[REDACTED]");
+  if (!redacted) {
+    return "Unknown error";
+  }
+  const limit = Math.max(1, Math.floor(maxChars));
+  if (redacted.length <= limit) {
+    return redacted;
+  }
+  return `${redacted.slice(0, Math.max(0, limit - 1)).trimEnd()}\u2026`;
 }
 function extractPatchPayload(text) {
   const parsed = parseV2PatchPayloadFromCode(text);
@@ -5678,7 +5784,9 @@ ${userQuery}` }]
     );
     if (!geminiRes.ok) {
       const statusText = await geminiRes.text();
-      const err = `Gemini API call failed (${geminiRes.status}): ${statusText}`;
+      console.error(`[webhookHandler] Gemini API call failed (${geminiRes.status}):`, statusText);
+      const safeSummary = sanitizePublicErrorMessage(statusText);
+      const err = `Gemini API call failed (${geminiRes.status}): ${safeSummary}`;
       if (commentsUrl) {
         await postGithubComment(commentsUrl, `\u274C **Gemini Bridge Error:** ${err}`, githubToken);
       }
@@ -5723,10 +5831,12 @@ ${patchResponse.errorMessage || ""}`;
       message: patchResponse.errorMessage
     };
   } catch (err) {
+    console.error("[webhookHandler] Execution exception:", err);
+    const safeSummary = sanitizePublicErrorMessage(err);
     if (commentsUrl) {
-      await postGithubComment(commentsUrl, `\u{1F4A5} **Gemini Bridge Execution Exception:** ${err.message}`, githubToken);
+      await postGithubComment(commentsUrl, `\u{1F4A5} **Gemini Bridge Execution Exception:** ${safeSummary}`, githubToken);
     }
-    return { mode: "worker", status: "ERROR", message: err.message, errors: [err] };
+    return { mode: "worker", status: "ERROR", message: safeSummary, errors: [err] };
   }
 }
 async function handleGithubWebhookRequest(request, env, ctx) {
@@ -5875,7 +5985,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "3.1.1",
+        version: "3.1.2",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))
