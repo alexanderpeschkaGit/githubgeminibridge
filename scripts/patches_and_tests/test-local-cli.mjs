@@ -437,6 +437,52 @@ try {
     assert(!capturedUrl.includes('?key='), 'REST fallback URL never embeds ?key= query parameter');
     assert(capturedInit?.headers?.['x-goog-api-key'] === 'secret-local-cli-key', 'REST fallback sends x-goog-api-key header');
     assert(restPayload.commitMessage === 'chore: rest fallback', 'REST fallback parses GeminiPatchPayload');
+
+    // 9d. Malformed Gemini model names fail before SDK or fetch; valid trimmed models are URL-encoded
+    for (const badModel of ['../evil?x=1', '   ', 'gemini 2.0', 'models/gemini-2.0-flash']) {
+      fetchCalls = 0;
+      let loaderCalls = 0;
+      let modelErr = null;
+      try {
+        await callGeminiForPatch(
+          'Fix bug',
+          [{ path: 'a.ts', content: 'export const a = 1;' }],
+          'secret-local-cli-key',
+          badModel,
+          async () => {
+            loaderCalls++;
+            return null;
+          }
+        );
+      } catch (err) {
+        modelErr = err;
+      }
+      assert(
+        Boolean(modelErr && /Invalid Gemini model/i.test(modelErr.message)),
+        `Malformed model "${badModel}" throws Invalid Gemini model error`
+      );
+      assert(loaderCalls === 0 && fetchCalls === 0, `Malformed model "${badModel}" makes 0 SDK/fetch calls`);
+    }
+
+    fetchCalls = 0;
+    capturedUrl = '';
+    await callGeminiForPatch(
+      'Fix bug',
+      [{ path: 'a.ts', content: 'export const a = 1;' }],
+      'secret-local-cli-key',
+      '  gemini-2.5-pro_exp.1  ',
+      async () => null
+    );
+    assert(fetchCalls === 1, 'Valid trimmed model dispatches 1 REST call');
+    assert(
+      capturedUrl === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro_exp.1:generateContent',
+      'Valid trimmed model hits sanitized model endpoint'
+    );
+    const localRunnerSrc = fs.readFileSync(path.join(ROOT_DIR, 'packages/local-cli/src/localRunner.ts'), 'utf-8');
+    assert(
+      localRunnerSrc.includes('encodeURIComponent(safeModel)'),
+      'localRunner.ts URL-encodes validated Gemini model in REST endpoint'
+    );
   } finally {
     globalThis.fetch = savedFetch;
   }

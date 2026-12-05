@@ -1080,4 +1080,112 @@ const workflowConflictErr = classifyGitHubError(
 );
 assert.equal(workflowConflictErr.code, 'GIT_CONFLICT', 'GIT_CONFLICT touching .github/workflows/ is not misclassified as AUTH_FORBIDDEN');
 
+// 11. No-op .github/workflows/ read in allTargetPaths must NOT trigger missing Workflows scope classification
+{
+  const OID_WF_NOOP = '8888888888888888888888888888888888888888';
+  const workflowContent = 'name: CI\non: [push]\n';
+  branches.set('wf-noop-main', {
+    headOid: OID_WF_NOOP,
+    files: {
+      'src/app.ts': 'export const count = 1;\n',
+      '.github/workflows/ci.yml': workflowContent,
+    },
+  });
+
+  const noopWorkflowBatch = {
+    commitMessage: 'fix: update app count (idempotent workflow entry)',
+    patches: [
+      {
+        path: 'src/app.ts',
+        action: 'modify',
+        blocks: [{ search: 'export const count = 1;', replace: 'export const count = 2;' }],
+      },
+      {
+        path: '.github/workflows/ci.yml',
+        action: 'modify',
+        fullContent: workflowContent,
+      },
+    ],
+  };
+
+  const origCreateCommit = globalThis.__diagPatchMocks.createCommitOnBranch;
+  try {
+    // 11a. Unrelated 403 during commit when only src/app.ts is mutated must stay Contents-only (not Workflows)
+    globalThis.__diagPatchMocks.createCommitOnBranch = async () => {
+      throw new Error('GitHub GraphQL HTTP error 403 (Forbidden): Resource not accessible by personal access token');
+    };
+    const noop403Res = await handlePatchRequest(
+      {
+        repo: 'owner/repo',
+        branch: 'wf-noop-main',
+        expectedHeadOid: OID_WF_NOOP,
+        payload: noopWorkflowBatch,
+      },
+      'ghp_test_token',
+      () => []
+    );
+    assert.equal(noop403Res.status, 'ERROR');
+    assert.equal(noop403Res.errorCode, 'AUTH_FORBIDDEN');
+    assert.match(noop403Res.errorMessage || '', /Contents: Read and write/);
+    assert.ok(
+      !/Workflows: Read and write/.test(noop403Res.errorMessage || ''),
+      'no-op .github/workflows/ read does not misclassify unrelated 403 as missing Workflows scope'
+    );
+
+    // 11b. Unrelated 404 during commit when only src/app.ts is mutated must stay REPO_NOT_FOUND (not Workflows AUTH_FORBIDDEN)
+    globalThis.__diagPatchMocks.createCommitOnBranch = async () => {
+      throw new Error('GitHub GraphQL HTTP error 404 (Not Found): Not Found');
+    };
+    const noop404Res = await handlePatchRequest(
+      {
+        repo: 'owner/repo',
+        branch: 'wf-noop-main',
+        expectedHeadOid: OID_WF_NOOP,
+        payload: noopWorkflowBatch,
+      },
+      'ghp_test_token',
+      () => []
+    );
+    assert.equal(noop404Res.status, 'ERROR');
+    assert.notEqual(noop404Res.errorCode, 'AUTH_FORBIDDEN', 'no-op workflow read does not turn unrelated 404 into AUTH_FORBIDDEN');
+    assert.ok(
+      !/Workflows: Read and write/.test(noop404Res.errorMessage || ''),
+      'no-op .github/workflows/ read does not misclassify unrelated 404 as missing Workflows scope'
+    );
+
+    // 11c. Positive control: actually mutating .github/workflows/ci.yml still surfaces Workflows scope guidance on 403
+    globalThis.__diagPatchMocks.createCommitOnBranch = async () => {
+      throw new Error('GitHub GraphQL HTTP error 403 (Forbidden): Resource not accessible by personal access token');
+    };
+    const realWf403Res = await handlePatchRequest(
+      {
+        repo: 'owner/repo',
+        branch: 'wf-noop-main',
+        expectedHeadOid: OID_WF_NOOP,
+        payload: {
+          commitMessage: 'ci: update workflow',
+          patches: [
+            {
+              path: '.github/workflows/ci.yml',
+              action: 'modify',
+              fullContent: 'name: CI\non: [push, pull_request]\n',
+            },
+          ],
+        },
+      },
+      'ghp_test_token',
+      () => []
+    );
+    assert.equal(realWf403Res.status, 'ERROR');
+    assert.equal(realWf403Res.errorCode, 'AUTH_FORBIDDEN');
+    assert.match(
+      realWf403Res.errorMessage || '',
+      /Workflows: Read and write/,
+      'mutating .github/workflows/ci.yml still classifies 403 as missing Workflows scope'
+    );
+  } finally {
+    globalThis.__diagPatchMocks.createCommitOnBranch = origCreateCommit;
+  }
+}
+
 console.log('PASS: self-healing ground-truth diagnostics, workflow PAT classification, and manual-only repair prompt contracts verified');

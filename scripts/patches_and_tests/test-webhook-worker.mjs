@@ -223,13 +223,14 @@ assert(validSignature.startsWith('sha256=') && validSignature.length === 71, 'HM
     body: geminiPayload
   });
 
-  const res = await worker.fetch(req, TEST_ENV, mockCtx);
+  const res = await worker.fetch(req, TEST_ENV_NO_TOKEN, mockCtx);
   assert(res.status === 202, 'POST with valid @gemini webhook immediately returns HTTP 202 Accepted');
   const data = await res.json();
   assert(data.status === 'ACCEPTED', 'Response status is ACCEPTED');
   assert(data.message?.includes('execution scheduled'), 'Response message confirms execution scheduled');
   assert(waitUntilInvoked === true, 'P1 Invariant: Worker calls ctx.waitUntil() to decouple background execution from 10s webhook response');
   assert(scheduledPromise instanceof Promise, 'Background workflow task is a valid Promise');
+  await scheduledPromise;
 }
 
 // 11. Test Missing/Empty author_association (fail-closed when GitHub omits or blanks the field)
@@ -301,7 +302,13 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
     platform: 'node'
   });
   const whUrl = `data:text/javascript;base64,${Buffer.from(whBuild.outputFiles[0].text).toString('base64')}`;
-  const { handleGithubWebhookRequest, postGithubComment, resolveSafeGithubCommentsUrl, executeWorkerWorkflow } = await import(whUrl);
+  const {
+    handleGithubWebhookRequest,
+    postGithubComment,
+    resolveSafeGithubCommentsUrl,
+    executeWorkerWorkflow,
+    sanitizePublicErrorMessage
+  } = await import(whUrl);
 
   const realFetch = globalThis.fetch;
   let fetchCalled = 0;
@@ -603,6 +610,155 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
       );
       assert(!geminiUrls[0].includes('?key='), 'Default GEMINI_MODEL URL never embeds ?key=');
       assert(geminiHeaders[0]['x-goog-api-key'] === 'gem-secret-key', 'Default GEMINI_MODEL sends x-goog-api-key header');
+
+      // 20. Sanitize, redact, and cap upstream Gemini errors & exceptions in GitHub comments
+      const sanitizedSample = sanitizePublicErrorMessage(
+        'Line1\nBearer tok_abc.123\r\nAIzaSySecretKey1234567890\tghp_secretToken1234567890\n' + 'Z'.repeat(400),
+        120
+      );
+      assert(sanitizedSample.length <= 120, `sanitizePublicErrorMessage caps output <= 120 chars (got ${sanitizedSample.length})`);
+      assert(sanitizedSample.endsWith('…'), 'sanitizePublicErrorMessage appends ellipsis on truncation');
+      assert(!/[\r\n\t]/.test(sanitizedSample), 'sanitizePublicErrorMessage collapses control chars and newlines');
+      assert(!sanitizedSample.includes('tok_abc.123'), 'sanitizePublicErrorMessage redacts Bearer tokens');
+      assert(!sanitizedSample.includes('AIzaSySecretKey1234567890'), 'sanitizePublicErrorMessage redacts AIza keys');
+      assert(!sanitizedSample.includes('ghp_secretToken1234567890'), 'sanitizePublicErrorMessage redacts ghp_ tokens');
+      assert(sanitizedSample.includes('[REDACTED]'), 'sanitizePublicErrorMessage inserts [REDACTED] marker');
+
+      const rawUpstreamBody =
+        'Upstream failure:\nAuthorization: Bearer super_secret_bearer_token_999\n' +
+        'Key: AIzaSyLeakedGeminiKey9876543210\n' +
+        'PAT: ghp_LeakedGithubPat1234567890abcdef\n' +
+        'Trace: ' + 'X'.repeat(600);
+
+      const prevConsoleError = console.error;
+      const loggedErrors = [];
+      console.error = (...args) => loggedErrors.push(args.map(String).join(' '));
+      commentBodies = [];
+      const prevErrorFetch = globalThis.fetch;
+      globalThis.fetch = async (url, init) => {
+        const target = String(url);
+        if (target.startsWith('https://generativelanguage.googleapis.com/')) {
+          return new Response(rawUpstreamBody, { status: 502, headers: { 'content-type': 'text/plain' } });
+        }
+        return prevErrorFetch(url, init);
+      };
+      try {
+        const failRes = await executeWorkerWorkflow(webhookPayload, {
+          ...TEST_ENV,
+          GEMINI_API_KEY: 'gem-secret-key',
+          GEMINI_MODEL: 'gemini-2.5-flash',
+        });
+        assert(failRes.status === 'ERROR', 'Upstream 502 Gemini error returns ERROR');
+        assert(commentBodies.length === 1, 'Upstream 502 posts 1 sanitized GitHub comment');
+        const postedBody = JSON.parse(commentBodies[0]).body;
+        assert(postedBody.includes('Gemini API call failed (502):'), 'Posted comment preserves HTTP 502 status code');
+        assert(postedBody.includes('[REDACTED]'), 'Posted comment redacts sensitive tokens');
+        assert(postedBody.endsWith('…'), 'Posted comment truncates oversized upstream error body');
+        assert(postedBody.length < 320, `Posted comment stays compact (got ${postedBody.length} chars)`);
+        assert(!postedBody.includes('super_secret_bearer_token_999'), 'Posted comment never leaks Bearer token');
+        assert(!postedBody.includes('AIzaSyLeakedGeminiKey9876543210'), 'Posted comment never leaks AIza key');
+        assert(!postedBody.includes('ghp_LeakedGithubPat1234567890abcdef'), 'Posted comment never leaks ghp_ token');
+        assert(!postedBody.includes('X'.repeat(300)), 'Posted comment never dumps full multi-hundred-char upstream body');
+        assert(
+          loggedErrors.some((entry) => entry.includes('super_secret_bearer_token_999') && entry.includes('(502)')),
+          'Full upstream error details are logged server-side via console.error'
+        );
+
+        // Exception catch branch also sanitizes tokens & newlines
+        commentBodies = [];
+        globalThis.fetch = async (url, init) => {
+          const target = String(url);
+          if (target.startsWith('https://generativelanguage.googleapis.com/')) {
+            throw new Error('Network crash\nwith github_pat_1234567890abcdef1234567890\n' + 'Y'.repeat(400));
+          }
+          return prevErrorFetch(url, init);
+        };
+        const catchRes = await executeWorkerWorkflow(webhookPayload, {
+          ...TEST_ENV,
+          GEMINI_API_KEY: 'gem-secret-key',
+          GEMINI_MODEL: 'gemini-2.5-flash',
+        });
+        assert(catchRes.status === 'ERROR', 'Thrown Gemini fetch exception returns ERROR');
+        assert(commentBodies.length === 1, 'Thrown exception posts 1 sanitized GitHub comment');
+        const catchBody = JSON.parse(commentBodies[0]).body;
+        assert(catchBody.includes('Gemini Bridge Execution Exception:'), 'Exception comment keeps heading');
+        assert(catchBody.includes('[REDACTED]'), 'Exception comment redacts github_pat_ token');
+        assert(!catchBody.includes('github_pat_1234567890abcdef1234567890'), 'Exception comment never leaks github_pat_');
+        assert(!catchBody.includes('\n'), 'Exception comment collapses raw newlines');
+        assert(catchBody.endsWith('…'), 'Exception comment caps oversized error messages');
+
+        // mixResult.errorMessage (non-401/403 tarball failure) sanitizes tokens, newlines, and length
+        commentBodies = [];
+        loggedErrors.length = 0;
+        const rawTarballErrorBody =
+          'Tarball proxy error\nAuthorization: Bearer mix_secret_bearer_token_555\n' +
+          'PAT: ghp_MixLeakedGithubPat1234567890abcd\n' +
+          'Detail: ' + 'M'.repeat(400);
+        globalThis.fetch = async (url, init) => {
+          const target = String(url);
+          if (target.includes('/tarball/')) {
+            return new Response(rawTarballErrorBody, { status: 500, statusText: 'Internal Server Error' });
+          }
+          return prevErrorFetch(url, init);
+        };
+        const mixFailRes = await executeWorkerWorkflow(webhookPayload, {
+          ...TEST_ENV,
+          GEMINI_API_KEY: 'gem-secret-key',
+          GEMINI_MODEL: 'gemini-2.5-flash',
+        });
+        assert(mixFailRes.status === 'ERROR', 'Tarball 500 failure returns ERROR');
+        assert(commentBodies.length === 1, 'Tarball 500 failure posts 1 sanitized GitHub comment');
+        const mixFailBody = JSON.parse(commentBodies[0]).body;
+        assert(mixFailBody.includes('Failed to mix repository context:'), 'Mix error comment keeps prefix');
+        assert(mixFailBody.includes('[REDACTED]'), 'Mix error comment redacts sensitive tokens');
+        assert(!mixFailBody.includes('mix_secret_bearer_token_555'), 'Mix error comment never leaks Bearer token');
+        assert(!mixFailBody.includes('ghp_MixLeakedGithubPat1234567890abcd'), 'Mix error comment never leaks ghp_ token');
+        assert(!mixFailBody.includes('\n'), 'Mix error comment collapses raw newlines');
+        assert(mixFailBody.endsWith('…'), 'Mix error comment caps oversized error messages');
+        assert(mixFailBody.length < 340, `Mix error comment stays compact (got ${mixFailBody.length} chars)`);
+        assert(
+          loggedErrors.some((entry) => entry.includes('mix_secret_bearer_token_555')),
+          'Raw mix failure details are retained in server-side console.error'
+        );
+
+        // Non-committed patchResponse.errorMessage sanitizes tokens, newlines, and length
+        commentBodies = [];
+        loggedErrors.length = 0;
+        const rawCommitErrorBody =
+          'GraphQL commit failure\nAuthorization: Bearer patch_secret_bearer_token_777\n' +
+          'PAT: ghp_PatchLeakedGithubPat1234567890ab\n' +
+          'Trace: ' + 'P'.repeat(400);
+        globalThis.fetch = async (url, init) => {
+          const target = String(url);
+          if (target === 'https://api.github.com/graphql' && String(init?.body || '').includes('createCommitOnBranch')) {
+            return new Response(rawCommitErrorBody, { status: 500, statusText: 'Internal Server Error' });
+          }
+          return prevErrorFetch(url, init);
+        };
+        const patchFailRes = await executeWorkerWorkflow(webhookPayload, {
+          ...TEST_ENV,
+          GEMINI_API_KEY: 'gem-secret-key',
+          GEMINI_MODEL: 'gemini-2.5-flash',
+        });
+        assert(patchFailRes.status === 'ERROR', 'Non-committed patch failure returns ERROR');
+        assert(commentBodies.length === 1, 'Non-committed patch failure posts 1 sanitized GitHub comment');
+        const patchFailBody = JSON.parse(commentBodies[0]).body;
+        const patchFailLines = patchFailBody.split('\n');
+        assert(patchFailLines[0] === '⚠️ **Gemini Bridge Patch Result:** ERROR', 'Patch error comment keeps status header');
+        assert(patchFailLines.length === 2, 'Patch error detail collapses raw newlines into a single line');
+        assert(patchFailLines[1].includes('[REDACTED]'), 'Patch error comment redacts sensitive tokens');
+        assert(!patchFailBody.includes('patch_secret_bearer_token_777'), 'Patch error comment never leaks Bearer token');
+        assert(!patchFailBody.includes('ghp_PatchLeakedGithubPat1234567890ab'), 'Patch error comment never leaks ghp_ token');
+        assert(patchFailLines[1].endsWith('…'), 'Patch error comment caps oversized error messages');
+        assert(patchFailLines[1].length <= 240, `Patch error detail stays <= 240 chars (got ${patchFailLines[1].length})`);
+        assert(
+          loggedErrors.some((entry) => entry.includes('patch_secret_bearer_token_777')),
+          'Raw patch failure details are retained in server-side console.error'
+        );
+      } finally {
+        globalThis.fetch = prevErrorFetch;
+        console.error = prevConsoleError;
+      }
     } finally {
       globalThis.fetch = savedFetch;
     }

@@ -1305,4 +1305,209 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   console.log('PASS: Case 6 — Queue button isBusy locks (Check/Apply/Revise/Restore) and Load Repo Mix oidBadge + scoped OID sync');
 }
 
+/* ========================================================================== */
+/* Case 7: healBtn isBusy Lock & includePaths Save-Before-Assign Rollback     */
+/* ========================================================================== */
+{
+  const { doc } = setupEnv({ pathname: '/app/heal-and-include-paths-guard' });
+  const renderUrl = await bundleModule('packages/userscript-hud/src/ui/hudRender.ts');
+  const domTreeUrl = await bundleModule('packages/userscript-hud/src/ui/hudDomTree.ts');
+  const bindingsUrl = await bundleModule('packages/userscript-hud/src/ui/hudConfigBindings.ts');
+  const storageUrl = await bundleModule('packages/userscript-hud/src/services/storage.ts');
+  const { renderHudState } = await import(renderUrl);
+  const { buildHudDomTree } = await import(domTreeUrl);
+  const { bindHudConfigInputs } = await import(bindingsUrl);
+  const { DEFAULT_HUD_CONFIG } = await import(storageUrl);
+
+  const config = {
+    ...DEFAULT_HUD_CONFIG,
+    workerUrl: 'https://edge.example.com',
+    workerSecret: 'sec',
+    owner: 'alexanderpeschkaGit',
+    repo: 'alexanderpeschkaGit/DemoRepo',
+    branch: 'main',
+    includePaths: ['src/', 'shared/'],
+  };
+
+  const activePatch = {
+    id: 'patch-busy-heal-1',
+    mode: 'v2_json',
+    commitMessage: 'fix: active patch',
+    payload: {
+      commitMessage: 'fix: active patch',
+      patches: [{ path: 'src/a.ts', action: 'modify', blocks: [{ search: 'a', replace: 'b' }] }],
+    },
+    timestamp: '10:00:00',
+  };
+  const state = {
+    headOid: '1111111111111111111111111111111111111111',
+    targetHeadOid: '',
+    targetHeadBranch: '',
+    lastMixStats: null,
+    status: 'PATCHING',
+    statusMessage: 'Applying patch...',
+    retryCount: 0,
+    lastErrors: [{ file: 'src/a.ts', stage: 'SEARCH_REPLACE', message: 'Block not found' }],
+    lastFileContexts: [],
+    harvestedPatches: [activePatch],
+    continuationQueue: [],
+  };
+  const dom = buildHudDomTree(config, state);
+  doc.documentElement.appendChild(dom.host);
+
+  let supersededCalls = 0;
+  let updateCalls = 0;
+  for (const busyStatus of ['PATCHING', 'MIXING']) {
+    state.status = busyStatus;
+    renderHudState({
+      dom,
+      state,
+      config,
+      updateState: () => {
+        updateCalls++;
+      },
+      onApplyPatch: () => {},
+      onMarkQueueSuperseded: () => {
+        supersededCalls++;
+      },
+    });
+    const healBtn = dom.statusBox.querySelectorAll('button').find((b) => b.textContent.includes('Send Repair Prompt'));
+    assert.ok(healBtn, `healBtn renders during ${busyStatus}`);
+    assert.equal(healBtn.disabled, true, `healBtn is disabled during ${busyStatus}`);
+    healBtn.onclick();
+    assert.equal(supersededCalls, 0, `healBtn.onclick does not supersede queue items during ${busyStatus}`);
+    assert.equal(updateCalls, 0, `healBtn.onclick is a no-op during ${busyStatus}`);
+  }
+
+  state.status = 'PREFLIGHT_FAILED';
+  renderHudState({
+    dom,
+    state,
+    config,
+    updateState: () => {},
+    onApplyPatch: () => {},
+  });
+  const idleHealBtn = dom.statusBox.querySelectorAll('button').find((b) => b.textContent.includes('Send Repair Prompt'));
+  assert.ok(idleHealBtn, 'healBtn renders during PREFLIGHT_FAILED');
+  assert.equal(idleHealBtn.disabled, false, 'healBtn re-enables when not busy');
+
+  // 7b. Rejected includePaths save (e.g. PAT guardrail) leaves prior config.includePaths intact
+  const origAlert = globalThis.alert;
+  const alerts = [];
+  globalThis.alert = (msg) => alerts.push(String(msg));
+  try {
+    bindHudConfigInputs({
+      dom,
+      config,
+      state,
+      resetPatchOidState: () => {},
+      clearTargetOidState: () => {},
+      renderState: () => {},
+    });
+    dom.includePathsInput.value = 'src/, ghp_1234567890abcdefghijklmnop123456';
+    dom.includePathsInput.onchange();
+    assert.equal(alerts.length, 1, 'rejected includePaths triggers security guardrail alert');
+    assert.match(alerts[0], /GitHub Personal Access Token/i, 'alert cites PAT security guardrail');
+    assert.deepEqual(config.includePaths, ['src/', 'shared/'], 'rejected includePaths leaves prior config.includePaths intact');
+    assert.equal(dom.includePathsInput.value, 'src/, shared/', 'rejected includePaths restores DOM input value from intact config');
+
+    dom.includePathsInput.value = ' packages/edge-worker/ , shared/ ';
+    dom.includePathsInput.onchange();
+    assert.deepEqual(config.includePaths, ['packages/edge-worker/', 'shared/'], 'valid includePaths updates config after save');
+    assert.equal(dom.includePathsInput.value, 'packages/edge-worker/, shared/', 'valid includePaths syncs normalized DOM input value');
+
+    // 7c. Throwing storage write during repo/branch/other text inputs leaves config intact and skips OID reset
+    const throwingBindingsBuild = await esbuild.build({
+      entryPoints: [path.join(ROOT, 'packages/userscript-hud/src/ui/hudConfigBindings.ts')],
+      bundle: true,
+      write: false,
+      format: 'esm',
+      platform: 'node',
+      plugins: [{
+        name: 'mock-throwing-save-hud-config',
+        setup(build) {
+          build.onResolve({ filter: /^\.\.\/services\/storage$/ }, () => ({
+            path: 'throwing-storage',
+            namespace: 'test-mock',
+          }));
+          build.onLoad({ filter: /^throwing-storage$/, namespace: 'test-mock' }, () => ({
+            contents: `
+              export const clampLastCommitsCount = (v) => Number(v) || 30;
+              export const formatFullRepoName = (r, o) => (r && r.includes('/') ? r : (o ? o + '/' + r : r));
+              export const sanitizeNoGithubPat = (v) => String(v || '').trim();
+              export const sanitizeRepo = (v) => String(v || '').trim();
+              export const saveHudConfig = () => { throw new Error('Simulated GM_setValue failure'); };
+            `,
+            loader: 'js',
+          }));
+        },
+      }],
+    });
+    const { bindHudConfigInputs: bindThrowingInputs } = await import(
+      `data:text/javascript;base64,${Buffer.from(throwingBindingsBuild.outputFiles[0].text).toString('base64')}`
+    );
+
+    const rollbackConfig = { ...config, targetBranch: 'feature/base' };
+    const rollbackDom = buildHudDomTree(rollbackConfig, state);
+    let resetOidCalls = 0;
+    let clearTargetOidCalls = 0;
+    alerts.length = 0;
+    bindThrowingInputs({
+      dom: rollbackDom,
+      config: rollbackConfig,
+      state,
+      resetPatchOidState: () => {
+        resetOidCalls++;
+      },
+      clearTargetOidState: () => {
+        clearTargetOidCalls++;
+      },
+      renderState: () => {},
+    });
+
+    rollbackDom.repoInput.value = 'otherOwner/otherRepo';
+    rollbackDom.repoInput.onchange();
+    assert.equal(rollbackConfig.repo, config.repo, 'throwing save leaves config.repo intact');
+    assert.equal(rollbackDom.repoInput.value, config.repo, 'throwing save restores dom.repoInput.value');
+    assert.equal(resetOidCalls, 0, 'throwing repo save does not call resetPatchOidState');
+
+    rollbackDom.branchInput.value = 'develop';
+    rollbackDom.branchInput.onchange();
+    assert.equal(rollbackConfig.branch, config.branch, 'throwing save leaves config.branch intact');
+    assert.equal(rollbackDom.branchInput.value, config.branch, 'throwing save restores dom.branchInput.value');
+    assert.equal(resetOidCalls, 0, 'throwing branch save does not call resetPatchOidState');
+
+    rollbackDom.targetBranchInput.value = 'feature/next';
+    rollbackDom.targetBranchInput.onchange();
+    assert.equal(rollbackConfig.targetBranch, 'feature/base', 'throwing save leaves config.targetBranch intact');
+    assert.equal(rollbackDom.targetBranchInput.value, 'feature/base', 'throwing save restores dom.targetBranchInput.value');
+    assert.equal(clearTargetOidCalls, 0, 'throwing targetBranch save does not call clearTargetOidState');
+
+    rollbackDom.ownerInput.value = 'newOwner';
+    rollbackDom.ownerInput.onchange();
+    assert.equal(rollbackConfig.owner, config.owner, 'throwing save leaves config.owner intact');
+    assert.equal(rollbackDom.ownerInput.value, config.owner, 'throwing save restores dom.ownerInput.value');
+
+    rollbackDom.maxChunkCharsInput.value = '60000';
+    rollbackDom.maxChunkCharsInput.onchange();
+    assert.equal(rollbackConfig.maxChunkChars, config.maxChunkChars, 'throwing save leaves config.maxChunkChars intact');
+    assert.equal(rollbackDom.maxChunkCharsInput.value, String(config.maxChunkChars), 'throwing save restores dom.maxChunkCharsInput.value');
+
+    rollbackDom.workerUrlInput.value = 'https://other.example.com/';
+    rollbackDom.workerUrlInput.onchange();
+    assert.equal(rollbackConfig.workerUrl, config.workerUrl, 'throwing save leaves config.workerUrl intact');
+    assert.equal(rollbackDom.workerUrlInput.value, config.workerUrl, 'throwing save restores dom.workerUrlInput.value');
+
+    rollbackDom.secretInput.value = 'new-secret';
+    rollbackDom.secretInput.onchange();
+    assert.equal(rollbackConfig.workerSecret, config.workerSecret, 'throwing save leaves config.workerSecret intact');
+    assert.equal(rollbackDom.secretInput.value, config.workerSecret, 'throwing save restores dom.secretInput.value');
+    assert.equal(alerts.length, 7, 'every throwing text-input save alerts the user');
+  } finally {
+    globalThis.alert = origAlert;
+  }
+
+  console.log('PASS: Case 7 — healBtn isBusy lock & save-before-assign rollback across all text inputs verified');
+}
+
 console.log('HUD Canvas, Review Scope & Apply-All regression suite: PASS');

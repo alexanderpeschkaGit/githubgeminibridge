@@ -560,6 +560,28 @@ const mixSerializer = await import(await bundleUrl('packages/edge-worker/src/mod
   );
   assert.equal(tightMultiResult.xmlContent.includes('<changed_files_diff'), false, 'dropped diff is omitted from Part 1 in multi-part tight mix');
 
+  // Pre-pack diff drop (> 65% of maxPackBudget) where remaining files fit into a single part
+  const prePackSingleFiles = [
+    { path: 'src/small-a.ts', content: 'export const smallA = "' + 'A'.repeat(1_800) + '";\n' },
+    { path: 'src/small-b.ts', content: 'export const smallB = "' + 'B'.repeat(1_800) + '";\n' },
+  ];
+  const prePackOversizedDiffXml = `<changed_files_diff base="${BASE_OID}" head="${HEAD_OID}" commitCount="1" truncated="false" capped="false">\n  <file path="src/small-a.ts" status="modified"><![CDATA[${'D'.repeat(11_000)}]]></file>\n</changed_files_diff>`;
+  const prePackSingleResult = mixChunker.buildChunkedMixXml({
+    owner: 'test',
+    repo: 'repo',
+    branch: 'main',
+    headOid: HEAD_OID,
+    fileTreeEntries: ['src/small-a.ts', 'src/small-b.ts'],
+    files: prePackSingleFiles,
+    diffText: prePackOversizedDiffXml,
+    extraInstructions: [mixDiff.DIFF_REVIEW_INSTRUCTION],
+    maxChunkChars: 15_000,
+  });
+  assert.equal(prePackSingleResult.isChunked, false, 'pre-pack diff drop lets remaining small files stay on the single-part fast path');
+  assert.equal(prePackSingleResult.diffDropped, true, 'single-part fast path propagates prePackDiffDropped as diffDropped: true');
+  assert.equal(prePackSingleResult.xmlContent.includes('<changed_files_diff'), false, 'pre-pack dropped diff is absent from single-part XML');
+  assert.ok(prePackSingleResult.xmlContent.length <= 15_000, 'single-part result after pre-pack diff drop stays <= 15_000 chars');
+
   console.log('PASS: platform limits, headroom expansion, tight maxChunkChars=15_000 truncation, and fitPartXml diff drop safety');
 }
 
@@ -932,6 +954,47 @@ try {
   const includedTestMatches = tenTests.filter((t) => cappedTestsRes.xmlContent.includes(`<file path="${t.path}">`));
   assert.equal(includedTestMatches.length, 8, 'exactly 8 conventional tests survive into <files>');
 
+  // 7c-bis. Score-based top-24 retention keeps a late exact-stem test even after >24 lower-score candidates
+  const manyLowScoreTests = Array.from({ length: 28 }, (_, i) => ({
+    path: `tests/test-webhook-extra-${String(i + 1).padStart(2, '0')}.mjs`,
+    content: `// low-score candidate ${i + 1}\n`,
+  }));
+  const lateExactStemTest = {
+    path: 'tests/test-webhookHandler.mjs',
+    content: '// exact-stem test late in tar\n',
+  };
+  assert.ok(
+    webhookMatcher(lateExactStemTest.path) > webhookMatcher(manyLowScoreTests[0].path) &&
+      webhookMatcher(manyLowScoreTests[0].path) > 0,
+    'exact-stem test scores strictly higher than single-token low-score candidates'
+  );
+  activeTarGz = buildTarGz([
+    { path: 'packages/edge-worker/src/modules/webhookHandler.ts', content: 'export const wh = 1;\n' },
+    ...manyLowScoreTests,
+    lateExactStemTest,
+  ]);
+  resetCalls();
+  const top24EvictionRes = await handleMixRequest(
+    {
+      repo: 'test/repo',
+      branch: 'main',
+      onlyLastCommits: true,
+      includeRelatedFiles: true,
+    },
+    'token'
+  );
+  assert.equal(top24EvictionRes.status, 'OK', top24EvictionRes.errorMessage || 'top24EvictionRes succeeds');
+  assert.deepEqual(calls, { tarball: 1, list: 1, compare: 1, detail: 0 });
+  assert.equal(
+    top24EvictionRes.stats.relatedFileCount,
+    mixRelated.MAX_RELATED_TEST_FILES,
+    'still caps surviving related tests at MAX_RELATED_TEST_FILES=8'
+  );
+  assert.ok(
+    top24EvictionRes.xmlContent.includes(`<file path="${lateExactStemTest.path}">`),
+    'retains higher-score exact-stem test appearing after >24 lower-score TAR candidates'
+  );
+
   // 7d. handleMixRequest zeroes diff stats and sets diffTruncated: true when mixResult.diffDropped is true
   const dropMixerBuild = await esbuild.build({
     entryPoints: [path.join(ROOT, 'packages/edge-worker/src/modules/mixer.ts')],
@@ -986,7 +1049,61 @@ try {
   assert.equal(diffDropMixRes.stats.diffChars, 0, 'reports diffChars === 0 when diffDropped is true');
   assert.equal(diffDropMixRes.stats.diffTruncated, true, 'reports diffTruncated === true when diffDropped is true');
 
-  console.log('PASS: mixer integration, subrequest counts, AI Studio cap, no-op normal mode, ignore isolation, related test discovery, diffDropped stats, and 0-changed-files guard');
+  // 7e. Unmocked handleMixRequest pre-pack diff drop under tight maxChunkChars=15_000
+  // 34 tiny 1-byte changed files with long paths push fullTreeXml + diff > 65% of 15_000
+  // (triggering prePackDiffDropped) while total single-part XML without diff stays <= 15_000.
+  const prePackTreeFillers = Array.from({ length: 34 }, (_, idx) => {
+    const seg = String(idx).padStart(2, '0');
+    return {
+      path: `packages/edge-worker/src/modules/deeply/nested/segment_${seg}/subpath_${seg}/component_${seg}/extra_padding_folder_name_${seg}/file_${seg}.ts`,
+      content: '1',
+    };
+  });
+  const prePackMainFiles = [
+    { path: 'src/prepack-a.ts', content: `export const prepackA = "${'A'.repeat(300)}";\n` },
+    { path: 'src/prepack-b.ts', content: `export const prepackB = "${'B'.repeat(300)}";\n` },
+  ];
+  const oversizedPrePackPatch = Array.from(
+    { length: 140 },
+    (_, i) => `+export const diffLine_${String(i).padStart(3, '0')} = "${'D'.repeat(50)}";`
+  ).join('\n');
+  activeTarGz = buildTarGz([...prePackMainFiles, ...prePackTreeFillers]);
+  activeCommits = makeCommits(1);
+  activeCompareFiles = [
+    { filename: 'src/prepack-a.ts', status: 'modified', patch: oversizedPrePackPatch },
+    { filename: 'src/prepack-b.ts', status: 'modified', patch: oversizedPrePackPatch },
+    ...prePackTreeFillers.map((entry) => ({
+      filename: entry.path,
+      status: 'modified',
+    })),
+  ];
+  resetCalls();
+  const unmockedPrePackDropRes = await handleMixRequest(
+    {
+      repo: 'test/repo',
+      branch: 'main',
+      onlyLastCommits: true,
+      includeDiffs: true,
+      maxChunkChars: 15_000,
+    },
+    'token'
+  );
+  assert.equal(unmockedPrePackDropRes.status, 'OK', unmockedPrePackDropRes.errorMessage || 'unmocked pre-pack diff-drop mix succeeds');
+  assert.equal(unmockedPrePackDropRes.isChunked, false, 'unmocked pre-pack diff drop stays single-part (isChunked === false)');
+  assert.ok(
+    unmockedPrePackDropRes.xmlContent.length <= 15_000,
+    `unmocked pre-pack diff-drop XML stays <= 15_000 chars (got ${unmockedPrePackDropRes.xmlContent.length})`
+  );
+  assert.equal(
+    unmockedPrePackDropRes.xmlContent.includes('<changed_files_diff'),
+    false,
+    'unmocked pre-pack diff drop omits <changed_files_diff> from XML'
+  );
+  assert.equal(unmockedPrePackDropRes.stats.diffFileCount, 0, 'unmocked pre-pack diff drop reports diffFileCount === 0');
+  assert.equal(unmockedPrePackDropRes.stats.diffChars, 0, 'unmocked pre-pack diff drop reports diffChars === 0');
+  assert.equal(unmockedPrePackDropRes.stats.diffTruncated, true, 'unmocked pre-pack diff drop reports diffTruncated === true');
+
+  console.log('PASS: mixer integration, subrequest counts, AI Studio cap, no-op normal mode, ignore isolation, related test discovery, diffDropped stats, unmocked pre-pack drop, and 0-changed-files guard');
 } finally {
   globalThis.fetch = realFetch;
 }
