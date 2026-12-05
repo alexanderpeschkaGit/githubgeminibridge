@@ -197,7 +197,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
       return {
         xmlContent: single.xml,
         isChunked: false,
-        ...(single.diffDropped ? { diffDropped: true } : {}),
+        ...(prePackDiffDropped || single.diffDropped ? { diffDropped: true } : {}),
         stats: {
           fileCount: single.entries.length,
           totalFileCount: files.length,

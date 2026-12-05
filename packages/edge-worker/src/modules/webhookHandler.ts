@@ -1,12 +1,16 @@
-import type {
-  HybridWorkerEnv,
-  HybridTaskResult,
-  GitHubWebhookPayload,
-  GeminiPatchPayload
-} from '../types';
+import type { HybridWorkerEnv, HybridTaskResult, GitHubWebhookPayload, GeminiPatchPayload } from '../types';
 import { handleMixRequest } from './mixer';
 import { handlePatchRequest } from './patcher';
 import { parseV2PatchPayloadFromCode, extractJsonFromResponse } from '../../../../shared/patchPayloadParser';
+import {
+  formatWebhookErrorComment,
+  formatWebhookPatchResultComment,
+  isSafeGithubCommentsUrl,
+  resolveSafeGithubCommentsUrl,
+  sanitizePublicErrorMessage
+} from './webhookFormat';
+
+export { isSafeGithubCommentsUrl, resolveSafeGithubCommentsUrl, sanitizePublicErrorMessage };
 
 /**
  * Computes an HMAC-SHA256 signature in GitHub format ("sha256=<hex>").
@@ -42,10 +46,7 @@ export async function verifyGithubWebhookSignature(
   signatureHeader: string | null | undefined,
   secret: string
 ): Promise<boolean> {
-  if (!signatureHeader || !secret) {
-    return false;
-  }
-  if (!signatureHeader.startsWith('sha256=')) {
+  if (!signatureHeader || !secret || !signatureHeader.startsWith('sha256=')) {
     return false;
   }
   const hex = signatureHeader.slice(7).trim();
@@ -70,54 +71,6 @@ export async function verifyGithubWebhookSignature(
 
   const data = typeof rawBody === 'string' ? enc.encode(rawBody) : new Uint8Array(rawBody);
   return await crypto.subtle.verify('HMAC', key, sigBytes, data);
-}
-
-const GITHUB_COMMENTS_PATH_RE = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+\/comments$/;
-
-/**
- * Validates that a GitHub comments URL targets https://api.github.com and
- * matches /repos/<owner>/<repo>/issues/<number>/comments with no embedded credentials or query/hash.
- */
-export function isSafeGithubCommentsUrl(rawUrl: string): boolean {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
-    return false;
-  }
-  try {
-    const parsed = new URL(rawUrl);
-    return (
-      parsed.origin === 'https://api.github.com' &&
-      parsed.username === '' &&
-      parsed.password === '' &&
-      GITHUB_COMMENTS_PATH_RE.test(parsed.pathname) &&
-      parsed.search === '' &&
-      parsed.hash === ''
-    );
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Resolves and validates the webhook comments_url against https://api.github.com and repoFullName.
- */
-export function resolveSafeGithubCommentsUrl(
-  payload: GitHubWebhookPayload,
-  repoFullName: string
-): string | null {
-  const candidate = payload.issue?.comments_url || payload.pull_request?.comments_url;
-  if (!candidate || !isSafeGithubCommentsUrl(candidate)) {
-    return null;
-  }
-  const parts = repoFullName.split('/');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) {
-    return null;
-  }
-  const parsed = new URL(candidate);
-  const expectedPrefix = `/repos/${parts[0].toLowerCase()}/${parts[1].toLowerCase()}/issues/`;
-  if (!parsed.pathname.toLowerCase().startsWith(expectedPrefix)) {
-    return null;
-  }
-  return parsed.toString();
 }
 
 /**
@@ -146,34 +99,6 @@ export async function postGithubComment(
   } catch {
     return false;
   }
-}
-
-/**
- * Sanitizes and caps upstream error messages before posting them to public GitHub comments.
- */
-export function sanitizePublicErrorMessage(raw: unknown, maxChars = 240): string {
-  const text = typeof raw === 'string'
-    ? raw
-    : raw instanceof Error
-      ? raw.message
-      : String(raw ?? '');
-  const collapsed = text
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const redacted = collapsed
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
-    .replace(/\bAIza[0-9A-Za-z_-]{10,}\b/g, '[REDACTED]')
-    .replace(/\b(?:gh[pous]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})\b/g, '[REDACTED]')
-    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]');
-  if (!redacted) {
-    return 'Unknown error';
-  }
-  const limit = Math.max(1, Math.floor(maxChars));
-  if (redacted.length <= limit) {
-    return redacted;
-  }
-  return `${redacted.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
 }
 
 /**
@@ -262,11 +187,17 @@ export async function executeWorkerWorkflow(
     // 1. Repo Mix
     const mixResult = await handleMixRequest({ repo, branch }, githubToken);
     if (mixResult.status !== 'OK') {
-      const err = mixResult.errorMessage || 'Failed to assemble repository context';
+      const rawErr = mixResult.errorMessage || 'Failed to assemble repository context';
+      console.error('[webhookHandler] Repo mix failed:', rawErr);
+      const safeErr = sanitizePublicErrorMessage(rawErr);
       if (commentsUrl) {
-        await postGithubComment(commentsUrl, `❌ **Gemini Bridge Error:** Failed to mix repository context: ${err}`, githubToken);
+        await postGithubComment(
+          commentsUrl,
+          formatWebhookErrorComment('❌ **Gemini Bridge Error:** Failed to mix repository context: ', rawErr),
+          githubToken
+        );
       }
-      return { mode: 'worker', status: 'ERROR', message: err };
+      return { mode: 'worker', status: 'ERROR', message: safeErr };
     }
 
     // 2. Query Gemini REST API
@@ -332,21 +263,14 @@ Do NOT output markdown fences or additional text.`;
       githubToken
     );
 
+    if (patchResponse.status !== 'COMMITTED' && patchResponse.errorMessage) {
+      console.error(`[webhookHandler] Patch result (${patchResponse.status}):`, patchResponse.errorMessage);
+    }
+
     // 4. Post Feedback Comment
     if (commentsUrl) {
-      if (patchResponse.status === 'COMMITTED') {
-        const msg = `✅ **Gemini Bridge applied patch successfully!**\n\n- Commit: \`${patchResponse.newHeadOid}\`\n- Headline: ${patchPayload.commitMessage}`;
-        await postGithubComment(commentsUrl, msg, githubToken);
-      } else if (patchResponse.status === 'PREFLIGHT_FAILED') {
-        const errorList = (patchResponse.errors || [])
-          .map((e) => `- [${e.stage}] \`${e.file}:${e.line || 1}\` ${e.message}`)
-          .join('\n');
-        const msg = `❌ **Gemini Bridge Preflight Linter Failed:**\n\n${errorList}`;
-        await postGithubComment(commentsUrl, msg, githubToken);
-      } else {
-        const msg = `⚠️ **Gemini Bridge Patch Result:** ${patchResponse.status}\n${patchResponse.errorMessage || ''}`;
-        await postGithubComment(commentsUrl, msg, githubToken);
-      }
+      const msg = formatWebhookPatchResultComment(patchResponse, patchPayload.commitMessage);
+      await postGithubComment(commentsUrl, msg, githubToken);
     }
 
     return {
@@ -360,7 +284,11 @@ Do NOT output markdown fences or additional text.`;
     console.error('[webhookHandler] Execution exception:', err);
     const safeSummary = sanitizePublicErrorMessage(err);
     if (commentsUrl) {
-      await postGithubComment(commentsUrl, `💥 **Gemini Bridge Execution Exception:** ${safeSummary}`, githubToken);
+      await postGithubComment(
+        commentsUrl,
+        formatWebhookErrorComment('💥 **Gemini Bridge Execution Exception:** ', err),
+        githubToken
+      );
     }
     return { mode: 'worker', status: 'ERROR', message: safeSummary, errors: [err] };
   }

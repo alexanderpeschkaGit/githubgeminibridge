@@ -305,8 +305,7 @@ export async function executeGitPatchPipeline<TEarly>(
   } catch (err: any) {
     const touchedPaths = [
       ...decision.additions.map((a) => a.path),
-      ...decision.deletions.map((d) => d.path),
-      ...allTargetPaths
+      ...decision.deletions.map((d) => d.path)
     ];
     const classified = classifyGitHubError(err, {
       repo: repoSlug,

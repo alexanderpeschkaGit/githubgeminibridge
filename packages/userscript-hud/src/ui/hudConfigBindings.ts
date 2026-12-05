@@ -49,10 +49,10 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     try {
       const sanitized = sanitizeRepo(sanitizeNoGithubPat(dom.repoInput.value.trim(), 'repo'));
       const previousRepo = config.repo;
+      saveHudConfig({ repo: sanitized });
       config.repo = sanitized;
       dom.repoInput.value = sanitized;
       updateRepoTooltips();
-      saveHudConfig({ repo: sanitized });
       if (sanitized !== previousRepo) resetPatchOidState(`Repository changed to "${sanitized}".`);
       recordCurrentHistory();
     } catch (e: any) {
@@ -69,9 +69,10 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
   dom.ownerInput.onchange = () => {
     try {
       const sanitized = sanitizeNoGithubPat(dom.ownerInput.value.trim(), 'owner');
-      config.owner = sanitized;
-      updateRepoTooltips();
       saveHudConfig({ owner: sanitized });
+      config.owner = sanitized;
+      dom.ownerInput.value = sanitized;
+      updateRepoTooltips();
       recordCurrentHistory();
     } catch (e: any) {
       alert(e.message);
@@ -86,14 +87,16 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     try {
       const sanitized = sanitizeNoGithubPat(dom.branchInput.value.trim(), 'branch');
       const previousBranch = config.branch;
-      config.branch = sanitized;
-      updateRepoTooltips();
       saveHudConfig({ branch: sanitized });
+      config.branch = sanitized;
+      dom.branchInput.value = sanitized;
+      updateRepoTooltips();
       if (sanitized !== previousBranch) resetPatchOidState(`Branch changed to "${sanitized}".`);
       recordCurrentHistory();
     } catch (e: any) {
       alert(e.message);
       dom.branchInput.value = config.branch;
+      updateRepoTooltips();
     }
   };
 
@@ -101,9 +104,10 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     try {
       const sanitized = sanitizeNoGithubPat(dom.targetBranchInput.value.trim(), 'targetBranch');
       const previousTarget = config.targetBranch || '';
-      config.targetBranch = sanitized;
-      if (sanitized !== previousTarget) clearTargetOidState(state);
       saveHudConfig({ targetBranch: sanitized });
+      config.targetBranch = sanitized;
+      dom.targetBranchInput.value = sanitized;
+      if (sanitized !== previousTarget) clearTargetOidState(state);
       recordCurrentHistory();
       renderState();
     } catch (e: any) {
@@ -116,8 +120,9 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     try {
       const raw = dom.includePathsInput.value.trim();
       const paths = raw.split(',').map((s) => s.trim()).filter(Boolean);
-      config.includePaths = paths;
-      saveHudConfig({ includePaths: paths });
+      const saved = saveHudConfig({ includePaths: paths });
+      config.includePaths = saved.includePaths;
+      dom.includePathsInput.value = saved.includePaths.join(', ');
     } catch (e: any) {
       alert(e.message);
       dom.includePathsInput.value = (config.includePaths || []).join(', ');
@@ -141,9 +146,9 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     try {
       const val = parseInt(dom.maxChunkCharsInput.value, 10);
       const safe = Math.max(10_000, Math.min(limits.hardLimit, Number.isFinite(val) ? val : limits.defaultChars));
+      saveHudConfig({ maxChunkChars: safe });
       config.maxChunkChars = safe;
       dom.maxChunkCharsInput.value = String(safe);
-      saveHudConfig({ maxChunkChars: safe });
     } catch (e: any) {
       alert(e.message);
       dom.maxChunkCharsInput.value = String(config.maxChunkChars || limits.defaultChars);
@@ -154,9 +159,9 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     try {
       const sanitized = sanitizeNoGithubPat(dom.workerUrlInput.value.trim(), 'workerUrl');
       const normalized = sanitized.replace(/\/+$/, '');
+      saveHudConfig({ workerUrl: normalized });
       config.workerUrl = normalized;
       dom.workerUrlInput.value = normalized;
-      saveHudConfig({ workerUrl: normalized });
     } catch (e: any) {
       alert(e.message);
       dom.workerUrlInput.value = config.workerUrl;
@@ -166,8 +171,8 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
   dom.secretInput.onchange = () => {
     try {
       const sanitized = sanitizeNoGithubPat(dom.secretInput.value.trim(), 'workerSecret');
-      config.workerSecret = sanitized;
       saveHudConfig({ workerSecret: sanitized });
+      config.workerSecret = sanitized;
     } catch (e: any) {
       alert(e.message);
       dom.secretInput.value = config.workerSecret;

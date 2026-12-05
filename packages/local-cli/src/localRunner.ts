@@ -62,6 +62,11 @@ export async function callGeminiForPatch(
   model = 'gemini-2.0-flash',
   loadGenAiModule?: GenAiModuleLoader
 ): Promise<GeminiPatchPayload> {
+  const safeModel = typeof model === 'string' ? model.trim() : '';
+  if (!safeModel || !/^[a-zA-Z0-9._-]+$/.test(safeModel)) {
+    throw new Error('Invalid Gemini model: expected non-empty name matching /^[a-zA-Z0-9._-]+$/');
+  }
+
   const fileContextString = contextFiles
     .map((f) => `### File: ${f.path}\n\`\`\`\n${f.content}\n\`\`\``)
     .join('\n\n');
@@ -108,7 +113,7 @@ export async function callGeminiForPatch(
   if (genaiMod?.GoogleGenAI) {
     const ai = new genaiMod.GoogleGenAI({ apiKey });
     const response = await ai.models.generateContent({
-      model,
+      model: safeModel,
       contents: `${systemInstruction}\n\n${userContent}`
     });
     const text = response.text || '';
@@ -118,7 +123,7 @@ export async function callGeminiForPatch(
     return JSON.parse(jsonStr) as GeminiPatchPayload;
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(safeModel)}:generateContent`;
   const res = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },

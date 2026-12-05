@@ -92,6 +92,8 @@ export function renderHudState({
   const mainMsg = createHudElement('div', undefined, state.statusMessage);
   dom.statusBox.appendChild(mainMsg);
 
+  const isBusy = state.status === 'PATCHING' || state.status === 'MIXING';
+
   if (state.lastErrors && state.lastErrors.length > 0) {
     const errList = createHudElement('ul');
     errList.style.cssText = 'margin: 6px 0 0 16px; padding: 0; font-size: 11px;';
@@ -105,7 +107,9 @@ export function renderHudState({
     healBtn.title = 'Insert ground-truth repair prompt into chat composer (manual review & Send required)';
     healBtn.style.cssText =
       'margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;';
+    healBtn.disabled = isBusy;
     healBtn.onclick = () => {
+      if (isBusy) return;
       const queueTargetFiles: string[] = [];
       for (const p of state.harvestedPatches) {
         for (const op of p.payload?.patches || []) {
@@ -141,7 +145,6 @@ export function renderHudState({
 
   const activeCount = activeQueue(state.harvestedPatches).length;
   const patchCount = state.harvestedPatches.length;
-  const isBusy = state.status === 'PATCHING' || state.status === 'MIXING';
 
   // Add queue hint
   if (dom.checkAllBtn && dom.applyAllBtn) {
