@@ -1,10 +1,6 @@
 import type { MixRequest, MixResponse } from '../types';
 import { clampLastCommitsCount } from '../../../../shared/mixLimits';
-import {
-  hasRepoPathIgnoreCase,
-  normalizeIncludeFileList,
-  normalizeRepoPath,
-} from '../../../../shared/repoPaths';
+import { normalizeRepoPath } from '../../../../shared/repoPaths';
 import { parseRepoOwner, getBranchHeadOid, commitSingleFileViaGraphQL } from '../utils/github';
 import {
   buildChunkedMixXml,
@@ -18,6 +14,20 @@ import {
   type ChangedFileDiff,
 } from './mixDiff';
 import { createRelatedTestMatcher, expandRelatedPaths } from './mixRelated';
+import {
+  buildIncludeFileScope,
+  buildMixBaseResponse,
+  buildMixErrorResponse,
+  buildZeroFilesErrorResponse,
+  computeMissingIncludeFiles,
+  countSurvivingChangedFiles,
+  countSurvivingRelatedFiles,
+  estimateFilesTotalChars,
+  isFullHexOid,
+  isIncludableMixFile,
+  normalizeMixBranch,
+  resolveTarballRef,
+} from './mixRequestHelpers';
 import { capFileTree } from './mixSelection';
 import { fetchOnlyLastCommits, fetchRecentCommitsAndVolatileFiles } from './recentCommits';
 import { describeTarballAuthFailure, describeTarballNotFound } from './mixerTarErrors';
@@ -42,24 +52,13 @@ export async function handleMixRequest(
     owner = parsed.owner;
     repo = parsed.repo;
   } catch (err: any) {
-    return {
-      status: 'ERROR',
-      headOid: '',
-      xmlContent: '',
-      stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: err.message || 'Invalid repository format'
-    };
+    return buildMixErrorResponse(err.message || 'Invalid repository format');
   }
 
   // The HUD field may contain a fully qualified ref; GitHub's tarball route expects
   // the plain branch name, and an empty/whitespace field falls back to the default.
-  const resolvedBranch =
-    (req.branch || '').trim().replace(/^refs\/heads\//, '') || 'main';
-  const requestedIncludeFiles = normalizeIncludeFileList(req.includeFiles);
-  const includeFileSet =
-    requestedIncludeFiles.length > 0
-      ? new Set(requestedIncludeFiles.map((p) => p.toLowerCase()))
-      : undefined;
+  const resolvedBranch = normalizeMixBranch(req.branch);
+  const { requestedIncludeFiles, includeFileSet } = buildIncludeFileScope(req.includeFiles);
   const onlyLastCommits = req.onlyLastCommits === true;
   const includeDiffs = req.includeDiffs === true && onlyLastCommits;
   const includeRelatedFiles = req.includeRelatedFiles === true && onlyLastCommits;
@@ -85,33 +84,21 @@ export async function handleMixRequest(
       requestedOnlyCount
     );
     if (commitsResult.failed) {
-      return {
-        status: 'ERROR',
-        headOid: '',
-        xmlContent: '',
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Only Last Commits mode could not load the commit history for ${owner}/${repo}@${resolvedBranch}. Verify the branch and the worker's GitHub token permissions, then retry.`
-      };
+      return buildMixErrorResponse(
+        `Only Last Commits mode could not load the commit history for ${owner}/${repo}@${resolvedBranch}. Verify the branch and the worker's GitHub token permissions, then retry.`
+      );
     }
     if (commitsResult.commits.length === 0) {
-      return {
-        status: 'ERROR',
-        headOid: '',
-        xmlContent: '',
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Only Last Commits mode found no commits on ${owner}/${repo}@${resolvedBranch}. Choose a branch with commit history or disable "Only Last Commits".`
-      };
+      return buildMixErrorResponse(
+        `Only Last Commits mode found no commits on ${owner}/${repo}@${resolvedBranch}. Choose a branch with commit history or disable "Only Last Commits".`
+      );
     }
     changedFilesCapped = commitsResult.changedFilesCapped === true;
     const changedPaths = commitsResult.changedPaths;
     if (changedPaths.length === 0) {
-      return {
-        status: 'ERROR',
-        headOid: '',
-        xmlContent: '',
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Only Last Commits mode found no changed file paths in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}. The selected window may contain only an empty root commit; choose another branch, increase the commit count, or disable "Only Last Commits".`
-      };
+      return buildMixErrorResponse(
+        `Only Last Commits mode found no changed file paths in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}. The selected window may contain only an empty root commit; choose another branch, increase the commit count, or disable "Only Last Commits".`
+      );
     }
     changedSet = new Set(changedPaths);
     relatedSet = includeRelatedFiles ? new Set(expandRelatedPaths(changedPaths)) : new Set<string>();
@@ -125,10 +112,7 @@ export async function handleMixRequest(
     diffIncludesRootCommit = commitsResult.includesRootCommit;
   }
 
-  const tarRef =
-    onlyLastCommits && /^[0-9a-fA-F]{40}$/.test(diffNewestOid)
-      ? diffNewestOid
-      : resolvedBranch;
+  const tarRef = resolveTarballRef(onlyLastCommits, diffNewestOid, resolvedBranch);
   const tarUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tarball/${encodeURIComponent(tarRef)}`;
 
   const res = await fetch(tarUrl, {
@@ -147,23 +131,13 @@ export async function handleMixRequest(
       ? await describeTarballNotFound(owner, repo, resolvedBranch, githubToken)
       : '');
     const safeErrorBody = isAuthStatus ? '' : errorBody;
-    return {
-      status: 'ERROR',
-      headOid: '',
-      xmlContent: '',
-      stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: `GitHub tarball fetch failed with HTTP ${res.status} (${res.statusText}) for ${owner}/${repo}@${resolvedBranch}: ${safeErrorBody}${diagnosis}`
-    };
+    return buildMixErrorResponse(
+      `GitHub tarball fetch failed with HTTP ${res.status} (${res.statusText}) for ${owner}/${repo}@${resolvedBranch}: ${safeErrorBody}${diagnosis}`
+    );
   }
 
   if (!res.body) {
-    return {
-      status: 'ERROR',
-      headOid: '',
-      xmlContent: '',
-      stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: 'GitHub tarball response body is empty'
-    };
+    return buildMixErrorResponse('GitHub tarball response body is empty');
   }
 
   let scan: TarScanResult;
@@ -177,13 +151,7 @@ export async function handleMixRequest(
     });
   } catch (err: any) {
     if (err instanceof TarScanError) {
-      return {
-        status: 'ERROR',
-        headOid: err.headOid || '',
-        xmlContent: '',
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: err.message
-      };
+      return buildMixErrorResponse(err.message, { headOid: err.headOid || '' });
     }
     throw err;
   }
@@ -198,86 +166,44 @@ export async function handleMixRequest(
   const fileTreeEntries = scan.fileTreeEntries;
   const files = scan.files;
   const missingIncludePaths = scan.missingIncludePaths;
-  const includedPaths = new Set(files.map((f) => normalizeRepoPath(f.path).toLowerCase()));
-  const skippedPaths = new Set((scan.skippedFiles || []).map((s) => normalizeRepoPath(s.path).toLowerCase()));
-  const missingIncludeFiles = requestedIncludeFiles.filter((p) => {
-    const lower = p.toLowerCase();
-    return !includedPaths.has(lower) && !skippedPaths.has(lower);
-  });
-  const isIncludableFile = (filePath: string): boolean => {
-    const canonical = normalizeRepoPath(filePath);
-    return (
-      (canonical !== '.repomixignore' && canonical !== '.repomixignore.cf') ||
-      hasRepoPathIgnoreCase(includeFileSet, canonical)
-    );
-  };
+  const missingIncludeFiles = computeMissingIncludeFiles(requestedIncludeFiles, files, scan.skippedFiles);
 
   // Guarantee 40-character headOid (reuse already-pinned diffNewestOid in onlyLastCommits mode before hitting GraphQL)
-  if (
-    (!headOid || !/^[0-9a-fA-F]{40}$/.test(headOid)) &&
-    onlyLastCommits &&
-    /^[0-9a-fA-F]{40}$/.test(diffNewestOid)
-  ) {
+  if (!isFullHexOid(headOid) && onlyLastCommits && isFullHexOid(diffNewestOid)) {
     headOid = diffNewestOid.toLowerCase();
   }
-  if (!headOid || !/^[0-9a-fA-F]{40}$/.test(headOid)) {
+  if (!isFullHexOid(headOid)) {
     try {
       const branchInfo = await getBranchHeadOid(owner, repo, resolvedBranch, githubToken);
       headOid = branchInfo.headOid;
     } catch (err: any) {
-      return {
-        status: 'ERROR',
-        headOid: '',
-        xmlContent: '',
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Failed to resolve 40-character HEAD commit OID: ${err.message}`
-      };
+      return buildMixErrorResponse(`Failed to resolve 40-character HEAD commit OID: ${err.message}`);
     }
   }
 
   // Only-mode inclusion guard: require at least one surviving changed (or explicitly included) file.
   if (onlyLastCommits && onlyPaths && changedSet) {
-    const survivingChangedCount = files.filter((file) => {
-      if (!isIncludableFile(file.path)) return false;
-      const canonical = normalizeRepoPath(file.path);
-      return changedSet!.has(canonical) || hasRepoPathIgnoreCase(includeFileSet, canonical);
-    }).length;
+    const survivingChangedCount = countSurvivingChangedFiles(files, changedSet, includeFileSet);
     if (survivingChangedCount === 0) {
-      const emptyScanSkippedFiles =
-        scan.skippedFiles && scan.skippedFiles.length > 0 ? scan.skippedFiles : undefined;
-      return {
-        status: 'ERROR',
-        headOid,
-        xmlContent: '',
-        stats: { fileCount: 0, estimatedTokens: 0 },
-        errorMessage: `Only Last Commits mode matched ${changedSet.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,
-        ...(missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {}),
-        ...(emptyScanSkippedFiles ? { skippedFiles: emptyScanSkippedFiles } : {})
-      };
+      return buildMixErrorResponse(
+        `Only Last Commits mode matched ${changedSet.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,
+        { headOid, missingIncludeFiles, skippedFiles: scan.skippedFiles }
+      );
     }
   }
 
   // Normal-mode inclusion guard: a scan that keeps zero includable files is never a usable mix.
-  const includableFiles = files.filter((file) => isIncludableFile(file.path));
+  const includableFiles = files.filter((file) => isIncludableMixFile(file.path, includeFileSet));
   if (includableFiles.length === 0) {
-    const missingIncludesClause =
-      missingIncludePaths && missingIncludePaths.length > 0
-        ? ` Include path(s) not found in ${owner}/${repo}@${resolvedBranch}: ${missingIncludePaths.join(', ')}.`
-        : '';
-    const missingFilesClause =
-      missingIncludeFiles.length > 0
-        ? ` Additional file(s) not included: ${missingIncludeFiles.join(', ')}.`
-        : '';
-    return {
-      status: 'ERROR',
+    return buildZeroFilesErrorResponse({
+      owner,
+      repo,
+      resolvedBranch,
       headOid,
-      xmlContent: '',
-      stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: `RepoMix produced 0 includable files for ${owner}/${repo}@${resolvedBranch}.${missingIncludesClause}${missingFilesClause} The repository may be empty, or all matching files are filtered out by built-in noise rules, .repomixignore, the 512 KB/file limit, or binary detection. Adjust Include Paths, .repomixignore, or choose another branch.`,
-      ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
-      ...(missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {}),
-      ...(scan.skippedFiles && scan.skippedFiles.length > 0 ? { skippedFiles: scan.skippedFiles } : {})
-    };
+      missingIncludePaths,
+      missingIncludeFiles,
+      skippedFiles: scan.skippedFiles,
+    });
   }
 
   // Fetch recent commits & volatile files only on explicit opt-in (default: false)
@@ -303,7 +229,7 @@ export async function handleMixRequest(
     }
   }
 
-  const filesTotalChars = files.reduce((sum, f) => sum + f.content.length + f.path.length + 32, 0);
+  const filesTotalChars = estimateFilesTotalChars(files);
   const diffResult = includeDiffs
     ? buildScopedDiffXmlForMix({
         changedFiles: changedFilesForDiff,
@@ -353,61 +279,36 @@ export async function handleMixRequest(
       enableContinuation: req.enableContinuation === true,
     });
   } catch (err: any) {
-    return {
-      status: 'ERROR',
+    return buildMixErrorResponse(err.message || 'Failed to build chunked mix XML', {
       headOid,
-      xmlContent: '',
-      stats: { fileCount: 0, estimatedTokens: 0 },
-      errorMessage: err.message || 'Failed to build chunked mix XML',
-      ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
-      ...(missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {}),
-      ...(scan.skippedFiles && scan.skippedFiles.length > 0 ? { skippedFiles: scan.skippedFiles } : {})
-    };
+      missingIncludePaths,
+      missingIncludeFiles,
+      skippedFiles: scan.skippedFiles,
+    });
   }
 
-  const relatedFileCount =
-    includeRelatedFiles && relatedSet && changedSet
-      ? includableFiles.filter((file) => {
-          const canonical = normalizeRepoPath(file.path);
-          return relatedSet!.has(canonical) && !changedSet!.has(canonical);
-        }).length
-      : 0;
-  const onlyModeStats =
-    onlyLastCommits && changedSet
-      ? {
-          changedFileCount: changedSet.size,
-          ...(changedFilesCapped ? { changedFilesCapped: true } : {}),
-          ...(includeRelatedFiles ? { relatedFileCount } : {}),
-          ...(includeDiffs
-            ? {
-                diffFileCount: mixResult.diffDropped ? 0 : diffResult.fileCount,
-                diffChars: mixResult.diffDropped ? 0 : diffResult.xml.length,
-                diffTruncated: mixResult.diffDropped ? true : diffResult.truncated,
-              }
-            : {}),
-        }
-      : {};
+  const relatedFileCount = includeRelatedFiles
+    ? countSurvivingRelatedFiles(includableFiles, relatedSet, changedSet)
+    : 0;
+  const baseResponse = buildMixBaseResponse({
+    mixResult,
+    recentCommitsCount,
+    volatileFilesCount,
+    onlyLastCommits,
+    changedSet,
+    changedFilesCapped,
+    includeRelatedFiles,
+    relatedFileCount,
+    includeDiffs,
+    diffResult,
+    missingIncludePaths,
+    missingIncludeFiles,
+    skippedFiles: scan.skippedFiles,
+  });
 
   let persistedCommitOid: string | undefined;
 
   // Persist to GitHub if requested
-  const skippedFiles = scan.skippedFiles && scan.skippedFiles.length > 0 ? scan.skippedFiles : undefined;
-  const baseResponse = {
-    xmlContent: mixResult.xmlContent,
-    parts: mixResult.parts,
-    ...(mixResult.continuationParts?.length ? { continuationParts: mixResult.continuationParts } : {}),
-    isChunked: mixResult.isChunked,
-    ...(mixResult.truncation ? { truncation: mixResult.truncation } : {}),
-    stats: {
-      ...mixResult.stats,
-      ...(recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {}),
-      ...onlyModeStats
-    },
-    ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
-    ...(missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {}),
-    ...(skippedFiles ? { skippedFiles } : {})
-  };
-
   if (req.persistToGitHub === true) {
     try {
       const commitRes = await commitSingleFileViaGraphQL({

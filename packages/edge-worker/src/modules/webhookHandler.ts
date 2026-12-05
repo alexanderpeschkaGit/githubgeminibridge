@@ -138,7 +138,7 @@ export async function postGithubComment(
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
-        'User-Agent': 'gemini-git-bridge/2.0.0'
+        'User-Agent': 'gemini-git-bridge/3.1'
       },
       body: JSON.stringify({ body })
     });
@@ -146,6 +146,34 @@ export async function postGithubComment(
   } catch {
     return false;
   }
+}
+
+/**
+ * Sanitizes and caps upstream error messages before posting them to public GitHub comments.
+ */
+export function sanitizePublicErrorMessage(raw: unknown, maxChars = 240): string {
+  const text = typeof raw === 'string'
+    ? raw
+    : raw instanceof Error
+      ? raw.message
+      : String(raw ?? '');
+  const collapsed = text
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const redacted = collapsed
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z_-]{10,}\b/g, '[REDACTED]')
+    .replace(/\b(?:gh[pous]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})\b/g, '[REDACTED]')
+    .replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]');
+  if (!redacted) {
+    return 'Unknown error';
+  }
+  const limit = Math.max(1, Math.floor(maxChars));
+  if (redacted.length <= limit) {
+    return redacted;
+  }
+  return `${redacted.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
 }
 
 /**
@@ -280,7 +308,9 @@ Do NOT output markdown fences or additional text.`;
 
     if (!geminiRes.ok) {
       const statusText = await geminiRes.text();
-      const err = `Gemini API call failed (${geminiRes.status}): ${statusText}`;
+      console.error(`[webhookHandler] Gemini API call failed (${geminiRes.status}):`, statusText);
+      const safeSummary = sanitizePublicErrorMessage(statusText);
+      const err = `Gemini API call failed (${geminiRes.status}): ${safeSummary}`;
       if (commentsUrl) {
         await postGithubComment(commentsUrl, `❌ **Gemini Bridge Error:** ${err}`, githubToken);
       }
@@ -327,10 +357,12 @@ Do NOT output markdown fences or additional text.`;
       message: patchResponse.errorMessage
     };
   } catch (err: any) {
+    console.error('[webhookHandler] Execution exception:', err);
+    const safeSummary = sanitizePublicErrorMessage(err);
     if (commentsUrl) {
-      await postGithubComment(commentsUrl, `💥 **Gemini Bridge Execution Exception:** ${err.message}`, githubToken);
+      await postGithubComment(commentsUrl, `💥 **Gemini Bridge Execution Exception:** ${safeSummary}`, githubToken);
     }
-    return { mode: 'worker', status: 'ERROR', message: err.message, errors: [err] };
+    return { mode: 'worker', status: 'ERROR', message: safeSummary, errors: [err] };
   }
 }
 

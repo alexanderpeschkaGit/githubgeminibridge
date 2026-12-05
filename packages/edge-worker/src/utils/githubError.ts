@@ -243,7 +243,7 @@ export function classifyGitHubError(
     };
   }
 
-  // 6. Optimistic Concurrency / Stale HEAD / Non-Fast-Forward Conflict
+  // 7. Optimistic Concurrency / Stale HEAD / Non-Fast-Forward Conflict
   if (
     (err instanceof GitHubApiError && err.code === 'GIT_CONFLICT') ||
     GIT_CONFLICT_PATTERN.test(rawMessage)
@@ -258,7 +258,7 @@ export function classifyGitHubError(
     };
   }
 
-  // 7. Validation / Unprocessable Entity
+  // 8. Validation / Unprocessable Entity
   if (graphqlTypes.includes('UNPROCESSABLE') || /HTTP error 422|UNPROCESSABLE/i.test(rawMessage)) {
     return {
       code: 'VALIDATION_FAILED',

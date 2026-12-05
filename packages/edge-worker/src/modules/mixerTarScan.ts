@@ -49,12 +49,24 @@ export async function scanTarGzipStream(
   const fileTreeEntries: string[] = [];
   const files: { path: string; content: string; bytes?: number }[] = [];
   const dynamicIgnorePatterns: string[] = [];
-  const relatedTestCandidates: Array<{ path: string; score: number }> = [];
+  const relatedTestCandidates: Array<{ path: string; score: number; bytes: number }> = [];
   const textDecoder = new TextDecoder();
   const skippedFiles: Array<{ path: string; reason: 'too_large' | 'stream_cap'; bytes?: number; chars?: number }> = [];
   let totalCollectedBytes = 0;
   const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
   const pendingIncludes = new Set(positiveIncludes);
+
+  function findLowestRelatedCandidateIndex(): number {
+    let lowestIdx = 0;
+    for (let i = 1; i < relatedTestCandidates.length; i++) {
+      const cur = relatedTestCandidates[i];
+      const low = relatedTestCandidates[lowestIdx];
+      if (cur.score < low.score || (cur.score === low.score && cur.path > low.path)) {
+        lowestIdx = i;
+      }
+    }
+    return lowestIdx;
+  }
 
   function compactQueue(): void {
     if (headIdx > 0 && headIdx >= chunks.length) { chunks.length = 0; headIdx = 0; }
@@ -264,12 +276,19 @@ export async function scanTarGzipStream(
           ? options.matchRelatedTest(canonicalPath)
           : 0;
 
+      let evictRelatedIdx = -1;
+      let evictRelatedBytes = 0;
       if (relatedTestScore > 0 && relatedTestCandidates.length >= MAX_RELATED_TEST_SCAN_CANDIDATES) {
-        await discardBytes(paddedSize);
-        continue;
+        const lowestIdx = findLowestRelatedCandidateIndex();
+        if (relatedTestScore <= relatedTestCandidates[lowestIdx].score) {
+          await discardBytes(paddedSize);
+          continue;
+        }
+        evictRelatedIdx = lowestIdx;
+        evictRelatedBytes = relatedTestCandidates[lowestIdx].bytes;
       }
 
-      if (!isIgnoreConfig && totalCollectedBytes + size > MAX_TOTAL_TAR_BYTES) {
+      if (!isIgnoreConfig && totalCollectedBytes - evictRelatedBytes + size > MAX_TOTAL_TAR_BYTES) {
         fileTreeEntries.push(`${relPath} [SKIPPED: total mix >24MB]`);
         skippedFiles.push({ path: relPath, reason: 'stream_cap', bytes: size });
         await discardBytes(paddedSize);
@@ -303,6 +322,11 @@ export async function scanTarGzipStream(
               fileTreeEntries.splice(i, 1);
             }
           }
+          for (let i = relatedTestCandidates.length - 1; i >= 0; i--) {
+            if (matchesIgnorePattern(relatedTestCandidates[i].path, dynamicIgnorePatterns)) {
+              relatedTestCandidates.splice(i, 1);
+            }
+          }
         }
         if (!matchesSelectionFilters(relPath, includePaths, options?.onlyPaths, options?.includeFiles)) {
           continue;
@@ -318,7 +342,26 @@ export async function scanTarGzipStream(
       }
 
       if (relatedTestScore > 0) {
-        relatedTestCandidates.push({ path: relPath, score: relatedTestScore });
+        if (evictRelatedIdx !== -1 && evictRelatedIdx < relatedTestCandidates.length) {
+          const evicted = relatedTestCandidates[evictRelatedIdx];
+          relatedTestCandidates[evictRelatedIdx] = { path: relPath, score: relatedTestScore, bytes: size };
+          const evictedCanon = normalizeRepoPath(evicted.path);
+          for (let i = files.length - 1; i >= 0; i--) {
+            if (normalizeRepoPath(files[i].path) === evictedCanon) {
+              totalCollectedBytes = Math.max(0, totalCollectedBytes - (files[i].bytes ?? evicted.bytes));
+              files.splice(i, 1);
+              break;
+            }
+          }
+          for (let i = fileTreeEntries.length - 1; i >= 0; i--) {
+            if (normalizeRepoPath(fileTreeEntries[i]) === evictedCanon) {
+              fileTreeEntries.splice(i, 1);
+              break;
+            }
+          }
+        } else {
+          relatedTestCandidates.push({ path: relPath, score: relatedTestScore, bytes: size });
+        }
       }
       totalCollectedBytes += size;
       fileTreeEntries.push(relPath);
