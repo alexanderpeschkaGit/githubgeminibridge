@@ -28,7 +28,7 @@ Best when setting a specific version (e.g. `3.1.0`) or shipping a multi-batch wa
    - `packages/edge-worker/src/index.ts`
    - `packages/local-cli/package.json`
 2. Emit V2 patch batch(es) (using `#patch` rules) including those 4 version files plus all source/test/doc edits — still **excluding** `gemini-bridge.user.js`, `packages/*/dist/*`, gitignored `plans/*.md` logs, and host-preview scaffolding (`server.mjs`, `scripts/dev-server*`, `scripts/hud-preview-entry.mjs`, `public/assets/aistudio/`).
-3. Instruct the user to apply batches via the HUD onto a **`Target Branch`** (e.g. `release-3.1.0`), then **Squash & Merge** the PR into `main`.
+3. Instruct the user to apply batches via the HUD onto a **`Target Branch`** (e.g. `release-3.1.0`), then **Squash & Merge** the PR into `main` (or automate PR creation, Squash & Merge, CI watch, and live `/health` check via `#merge` / `node scripts/merge-release.mjs <branch>`).
 4. Because `packages/userscript-hud/package.json` is already updated in the squashed commit, CI resolves `bump_arg=none` (no double-bump), rebuilds all 3 byte-identical bundles, runs `28/28` regressions, commits `[skip ci]`, and deploys the Cloudflare Worker (`gemini-git-bridge`).
 
 ## Post-Merge Verification Checklist (Always Include in Reply)
