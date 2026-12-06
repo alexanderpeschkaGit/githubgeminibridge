@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.5
+// @version      3.1.6
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -201,7 +201,9 @@
     branch: "main",
     targetBranch: "",
     includePaths: [],
+    onlyIncludePaths: true,
     includeFiles: [],
+    onlyIncludeFiles: false,
     persistToGitHub: false,
     // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
     maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
@@ -251,7 +253,9 @@
     const targetBranch = readFlat("target_branch", DEFAULT_HUD_CONFIG.targetBranch ?? "");
     const persistStr = getStoredValue("persist_to_github", "false");
     const includePathsStr = getStoredValue("include_paths", "");
+    const onlyIncludePathsStr = getStoredValue("only_include_paths", "true");
     const includeFilesStr = getStoredValue("include_files", "");
+    const onlyIncludeFilesStr = getStoredValue("only_include_files", "false");
     const includeRecentCommitsStr = getStoredValue("include_recent_commits", "false");
     const onlyLastCommitsStr = getStoredValue("only_last_commits", "false");
     const lastCommitsCountStr = getStoredValue("last_commits_count", String(DEFAULT_LAST_COMMITS_COUNT));
@@ -296,7 +300,9 @@
       branch,
       targetBranch,
       includePaths,
+      onlyIncludePaths: onlyIncludePathsStr !== "false",
       includeFiles,
+      onlyIncludeFiles: onlyIncludeFilesStr === "true",
       persistToGitHub: persistStr === "true",
       maxChunkChars,
       includeRecentCommits,
@@ -335,10 +341,16 @@
     if (cfg.includePaths !== void 0) {
       setStoredValue("include_paths", JSON.stringify(updated.includePaths));
     }
+    if (cfg.onlyIncludePaths !== void 0) {
+      setStoredValue("only_include_paths", updated.onlyIncludePaths ? "true" : "false");
+    }
     if (cfg.includeFiles !== void 0) {
       const normalized = normalizeIncludeFileList(updated.includeFiles);
       setStoredValue("include_files", JSON.stringify(normalized));
       updated.includeFiles = normalized;
+    }
+    if (cfg.onlyIncludeFiles !== void 0) {
+      setStoredValue("only_include_files", updated.onlyIncludeFiles ? "true" : "false");
     }
     if (cfg.maxChunkChars !== void 0) {
       setStoredValue(getMaxChunkCharsStorageKey(detectClientPlatform()), String(updated.maxChunkChars));
@@ -1099,6 +1111,26 @@
   .hud-form-grid {
     display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; align-items: start;
   }
+  .hud-scope-grid {
+    display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr); gap: 10px 12px; align-items: end;
+  }
+  .hud-label-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0;
+  }
+  .hud-label-row .hud-label {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 10px; letter-spacing: 0.2px;
+  }
+  .hud-inline-check {
+    display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; cursor: pointer;
+    font-size: 10px; font-weight: 600; color: #94a3b8; white-space: nowrap; user-select: none;
+  }
+  .hud-inline-check input {
+    margin: 0; cursor: pointer;
+  }
+  .hud-inline-check.warning {
+    color: #fbbf24;
+  }
   .hud-branch-grid {
     display: grid; grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr); gap: 10px 12px; align-items: start;
   }
@@ -1364,13 +1396,24 @@
     branchGrid.appendChild(branchRow);
     branchGrid.appendChild(targetBranchRow);
     body.appendChild(branchGrid);
-    const scopeGrid = createHudElement("div", "hud-form-grid");
+    const scopeGrid = createHudElement("div", "hud-scope-grid");
     const pathsRow = createHudElement("div", "hud-form-row");
-    const pathsLabel = createHudElement("span", "hud-label", "Include Paths (comma-separated, optional)");
+    const pathsHeader = createHudElement("div", "hud-label-row");
+    const pathsLabel = createHudElement("span", "hud-label", "Include Paths");
+    pathsLabel.title = "Include Paths (comma-separated, optional; prefix with ! to exclude)";
+    const onlyIncludePathsLabel = createHudElement("label", "hud-inline-check");
+    const onlyIncludePathsCheck = createHudElement("input");
+    onlyIncludePathsCheck.type = "checkbox";
+    onlyIncludePathsCheck.checked = config.onlyIncludePaths !== false;
+    onlyIncludePathsLabel.title = onlyIncludePathsCheck.checked ? "Exclusive folder filter: mix only files inside Include Paths (intersects Only Last Commits)" : "Additive folders: add positive Include Paths on top of repo / Only Last Commits";
+    onlyIncludePathsLabel.appendChild(onlyIncludePathsCheck);
+    onlyIncludePathsLabel.appendChild(createHudElement("span", void 0, "Only these folders"));
+    pathsHeader.appendChild(pathsLabel);
+    pathsHeader.appendChild(onlyIncludePathsLabel);
     const includePathsInput = createHudElement("input", "hud-input");
     includePathsInput.placeholder = "e.g. src/, packages/edge-worker/";
     includePathsInput.value = (config.includePaths || []).join(", ");
-    pathsRow.appendChild(pathsLabel);
+    pathsRow.appendChild(pathsHeader);
     pathsRow.appendChild(includePathsInput);
     const limits = getActivePlatformLimits();
     const maxChunkRow = createHudElement("div", "hud-form-row");
@@ -1390,11 +1433,26 @@
     scopeGrid.appendChild(maxChunkRow);
     body.appendChild(scopeGrid);
     const includeFilesRow = createHudElement("div", "hud-form-row");
+    const includeFilesHeader = createHudElement("div", "hud-label-row");
     const includeFilesLabel = createHudElement("span", "hud-label", "Additional Files (comma-separated, exact paths)");
+    includeFilesLabel.title = "Additional Files (comma-separated, exact paths)";
+    const initialEmptyFilesWarning = config.onlyIncludeFiles === true && (!config.includeFiles || config.includeFiles.length === 0);
+    const onlyIncludeFilesLabel = createHudElement(
+      "label",
+      initialEmptyFilesWarning ? "hud-inline-check warning" : "hud-inline-check"
+    );
+    const onlyIncludeFilesCheck = createHudElement("input");
+    onlyIncludeFilesCheck.type = "checkbox";
+    onlyIncludeFilesCheck.checked = config.onlyIncludeFiles === true;
+    onlyIncludeFilesLabel.title = initialEmptyFilesWarning ? '\u26A0\uFE0F Additional Files is empty \u2014 "Only these files" has no effect until you enter at least one exact file path' : onlyIncludeFilesCheck.checked ? 'Mix only Additional Files (or union with Include Paths if "Only these folders" is also checked)' : "Additive files: force-include Additional Files alongside the rest of the mix (bypasses .repomixignore)";
+    onlyIncludeFilesLabel.appendChild(onlyIncludeFilesCheck);
+    onlyIncludeFilesLabel.appendChild(createHudElement("span", void 0, "Only these files"));
+    includeFilesHeader.appendChild(includeFilesLabel);
+    includeFilesHeader.appendChild(onlyIncludeFilesLabel);
     const includeFilesInput = createHudElement("input", "hud-input");
     includeFilesInput.placeholder = "e.g. README.md, shared/types.ts";
     includeFilesInput.value = (config.includeFiles || []).join(", ");
-    includeFilesRow.appendChild(includeFilesLabel);
+    includeFilesRow.appendChild(includeFilesHeader);
     includeFilesRow.appendChild(includeFilesInput);
     body.appendChild(includeFilesRow);
     const workerUrlRow = createHudElement("div", "hud-form-row");
@@ -1434,7 +1492,11 @@
       targetBranchInput,
       mergeBranchBtn,
       includePathsInput,
+      onlyIncludePathsCheck,
+      onlyIncludePathsLabel,
       includeFilesInput,
+      onlyIncludeFilesCheck,
+      onlyIncludeFilesLabel,
       maxChunkCharsInput,
       workerUrlInput,
       secretInput,
@@ -1964,6 +2026,22 @@
         dom.targetBranchInput.value = config.targetBranch || "";
       }
     };
+    const syncScopeCheckTooltips = () => {
+      const onlyPaths = config.onlyIncludePaths !== false;
+      const onlyFiles = config.onlyIncludeFiles === true;
+      const liveFiles = normalizeIncludeFileList(
+        dom.includeFilesInput ? dom.includeFilesInput.value : config.includeFiles
+      );
+      const hasFiles = liveFiles.length > 0;
+      const emptyFilesWarning = onlyFiles && !hasFiles;
+      if (dom.onlyIncludePathsLabel) {
+        dom.onlyIncludePathsLabel.title = onlyPaths ? onlyFiles ? "Exclusive union: mix only Include Paths folders OR Additional Files (folders still intersect Only Last Commits)" : "Exclusive folder filter: mix only files inside Include Paths (intersects Only Last Commits)" : onlyFiles && hasFiles ? 'Additive folders bypassed while "Only these files" is active' : "Additive folders: add positive Include Paths on top of repo / Only Last Commits (negative ! rules still exclude)";
+      }
+      if (dom.onlyIncludeFilesLabel) {
+        dom.onlyIncludeFilesLabel.classList?.toggle("warning", emptyFilesWarning);
+        dom.onlyIncludeFilesLabel.title = emptyFilesWarning ? '\u26A0\uFE0F Additional Files is empty \u2014 "Only these files" has no effect until you enter at least one exact file path' : onlyFiles ? onlyPaths ? "Union mode: mix only Additional Files + Include Paths folders (bypasses .repomixignore for Additional Files; falls back to Additional Files only if Include Paths is empty)" : "Files-only mode: mix strictly Additional Files (bypasses Include Paths, Only Last Commits, and .repomixignore)" : "Additive files: force-include Additional Files alongside the rest of the mix (bypasses .repomixignore)";
+      }
+    };
     dom.includePathsInput.onchange = () => {
       try {
         const raw = dom.includePathsInput.value.trim();
@@ -1971,22 +2049,41 @@
         const saved = saveHudConfig({ includePaths: paths });
         config.includePaths = saved.includePaths;
         dom.includePathsInput.value = saved.includePaths.join(", ");
+        syncScopeCheckTooltips();
       } catch (e) {
         alert(e.message);
         dom.includePathsInput.value = (config.includePaths || []).join(", ");
       }
     };
+    if (dom.onlyIncludePathsCheck) {
+      dom.onlyIncludePathsCheck.onchange = () => {
+        config.onlyIncludePaths = dom.onlyIncludePathsCheck.checked;
+        saveHudConfig({ onlyIncludePaths: config.onlyIncludePaths });
+        syncScopeCheckTooltips();
+      };
+    }
     dom.includeFilesInput.onchange = () => {
       try {
         const normalized = normalizeIncludeFileList(dom.includeFilesInput.value);
         const saved = saveHudConfig({ includeFiles: normalized });
         config.includeFiles = saved.includeFiles;
         dom.includeFilesInput.value = saved.includeFiles.join(", ");
+        syncScopeCheckTooltips();
       } catch (e) {
         alert(e.message);
         dom.includeFilesInput.value = (config.includeFiles || []).join(", ");
+        syncScopeCheckTooltips();
       }
     };
+    dom.includeFilesInput?.addEventListener?.("input", syncScopeCheckTooltips);
+    if (dom.onlyIncludeFilesCheck) {
+      dom.onlyIncludeFilesCheck.onchange = () => {
+        config.onlyIncludeFiles = dom.onlyIncludeFilesCheck.checked;
+        saveHudConfig({ onlyIncludeFiles: config.onlyIncludeFiles });
+        syncScopeCheckTooltips();
+      };
+    }
+    syncScopeCheckTooltips();
     dom.maxChunkCharsInput.onchange = () => {
       const limits = getActivePlatformLimits();
       try {
@@ -3103,7 +3200,9 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
       branch: req?.branch || cfg.branch,
       includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : void 0),
+      onlyIncludePaths: req?.onlyIncludePaths ?? cfg.onlyIncludePaths ?? true,
       includeFiles: effectiveIncludeFiles && effectiveIncludeFiles.length > 0 ? effectiveIncludeFiles : void 0,
+      onlyIncludeFiles: req?.onlyIncludeFiles ?? cfg.onlyIncludeFiles ?? false,
       persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
       clientPlatform,
       maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== limits.defaultChars ? cfg.maxChunkChars : void 0),

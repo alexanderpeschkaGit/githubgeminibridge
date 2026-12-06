@@ -3272,6 +3272,17 @@ function expandRelatedPaths(changedPaths) {
 }
 
 // packages/edge-worker/src/modules/mixerTarFilters.ts
+function isFilesOnlyScopeActive(includePaths, includeFiles, options) {
+  if (options?.onlyIncludeFiles !== true || !includeFiles || includeFiles.size === 0) {
+    return false;
+  }
+  const onlyIncludePaths = options?.onlyIncludePaths !== false;
+  if (!onlyIncludePaths) {
+    return true;
+  }
+  const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
+  return positiveIncludes.length === 0;
+}
 var TarScanError = class extends Error {
   headOid;
   constructor(message, headOid) {
@@ -3310,7 +3321,7 @@ function isDefaultIgnoredPath(normalizedPath) {
   }
   return false;
 }
-function matchesSelectionFilters(normalizedPath, includePaths, onlyPaths, includeFiles) {
+function matchesSelectionFilters(normalizedPath, includePaths, onlyPaths, includeFiles, options) {
   const canonical = normalizeRepoPath(normalizedPath);
   if (!canonical) {
     return false;
@@ -3318,19 +3329,27 @@ function matchesSelectionFilters(normalizedPath, includePaths, onlyPaths, includ
   if (hasRepoPathIgnoreCase(includeFiles, canonical)) {
     return true;
   }
-  if (includePaths && includePaths.length > 0) {
-    const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
-    if (negativeExcludes.length > 0 && matchesIgnorePattern(canonical, negativeExcludes)) {
-      return false;
-    }
-    if (positiveIncludes.length > 0 && !positiveIncludes.some((prefix) => canonical.startsWith(prefix))) {
-      return false;
-    }
+  if (isFilesOnlyScopeActive(includePaths, includeFiles, options)) {
+    return false;
   }
-  if (onlyPaths && onlyPaths.size > 0) {
-    if (!onlyPaths.has(canonical)) {
+  const onlyIncludePaths = options?.onlyIncludePaths !== false;
+  const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
+  if (negativeExcludes.length > 0 && matchesIgnorePattern(canonical, negativeExcludes)) {
+    return false;
+  }
+  const hasPositiveIncludes = positiveIncludes.length > 0;
+  const matchesPositive = hasPositiveIncludes && positiveIncludes.some((prefix) => canonical.startsWith(prefix));
+  const hasOnlyPaths = Boolean(onlyPaths && onlyPaths.size > 0);
+  const matchesOnly = hasOnlyPaths && onlyPaths.has(canonical);
+  if (onlyIncludePaths) {
+    if (hasPositiveIncludes && !matchesPositive) {
       return false;
     }
+    if (hasOnlyPaths && !matchesOnly) {
+      return false;
+    }
+  } else if (hasOnlyPaths && !matchesOnly && !matchesPositive) {
+    return false;
   }
   return true;
 }
@@ -3351,28 +3370,31 @@ function shouldSkipTarEntry(relPath, size, typeflag, includePaths, onlyPaths, in
     return { skip: true, reason: "GENERATED_BUNDLE" };
   }
   if (!explicitlyIncluded) {
+    if (isFilesOnlyScopeActive(includePaths, includeFiles, options)) {
+      return { skip: true, reason: "NOT_INCLUDED" };
+    }
     if (isDefaultIgnoredPath(normalized)) {
       return { skip: true, reason: "IGNORED_PATH" };
     }
-    if (includePaths && includePaths.length > 0) {
-      if (!isActiveIgnoreConfig) {
-        const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
-        if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
-          return { skip: true, reason: "IGNORED_PATH" };
-        }
-        if (positiveIncludes.length > 0) {
-          const isIncluded = positiveIncludes.some((prefix) => normalized.startsWith(prefix));
-          if (!isIncluded) {
-            return { skip: true, reason: "NOT_INCLUDED" };
-          }
-        }
+    if (!isActiveIgnoreConfig) {
+      const onlyIncludePaths = options?.onlyIncludePaths !== false;
+      const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
+      if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
+        return { skip: true, reason: "IGNORED_PATH" };
       }
-    }
-    if (onlyPaths && onlyPaths.size > 0) {
-      if (!isActiveIgnoreConfig) {
-        if (!onlyPaths.has(normalized) && !(options?.matchRelatedTest && options.matchRelatedTest(normalized) > 0)) {
+      const hasPositiveIncludes = positiveIncludes.length > 0;
+      const matchesPositive = hasPositiveIncludes && positiveIncludes.some((prefix) => normalized.startsWith(prefix));
+      const hasOnlyPaths = Boolean(onlyPaths && onlyPaths.size > 0);
+      const matchesOnly = hasOnlyPaths && (onlyPaths.has(normalized) || onlyPaths.has(canonicalPath) || Boolean(options?.matchRelatedTest && options.matchRelatedTest(normalized) > 0));
+      if (onlyIncludePaths) {
+        if (hasPositiveIncludes && !matchesPositive) {
           return { skip: true, reason: "NOT_INCLUDED" };
         }
+        if (hasOnlyPaths && !matchesOnly) {
+          return { skip: true, reason: "NOT_INCLUDED" };
+        }
+      } else if (hasOnlyPaths && !matchesOnly && !matchesPositive) {
+        return { skip: true, reason: "NOT_INCLUDED" };
       }
     }
   }
@@ -3577,7 +3599,11 @@ async function scanTarGzipStream(stream, includePaths, options) {
   const skippedFiles = [];
   let totalCollectedBytes = 0;
   const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
-  const pendingIncludes = new Set(positiveIncludes);
+  const filesOnlyActive = isFilesOnlyScopeActive(includePaths, options?.includeFiles, {
+    onlyIncludePaths: options?.onlyIncludePaths,
+    onlyIncludeFiles: options?.onlyIncludeFiles
+  });
+  const pendingIncludes = new Set(filesOnlyActive ? [] : positiveIncludes);
   try {
     while (!tarReader.eof) {
       const hasHeader = await tarReader.fillTo(512);
@@ -3653,6 +3679,8 @@ async function scanTarGzipStream(stream, includePaths, options) {
         {
           disableRepomixIgnore: options?.disableRepomixIgnore,
           disableRepomixIgnoreCf: options?.disableRepomixIgnoreCf,
+          onlyIncludePaths: options?.onlyIncludePaths,
+          onlyIncludeFiles: options?.onlyIncludeFiles,
           matchRelatedTest: options?.matchRelatedTest
         }
       );
@@ -3668,7 +3696,8 @@ async function scanTarGzipStream(stream, includePaths, options) {
       }
       const isIgnoreConfig = isActiveIgnoreConfig(relPath);
       const canonicalPath = normalizeRepoPath(relPath);
-      const relatedTestScore = !isIgnoreConfig && !isExplicitlyIncluded(relPath) && options?.onlyPaths && options.onlyPaths.size > 0 && !options.onlyPaths.has(canonicalPath) && options.matchRelatedTest ? options.matchRelatedTest(canonicalPath) : 0;
+      const includedByAdditiveFolder = options?.onlyIncludePaths === false && positiveIncludes.length > 0 && positiveIncludes.some((prefix2) => canonicalPath.startsWith(prefix2));
+      const relatedTestScore = !isIgnoreConfig && !isExplicitlyIncluded(relPath) && !includedByAdditiveFolder && options?.onlyPaths && options.onlyPaths.size > 0 && !options.onlyPaths.has(canonicalPath) && options.matchRelatedTest ? options.matchRelatedTest(canonicalPath) : 0;
       let evictRelatedIdx = -1;
       let evictRelatedBytes = 0;
       if (relatedTestScore > 0 && relatedTestCandidates.length >= MAX_RELATED_TEST_SCAN_CANDIDATES) {
@@ -3713,7 +3742,10 @@ async function scanTarGzipStream(stream, includePaths, options) {
             }
           }
         }
-        if (!matchesSelectionFilters(relPath, includePaths, options?.onlyPaths, options?.includeFiles)) {
+        if (!matchesSelectionFilters(relPath, includePaths, options?.onlyPaths, options?.includeFiles, {
+          onlyIncludePaths: options?.onlyIncludePaths,
+          onlyIncludeFiles: options?.onlyIncludeFiles
+        })) {
           continue;
         }
       }
@@ -3910,7 +3942,7 @@ function filterAndSortDiffEntries(files, options) {
       if (negativeExcludes.length > 0 && matchesIgnorePattern(path, negativeExcludes)) {
         continue;
       }
-      if (positiveIncludes.length > 0 && !positiveIncludes.some((prefix) => path.startsWith(prefix))) {
+      if (options.onlyIncludePaths !== false && positiveIncludes.length > 0 && !positiveIncludes.some((prefix) => path.startsWith(prefix))) {
         continue;
       }
       if (options.ignorePatterns && options.ignorePatterns.length > 0 && matchesIgnorePattern(path, options.ignorePatterns)) {
@@ -4084,6 +4116,7 @@ function buildScopedDiffXmlForMix(params) {
     maxChars: diffBudget.maxChars,
     maxFileChars: diffBudget.maxFileChars,
     includePaths: request.includePaths,
+    onlyIncludePaths: request.onlyIncludePaths,
     includeFiles: params.includeFiles,
     ignorePatterns: params.ignorePatterns,
     isDefaultIgnored: params.isDefaultIgnored
@@ -4935,11 +4968,13 @@ function computeMissingIncludeFiles(requestedIncludeFiles, files, skippedFiles) 
     return !includedPaths.has(lower) && !skippedPaths.has(lower);
   });
 }
-function countSurvivingChangedFiles(files, changedSet, includeFileSet) {
+function countSurvivingChangedFiles(files, changedSet, includeFileSet, additiveIncludePrefixes) {
   return files.filter((file) => {
     if (!isIncludableMixFile(file.path, includeFileSet)) return false;
     const canonical = normalizeRepoPath(file.path);
-    return changedSet.has(canonical) || hasRepoPathIgnoreCase(includeFileSet, canonical);
+    return changedSet.has(canonical) || hasRepoPathIgnoreCase(includeFileSet, canonical) || Boolean(
+      additiveIncludePrefixes && additiveIncludePrefixes.length > 0 && additiveIncludePrefixes.some((prefix) => canonical.startsWith(prefix))
+    );
   }).length;
 }
 function countSurvivingRelatedFiles(includableFiles, relatedSet, changedSet) {
@@ -5361,7 +5396,13 @@ async function handleMixRequest(req, githubToken) {
   }
   const resolvedBranch = normalizeMixBranch(req.branch);
   const { requestedIncludeFiles, includeFileSet } = buildIncludeFileScope(req.includeFiles);
-  const onlyLastCommits = req.onlyLastCommits === true;
+  const onlyIncludePaths = req.onlyIncludePaths !== false;
+  const onlyIncludeFiles = req.onlyIncludeFiles === true;
+  const filesOnlyActive = isFilesOnlyScopeActive(req.includePaths, includeFileSet, {
+    onlyIncludePaths,
+    onlyIncludeFiles
+  });
+  const onlyLastCommits = req.onlyLastCommits === true && !filesOnlyActive;
   const includeDiffs = req.includeDiffs === true && onlyLastCommits;
   const includeRelatedFiles = req.includeRelatedFiles === true && onlyLastCommits;
   const requestedOnlyCount = clampLastCommitsCount(req.recentCommitsCount);
@@ -5441,6 +5482,8 @@ async function handleMixRequest(req, githubToken) {
       disableRepomixIgnoreCf: req.disableRepomixIgnoreCf === true,
       onlyPaths,
       includeFiles: includeFileSet,
+      onlyIncludePaths,
+      onlyIncludeFiles,
       matchRelatedTest: relatedTestMatcher
     });
   } catch (err) {
@@ -5471,7 +5514,13 @@ async function handleMixRequest(req, githubToken) {
     }
   }
   if (onlyLastCommits && onlyPaths && changedSet) {
-    const survivingChangedCount = countSurvivingChangedFiles(files, changedSet, includeFileSet);
+    const additiveIncludePrefixes = !onlyIncludePaths ? partitionIncludeExcludePaths(req.includePaths).positiveIncludes : void 0;
+    const survivingChangedCount = countSurvivingChangedFiles(
+      files,
+      changedSet,
+      includeFileSet,
+      additiveIncludePrefixes
+    );
     if (survivingChangedCount === 0) {
       return buildMixErrorResponse(
         `Only Last Commits mode matched ${changedSet.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,
@@ -6409,7 +6458,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "3.1.5",
+        version: "3.1.6",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))

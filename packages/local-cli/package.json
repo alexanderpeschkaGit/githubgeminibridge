@@ -1,6 +1,6 @@
 {
   "name": "gemini-bridge-local-cli",
-  "version": "3.1.5",
+  "version": "3.1.6",
   "description": "Local CLI runner for Gemini Git Bridge with in-memory preflight validation",
   "type": "module",
   "main": "dist/cli.mjs",
