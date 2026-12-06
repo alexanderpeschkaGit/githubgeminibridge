@@ -5606,6 +5606,301 @@ async function handleMixRequest(req, githubToken) {
   };
 }
 
+// packages/edge-worker/src/modules/merger.ts
+var FORBIDDEN_MERGE_PATTERNS = [
+  /(^|\/)server\.mjs$/,
+  /^package\.json$/,
+  /(^|\/)dist\//,
+  /^gemini-bridge\.user\.js$/,
+  /^public\/assets\/aistudio\//,
+  /^scripts\/dev-server/,
+  /^scripts\/hud-preview-entry\.mjs$/
+];
+var INVALID_BRANCH_PATTERN = /(?:^\/|\/$|\/\/|\.\.|[\s~^:?*[\]\\]|\u0000)/;
+var SAFE_REPO_SEGMENT_PATTERN = /^[a-zA-Z0-9._-]+$/;
+function normalizeMergeBranch(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.trim().replace(/^refs\/heads\//, "").trim();
+}
+function isValidBranchName(branch) {
+  if (!branch || branch.length > 255) return false;
+  if (INVALID_BRANCH_PATTERN.test(branch)) return false;
+  for (let i = 0; i < branch.length; i++) {
+    if (branch.charCodeAt(i) < 32 || branch.charCodeAt(i) === 127) return false;
+  }
+  return true;
+}
+function encodeBranchPath(branch) {
+  return branch.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+}
+function normalizeAuditPath(rawPath) {
+  return rawPath.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+}
+function findForbiddenMergeFiles(files) {
+  const seen = /* @__PURE__ */ new Set();
+  const forbidden = [];
+  for (const entry of files) {
+    if (!entry) continue;
+    const candidates = [entry.filename, entry.previous_filename];
+    for (const candidate of candidates) {
+      if (typeof candidate !== "string" || !candidate.trim()) continue;
+      const normalized = normalizeAuditPath(candidate.trim());
+      if (!normalized || seen.has(normalized)) continue;
+      if (FORBIDDEN_MERGE_PATTERNS.some((rx) => rx.test(normalized))) {
+        seen.add(normalized);
+        forbidden.push(normalized);
+      }
+    }
+  }
+  return forbidden;
+}
+function buildGithubHeaders(githubToken, includeJsonBody = false) {
+  const headers = {
+    "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
+    "Authorization": `Bearer ${githubToken}`,
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+  if (includeJsonBody) {
+    headers["Content-Type"] = "application/json";
+  }
+  return headers;
+}
+function extractApiMessage(bodyText) {
+  if (!bodyText) return "";
+  try {
+    const parsed = JSON.parse(bodyText);
+    const main = typeof parsed?.message === "string" ? parsed.message.trim() : "";
+    const extra = Array.isArray(parsed?.errors) ? parsed.errors.map((e) => typeof e?.message === "string" ? e.message.trim() : "").filter(Boolean).join("; ") : "";
+    if (main && extra) return `${main} (${extra})`;
+    if (main) return main;
+  } catch {
+  }
+  return bodyText.slice(0, 240).trim();
+}
+async function findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch, headers) {
+  const listUrl = `${repoApiBase}/pulls?state=open&head=${encodeURIComponent(`${owner}:${targetBranch}`)}&base=${encodeURIComponent(baseBranch)}&per_page=10`;
+  const res = await fetch(listUrl, { method: "GET", headers });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`GitHub REST list pulls HTTP error ${res.status}: ${extractApiMessage(text) || res.statusText}`);
+  }
+  const data = await res.json().catch(() => null);
+  if (!Array.isArray(data)) return null;
+  for (const item of data) {
+    if (typeof item?.number === "number" && Number.isInteger(item.number) && item.number > 0) {
+      const url = typeof item.html_url === "string" ? item.html_url : "";
+      return { number: item.number, url };
+    }
+  }
+  return null;
+}
+async function handleMergeRequest(req, githubToken) {
+  if (!req || typeof req !== "object") {
+    return { status: "ERROR", errorMessage: "Missing merge request body." };
+  }
+  const rawRepo = typeof req.repo === "string" ? req.repo.trim() : "";
+  if (!rawRepo) {
+    return { status: "ERROR", errorMessage: 'Missing required field: "repo".' };
+  }
+  let owner = "";
+  let repo = "";
+  try {
+    const parsed = parseRepoOwner(rawRepo);
+    owner = parsed.owner;
+    repo = parsed.repo;
+  } catch (err) {
+    return { status: "ERROR", errorMessage: err?.message || "Invalid repository format." };
+  }
+  if (!SAFE_REPO_SEGMENT_PATTERN.test(owner) || !SAFE_REPO_SEGMENT_PATTERN.test(repo)) {
+    return {
+      status: "ERROR",
+      errorMessage: `Invalid repository format "${rawRepo}". Expected "owner/repo".`
+    };
+  }
+  const baseBranch = normalizeMergeBranch(req.baseBranch);
+  const targetBranch = normalizeMergeBranch(req.targetBranch);
+  if (!baseBranch) {
+    return { status: "ERROR", errorMessage: 'Missing required field: "baseBranch".' };
+  }
+  if (!targetBranch) {
+    return { status: "ERROR", errorMessage: 'Missing required field: "targetBranch".' };
+  }
+  if (!isValidBranchName(baseBranch) || !isValidBranchName(targetBranch)) {
+    return { status: "ERROR", errorMessage: "Invalid branch name provided for baseBranch or targetBranch." };
+  }
+  if (baseBranch === targetBranch) {
+    return {
+      status: "ERROR",
+      errorMessage: `baseBranch and targetBranch must be different (both are "${baseBranch}").`
+    };
+  }
+  const repoSlug = `${owner}/${repo}`;
+  const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const readHeaders = buildGithubHeaders(githubToken, false);
+  const writeHeaders = buildGithubHeaders(githubToken, true);
+  try {
+    const compareUrl = `${repoApiBase}/compare/${encodeBranchPath(baseBranch)}...${encodeBranchPath(targetBranch)}?per_page=300`;
+    const compareRes = await fetch(compareUrl, { method: "GET", headers: readHeaders });
+    if (!compareRes.ok) {
+      const errBody = await compareRes.text().catch(() => "");
+      if (compareRes.status === 404) {
+        return {
+          status: "ERROR",
+          errorMessage: `Could not compare "${baseBranch}...${targetBranch}" in ${repoSlug} (branch or repository not found).`
+        };
+      }
+      const detail = extractApiMessage(errBody) || compareRes.statusText;
+      const classified = classifyGitHubError(
+        new Error(`GitHub REST compare HTTP error ${compareRes.status}: ${detail}`),
+        { repo: repoSlug, branch: targetBranch }
+      );
+      return { status: "ERROR", errorMessage: classified.message };
+    }
+    const compareData = await compareRes.json().catch(() => null);
+    const files = Array.isArray(compareData?.files) ? compareData.files : [];
+    const changedFileCount = files.length;
+    if (changedFileCount === 0) {
+      return {
+        status: "NO_CHANGES_NEEDED",
+        changedFileCount: 0
+      };
+    }
+    const forbiddenFiles = findForbiddenMergeFiles(files);
+    if (forbiddenFiles.length > 0) {
+      return {
+        status: "PREFLIGHT_FAILED",
+        forbiddenFiles,
+        changedFileCount,
+        errorMessage: `Blocked forbidden file(s) from merging into "${baseBranch}": ${forbiddenFiles.join(", ")}`
+      };
+    }
+    if (req.dryRun === true) {
+      return {
+        status: "VALIDATED",
+        changedFileCount
+      };
+    }
+    const customTitle = typeof req.title === "string" ? req.title.trim() : "";
+    const effectiveTitle = customTitle || `Merge ${targetBranch} into ${baseBranch}`;
+    let pr = await findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch, readHeaders);
+    if (!pr) {
+      const createRes = await fetch(`${repoApiBase}/pulls`, {
+        method: "POST",
+        headers: writeHeaders,
+        body: JSON.stringify({
+          title: effectiveTitle,
+          head: targetBranch,
+          base: baseBranch,
+          body: "Automated Squash & Merge via Cloudflare Edge Bridge."
+        })
+      });
+      if (createRes.ok) {
+        const created = await createRes.json().catch(() => null);
+        if (typeof created?.number === "number" && created.number > 0) {
+          pr = {
+            number: created.number,
+            url: typeof created.html_url === "string" ? created.html_url : `https://github.com/${owner}/${repo}/pull/${created.number}`
+          };
+        }
+      } else if (createRes.status === 422) {
+        pr = await findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch, readHeaders);
+        if (!pr) {
+          const errBody = await createRes.text().catch(() => "");
+          return {
+            status: "ERROR",
+            changedFileCount,
+            errorMessage: `Failed to create Pull Request for "${targetBranch}" -> "${baseBranch}": ${extractApiMessage(errBody) || createRes.statusText}`
+          };
+        }
+      } else {
+        const errBody = await createRes.text().catch(() => "");
+        const detail = extractApiMessage(errBody) || createRes.statusText;
+        const classified = classifyGitHubError(
+          new Error(`GitHub REST create PR HTTP error ${createRes.status}: ${detail}`),
+          { repo: repoSlug, branch: baseBranch }
+        );
+        return {
+          status: "ERROR",
+          changedFileCount,
+          errorMessage: classified.message
+        };
+      }
+    }
+    if (!pr) {
+      return {
+        status: "ERROR",
+        changedFileCount,
+        errorMessage: `Unable to resolve Pull Request number for "${targetBranch}" -> "${baseBranch}".`
+      };
+    }
+    const pullRequestUrl = pr.url || `https://github.com/${owner}/${repo}/pull/${pr.number}`;
+    const mergePayload = { merge_method: "squash" };
+    if (customTitle) {
+      mergePayload.commit_title = customTitle;
+    }
+    const mergeRes = await fetch(`${repoApiBase}/pulls/${pr.number}/merge`, {
+      method: "PUT",
+      headers: writeHeaders,
+      body: JSON.stringify(mergePayload)
+    });
+    if (mergeRes.status === 405 || mergeRes.status === 409) {
+      const errBody = await mergeRes.text().catch(() => "");
+      const detail = extractApiMessage(errBody) || "Pull Request is not mergeable or has conflicts.";
+      return {
+        status: "GIT_CONFLICT",
+        pullRequestNumber: pr.number,
+        pullRequestUrl,
+        changedFileCount,
+        errorMessage: `Merge conflict on PR #${pr.number}: ${detail}`
+      };
+    }
+    if (!mergeRes.ok) {
+      const errBody = await mergeRes.text().catch(() => "");
+      const detail = extractApiMessage(errBody) || mergeRes.statusText;
+      const classified = classifyGitHubError(
+        new Error(`GitHub REST merge PR HTTP error ${mergeRes.status}: ${detail}`),
+        { repo: repoSlug, branch: baseBranch }
+      );
+      return {
+        status: "ERROR",
+        pullRequestNumber: pr.number,
+        pullRequestUrl,
+        changedFileCount,
+        errorMessage: classified.message
+      };
+    }
+    const mergeData = await mergeRes.json().catch(() => null);
+    const mergeCommitOid = typeof mergeData?.sha === "string" && mergeData.sha.trim() ? mergeData.sha.trim() : void 0;
+    let branchDeleted = false;
+    if (req.deleteBranch !== false) {
+      try {
+        const delUrl = `${repoApiBase}/git/refs/heads/${encodeBranchPath(targetBranch)}`;
+        const delRes = await fetch(delUrl, { method: "DELETE", headers: readHeaders });
+        if (delRes.ok || delRes.status === 404 || delRes.status === 422) {
+          branchDeleted = true;
+        }
+      } catch {
+        branchDeleted = false;
+      }
+    }
+    return {
+      status: "MERGED",
+      mergeCommitOid,
+      pullRequestNumber: pr.number,
+      pullRequestUrl,
+      changedFileCount,
+      branchDeleted
+    };
+  } catch (err) {
+    const classified = classifyGitHubError(err, { repo: repoSlug, branch: targetBranch });
+    return {
+      status: "ERROR",
+      errorMessage: classified.message || "Unexpected error during branch merge."
+    };
+  }
+}
+
 // shared/patchPayloadParser.ts
 function isValidPatchBlock(b) {
   return Boolean(b && typeof b === "object" && typeof b.search === "string" && typeof b.replace === "string");
@@ -6114,7 +6409,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "3.1.4",
+        version: "3.1.5",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))
@@ -6151,6 +6446,13 @@ var index_default = {
         });
         const patchResult = await handlePatchRequest(body, githubToken);
         return jsonResponse(patchResult, patchResult.status === "ERROR" ? 400 : 200);
+      }
+      if (request.method === "POST" && path === "/api/merge") {
+        const body = await request.json().catch(() => {
+          throw new ClientValidationError("Malformed JSON payload");
+        });
+        const mergeResult = await handleMergeRequest(body, githubToken);
+        return jsonResponse(mergeResult, mergeResult.status === "ERROR" ? 400 : 200);
       }
       if (request.method === "POST" && path === "/graphql") {
         const body = await request.json().catch(() => {

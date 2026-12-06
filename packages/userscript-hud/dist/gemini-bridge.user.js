@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.4
+// @version      3.1.5
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1095,9 +1095,19 @@
   .hud-body {
     padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
   }
-  .hud-form-row { display: flex; flex-direction: column; gap: 4px; }
+  .hud-form-row { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .hud-form-grid {
     display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; align-items: start;
+  }
+  .hud-branch-grid {
+    display: grid; grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr); gap: 10px 12px; align-items: start;
+  }
+  .hud-target-branch-combo {
+    display: flex; align-items: stretch; gap: 6px; width: 100%; min-width: 0;
+  }
+  .hud-target-branch-combo .hud-input { flex: 1; min-width: 0; }
+  .hud-merge-btn {
+    flex: 0 0 auto; padding: 6px 8px; font-size: 11px; white-space: nowrap;
   }
   .hud-repo-owner-grid {
     display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); gap: 10px; align-items: start;
@@ -1326,7 +1336,7 @@
     ownerRow.appendChild(ownerInput);
     repoOwnerGrid.appendChild(ownerRow);
     body.appendChild(repoOwnerGrid);
-    const branchGrid = createHudElement("div", "hud-form-grid");
+    const branchGrid = createHudElement("div", "hud-branch-grid");
     const branchRow = createHudElement("div", "hud-form-row");
     const branchLabel = createHudElement("span", "hud-label", "Branch");
     const branchInput = createHudElement("input", "hud-input");
@@ -1335,11 +1345,22 @@
     branchRow.appendChild(branchInput);
     const targetBranchRow = createHudElement("div", "hud-form-row");
     const targetBranchLabel = createHudElement("span", "hud-label", "Target Branch (optional)");
+    const targetBranchCombo = createHudElement("div", "hud-target-branch-combo");
     const targetBranchInput = createHudElement("input", "hud-input");
     targetBranchInput.placeholder = "Same as mix branch (or e.g. preview, feature/...)";
     targetBranchInput.value = config.targetBranch || "";
+    const mergeBranchBtn = createHudElement("button", "hud-btn hud-btn-secondary hud-merge-btn", "\u{1F500} Merge");
+    mergeBranchBtn.type = "button";
+    mergeBranchBtn.setAttribute("aria-label", "Squash and merge target branch into base branch");
+    const initialBase = (config.branch || "").trim().replace(/^refs\/heads\//, "").trim();
+    const initialTarget = (config.targetBranch || "").trim().replace(/^refs\/heads\//, "").trim();
+    const initialCanMerge = Boolean(initialBase && initialTarget && initialTarget !== initialBase) && state.status !== "MIXING" && state.status !== "PATCHING";
+    mergeBranchBtn.disabled = !initialCanMerge;
+    mergeBranchBtn.title = initialCanMerge ? `Squash & Merge "${initialTarget}" into "${initialBase}"` : "Set a Target Branch different from Branch to Squash & Merge";
+    targetBranchCombo.appendChild(targetBranchInput);
+    targetBranchCombo.appendChild(mergeBranchBtn);
     targetBranchRow.appendChild(targetBranchLabel);
-    targetBranchRow.appendChild(targetBranchInput);
+    targetBranchRow.appendChild(targetBranchCombo);
     branchGrid.appendChild(branchRow);
     branchGrid.appendChild(targetBranchRow);
     body.appendChild(branchGrid);
@@ -1411,6 +1432,7 @@
       ownerInput,
       branchInput,
       targetBranchInput,
+      mergeBranchBtn,
       includePathsInput,
       includeFilesInput,
       maxChunkCharsInput,
@@ -2940,223 +2962,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     return false;
   }
 
-  // src/ui/hudRender.ts
-  function formatCompactErrorText(err) {
-    const loc = err.line ? err.column ? `:${err.line}:${err.column}` : `:${err.line}` : "";
-    const blockLabel = typeof err.blockIndex === "number" ? ` (Block ${err.blockIndex}${typeof err.blockCount === "number" ? `/${err.blockCount}` : ""})` : "";
-    const cleanMessage = (err.message || "").replace(/\s*Target snippet:(?:\r?\n| )[\s\S]*?(?=\s*\(Note: target branch\b|$)/i, "").trim();
-    const hintSuffix = err.matchHint ? ` \u2014 ${err.matchHint}` : "";
-    return `[${err.stage}] ${err.file}${loc}${blockLabel}: ${cleanMessage}${hintSuffix}`;
-  }
-  function renderHudState({
-    dom,
-    state,
-    config,
-    updateState,
-    onApplyPatch,
-    onCheckPatch,
-    onMarkQueueSuperseded
-  }) {
-    dom.triggerBadge.className = `hud-trigger-badge ${state.status.toLowerCase()}`;
-    dom.triggerBadge.textContent = state.status;
-    if (dom.triggerDot) {
-      dom.triggerDot.className = `hud-trigger-dot ${state.status.toLowerCase()}`;
-    }
-    dom.trigger.classList?.toggle("active-state", state.status !== "IDLE");
-    const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
-    const repoTip = fullRepo ? `Repository: ${fullRepo}` : "GitHub Repository (owner/repo)";
-    if (dom.repoInput) {
-      dom.repoInput.title = repoTip;
-    }
-    if (dom.inputCombo) {
-      dom.inputCombo.title = repoTip;
-    }
-    dom.trigger.title = fullRepo ? `Gemini Edge HUD (${fullRepo}${config.branch ? ` @ ${config.branch}` : ""})` : "Gemini Edge HUD";
-    if (state.headOid) {
-      dom.oidBadge.textContent = state.headOid;
-      dom.oidBadge.style.color = "#6ee7b7";
-    } else {
-      dom.oidBadge.textContent = "(Not mixed yet)";
-      dom.oidBadge.style.color = "#94a3b8";
-    }
-    if (state.retryCount > 0) {
-      dom.retryIndicator.style.display = "inline-block";
-      dom.retryIndicator.textContent = `Repair #${state.retryCount}`;
-      dom.retryIndicator.title = `Manual repair prompts sent: ${state.retryCount}`;
-    } else {
-      dom.retryIndicator.style.display = "none";
-      dom.retryIndicator.textContent = "";
-      dom.retryIndicator.title = "";
-    }
-    const statusClasses = {
-      ERROR: "error",
-      PREFLIGHT_FAILED: "error",
-      GIT_CONFLICT: "error",
-      COMMITTED: "success",
-      MIXING: "info",
-      PATCHING: "info"
-    };
-    dom.statusBox.className = `hud-status-box ${statusClasses[state.status] || "idle"}`;
-    dom.statusBox.textContent = "";
-    const mainMsg = createHudElement("div", void 0, state.statusMessage);
-    dom.statusBox.appendChild(mainMsg);
-    const isBusy = state.status === "PATCHING" || state.status === "MIXING";
-    if (state.lastErrors && state.lastErrors.length > 0) {
-      const errList = createHudElement("ul");
-      errList.style.cssText = "margin: 6px 0 0 16px; padding: 0; font-size: 11px;";
-      state.lastErrors.forEach((err) => {
-        const li = createHudElement("li", void 0, formatCompactErrorText(err));
-        errList.appendChild(li);
-      });
-      dom.statusBox.appendChild(errList);
-      const healBtn = createHudElement("button", "hud-btn hud-btn-secondary", "\u{1F527} Send Repair Prompt to Chat");
-      healBtn.title = "Insert ground-truth repair prompt into chat composer (manual review & Send required)";
-      healBtn.style.cssText = "margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;";
-      healBtn.disabled = isBusy;
-      healBtn.onclick = () => {
-        if (isBusy) return;
-        const queueTargetFiles = [];
-        for (const p of state.harvestedPatches) {
-          for (const op of p.payload?.patches || []) {
-            if (op.path && !queueTargetFiles.includes(op.path)) queueTargetFiles.push(op.path);
-          }
-        }
-        const targetFiles = state.lastRepairMeta?.targetFiles && state.lastRepairMeta.targetFiles.length > 0 ? state.lastRepairMeta.targetFiles : queueTargetFiles;
-        const result = injectManualRepairPrompt(state.lastErrors, config, state, {
-          targetFiles
-        });
-        if (!result.injected) {
-          updateState({
-            statusMessage: `\u26A0\uFE0F Could not insert repair prompt (${result.reason}): open/focus the chat input and click "\u{1F527} Send Repair Prompt to Chat" again.`
-          });
-          return;
-        }
-        const supersedeIds = state.harvestedPatches.filter((p) => p.reviewStatus !== "revision-pending").map((p) => p.id);
-        if (supersedeIds.length > 0) {
-          onMarkQueueSuperseded?.(supersedeIds);
-        }
-        updateState({
-          retryCount: result.nextRepairCount,
-          statusMessage: `\u{1F527} Repair prompt #${result.nextRepairCount} inserted into chat \u2014 review & press Send to confirm.`
-        });
-      };
-      dom.statusBox.appendChild(healBtn);
-    }
-    const activeCount = activeQueue(state.harvestedPatches).length;
-    const patchCount = state.harvestedPatches.length;
-    if (dom.checkAllBtn && dom.applyAllBtn) {
-      let hintEl = dom.patchQueueEl.parentElement?.querySelector(".hud-queue-hint");
-      if (!hintEl) {
-        hintEl = document.createElement("div");
-        hintEl.className = "hud-queue-hint";
-        hintEl.style.cssText = "color: #94a3b8; font-size: 10px; margin-top: 4px; margin-bottom: 4px;";
-        const queueHeader = dom.patchQueueEl.previousElementSibling;
-        if (queueHeader && queueHeader.parentElement) {
-          queueHeader.parentElement.insertBefore(hintEl, dom.patchQueueEl);
-        }
-      }
-      hintEl.textContent = "Check = this patch only; Check All = complete queue including dependencies.";
-    }
-    if (state.continuationQueue && state.continuationQueue.length > 0) {
-      const limits = getActivePlatformLimits();
-      const nextBatch = state.continuationQueue.slice(0, limits.maxParts);
-      const first = nextBatch[0]?.partIndex ?? limits.maxParts + 1;
-      const last = nextBatch[nextBatch.length - 1]?.partIndex ?? first;
-      const fileCount = nextBatch.reduce((sum, p) => sum + (p.stats?.fileCount ?? 0), 0);
-      const totalRemaining = state.continuationQueue.length;
-      dom.continueMixBtn.style.display = "inline-flex";
-      dom.continueMixBtn.disabled = isBusy;
-      dom.continueMixBtn.textContent = `\u23ED\uFE0F Parts ${first}\u2013${last}`;
-      dom.continueMixBtn.title = `Inject Parts ${first}\u2013${last} (${fileCount} files, ${totalRemaining} part(s) remaining in queue)`;
-    } else {
-      dom.continueMixBtn.style.display = "none";
-    }
-    dom.checkAllBtn.disabled = activeCount === 0 || isBusy;
-    dom.checkAllBtn.textContent = activeCount > 0 ? `\u{1F50D} Check All (${activeCount})` : "\u{1F50D} Check All";
-    dom.checkAllBtn.title = "Check = this patch only (dry-run). Check All = complete queue including dependencies.";
-    dom.applyAllBtn.disabled = activeCount === 0 || isBusy;
-    dom.applyAllBtn.textContent = activeCount > 0 ? `\u26A1 Apply All (${activeCount})` : "\u26A1 Apply All";
-    dom.clearQueueBtn.disabled = patchCount === 0 || isBusy;
-    dom.patchQueueEl.textContent = "";
-    if (state.harvestedPatches.length === 0) {
-      dom.patchQueueEl.appendChild(dom.emptyQueueMsg);
-    } else {
-      state.harvestedPatches.forEach((patch) => {
-        const item = createHudElement("div", "hud-patch-item");
-        if (patch.reviewStatus === "revision-pending") {
-          item.classList.add("hud-patch-item-pending");
-        }
-        const meta = createHudElement("div", "hud-patch-item-meta");
-        const paths = (patch.payload.patches || []).map((p) => p.path);
-        const pathLabel = paths.length > 0 ? paths.join(", ") : patch.commitMessage;
-        const itemTitle = createHudElement(
-          "div",
-          "hud-patch-item-title",
-          `${patch.mode === "v2_json" ? "\u26A1" : "\u{1F4DD}"} ${pathLabel}`
-        );
-        itemTitle.title = pathLabel;
-        const itemSub = createHudElement("div", "hud-patch-item-sub", patch.commitMessage);
-        itemSub.title = patch.commitMessage;
-        meta.appendChild(itemTitle);
-        meta.appendChild(itemSub);
-        if (patch.reviewStatus === "revision-pending") {
-          const pendingNote = createHudElement("div", "hud-patch-item-pending-note", "\u23F8\uFE0F Revision pending \u2014 ignored after reload until restored or replaced");
-          pendingNote.style.cssText = "color: #fbbf24; font-size: 10px; margin-top: 2px;";
-          meta.appendChild(pendingNote);
-        }
-        const actions = createHudElement("div", "hud-patch-item-actions");
-        actions.style.cssText = "display: flex; gap: 4px; flex-wrap: wrap;";
-        if (patch.reviewStatus === "revision-pending") {
-          const restoreBtn = createHudElement("button", "hud-btn hud-btn-secondary", "Restore");
-          restoreBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
-          restoreBtn.disabled = isBusy;
-          restoreBtn.onclick = () => {
-            try {
-              const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
-              restoreRevisionPending(patch.id, scopeKey);
-            } catch {
-            }
-            patch.reviewStatus = "active";
-            updateState({});
-          };
-          actions.appendChild(restoreBtn);
-        } else {
-          const checkBtn = createHudElement("button", "hud-btn hud-btn-secondary", "Check");
-          checkBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
-          checkBtn.title = "Check this patch only (dry-run)";
-          checkBtn.disabled = isBusy;
-          checkBtn.onclick = () => {
-            onCheckPatch?.(patch);
-          };
-          const applyBtn = createHudElement("button", "hud-btn hud-btn-primary", "Apply");
-          applyBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
-          applyBtn.disabled = isBusy;
-          applyBtn.onclick = () => {
-            onApplyPatch(patch);
-          };
-          const reviseBtn = createHudElement("button", "hud-btn hud-btn-secondary", "Revise");
-          reviseBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
-          reviseBtn.disabled = isBusy;
-          reviseBtn.onclick = () => {
-            try {
-              const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
-              markRevisionPending(patch.id, scopeKey, paths.filter(Boolean));
-            } catch {
-            }
-            patch.reviewStatus = "revision-pending";
-            updateState({});
-          };
-          actions.appendChild(checkBtn);
-          actions.appendChild(applyBtn);
-          actions.appendChild(reviseBtn);
-        }
-        item.appendChild(meta);
-        item.appendChild(actions);
-        dom.patchQueueEl.appendChild(item);
-      });
-    }
-  }
-
   // src/services/batchFormula.ts
   function buildBatchFormulaPrompt(config, state) {
     const branchLabel = config.targetBranch?.trim() || config.branch || "main";
@@ -3319,6 +3124,18 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
   async function requestWorkerPatch(cfg, req) {
     const url = `${cfg.workerUrl}/api/patch`;
     return gmRequestJson(url, "POST", cfg.workerSecret, req);
+  }
+  async function requestBranchMerge(cfg, req) {
+    const url = `${cfg.workerUrl}/api/merge`;
+    const payload = {
+      repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
+      baseBranch: (req?.baseBranch ?? cfg.branch ?? "").trim(),
+      targetBranch: (req?.targetBranch ?? cfg.targetBranch ?? "").trim(),
+      ...req?.title !== void 0 ? { title: req.title } : {},
+      ...req?.dryRun !== void 0 ? { dryRun: req.dryRun } : {},
+      ...req?.deleteBranch !== void 0 ? { deleteBranch: req.deleteBranch } : {}
+    };
+    return gmRequestJson(url, "POST", cfg.workerSecret, payload);
   }
   var OID_REGEX2 = /^[0-9a-f]{40}$/i;
   function parseRepoSlug(repo) {
@@ -3533,6 +3350,360 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         statusMessage: injected ? "\u{1F4CB} Injected optimal V2 Batch Formula into chat prompt." : "\u274C Could not find the chat prompt input to inject the Batch Formula."
       });
     };
+    bindMergeAction({ dom, config, state, updateState });
+  }
+  function normalizeBranchForMergeUi(value) {
+    return (value || "").trim().replace(/^refs\/heads\//, "").trim();
+  }
+  function isMergeButtonEnabled(config, status) {
+    if (status === "MIXING" || status === "PATCHING") {
+      return false;
+    }
+    const base = normalizeBranchForMergeUi(config.branch);
+    const target = normalizeBranchForMergeUi(config.targetBranch);
+    return Boolean(base && target && target !== base);
+  }
+  function bindMergeAction({ dom, config, state, updateState }) {
+    if (!dom.mergeBranchBtn) return;
+    const syncMergeBtnFromInputs = () => {
+      const base = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
+      const target = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
+      const enabled = isMergeButtonEnabled({ branch: base, targetBranch: target }, state.status);
+      dom.mergeBranchBtn.disabled = !enabled;
+      dom.mergeBranchBtn.title = enabled ? `Squash & Merge "${target}" into "${base}"` : "Set a Target Branch different from Branch to Squash & Merge";
+    };
+    dom.branchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
+    dom.targetBranchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
+    let isMerging = false;
+    dom.mergeBranchBtn.onclick = async () => {
+      if (isMerging || state.status === "MIXING" || state.status === "PATCHING") return;
+      const baseBranch = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
+      const targetBranch = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
+      if (!isMergeButtonEnabled({ branch: baseBranch, targetBranch }, state.status)) {
+        syncMergeBtnFromInputs();
+        return;
+      }
+      isMerging = true;
+      dom.mergeBranchBtn.disabled = true;
+      try {
+        const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+        updateState({
+          status: "PATCHING",
+          lastErrors: [],
+          statusMessage: `\u23F3 Preflight & Squash-merging "${targetBranch}" into "${baseBranch}"...`
+        });
+        const res = await requestBranchMerge(config, {
+          repo: fullRepo,
+          baseBranch,
+          targetBranch
+        });
+        if (res.status === "MERGED") {
+          if (res.mergeCommitOid) {
+            setSourceHeadOid(config, state, res.mergeCommitOid);
+          }
+          clearTargetOidState(state);
+          config.targetBranch = "";
+          if (dom.targetBranchInput) {
+            dom.targetBranchInput.value = "";
+          }
+          try {
+            saveHudConfig({ targetBranch: "" });
+          } catch {
+          }
+          try {
+            recordFromConfig(config);
+            refreshRepoHistorySelectNow();
+          } catch {
+          }
+          const shortOid = (res.mergeCommitOid || state.headOid || "").slice(0, 7) || "OK";
+          const prLabel = res.pullRequestNumber ? `PR #${res.pullRequestNumber}` : "PR";
+          updateState({
+            status: "COMMITTED",
+            headOid: state.headOid,
+            targetHeadOid: "",
+            targetHeadBranch: "",
+            retryCount: 0,
+            lastErrors: [],
+            lastFileContexts: [],
+            lastRepairMeta: void 0,
+            statusMessage: `\u2705 Squash-merged ${prLabel} into ${baseBranch} (@${shortOid}) \u2014 CI release triggered (click \u27F3 once Actions finish)`
+          });
+          return;
+        }
+        if (res.status === "PREFLIGHT_FAILED") {
+          const blocked = res.forbiddenFiles && res.forbiddenFiles.length > 0 ? res.forbiddenFiles.join(", ") : res.errorMessage || "forbidden files detected";
+          updateState({
+            status: "PREFLIGHT_FAILED",
+            lastErrors: [],
+            statusMessage: `\u{1F6AB} Merge blocked (preflight): forbidden file(s) in "${targetBranch}": ${blocked}`
+          });
+          return;
+        }
+        if (res.status === "GIT_CONFLICT") {
+          const prSuffix = res.pullRequestUrl ? ` | \u{1F517} PR: ${res.pullRequestUrl}` : "";
+          updateState({
+            status: "GIT_CONFLICT",
+            lastErrors: [],
+            statusMessage: `\u26A0\uFE0F Merge conflict merging "${targetBranch}" into "${baseBranch}": ${res.errorMessage || "Resolve conflicts on GitHub and retry."}${prSuffix}`
+          });
+          return;
+        }
+        if (res.status === "NO_CHANGES_NEEDED") {
+          updateState({
+            status: "IDLE",
+            lastErrors: [],
+            statusMessage: `\u2139\uFE0F No changes between "${baseBranch}" and "${targetBranch}" \u2014 nothing to merge.`
+          });
+          return;
+        }
+        if (res.status === "VALIDATED") {
+          updateState({
+            status: "IDLE",
+            lastErrors: [],
+            statusMessage: `\u2705 Merge dry-run passed (${res.changedFileCount ?? 0} changed file(s) ready to merge into "${baseBranch}").`
+          });
+          return;
+        }
+        updateState({
+          status: "ERROR",
+          lastErrors: [],
+          statusMessage: `\u274C Merge error: ${res.errorMessage || "Unknown merge error"}`
+        });
+      } catch (err) {
+        updateState({
+          status: "ERROR",
+          lastErrors: [],
+          statusMessage: `\u274C Merge error: ${err?.message || String(err)}`
+        });
+      } finally {
+        isMerging = false;
+        syncMergeBtnFromInputs();
+      }
+    };
+  }
+
+  // src/ui/hudRender.ts
+  function formatCompactErrorText(err) {
+    const loc = err.line ? err.column ? `:${err.line}:${err.column}` : `:${err.line}` : "";
+    const blockLabel = typeof err.blockIndex === "number" ? ` (Block ${err.blockIndex}${typeof err.blockCount === "number" ? `/${err.blockCount}` : ""})` : "";
+    const cleanMessage = (err.message || "").replace(/\s*Target snippet:(?:\r?\n| )[\s\S]*?(?=\s*\(Note: target branch\b|$)/i, "").trim();
+    const hintSuffix = err.matchHint ? ` \u2014 ${err.matchHint}` : "";
+    return `[${err.stage}] ${err.file}${loc}${blockLabel}: ${cleanMessage}${hintSuffix}`;
+  }
+  function renderHudState({
+    dom,
+    state,
+    config,
+    updateState,
+    onApplyPatch,
+    onCheckPatch,
+    onMarkQueueSuperseded
+  }) {
+    dom.triggerBadge.className = `hud-trigger-badge ${state.status.toLowerCase()}`;
+    dom.triggerBadge.textContent = state.status;
+    if (dom.triggerDot) {
+      dom.triggerDot.className = `hud-trigger-dot ${state.status.toLowerCase()}`;
+    }
+    dom.trigger.classList?.toggle("active-state", state.status !== "IDLE");
+    const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+    const repoTip = fullRepo ? `Repository: ${fullRepo}` : "GitHub Repository (owner/repo)";
+    if (dom.repoInput) {
+      dom.repoInput.title = repoTip;
+    }
+    if (dom.inputCombo) {
+      dom.inputCombo.title = repoTip;
+    }
+    dom.trigger.title = fullRepo ? `Gemini Edge HUD (${fullRepo}${config.branch ? ` @ ${config.branch}` : ""})` : "Gemini Edge HUD";
+    if (state.headOid) {
+      dom.oidBadge.textContent = state.headOid;
+      dom.oidBadge.style.color = "#6ee7b7";
+    } else {
+      dom.oidBadge.textContent = "(Not mixed yet)";
+      dom.oidBadge.style.color = "#94a3b8";
+    }
+    if (state.retryCount > 0) {
+      dom.retryIndicator.style.display = "inline-block";
+      dom.retryIndicator.textContent = `Repair #${state.retryCount}`;
+      dom.retryIndicator.title = `Manual repair prompts sent: ${state.retryCount}`;
+    } else {
+      dom.retryIndicator.style.display = "none";
+      dom.retryIndicator.textContent = "";
+      dom.retryIndicator.title = "";
+    }
+    const statusClasses = {
+      ERROR: "error",
+      PREFLIGHT_FAILED: "error",
+      GIT_CONFLICT: "error",
+      COMMITTED: "success",
+      MIXING: "info",
+      PATCHING: "info"
+    };
+    dom.statusBox.className = `hud-status-box ${statusClasses[state.status] || "idle"}`;
+    dom.statusBox.textContent = "";
+    const mainMsg = createHudElement("div", void 0, state.statusMessage);
+    dom.statusBox.appendChild(mainMsg);
+    const isBusy = state.status === "PATCHING" || state.status === "MIXING";
+    if (state.lastErrors && state.lastErrors.length > 0) {
+      const errList = createHudElement("ul");
+      errList.style.cssText = "margin: 6px 0 0 16px; padding: 0; font-size: 11px;";
+      state.lastErrors.forEach((err) => {
+        const li = createHudElement("li", void 0, formatCompactErrorText(err));
+        errList.appendChild(li);
+      });
+      dom.statusBox.appendChild(errList);
+      const healBtn = createHudElement("button", "hud-btn hud-btn-secondary", "\u{1F527} Send Repair Prompt to Chat");
+      healBtn.title = "Insert ground-truth repair prompt into chat composer (manual review & Send required)";
+      healBtn.style.cssText = "margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;";
+      healBtn.disabled = isBusy;
+      healBtn.onclick = () => {
+        if (isBusy) return;
+        const queueTargetFiles = [];
+        for (const p of state.harvestedPatches) {
+          for (const op of p.payload?.patches || []) {
+            if (op.path && !queueTargetFiles.includes(op.path)) queueTargetFiles.push(op.path);
+          }
+        }
+        const targetFiles = state.lastRepairMeta?.targetFiles && state.lastRepairMeta.targetFiles.length > 0 ? state.lastRepairMeta.targetFiles : queueTargetFiles;
+        const result = injectManualRepairPrompt(state.lastErrors, config, state, {
+          targetFiles
+        });
+        if (!result.injected) {
+          updateState({
+            statusMessage: `\u26A0\uFE0F Could not insert repair prompt (${result.reason}): open/focus the chat input and click "\u{1F527} Send Repair Prompt to Chat" again.`
+          });
+          return;
+        }
+        const supersedeIds = state.harvestedPatches.filter((p) => p.reviewStatus !== "revision-pending").map((p) => p.id);
+        if (supersedeIds.length > 0) {
+          onMarkQueueSuperseded?.(supersedeIds);
+        }
+        updateState({
+          retryCount: result.nextRepairCount,
+          statusMessage: `\u{1F527} Repair prompt #${result.nextRepairCount} inserted into chat \u2014 review & press Send to confirm.`
+        });
+      };
+      dom.statusBox.appendChild(healBtn);
+    }
+    const activeCount = activeQueue(state.harvestedPatches).length;
+    const patchCount = state.harvestedPatches.length;
+    if (dom.checkAllBtn && dom.applyAllBtn) {
+      let hintEl = dom.patchQueueEl.parentElement?.querySelector(".hud-queue-hint");
+      if (!hintEl) {
+        hintEl = document.createElement("div");
+        hintEl.className = "hud-queue-hint";
+        hintEl.style.cssText = "color: #94a3b8; font-size: 10px; margin-top: 4px; margin-bottom: 4px;";
+        const queueHeader = dom.patchQueueEl.previousElementSibling;
+        if (queueHeader && queueHeader.parentElement) {
+          queueHeader.parentElement.insertBefore(hintEl, dom.patchQueueEl);
+        }
+      }
+      hintEl.textContent = "Check = this patch only; Check All = complete queue including dependencies.";
+    }
+    if (state.continuationQueue && state.continuationQueue.length > 0) {
+      const limits = getActivePlatformLimits();
+      const nextBatch = state.continuationQueue.slice(0, limits.maxParts);
+      const first = nextBatch[0]?.partIndex ?? limits.maxParts + 1;
+      const last = nextBatch[nextBatch.length - 1]?.partIndex ?? first;
+      const fileCount = nextBatch.reduce((sum, p) => sum + (p.stats?.fileCount ?? 0), 0);
+      const totalRemaining = state.continuationQueue.length;
+      dom.continueMixBtn.style.display = "inline-flex";
+      dom.continueMixBtn.disabled = isBusy;
+      dom.continueMixBtn.textContent = `\u23ED\uFE0F Parts ${first}\u2013${last}`;
+      dom.continueMixBtn.title = `Inject Parts ${first}\u2013${last} (${fileCount} files, ${totalRemaining} part(s) remaining in queue)`;
+    } else {
+      dom.continueMixBtn.style.display = "none";
+    }
+    if (dom.mergeBranchBtn) {
+      const canMerge = isMergeButtonEnabled(config, state.status);
+      dom.mergeBranchBtn.disabled = !canMerge;
+      const baseLabel = (config.branch || "").trim().replace(/^refs\/heads\//, "").trim();
+      const targetLabel = (config.targetBranch || "").trim().replace(/^refs\/heads\//, "").trim();
+      dom.mergeBranchBtn.title = canMerge ? `Squash & Merge "${targetLabel}" into "${baseLabel}"` : isBusy ? "Busy \u2014 wait for current operation to finish" : "Set a Target Branch different from Branch to Squash & Merge";
+    }
+    dom.checkAllBtn.disabled = activeCount === 0 || isBusy;
+    dom.checkAllBtn.textContent = activeCount > 0 ? `\u{1F50D} Check All (${activeCount})` : "\u{1F50D} Check All";
+    dom.checkAllBtn.title = "Check = this patch only (dry-run). Check All = complete queue including dependencies.";
+    dom.applyAllBtn.disabled = activeCount === 0 || isBusy;
+    dom.applyAllBtn.textContent = activeCount > 0 ? `\u26A1 Apply All (${activeCount})` : "\u26A1 Apply All";
+    dom.clearQueueBtn.disabled = patchCount === 0 || isBusy;
+    dom.patchQueueEl.textContent = "";
+    if (state.harvestedPatches.length === 0) {
+      dom.patchQueueEl.appendChild(dom.emptyQueueMsg);
+    } else {
+      state.harvestedPatches.forEach((patch) => {
+        const item = createHudElement("div", "hud-patch-item");
+        if (patch.reviewStatus === "revision-pending") {
+          item.classList.add("hud-patch-item-pending");
+        }
+        const meta = createHudElement("div", "hud-patch-item-meta");
+        const paths = (patch.payload.patches || []).map((p) => p.path);
+        const pathLabel = paths.length > 0 ? paths.join(", ") : patch.commitMessage;
+        const itemTitle = createHudElement(
+          "div",
+          "hud-patch-item-title",
+          `${patch.mode === "v2_json" ? "\u26A1" : "\u{1F4DD}"} ${pathLabel}`
+        );
+        itemTitle.title = pathLabel;
+        const itemSub = createHudElement("div", "hud-patch-item-sub", patch.commitMessage);
+        itemSub.title = patch.commitMessage;
+        meta.appendChild(itemTitle);
+        meta.appendChild(itemSub);
+        if (patch.reviewStatus === "revision-pending") {
+          const pendingNote = createHudElement("div", "hud-patch-item-pending-note", "\u23F8\uFE0F Revision pending \u2014 ignored after reload until restored or replaced");
+          pendingNote.style.cssText = "color: #fbbf24; font-size: 10px; margin-top: 2px;";
+          meta.appendChild(pendingNote);
+        }
+        const actions = createHudElement("div", "hud-patch-item-actions");
+        actions.style.cssText = "display: flex; gap: 4px; flex-wrap: wrap;";
+        if (patch.reviewStatus === "revision-pending") {
+          const restoreBtn = createHudElement("button", "hud-btn hud-btn-secondary", "Restore");
+          restoreBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
+          restoreBtn.disabled = isBusy;
+          restoreBtn.onclick = () => {
+            try {
+              const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
+              restoreRevisionPending(patch.id, scopeKey);
+            } catch {
+            }
+            patch.reviewStatus = "active";
+            updateState({});
+          };
+          actions.appendChild(restoreBtn);
+        } else {
+          const checkBtn = createHudElement("button", "hud-btn hud-btn-secondary", "Check");
+          checkBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
+          checkBtn.title = "Check this patch only (dry-run)";
+          checkBtn.disabled = isBusy;
+          checkBtn.onclick = () => {
+            onCheckPatch?.(patch);
+          };
+          const applyBtn = createHudElement("button", "hud-btn hud-btn-primary", "Apply");
+          applyBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
+          applyBtn.disabled = isBusy;
+          applyBtn.onclick = () => {
+            onApplyPatch(patch);
+          };
+          const reviseBtn = createHudElement("button", "hud-btn hud-btn-secondary", "Revise");
+          reviseBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
+          reviseBtn.disabled = isBusy;
+          reviseBtn.onclick = () => {
+            try {
+              const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
+              markRevisionPending(patch.id, scopeKey, paths.filter(Boolean));
+            } catch {
+            }
+            patch.reviewStatus = "revision-pending";
+            updateState({});
+          };
+          actions.appendChild(checkBtn);
+          actions.appendChild(applyBtn);
+          actions.appendChild(reviseBtn);
+        }
+        item.appendChild(meta);
+        item.appendChild(actions);
+        dom.patchQueueEl.appendChild(item);
+      });
+    }
   }
 
   // src/services/patchPaths.ts
