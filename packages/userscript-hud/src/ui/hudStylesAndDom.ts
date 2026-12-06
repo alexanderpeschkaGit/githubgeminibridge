@@ -115,9 +115,19 @@ export const HUD_STYLES = `
   .hud-body {
     padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
   }
-  .hud-form-row { display: flex; flex-direction: column; gap: 4px; }
+  .hud-form-row { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .hud-form-grid {
     display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; align-items: start;
+  }
+  .hud-branch-grid {
+    display: grid; grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr); gap: 10px 12px; align-items: start;
+  }
+  .hud-target-branch-combo {
+    display: flex; align-items: stretch; gap: 6px; width: 100%; min-width: 0;
+  }
+  .hud-target-branch-combo .hud-input { flex: 1; min-width: 0; }
+  .hud-merge-btn {
+    flex: 0 0 auto; padding: 6px 8px; font-size: 11px; white-space: nowrap;
   }
   .hud-repo-owner-grid {
     display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); gap: 10px; align-items: start;
@@ -245,6 +255,7 @@ export interface HudDomElements {
   ownerInput: HTMLInputElement;
   branchInput: HTMLInputElement;
   targetBranchInput: HTMLInputElement;
+  mergeBranchBtn: HTMLButtonElement;
   workerUrlInput: HTMLInputElement;
   secretInput: HTMLInputElement;
   includePathsInput: HTMLInputElement;

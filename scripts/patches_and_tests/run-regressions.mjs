@@ -167,6 +167,11 @@ const LOCAL_SUITES = [
     script: 'test-release-workflow.mjs',
     finding: 'Release GitHub Action YAML safety (no secrets in if:, [skip ci] loop guard, step-scoped CF token), bump-resolution matrix, isolated lockstep build, and smoke parity flags',
   },
+  {
+    id: 'branch-merge',
+    script: 'test-branch-merge.mjs',
+    finding: 'Edge Worker POST /api/merge forbidden-file preflight, dry-run, Squash & Merge + branch deletion, conflict/empty-diff handling, and HUD inline Merge button transitions',
+  },
 ];
 
 const SMOKE_SUITE = {

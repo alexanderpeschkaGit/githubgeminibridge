@@ -10,6 +10,7 @@ import {
   restoreRevisionPending,
 } from '../services/patchReviewStore';
 import { activeQueue } from '../services/patchQueue';
+import { isMergeButtonEnabled } from './hudMixAction';
 
 function formatCompactErrorText(err: LinterError): string {
   const loc = err.line ? (err.column ? `:${err.line}:${err.column}` : `:${err.line}`) : '';
@@ -176,6 +177,18 @@ export function renderHudState({
     dom.continueMixBtn.title = `Inject Parts ${first}–${last} (${fileCount} files, ${totalRemaining} part(s) remaining in queue)`;
   } else {
     dom.continueMixBtn.style.display = 'none';
+  }
+
+  if (dom.mergeBranchBtn) {
+    const canMerge = isMergeButtonEnabled(config, state.status);
+    dom.mergeBranchBtn.disabled = !canMerge;
+    const baseLabel = (config.branch || '').trim().replace(/^refs\/heads\//, '').trim();
+    const targetLabel = (config.targetBranch || '').trim().replace(/^refs\/heads\//, '').trim();
+    dom.mergeBranchBtn.title = canMerge
+      ? `Squash & Merge "${targetLabel}" into "${baseLabel}"`
+      : isBusy
+        ? 'Busy — wait for current operation to finish'
+        : 'Set a Target Branch different from Branch to Squash & Merge';
   }
 
   dom.checkAllBtn.disabled = activeCount === 0 || isBusy;

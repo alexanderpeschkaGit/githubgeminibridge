@@ -1,4 +1,11 @@
-import type { WorkerEnv, HybridWorkerEnv, CommitRequest, MixRequest, WorkerPatchRequest } from './types';
+import type {
+  WorkerEnv,
+  HybridWorkerEnv,
+  CommitRequest,
+  MixRequest,
+  WorkerPatchRequest,
+  WorkerMergeRequest
+} from './types';
 import {
   handleCommitRequest,
   handlePatchRequest,
@@ -6,6 +13,7 @@ import {
   UpstreamRequestError
 } from './modules/patcher';
 import { handleMixRequest } from './modules/mixer';
+import { handleMergeRequest } from './modules/merger';
 import { handleGithubWebhookRequest } from './modules/webhookHandler';
 import { executeGraphQL, classifyGitHubError } from './utils/github';
 
@@ -148,6 +156,16 @@ export default {
 
         const patchResult = await handlePatchRequest(body, githubToken);
         return jsonResponse(patchResult, patchResult.status === 'ERROR' ? 400 : 200);
+      }
+
+      // 6b. V2 Squash & Merge Endpoint (Track 1)
+      if (request.method === 'POST' && path === '/api/merge') {
+        const body = (await request.json().catch(() => {
+          throw new ClientValidationError('Malformed JSON payload');
+        })) as WorkerMergeRequest;
+
+        const mergeResult = await handleMergeRequest(body, githubToken);
+        return jsonResponse(mergeResult, mergeResult.status === 'ERROR' ? 400 : 200);
       }
 
       // 7. Raw GraphQL Proxy Endpoint

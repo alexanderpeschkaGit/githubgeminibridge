@@ -1,0 +1,589 @@
+#!/usr/bin/env node
+/**
+ * Regression Suite: Track 1 — Edge Worker POST /api/merge (Squash & Merge + Forbidden-File Preflight)
+ * & Shadow-DOM HUD Inline Merge Button.
+ */
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveEsbuild } from './ts-loader.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const esbuild = resolveEsbuild(ROOT);
+
+async function bundleModule(entryRelativePath) {
+  const build = await esbuild.build({
+    entryPoints: [path.join(ROOT, entryRelativePath)],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node',
+  });
+  return `data:text/javascript;base64,${Buffer.from(build.outputFiles[0].text).toString('base64')}`;
+}
+
+function makeJsonResponse(status, body) {
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 200 ? 'OK' : status === 204 ? 'No Content' : 'Error',
+    async json() {
+      return JSON.parse(text);
+    },
+    async text() {
+      return text;
+    },
+  };
+}
+
+const MERGE_SHA = '9988776655443322110099887766554433221100';
+const INITIAL_SHA = '1111111111111111111111111111111111111111';
+
+// ============================================================================
+// PART 1: Edge Worker merger.ts + POST /api/merge route
+// ============================================================================
+const mergerUrl = await bundleModule('packages/edge-worker/src/modules/merger.ts');
+const { handleMergeRequest, findForbiddenMergeFiles, FORBIDDEN_MERGE_PATTERNS } = await import(mergerUrl);
+
+const workerEntryUrl = await bundleModule('packages/edge-worker/src/index.ts');
+const { default: workerEntry } = await import(workerEntryUrl);
+
+// 1.1: Forbidden-file matcher covers all 7 patterns and renames, allows package-nested package.json & src files
+{
+  assert.equal(FORBIDDEN_MERGE_PATTERNS.length, 7);
+  const blocked = findForbiddenMergeFiles([
+    { filename: 'server.mjs' },
+    { filename: 'sub/server.mjs' },
+    { filename: 'package.json' },
+    { filename: 'packages/edge-worker/dist/worker.mjs' },
+    { filename: 'dist/bundle.js' },
+    { filename: 'gemini-bridge.user.js' },
+    { filename: 'public/assets/aistudio/logo.png' },
+    { filename: 'scripts/dev-server-ui.mjs' },
+    { filename: 'scripts/hud-preview-entry.mjs' },
+    { filename: 'src/renamed.ts', previous_filename: './server.mjs' },
+    // Allowed files:
+    { filename: 'packages/edge-worker/package.json' },
+    { filename: 'packages/edge-worker/src/modules/merger.ts' },
+    { filename: 'shared/types.ts' },
+  ]);
+  assert.deepEqual(blocked, [
+    'server.mjs',
+    'sub/server.mjs',
+    'package.json',
+    'packages/edge-worker/dist/worker.mjs',
+    'dist/bundle.js',
+    'gemini-bridge.user.js',
+    'public/assets/aistudio/logo.png',
+    'scripts/dev-server-ui.mjs',
+    'scripts/hud-preview-entry.mjs',
+  ]);
+  console.log('PASS: forbidden-file preflight matcher catches all 7 forbidden patterns (including renames) and permits valid paths');
+}
+
+const originalFetch = globalThis.fetch;
+
+try {
+  // 1.2: Input validation rejects missing fields, invalid repo, and identical branches before any fetch
+  {
+    let fetchCount = 0;
+    globalThis.fetch = async () => {
+      fetchCount += 1;
+      throw new Error('fetch should not be called on invalid input');
+    };
+
+    const sameBranch = await handleMergeRequest(
+      { repo: 'owner/repo', baseBranch: 'main', targetBranch: 'refs/heads/main' },
+      'gh-token'
+    );
+    assert.equal(sameBranch.status, 'ERROR');
+    assert.match(sameBranch.errorMessage, /must be different/);
+
+    const missingTarget = await handleMergeRequest(
+      { repo: 'owner/repo', baseBranch: 'main', targetBranch: '   ' },
+      'gh-token'
+    );
+    assert.equal(missingTarget.status, 'ERROR');
+
+    const badRepo = await handleMergeRequest(
+      { repo: 'invalid-slug', baseBranch: 'main', targetBranch: 'feat/a' },
+      'gh-token'
+    );
+    assert.equal(badRepo.status, 'ERROR');
+
+    const traversalBranch = await handleMergeRequest(
+      { repo: 'owner/repo', baseBranch: 'main', targetBranch: 'feat/../evil' },
+      'gh-token'
+    );
+    assert.equal(traversalBranch.status, 'ERROR');
+    assert.equal(fetchCount, 0, 'invalid merge requests must not make outbound GitHub calls');
+    console.log('PASS: input validation rejects identical branches, missing fields, and unsafe branch names');
+  }
+
+  // 1.3: Empty diff returns NO_CHANGES_NEEDED without touching PRs
+  {
+    const requests = [];
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url: String(url), method: init?.method || 'GET' });
+      return makeJsonResponse(200, { status: 'identical', files: [] });
+    };
+
+    const res = await handleMergeRequest(
+      { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/empty' },
+      'gh-token'
+    );
+    assert.equal(res.status, 'NO_CHANGES_NEEDED');
+    assert.equal(res.changedFileCount, 0);
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /\/compare\/main\.\.\.feat\/empty/);
+    console.log('PASS: 0-file compare returns NO_CHANGES_NEEDED without creating PRs');
+  }
+
+  // 1.4: Forbidden files block with PREFLIGHT_FAILED without touching PRs
+  {
+    const requests = [];
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url: String(url), method: init?.method || 'GET' });
+      return makeJsonResponse(200, {
+        files: [
+          { filename: 'shared/types.ts' },
+          { filename: 'server.mjs' },
+          { filename: 'packages/userscript-hud/dist/gemini-bridge.user.js' },
+        ],
+      });
+    };
+
+    const res = await handleMergeRequest(
+      { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/dirty' },
+      'gh-token'
+    );
+    assert.equal(res.status, 'PREFLIGHT_FAILED');
+    assert.deepEqual(res.forbiddenFiles, [
+      'server.mjs',
+      'packages/userscript-hud/dist/gemini-bridge.user.js',
+    ]);
+    assert.equal(res.changedFileCount, 3);
+    assert.equal(requests.length, 1, 'forbidden files must abort after compare without PR calls');
+    console.log('PASS: forbidden-file preflight returns PREFLIGHT_FAILED with forbiddenFiles[] and zero PR calls');
+  }
+
+  // 1.5: dryRun returns VALIDATED with changedFileCount and zero PR calls
+  {
+    const requests = [];
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url: String(url), method: init?.method || 'GET' });
+      return makeJsonResponse(200, {
+        files: [
+          { filename: 'shared/types.ts' },
+          { filename: 'packages/edge-worker/src/modules/merger.ts' },
+        ],
+      });
+    };
+
+    const res = await handleMergeRequest(
+      { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/clean', dryRun: true },
+      'gh-token'
+    );
+    assert.equal(res.status, 'VALIDATED');
+    assert.equal(res.changedFileCount, 2);
+    assert.equal(requests.length, 1);
+    console.log('PASS: dryRun validates clean branch diff and returns VALIDATED without PR calls');
+  }
+
+  // 1.6: Happy-path Squash & Merge (create PR -> squash merge -> delete branch)
+  {
+    const requests = [];
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      const method = init?.method || 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      requests.push({ url: u, method, body });
+
+      if (method === 'GET' && u.includes('/compare/')) {
+        return makeJsonResponse(200, {
+          files: [{ filename: 'shared/types.ts' }, { filename: 'packages/edge-worker/src/index.ts' }],
+        });
+      }
+      if (method === 'GET' && u.includes('/pulls?state=open')) {
+        return makeJsonResponse(200, []);
+      }
+      if (method === 'POST' && u.endsWith('/pulls')) {
+        return makeJsonResponse(201, {
+          number: 42,
+          html_url: 'https://github.com/acme/bridge/pull/42',
+        });
+      }
+      if (method === 'PUT' && u.endsWith('/pulls/42/merge')) {
+        return makeJsonResponse(200, { sha: MERGE_SHA, merged: true });
+      }
+      if (method === 'DELETE' && u.endsWith('/git/refs/heads/feat/track-1')) {
+        return makeJsonResponse(204, '');
+      }
+      throw new Error(`Unexpected request: ${method} ${u}`);
+    };
+
+    const res = await handleMergeRequest(
+      { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/track-1', title: 'feat: track 1' },
+      'gh-token'
+    );
+    assert.equal(res.status, 'MERGED');
+    assert.equal(res.mergeCommitOid, MERGE_SHA);
+    assert.equal(res.pullRequestNumber, 42);
+    assert.equal(res.pullRequestUrl, 'https://github.com/acme/bridge/pull/42');
+    assert.equal(res.changedFileCount, 2);
+    assert.equal(res.branchDeleted, true);
+    assert.equal(requests.length, 5);
+    assert.equal(requests[3].body.merge_method, 'squash');
+    assert.equal(requests[3].body.commit_title, 'feat: track 1');
+    console.log('PASS: happy-path Squash & Merge creates PR, squashes, and deletes feature branch');
+  }
+
+  // 1.7: Reuses existing open PR and gracefully ignores 422/404 on branch delete; deleteBranch: false skips delete
+  {
+    const requests = [];
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      const method = init?.method || 'GET';
+      requests.push({ url: u, method });
+
+      if (method === 'GET' && u.includes('/compare/')) {
+        return makeJsonResponse(200, { files: [{ filename: 'shared/types.ts' }] });
+      }
+      if (method === 'GET' && u.includes('/pulls?state=open')) {
+        return makeJsonResponse(200, [
+          { number: 77, html_url: 'https://github.com/acme/bridge/pull/77' },
+        ]);
+      }
+      if (method === 'PUT' && u.endsWith('/pulls/77/merge')) {
+        return makeJsonResponse(200, { sha: MERGE_SHA, merged: true });
+      }
+      if (method === 'DELETE' && u.endsWith('/git/refs/heads/feat/existing-pr')) {
+        return makeJsonResponse(422, { message: 'Reference does not exist' });
+      }
+      throw new Error(`Unexpected request: ${method} ${u}`);
+    };
+
+    const res = await handleMergeRequest(
+      { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/existing-pr' },
+      'gh-token'
+    );
+    assert.equal(res.status, 'MERGED');
+    assert.equal(res.pullRequestNumber, 77);
+    assert.equal(res.branchDeleted, true);
+    assert.equal(requests.some((r) => r.method === 'POST' && r.url.endsWith('/pulls')), false);
+
+    requests.length = 0;
+    const keepBranch = await handleMergeRequest(
+      { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/existing-pr', deleteBranch: false },
+      'gh-token'
+    );
+    assert.equal(keepBranch.status, 'MERGED');
+    assert.equal(keepBranch.branchDeleted, false);
+    assert.equal(requests.some((r) => r.method === 'DELETE'), false);
+    console.log('PASS: reuses existing open PR, ignores 422 on already-deleted ref, and honors deleteBranch: false');
+  }
+
+  // 1.8: 405 and 409 merge conflicts normalize as GIT_CONFLICT without deleting branch
+  {
+    for (const conflictStatus of [405, 409]) {
+      const requests = [];
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        const method = init?.method || 'GET';
+        requests.push({ url: u, method });
+
+        if (method === 'GET' && u.includes('/compare/')) {
+          return makeJsonResponse(200, { files: [{ filename: 'shared/types.ts' }] });
+        }
+        if (method === 'GET' && u.includes('/pulls?state=open')) {
+          return makeJsonResponse(200, [
+            { number: 91, html_url: 'https://github.com/acme/bridge/pull/91' },
+          ]);
+        }
+        if (method === 'PUT' && u.endsWith('/pulls/91/merge')) {
+          return makeJsonResponse(conflictStatus, { message: 'Pull Request is not mergeable' });
+        }
+        throw new Error(`Unexpected request: ${method} ${u}`);
+      };
+
+      const res = await handleMergeRequest(
+        { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/conflict' },
+        'gh-token'
+      );
+      assert.equal(res.status, 'GIT_CONFLICT');
+      assert.equal(res.pullRequestNumber, 91);
+      assert.equal(res.pullRequestUrl, 'https://github.com/acme/bridge/pull/91');
+      assert.match(res.errorMessage, /PR #91/);
+      assert.equal(requests.some((r) => r.method === 'DELETE'), false);
+    }
+    console.log('PASS: 405 and 409 merge errors normalize as GIT_CONFLICT without deleting feature branch');
+  }
+
+  // 1.9: POST /api/merge route enforces verifyAuth and maps HTTP status codes
+  {
+    const env = { WORKER_SECRET: 'top-secret', BRIDGE_SECRET: '', GITHUB_PAT: 'gh-pat', GITHUB_TOKEN: '' };
+    const unauthReq = new Request('https://worker.test/api/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/a' }),
+    });
+    const unauthRes = await workerEntry.fetch(unauthReq, env);
+    assert.equal(unauthRes.status, 401, 'POST /api/merge must require auth');
+
+    globalThis.fetch = async () =>
+      makeJsonResponse(200, { files: [{ filename: 'shared/types.ts' }] });
+    const dryReq = new Request('https://worker.test/api/merge', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer top-secret',
+      },
+      body: JSON.stringify({ repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/a', dryRun: true }),
+    });
+    const dryRes = await workerEntry.fetch(dryReq, env);
+    assert.equal(dryRes.status, 200);
+    const dryBody = await dryRes.json();
+    assert.equal(dryBody.status, 'VALIDATED');
+
+    const badReq = new Request('https://worker.test/api/merge', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-bridge-secret': 'top-secret',
+      },
+      body: JSON.stringify({ repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'main' }),
+    });
+    const badRes = await workerEntry.fetch(badReq, env);
+    assert.equal(badRes.status, 400);
+    const badBody = await badRes.json();
+    assert.equal(badBody.status, 'ERROR');
+    console.log('PASS: POST /api/merge is gated by verifyAuth and routes cleanly');
+  }
+
+  // ============================================================================
+  // PART 2: Shadow-DOM HUD Merge Client & Inline Merge Button State Transitions
+  // ============================================================================
+  class FakeElement {
+    constructor(tag = 'div') {
+      this.tagName = tag.toUpperCase();
+      this.children = [];
+      this.childNodes = this.children;
+      this.parentNode = null;
+      this.style = {};
+      this.className = '';
+      this._text = '';
+      this.id = '';
+      this.title = '';
+      this.type = '';
+      this.value = '';
+      this.checked = false;
+      this.disabled = false;
+      this.attributes = new Map();
+      this.listeners = new Map();
+      this.shadowRoot = null;
+      this.onclick = null;
+      this.onchange = null;
+    }
+    get textContent() { return this._text; }
+    set textContent(v) { this._text = String(v); if (v === '') this.children = []; }
+    appendChild(c) { this.children.push(c); c.parentNode = this; return c; }
+    setAttribute(k, v) { this.attributes.set(k, String(v)); }
+    getAttribute(k) { return this.attributes.get(k) ?? null; }
+    removeAttribute(k) { this.attributes.delete(k); }
+    addEventListener(t, f) { const a = this.listeners.get(t) || []; a.push(f); this.listeners.set(t, a); }
+    dispatchEvent(e) {
+      for (const f of this.listeners.get(e.type) || []) f(e);
+    }
+    attachShadow() {
+      this.shadowRoot = new FakeElement('shadow-root');
+      this.shadowRoot.parentNode = this;
+      return this.shadowRoot;
+    }
+  }
+
+  globalThis.document = {
+    body: new FakeElement('body'),
+    documentElement: new FakeElement('html'),
+    createElement(tag) { return new FakeElement(tag); },
+    getElementById() { return null; },
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+  };
+  const gmStore = new Map();
+  globalThis.GM_getValue = (key, def) => (gmStore.has(key) ? gmStore.get(key) : def);
+  globalThis.GM_setValue = (key, val) => gmStore.set(key, val);
+
+  const workerClientUrl = await bundleModule('packages/userscript-hud/src/services/workerClient.ts');
+  const { requestBranchMerge } = await import(workerClientUrl);
+
+  const hudTreeUrl = await bundleModule('packages/userscript-hud/src/ui/hudDomTree.ts');
+  const { buildHudDomTree } = await import(hudTreeUrl);
+
+  const hudRenderUrl = await bundleModule('packages/userscript-hud/src/ui/hudRender.ts');
+  const { renderHudState } = await import(hudRenderUrl);
+
+  const hudMixActionUrl = await bundleModule('packages/userscript-hud/src/ui/hudMixAction.ts');
+  const { bindMixAction, isMergeButtonEnabled } = await import(hudMixActionUrl);
+
+  // 2.1: requestBranchMerge sends POST /api/merge with formatted repo slug
+  {
+    let capturedUrl = '';
+    let capturedBody = null;
+    globalThis.fetch = async (url, init) => {
+      capturedUrl = String(url);
+      capturedBody = JSON.parse(String(init.body));
+      return makeJsonResponse(200, { status: 'VALIDATED', changedFileCount: 1 });
+    };
+
+    const res = await requestBranchMerge(
+      {
+        workerUrl: 'https://worker.test',
+        workerSecret: 'secret',
+        owner: 'acme',
+        repo: 'bridge',
+        branch: 'main',
+        targetBranch: 'feat/x',
+      },
+      { dryRun: true }
+    );
+    assert.equal(res.status, 'VALIDATED');
+    assert.equal(capturedUrl, 'https://worker.test/api/merge');
+    assert.deepEqual(capturedBody, {
+      repo: 'acme/bridge',
+      baseBranch: 'main',
+      targetBranch: 'feat/x',
+      dryRun: true,
+    });
+    console.log('PASS: workerClient.requestBranchMerge posts formatted payload to /api/merge');
+  }
+
+  // 2.2: Inline Merge button disable/enable state transitions (empty, equal, MIXING, PATCHING, live input)
+  {
+    assert.equal(isMergeButtonEnabled({ branch: 'main', targetBranch: '' }, 'IDLE'), false);
+    assert.equal(isMergeButtonEnabled({ branch: 'main', targetBranch: 'main' }, 'IDLE'), false);
+    assert.equal(isMergeButtonEnabled({ branch: 'main', targetBranch: 'refs/heads/main' }, 'IDLE'), false);
+    assert.equal(isMergeButtonEnabled({ branch: 'main', targetBranch: 'feat/track-1' }, 'MIXING'), false);
+    assert.equal(isMergeButtonEnabled({ branch: 'main', targetBranch: 'feat/track-1' }, 'PATCHING'), false);
+    assert.equal(isMergeButtonEnabled({ branch: 'main', targetBranch: 'feat/track-1' }, 'IDLE'), true);
+
+    const config = {
+      workerUrl: 'https://worker.test',
+      workerSecret: 'secret',
+      owner: 'acme',
+      repo: 'acme/bridge',
+      branch: 'main',
+      targetBranch: '',
+      includePaths: [],
+      includeFiles: [],
+      persistToGitHub: false,
+      maxChunkChars: 85000,
+      includeRecentCommits: false,
+      onlyLastCommits: false,
+      lastCommitsCount: 30,
+      includeDiffs: true,
+      includeRelatedFiles: false,
+      disableRepomixIgnore: false,
+      disableRepomixIgnoreCf: false,
+    };
+    const state = {
+      headOid: INITIAL_SHA,
+      targetHeadOid: '2222222222222222222222222222222222222222',
+      targetHeadBranch: 'feat/track-1',
+      lastMixStats: null,
+      status: 'IDLE',
+      statusMessage: 'Ready',
+      retryCount: 0,
+      lastErrors: [],
+      lastFileContexts: [],
+      harvestedPatches: [],
+      continuationQueue: [],
+    };
+
+    const dom = buildHudDomTree(config, state);
+    assert.ok(dom.mergeBranchBtn, 'inline mergeBranchBtn must exist in HUD DOM');
+    assert.equal(dom.mergeBranchBtn.textContent, '🔀 Merge');
+    assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled initially when targetBranch is empty');
+
+    const updateState = (partial) => {
+      Object.assign(state, partial);
+      renderHudState({ dom, state, config, updateState, onApplyPatch: () => {} });
+    };
+    bindMixAction({ dom, config, state, updateState });
+
+    // Live input enables button when distinct target branch is typed
+    dom.targetBranchInput.value = 'feat/track-1';
+    dom.targetBranchInput.dispatchEvent({ type: 'input' });
+    assert.equal(dom.mergeBranchBtn.disabled, false, 'enabled once targetBranch differs from branch');
+
+    // Typing same branch disables button again
+    dom.targetBranchInput.value = 'main';
+    dom.targetBranchInput.dispatchEvent({ type: 'input' });
+    assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled when targetBranch equals branch');
+
+    // Busy states (MIXING / PATCHING) lock the button even when targetBranch is set
+    config.targetBranch = 'feat/track-1';
+    dom.targetBranchInput.value = 'feat/track-1';
+    updateState({ status: 'MIXING' });
+    assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled while MIXING');
+    updateState({ status: 'PATCHING' });
+    assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled while PATCHING');
+    updateState({ status: 'IDLE' });
+    assert.equal(dom.mergeBranchBtn.disabled, false, 're-enabled when IDLE');
+
+    // 2.3: Click -> PREFLIGHT_FAILED shows blocked forbiddenFiles and preserves targetBranch
+    let lockedDuringCall = false;
+    globalThis.fetch = async () => {
+      lockedDuringCall = state.status === 'PATCHING' && dom.mergeBranchBtn.disabled === true;
+      return makeJsonResponse(200, {
+        status: 'PREFLIGHT_FAILED',
+        forbiddenFiles: ['server.mjs', 'package.json'],
+        changedFileCount: 3,
+      });
+    };
+    await dom.mergeBranchBtn.onclick();
+    assert.equal(lockedDuringCall, true, 'controls must lock while /api/merge is in flight');
+    assert.equal(state.status, 'PREFLIGHT_FAILED');
+    assert.match(state.statusMessage, /server\.mjs/);
+    assert.match(state.statusMessage, /package\.json/);
+    assert.equal(config.targetBranch, 'feat/track-1', 'PREFLIGHT_FAILED must not clear targetBranch');
+    assert.equal(dom.mergeBranchBtn.disabled, false, 'button unlocks after PREFLIGHT_FAILED');
+
+    // 2.4: Click -> MERGED updates headOid, clears targetBranch + targetHeadOid, persists config, shows exact banner
+    gmStore.set('target_branch', 'feat/track-1');
+    gmStore.set('target_head_oid', '2222222222222222222222222222222222222222');
+    gmStore.set('target_head_branch', 'feat/track-1');
+    globalThis.fetch = async () =>
+      makeJsonResponse(200, {
+        status: 'MERGED',
+        mergeCommitOid: MERGE_SHA,
+        pullRequestNumber: 42,
+        pullRequestUrl: 'https://github.com/acme/bridge/pull/42',
+        changedFileCount: 2,
+        branchDeleted: true,
+      });
+
+    await dom.mergeBranchBtn.onclick();
+    assert.equal(state.status, 'COMMITTED');
+    assert.equal(state.headOid, MERGE_SHA, 'headOid updated to mergeCommitOid');
+    assert.equal(gmStore.get('head_oid'), MERGE_SHA, 'head_oid persisted');
+    assert.equal(config.targetBranch, '', 'config.targetBranch cleared');
+    assert.equal(dom.targetBranchInput.value, '', 'targetBranchInput cleared');
+    assert.equal(gmStore.get('target_branch'), '', 'target_branch cleared in storage');
+    assert.equal(state.targetHeadOid, '', 'targetHeadOid cleared');
+    assert.equal(state.targetHeadBranch, '', 'targetHeadBranch cleared');
+    assert.equal(gmStore.get('target_head_oid'), '', 'target_head_oid cleared in storage');
+    assert.equal(dom.mergeBranchBtn.disabled, true, 'merge button disabled after targetBranch is cleared');
+    assert.equal(
+      state.statusMessage,
+      '✅ Squash-merged PR #42 into main (@9988776) — CI release triggered (click ⟳ once Actions finish)'
+    );
+    console.log('PASS: HUD Merge button handles disable/enable transitions, PREFLIGHT_FAILED display, and MERGED state/persistence reset');
+  }
+} finally {
+  globalThis.fetch = originalFetch;
+}
+
+console.log('Branch merge (Worker /api/merge + HUD Merge button) suite: PASS');

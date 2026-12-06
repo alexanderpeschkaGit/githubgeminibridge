@@ -207,6 +207,35 @@ export type GitHubErrorCode =
   | "UPSTREAM_ERROR";
 
 // ==========================================
+// 3b. BRANCH MERGER (/api/merge)
+// ==========================================
+export interface WorkerMergeRequest {
+  repo: string;
+  baseBranch: string;
+  targetBranch: string;
+  title?: string;
+  dryRun?: boolean;
+  deleteBranch?: boolean;
+}
+
+export interface WorkerMergeResponse {
+  status:
+    | 'MERGED'
+    | 'VALIDATED'
+    | 'PREFLIGHT_FAILED'
+    | 'GIT_CONFLICT'
+    | 'NO_CHANGES_NEEDED'
+    | 'ERROR';
+  mergeCommitOid?: string;
+  pullRequestNumber?: number;
+  pullRequestUrl?: string;
+  forbiddenFiles?: string[];
+  changedFileCount?: number;
+  branchDeleted?: boolean;
+  errorMessage?: string;
+}
+
+// ==========================================
 // 4. V1 LEGACY COMPATIBILITY INTERFACES (/push, /commit)
 // ==========================================
 export type PatchItem = PatchBlock;

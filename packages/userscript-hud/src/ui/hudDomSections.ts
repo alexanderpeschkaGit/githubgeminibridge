@@ -138,7 +138,7 @@ export function buildHudRepoFormSection(
 
   body.appendChild(repoOwnerGrid);
 
-  const branchGrid = createHudElement('div', 'hud-form-grid');
+  const branchGrid = createHudElement('div', 'hud-branch-grid');
   const branchRow = createHudElement('div', 'hud-form-row');
   const branchLabel = createHudElement('span', 'hud-label', 'Branch');
   const branchInput = createHudElement('input', 'hud-input');
@@ -148,11 +148,27 @@ export function buildHudRepoFormSection(
 
   const targetBranchRow = createHudElement('div', 'hud-form-row');
   const targetBranchLabel = createHudElement('span', 'hud-label', 'Target Branch (optional)');
+  const targetBranchCombo = createHudElement('div', 'hud-target-branch-combo');
   const targetBranchInput = createHudElement('input', 'hud-input');
   targetBranchInput.placeholder = 'Same as mix branch (or e.g. preview, feature/...)';
   targetBranchInput.value = config.targetBranch || '';
+  const mergeBranchBtn = createHudElement('button', 'hud-btn hud-btn-secondary hud-merge-btn', '🔀 Merge');
+  mergeBranchBtn.type = 'button';
+  mergeBranchBtn.setAttribute('aria-label', 'Squash and merge target branch into base branch');
+  const initialBase = (config.branch || '').trim().replace(/^refs\/heads\//, '').trim();
+  const initialTarget = (config.targetBranch || '').trim().replace(/^refs\/heads\//, '').trim();
+  const initialCanMerge =
+    Boolean(initialBase && initialTarget && initialTarget !== initialBase) &&
+    state.status !== 'MIXING' &&
+    state.status !== 'PATCHING';
+  mergeBranchBtn.disabled = !initialCanMerge;
+  mergeBranchBtn.title = initialCanMerge
+    ? `Squash & Merge "${initialTarget}" into "${initialBase}"`
+    : 'Set a Target Branch different from Branch to Squash & Merge';
+  targetBranchCombo.appendChild(targetBranchInput);
+  targetBranchCombo.appendChild(mergeBranchBtn);
   targetBranchRow.appendChild(targetBranchLabel);
-  targetBranchRow.appendChild(targetBranchInput);
+  targetBranchRow.appendChild(targetBranchCombo);
   branchGrid.appendChild(branchRow);
   branchGrid.appendChild(targetBranchRow);
   body.appendChild(branchGrid);
@@ -225,7 +241,7 @@ export function buildHudRepoFormSection(
 
   return {
     inputCombo, repoInput, repoHistoryBtn, repoHistoryMenu, ownerInput,
-    branchInput, targetBranchInput, includePathsInput, includeFilesInput, maxChunkCharsInput,
+    branchInput, targetBranchInput, mergeBranchBtn, includePathsInput, includeFilesInput, maxChunkCharsInput,
     workerUrlInput, secretInput, oidBadge,
   };
 }
