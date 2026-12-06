@@ -11,6 +11,13 @@ import {
 } from './mixSerializer';
 import { buildContinuationParts } from './mixContinuation';
 import { appendMixInstructions } from './mixDiff';
+import {
+  type SerializedMixFile,
+  filterFilesWithinPartBudget,
+  packBucketsWithBudgetLadder,
+  buildContinuationOutcome,
+  resolvePart1OmittedManifest,
+} from './mixChunkerHelpers';
 
 export { CONTINUATION_MIX_INSTRUCTIONS };
 
@@ -111,29 +118,12 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   // 1. Serialize every file. Files that cannot fit one part on their own are
   // omitted explicitly and reported; they never block an otherwise usable mix.
   const treeEntries = [...fileTreeEntries];
-  const validFiles: Array<{ path: string; content: string; fileXml: string }> = [];
-  const omitted: MixOmittedFile[] = [];
-
-  for (const f of files) {
-    const fileXml = formatFileXml(f);
-    const fits = canFileFitContinuationPart({
-      owner, repo, branch, headOid, maxParts: limits.maxParts,
-      file: { path: f.path, content: f.content, fileXml }, maxPartChars: maxPackBudget,
-    });
-    if (!fits) {
-      omitted.push({ path: f.path, reason: 'file_over_hard_limit', chars: f.content.length });
-      continue;
-    }
-    validFiles.push({ path: f.path, content: f.content, fileXml });
-  }
-
-  if (validFiles.length === 0 && files.length > 0) {
-    const sample = omitted.slice(0, 5).map((entry) => entry.path).join(', ');
-    const suffix = omitted.length > 5 ? ` and ${omitted.length - 5} more` : '';
-    throw new Error(
-      `RepoMix cannot include any file: all ${files.length} file(s) exceed the ${maxPackBudget}-character limit (${sample}${suffix}).`
-    );
-  }
+  const { validFiles, omitted } = filterFilesWithinPartBudget({
+    owner, repo, branch, headOid,
+    maxParts: limits.maxParts,
+    maxPackBudget,
+    files,
+  });
 
   // 2. Full Tree with budget cap (<= limits.maxTreeChars)
   const maxTreeChars = Math.min(Math.floor(effectiveMaxChars * 0.45), limits.maxTreeChars);
@@ -277,29 +267,21 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   }
 
   // Budget ladder: defaultChars first, then escalateChars, then hardLimit.
-  const budgetLadder = canEscalateBudget
-    ? [effectiveMaxChars, Math.min(limits.escalateChars, limits.hardLimit), limits.hardLimit]
-        .filter((step, idx, arr) => step >= effectiveMaxChars && arr.indexOf(step) === idx)
-    : [effectiveMaxChars];
-  const triedBudgets: number[] = [];
-  let chunkBuckets: FsEntry[][] = [];
-  for (const budget of budgetLadder) {
-    if (triedBudgets.includes(budget)) continue;
-    const packed = partitionFiles(budget, keptFiles, part1ReserveChars);
-    chunkBuckets = packed.buckets;
-    triedBudgets.push(budget);
-    if (packed.allWithinBudget && chunkBuckets.length <= limits.maxParts) break;
-  }
-  if (chunkBuckets.length > limits.maxParts) {
-    throw new Error(`RepoMix truncation invariant failed: ${chunkBuckets.length} parts after selecting within ${limits.maxParts}.`);
-  }
+  const { chunkBuckets } = packBucketsWithBudgetLadder({
+    effectiveMaxChars,
+    escalateChars: limits.escalateChars,
+    hardLimit: limits.hardLimit,
+    maxParts: limits.maxParts,
+    canEscalateBudget,
+    partition: (budget) => partitionFiles(budget, keptFiles, part1ReserveChars),
+  });
 
   if (omitted.length > 0) {
     const keptPaths = new Set(keptFiles.map((file) => file.path));
     if (input.enableContinuation === true) {
       const partLimitOmittedEntries = rankFilesForOmission(validFiles.filter((file) => !keptPaths.has(file.path)), input.priorityPaths);
       if (partLimitOmittedEntries.length > 0) {
-        const contRes = buildContinuationParts({
+        const contRes = buildContinuationOutcome({
           owner, repo, branch, headOid,
           basePartCount: chunkBuckets.length, omittedEntries: partLimitOmittedEntries,
           effectiveMaxChars, maxPackBudget, canEscalateBudget,
@@ -308,9 +290,9 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
           escalateChars: limits.escalateChars,
         });
         continuationParts = contRes.continuationParts;
-        continuationCoveredPaths = contRes.coveredPaths;
-        continuationFilesCount = contRes.coveredFilesCount;
-        continuationPartsCount = continuationParts.length;
+        continuationCoveredPaths = contRes.continuationCoveredPaths;
+        continuationFilesCount = contRes.continuationFilesCount;
+        continuationPartsCount = contRes.continuationPartsCount;
       }
     }
 
@@ -327,21 +309,18 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
       firstContinuationPart: chunkBuckets.length + 1, platformLabel: limits.label,
       ...(input.enableContinuation === true ? { continuationPartsCount, continuationFilesCount } : {}),
     });
-    let manifestBudget = manifestMaxChars;
-    if (unrecoverableOmitted.length > 0 && part1ReserveChars < manifestMaxChars + 1_200) {
-      const baseLen = fitPart({
+    const manifest = resolvePart1OmittedManifest({
+      unrecoverableOmitted,
+      manifestMaxChars,
+      part1ReserveChars,
+      maxPackBudget,
+      measureBasePart1Length: () => fitPart({
         partNum: 1, totalParts: chunkBuckets.length, instructionsText: part1Instructions,
         truncationNoticeText: notice, metadata: cappedRecentCommitsText, diffText: part1DiffText,
         treeText: fullTreeXml, fileEntries: chunkBuckets[0] ?? [],
-      }).xml.length;
-      manifestBudget = Math.max(0, Math.min(manifestMaxChars, maxPackBudget - baseLen - 1));
-    }
-    part1Extras = {
-      notice,
-      manifest: manifestBudget >= 120 || part1ReserveChars >= manifestMaxChars + 1_200
-        ? buildOmittedManifest(unrecoverableOmitted, manifestBudget)
-        : '',
-    };
+      }).xml.length,
+    });
+    part1Extras = { notice, manifest };
   }
 
   const totalParts = chunkBuckets.length;

@@ -1,68 +1,35 @@
-/**
- * Module: recentCommits.ts
- * Fetches recent commit history and identifies volatile (frequently touched) files.
- * Formats structured XML metadata embedded into Part 1 of the RepoMix snapshot.
- */
-
 import { DEFAULT_LAST_COMMITS_COUNT, clampLastCommitsCount } from '../../../../shared/mixLimits';
 import {
   collectChangedFilesFromFiles,
   escapeXml,
-  type ChangedFileDiff,
 } from './mixDiff';
+
+import {
+  formatRecentCommitsXmlImpl,
+  extractPathsFromChangedFiles,
+  mapCommitListItem,
+  aggregateVolatileFiles,
+  MAX_COMPARE_FILE_ENTRIES,
+  type CommitFileChange,
+  type RecentCommitInfo,
+  type VolatileFileInfo,
+  type RecentCommitsResult,
+  type OnlyLastCommitsResult,
+  type CompareFilePayload,
+  type ComparePagePayload,
+  type GitHubCommitListItem,
+} from './recentCommitsUtils';
 
 export { escapeXml };
 
-export interface CommitFileChange {
-  path: string;
-  status: 'modified' | 'added' | 'removed' | 'renamed' | string;
-}
-
-export interface RecentCommitInfo {
-  hash: string;
-  date: string;
-  author: string;
-  title: string;
-  files: CommitFileChange[];
-}
-
-export interface VolatileFileInfo {
-  path: string;
-  touchCount: number;
-  latestStatus: string;
-}
-
-export interface RecentCommitsResult {
-  commits: RecentCommitInfo[];
-  volatileFiles: VolatileFileInfo[];
-  xmlContent: string;
-  failed: boolean;
-}
-
-export interface OnlyLastCommitsResult {
-  commits: RecentCommitInfo[];
-  changedPaths: string[];
-  changedFiles: ChangedFileDiff[];
-  xmlContent: string;
-  failed: boolean;
-  changedFilesCapped: boolean;
-  baseOid: string;
-  newestOid: string;
-  includesRootCommit: boolean;
-}
-
-export const MAX_COMPARE_FILE_ENTRIES = 300;
-
-interface CompareFilePayload {
-  filename?: unknown;
-  previous_filename?: unknown;
-  status?: unknown;
-  patch?: unknown;
-}
-
-interface ComparePagePayload {
-  files?: CompareFilePayload[];
-}
+export {
+  MAX_COMPARE_FILE_ENTRIES,
+  type CommitFileChange,
+  type RecentCommitInfo,
+  type VolatileFileInfo,
+  type RecentCommitsResult,
+  type OnlyLastCommitsResult,
+};
 
 /**
  * Formats recent commits and volatile files into a structured XML block.
@@ -71,67 +38,7 @@ export function formatRecentCommitsXml(
   commits: RecentCommitInfo[],
   volatileFiles: VolatileFileInfo[]
 ): string {
-  if (!commits || commits.length === 0) {
-    return '';
-  }
-
-  const sections: string[] = ['<recent_commits>'];
-  for (const c of commits) {
-    const authorAttr = escapeXml(c.author);
-    const dateAttr = escapeXml(c.date);
-    const hashAttr = escapeXml(c.hash);
-    const titleText = escapeXml(c.title);
-
-    sections.push(`  <commit hash="${hashAttr}" date="${dateAttr}" author="${authorAttr}">`);
-    sections.push(`    <title>${titleText}</title>`);
-    if (c.files.length > 0) {
-      sections.push('    <files>');
-      for (const f of c.files) {
-        sections.push(`      <file path="${escapeXml(f.path)}" status="${escapeXml(f.status)}" />`);
-      }
-      sections.push('    </files>');
-    }
-    sections.push('  </commit>');
-  }
-  sections.push('</recent_commits>');
-
-  if (volatileFiles && volatileFiles.length > 0) {
-    sections.push('<volatile_files>');
-    for (const v of volatileFiles) {
-      sections.push(
-        `  <file path="${escapeXml(v.path)}" touchCount="${v.touchCount}" latestStatus="${escapeXml(v.latestStatus)}" />`
-      );
-    }
-    sections.push('</volatile_files>');
-  }
-
-  return sections.join('\n');
-}
-
-interface GitHubCommitListItem {
-  sha?: unknown;
-  commit?: {
-    message?: unknown;
-    author?: { name?: unknown; date?: unknown };
-    committer?: { date?: unknown };
-  };
-  parents?: Array<{ sha?: unknown }>;
-}
-
-function extractPathsFromChangedFiles(entries: readonly ChangedFileDiff[]): string[] {
-  const seen = new Set<string>();
-  const paths: string[] = [];
-  for (const entry of entries) {
-    if (entry.path && !seen.has(entry.path)) {
-      seen.add(entry.path);
-      paths.push(entry.path);
-    }
-    if (entry.previousPath && !seen.has(entry.previousPath)) {
-      seen.add(entry.previousPath);
-      paths.push(entry.previousPath);
-    }
-  }
-  return paths;
+  return formatRecentCommitsXmlImpl(commits, volatileFiles);
 }
 
 /**
@@ -165,20 +72,6 @@ async function fetchCommitChangedFiles(
   } catch {
     return null;
   }
-}
-
-function mapCommitListItem(item: GitHubCommitListItem): RecentCommitInfo {
-  const rawMsg = typeof item?.commit?.message === 'string' ? item.commit.message : '';
-  const title = rawMsg.split(/\r?\n/)[0] || '';
-  const rawDate = item?.commit?.author?.date ?? item?.commit?.committer?.date;
-  const rawAuthor = item?.commit?.author?.name;
-  return {
-    hash: typeof item?.sha === 'string' ? item.sha : '',
-    date: typeof rawDate === 'string' ? rawDate : '',
-    author: typeof rawAuthor === 'string' ? rawAuthor : '',
-    title,
-    files: [],
-  };
 }
 
 /**
@@ -400,35 +293,7 @@ export async function fetchRecentCommitsAndVolatileFiles(
 
     const commits = await Promise.all(detailPromises);
 
-    // Aggregate volatile files across all commits (sorted latest to oldest)
-    const fileMap = new Map<string, { path: string; touchCount: number; latestStatus: string; latestCommitIndex: number }>();
-    for (let cIdx = 0; cIdx < commits.length; cIdx++) {
-      const commit = commits[cIdx];
-      for (const f of commit.files) {
-        if (!f.path) continue;
-        const existing = fileMap.get(f.path);
-        if (!existing) {
-          fileMap.set(f.path, {
-            path: f.path,
-            touchCount: 1,
-            latestStatus: f.status,
-            latestCommitIndex: cIdx,
-          });
-        } else {
-          existing.touchCount++;
-        }
-      }
-    }
-
-    const volatileFiles: VolatileFileInfo[] = Array.from(fileMap.values())
-      .sort((a, b) => {
-        if (b.touchCount !== a.touchCount) {
-          return b.touchCount - a.touchCount;
-        }
-        return a.latestCommitIndex - b.latestCommitIndex;
-      })
-      .map(({ path, touchCount, latestStatus }) => ({ path, touchCount, latestStatus }));
-
+    const volatileFiles = aggregateVolatileFiles(commits);
     const xmlContent = formatRecentCommitsXml(commits, volatileFiles);
 
     return {
