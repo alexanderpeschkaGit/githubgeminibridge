@@ -3386,39 +3386,13 @@ function extractHeadOidFromPaxHeader(paxText) {
   return match ? match[1].toLowerCase() : null;
 }
 
-// packages/edge-worker/src/modules/mixerTarScan.ts
-async function scanTarGzipStream(stream, includePaths, options) {
-  const isActiveIgnoreConfig = (path) => {
-    const canonical = normalizeRepoPath(path);
-    return canonical === ".repomixignore" && options?.disableRepomixIgnore !== true || canonical === ".repomixignore.cf" && options?.disableRepomixIgnoreCf !== true;
-  };
-  const isExplicitlyIncluded = (path) => hasRepoPathIgnoreCase(options?.includeFiles, path);
-  const decompressedStream = stream.pipeThrough(new DecompressionStream("gzip"));
-  const reader = decompressedStream.getReader();
+// packages/edge-worker/src/modules/mixerTarStreamReader.ts
+function createTarStreamReader(reader) {
   const chunks = [];
-  let headIdx = 0, headOffset = 0, queuedBytes = 0, eof = false, consecutiveZeroBlocks = 0;
-  let headOid = null;
-  let nextPaxPath = null;
-  const fileTreeEntries = [];
-  const files = [];
-  const dynamicIgnorePatterns = [];
-  const relatedTestCandidates = [];
-  const textDecoder = new TextDecoder();
-  const skippedFiles = [];
-  let totalCollectedBytes = 0;
-  const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
-  const pendingIncludes = new Set(positiveIncludes);
-  function findLowestRelatedCandidateIndex() {
-    let lowestIdx = 0;
-    for (let i = 1; i < relatedTestCandidates.length; i++) {
-      const cur = relatedTestCandidates[i];
-      const low = relatedTestCandidates[lowestIdx];
-      if (cur.score < low.score || cur.score === low.score && cur.path > low.path) {
-        lowestIdx = i;
-      }
-    }
-    return lowestIdx;
-  }
+  let headIdx = 0;
+  let headOffset = 0;
+  let queuedBytes = 0;
+  let eof = false;
   function compactQueue() {
     if (headIdx > 0 && headIdx >= chunks.length) {
       chunks.length = 0;
@@ -3513,21 +3487,105 @@ async function scanTarGzipStream(stream, includePaths, options) {
     if (paddedSize > size) await discardBytes(paddedSize - size);
     return data;
   }
+  return {
+    get eof() {
+      return eof;
+    },
+    get queuedBytes() {
+      return queuedBytes;
+    },
+    compactQueue,
+    fillTo,
+    takeBytes,
+    discardBytes,
+    readEntryBytes
+  };
+}
+function isZeroTarBlock(header) {
+  for (let i = 0; i < 512; i++) {
+    if (header[i] !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+function parseTarHeader(header) {
+  const name = parseAsciiString(header, 0, 100);
+  const size = parseOctal(header, 124, 12);
+  const typeflagRaw = header[156];
+  const typeflag = typeflagRaw === 0 || typeflagRaw === 32 ? "0" : String.fromCharCode(typeflagRaw);
+  const prefix = parseAsciiString(header, 345, 155);
+  const paddedSize = Math.ceil(size / 512) * 512;
+  return { name, size, typeflag, prefix, paddedSize };
+}
+function findLowestRelatedCandidateIndex(candidates) {
+  let lowestIdx = 0;
+  for (let i = 1; i < candidates.length; i++) {
+    const cur = candidates[i];
+    const low = candidates[lowestIdx];
+    if (cur.score < low.score || cur.score === low.score && cur.path > low.path) {
+      lowestIdx = i;
+    }
+  }
+  return lowestIdx;
+}
+function pruneRelatedTestCandidates(relatedTestCandidates, files, fileTreeEntries) {
+  if (relatedTestCandidates.length === 0) return void 0;
+  const survivingFilePaths = new Set(files.map((f) => normalizeRepoPath(f.path)));
+  const survivingCandidates = [...relatedTestCandidates].filter((c) => survivingFilePaths.has(normalizeRepoPath(c.path))).sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const kept = survivingCandidates.slice(0, MAX_RELATED_TEST_FILES);
+  const prunedSet = new Set(
+    survivingCandidates.slice(MAX_RELATED_TEST_FILES).map((c) => normalizeRepoPath(c.path))
+  );
+  if (prunedSet.size > 0) {
+    for (let i = files.length - 1; i >= 0; i--) {
+      if (prunedSet.has(normalizeRepoPath(files[i].path))) {
+        files.splice(i, 1);
+      }
+    }
+    for (let i = fileTreeEntries.length - 1; i >= 0; i--) {
+      const entryPath = fileTreeEntries[i].replace(/\s+\[SKIPPED:.*\]$/, "");
+      if (prunedSet.has(normalizeRepoPath(entryPath))) {
+        fileTreeEntries.splice(i, 1);
+      }
+    }
+  }
+  if (kept.length > 0) {
+    return kept.map((c) => normalizeRepoPath(c.path));
+  }
+  return void 0;
+}
+
+// packages/edge-worker/src/modules/mixerTarScan.ts
+async function scanTarGzipStream(stream, includePaths, options) {
+  const isActiveIgnoreConfig = (path) => {
+    const canonical = normalizeRepoPath(path);
+    return canonical === ".repomixignore" && options?.disableRepomixIgnore !== true || canonical === ".repomixignore.cf" && options?.disableRepomixIgnoreCf !== true;
+  };
+  const isExplicitlyIncluded = (path) => hasRepoPathIgnoreCase(options?.includeFiles, path);
+  const decompressedStream = stream.pipeThrough(new DecompressionStream("gzip"));
+  const reader = decompressedStream.getReader();
+  const tarReader = createTarStreamReader(reader);
+  let consecutiveZeroBlocks = 0;
+  let headOid = null;
+  let nextPaxPath = null;
+  const fileTreeEntries = [];
+  const files = [];
+  const dynamicIgnorePatterns = [];
+  const relatedTestCandidates = [];
+  const textDecoder = new TextDecoder();
+  const skippedFiles = [];
+  let totalCollectedBytes = 0;
+  const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
+  const pendingIncludes = new Set(positiveIncludes);
   try {
-    while (!eof) {
-      const hasHeader = await fillTo(512);
-      if (!hasHeader && queuedBytes < 512) {
+    while (!tarReader.eof) {
+      const hasHeader = await tarReader.fillTo(512);
+      if (!hasHeader && tarReader.queuedBytes < 512) {
         break;
       }
-      const header = takeBytes(512);
-      let isZero = true;
-      for (let i = 0; i < 512; i++) {
-        if (header[i] !== 0) {
-          isZero = false;
-          break;
-        }
-      }
-      if (isZero) {
+      const header = tarReader.takeBytes(512);
+      if (isZeroTarBlock(header)) {
         consecutiveZeroBlocks++;
         if (consecutiveZeroBlocks >= 2) {
           break;
@@ -3535,14 +3593,9 @@ async function scanTarGzipStream(stream, includePaths, options) {
         continue;
       }
       consecutiveZeroBlocks = 0;
-      const name = parseAsciiString(header, 0, 100);
-      const size = parseOctal(header, 124, 12);
-      const typeflagRaw = header[156];
-      const typeflag = typeflagRaw === 0 || typeflagRaw === 32 ? "0" : String.fromCharCode(typeflagRaw);
-      const prefix = parseAsciiString(header, 345, 155);
-      const paddedSize = Math.ceil(size / 512) * 512;
+      const { name, size, typeflag, prefix, paddedSize } = parseTarHeader(header);
       if (typeflag === "g") {
-        const payloadBytes = await readEntryBytes(size, paddedSize);
+        const payloadBytes = await tarReader.readEntryBytes(size, paddedSize);
         const paxText = textDecoder.decode(payloadBytes);
         const extracted = extractHeadOidFromPaxHeader(paxText);
         if (extracted) {
@@ -3551,7 +3604,7 @@ async function scanTarGzipStream(stream, includePaths, options) {
         continue;
       }
       if (typeflag === "x") {
-        const payloadBytes = await readEntryBytes(size, paddedSize);
+        const payloadBytes = await tarReader.readEntryBytes(size, paddedSize);
         const paxText = textDecoder.decode(payloadBytes);
         const match = paxText.match(/(?:^|\n)\d+\s+path=(.+?)(?:\r?\n|$)/);
         if (match) {
@@ -3563,7 +3616,7 @@ async function scanTarGzipStream(stream, includePaths, options) {
       nextPaxPath = null;
       const slashIndex = rawEntryPath.indexOf("/");
       if (slashIndex === -1) {
-        await discardBytes(paddedSize);
+        await tarReader.discardBytes(paddedSize);
         continue;
       }
       const rootPrefix = rawEntryPath.slice(0, slashIndex);
@@ -3575,7 +3628,7 @@ async function scanTarGzipStream(stream, includePaths, options) {
         }
       }
       if (!relPath || relPath.endsWith("/")) {
-        await discardBytes(paddedSize);
+        await tarReader.discardBytes(paddedSize);
         continue;
       }
       if (pendingIncludes.size > 0) {
@@ -3587,7 +3640,7 @@ async function scanTarGzipStream(stream, includePaths, options) {
         }
       }
       if (dynamicIgnorePatterns.length > 0 && !isActiveIgnoreConfig(relPath) && !isExplicitlyIncluded(relPath) && matchesIgnorePattern(relPath, dynamicIgnorePatterns)) {
-        await discardBytes(paddedSize);
+        await tarReader.discardBytes(paddedSize);
         continue;
       }
       const filterDecision = shouldSkipTarEntry(
@@ -3610,7 +3663,7 @@ async function scanTarGzipStream(stream, includePaths, options) {
         } else if (filterDecision.reason === "GENERATED_BUNDLE") {
           console.log(`[RepoMix] Skipped file: path=${relPath}, filename=gemini-bridge.user.js`);
         }
-        await discardBytes(paddedSize);
+        await tarReader.discardBytes(paddedSize);
         continue;
       }
       const isIgnoreConfig = isActiveIgnoreConfig(relPath);
@@ -3619,9 +3672,9 @@ async function scanTarGzipStream(stream, includePaths, options) {
       let evictRelatedIdx = -1;
       let evictRelatedBytes = 0;
       if (relatedTestScore > 0 && relatedTestCandidates.length >= MAX_RELATED_TEST_SCAN_CANDIDATES) {
-        const lowestIdx = findLowestRelatedCandidateIndex();
+        const lowestIdx = findLowestRelatedCandidateIndex(relatedTestCandidates);
         if (relatedTestScore <= relatedTestCandidates[lowestIdx].score) {
-          await discardBytes(paddedSize);
+          await tarReader.discardBytes(paddedSize);
           continue;
         }
         evictRelatedIdx = lowestIdx;
@@ -3630,10 +3683,10 @@ async function scanTarGzipStream(stream, includePaths, options) {
       if (!isIgnoreConfig && totalCollectedBytes - evictRelatedBytes + size > MAX_TOTAL_TAR_BYTES) {
         fileTreeEntries.push(`${relPath} [SKIPPED: total mix >24MB]`);
         skippedFiles.push({ path: relPath, reason: "stream_cap", bytes: size });
-        await discardBytes(paddedSize);
+        await tarReader.discardBytes(paddedSize);
         continue;
       }
-      const fileBytes = await readEntryBytes(size, paddedSize);
+      const fileBytes = await tarReader.readEntryBytes(size, paddedSize);
       const content = textDecoder.decode(fileBytes).replace(/\r\n/g, "\n");
       if (content.includes("\0")) {
         continue;
@@ -3701,31 +3754,11 @@ async function scanTarGzipStream(stream, includePaths, options) {
     } catch {
     }
   }
-  let matchedRelatedTestPaths;
-  if (relatedTestCandidates.length > 0) {
-    const survivingFilePaths = new Set(files.map((f) => normalizeRepoPath(f.path)));
-    const survivingCandidates = relatedTestCandidates.filter((c) => survivingFilePaths.has(normalizeRepoPath(c.path))).sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-    const kept = survivingCandidates.slice(0, MAX_RELATED_TEST_FILES);
-    const prunedSet = new Set(
-      survivingCandidates.slice(MAX_RELATED_TEST_FILES).map((c) => normalizeRepoPath(c.path))
-    );
-    if (prunedSet.size > 0) {
-      for (let i = files.length - 1; i >= 0; i--) {
-        if (prunedSet.has(normalizeRepoPath(files[i].path))) {
-          files.splice(i, 1);
-        }
-      }
-      for (let i = fileTreeEntries.length - 1; i >= 0; i--) {
-        const entryPath = fileTreeEntries[i].replace(/\s+\[SKIPPED:.*\]$/, "");
-        if (prunedSet.has(normalizeRepoPath(entryPath))) {
-          fileTreeEntries.splice(i, 1);
-        }
-      }
-    }
-    if (kept.length > 0) {
-      matchedRelatedTestPaths = kept.map((c) => normalizeRepoPath(c.path));
-    }
-  }
+  const matchedRelatedTestPaths = pruneRelatedTestCandidates(
+    relatedTestCandidates,
+    files,
+    fileTreeEntries
+  );
   return {
     headOid,
     fileTreeEntries,
@@ -4442,6 +4475,101 @@ function buildContinuationParts(params) {
   return { continuationParts, coveredFilesCount, coveredPaths };
 }
 
+// packages/edge-worker/src/modules/mixChunkerHelpers.ts
+function filterFilesWithinPartBudget(params) {
+  const { owner, repo, branch, headOid, maxParts, maxPackBudget, files } = params;
+  const validFiles = [];
+  const omitted = [];
+  for (const f of files) {
+    const fileXml = formatFileXml(f);
+    const fits = canFileFitContinuationPart({
+      owner,
+      repo,
+      branch,
+      headOid,
+      maxParts,
+      file: { path: f.path, content: f.content, fileXml },
+      maxPartChars: maxPackBudget
+    });
+    if (!fits) {
+      omitted.push({ path: f.path, reason: "file_over_hard_limit", chars: f.content.length });
+      continue;
+    }
+    validFiles.push({ path: f.path, content: f.content, fileXml });
+  }
+  if (validFiles.length === 0 && files.length > 0) {
+    const sample = omitted.slice(0, 5).map((entry) => entry.path).join(", ");
+    const suffix = omitted.length > 5 ? ` and ${omitted.length - 5} more` : "";
+    throw new Error(
+      `RepoMix cannot include any file: all ${files.length} file(s) exceed the ${maxPackBudget}-character limit (${sample}${suffix}).`
+    );
+  }
+  return { validFiles, omitted };
+}
+function packBucketsWithBudgetLadder(params) {
+  const { effectiveMaxChars, escalateChars, hardLimit, canEscalateBudget, partition } = params;
+  const budgetLadder = canEscalateBudget ? [effectiveMaxChars, Math.min(escalateChars, hardLimit), hardLimit].filter((step, idx, arr) => step >= effectiveMaxChars && arr.indexOf(step) === idx) : [effectiveMaxChars];
+  const triedBudgets = [];
+  let chunkBuckets = [];
+  for (const budget of budgetLadder) {
+    if (triedBudgets.includes(budget)) continue;
+    const packed = partition(budget);
+    chunkBuckets = packed.buckets;
+    triedBudgets.push(budget);
+    if (packed.allWithinBudget && chunkBuckets.length <= params.maxParts) break;
+  }
+  if (chunkBuckets.length > params.maxParts) {
+    throw new Error(`RepoMix truncation invariant failed: ${chunkBuckets.length} parts after selecting within ${params.maxParts}.`);
+  }
+  return { chunkBuckets, budgetUsed: triedBudgets[triedBudgets.length - 1] ?? effectiveMaxChars };
+}
+function buildContinuationOutcome(params) {
+  const {
+    owner,
+    repo,
+    branch,
+    headOid,
+    basePartCount,
+    omittedEntries,
+    effectiveMaxChars,
+    maxPackBudget,
+    canEscalateBudget,
+    hardLimit,
+    maxContinuationParts,
+    escalateChars
+  } = params;
+  const contRes = buildContinuationParts({
+    owner,
+    repo,
+    branch,
+    headOid,
+    basePartCount,
+    omittedEntries,
+    effectiveMaxChars,
+    maxPackBudget,
+    canEscalateBudget,
+    hardLimit,
+    maxContinuationParts,
+    escalateChars
+  });
+  return {
+    continuationParts: contRes.continuationParts,
+    continuationCoveredPaths: contRes.coveredPaths,
+    continuationFilesCount: contRes.coveredFilesCount,
+    continuationPartsCount: contRes.continuationParts.length
+  };
+}
+function resolvePart1OmittedManifest(params) {
+  const { unrecoverableOmitted, manifestMaxChars, part1ReserveChars, maxPackBudget, measureBasePart1Length } = params;
+  if (unrecoverableOmitted.length === 0) return "";
+  let manifestBudget = manifestMaxChars;
+  if (part1ReserveChars < manifestMaxChars + 1200) {
+    const baseLen = measureBasePart1Length();
+    manifestBudget = Math.max(0, Math.min(manifestMaxChars, maxPackBudget - baseLen - 1));
+  }
+  return manifestBudget >= 120 || part1ReserveChars >= manifestMaxChars + 1200 ? buildOmittedManifest(unrecoverableOmitted, manifestBudget) : "";
+}
+
 // packages/edge-worker/src/modules/mixChunker.ts
 var DEFAULT_MAX_CHUNK_CHARS = PLATFORM_MIX_LIMITS.gemini.defaultChars;
 var HARD_GEMINI_CHAR_LIMIT = PLATFORM_MIX_LIMITS.gemini.hardLimit;
@@ -4484,32 +4612,15 @@ function buildChunkedMixXml(input) {
   const effectiveMaxChars = Math.min(maxChunkChars, maxChunkBytes, maxChunkTokens * 4, limits.hardLimit);
   const maxPackBudget = canEscalateBudget ? limits.hardLimit : effectiveMaxChars;
   const treeEntries = [...fileTreeEntries];
-  const validFiles = [];
-  const omitted = [];
-  for (const f of files) {
-    const fileXml = formatFileXml(f);
-    const fits = canFileFitContinuationPart({
-      owner,
-      repo,
-      branch,
-      headOid,
-      maxParts: limits.maxParts,
-      file: { path: f.path, content: f.content, fileXml },
-      maxPartChars: maxPackBudget
-    });
-    if (!fits) {
-      omitted.push({ path: f.path, reason: "file_over_hard_limit", chars: f.content.length });
-      continue;
-    }
-    validFiles.push({ path: f.path, content: f.content, fileXml });
-  }
-  if (validFiles.length === 0 && files.length > 0) {
-    const sample = omitted.slice(0, 5).map((entry) => entry.path).join(", ");
-    const suffix = omitted.length > 5 ? ` and ${omitted.length - 5} more` : "";
-    throw new Error(
-      `RepoMix cannot include any file: all ${files.length} file(s) exceed the ${maxPackBudget}-character limit (${sample}${suffix}).`
-    );
-  }
+  const { validFiles, omitted } = filterFilesWithinPartBudget({
+    owner,
+    repo,
+    branch,
+    headOid,
+    maxParts: limits.maxParts,
+    maxPackBudget,
+    files
+  });
   const maxTreeChars = Math.min(Math.floor(effectiveMaxChars * 0.45), limits.maxTreeChars);
   let fullTreeXml = capFileTree(treeEntries, maxTreeChars);
   const measurePart1Overhead = (diff, tree = fullTreeXml) => buildPartXml({
@@ -4653,25 +4764,20 @@ function buildChunkedMixXml(input) {
     const keptPaths = new Set(keptFiles.map((file) => file.path));
     fullTreeXml = capFileTree(treeEntries.filter((entry) => keptPaths.has(entry)), maxTreeChars);
   }
-  const budgetLadder = canEscalateBudget ? [effectiveMaxChars, Math.min(limits.escalateChars, limits.hardLimit), limits.hardLimit].filter((step, idx, arr) => step >= effectiveMaxChars && arr.indexOf(step) === idx) : [effectiveMaxChars];
-  const triedBudgets = [];
-  let chunkBuckets = [];
-  for (const budget of budgetLadder) {
-    if (triedBudgets.includes(budget)) continue;
-    const packed = partitionFiles(budget, keptFiles, part1ReserveChars);
-    chunkBuckets = packed.buckets;
-    triedBudgets.push(budget);
-    if (packed.allWithinBudget && chunkBuckets.length <= limits.maxParts) break;
-  }
-  if (chunkBuckets.length > limits.maxParts) {
-    throw new Error(`RepoMix truncation invariant failed: ${chunkBuckets.length} parts after selecting within ${limits.maxParts}.`);
-  }
+  const { chunkBuckets } = packBucketsWithBudgetLadder({
+    effectiveMaxChars,
+    escalateChars: limits.escalateChars,
+    hardLimit: limits.hardLimit,
+    maxParts: limits.maxParts,
+    canEscalateBudget,
+    partition: (budget) => partitionFiles(budget, keptFiles, part1ReserveChars)
+  });
   if (omitted.length > 0) {
     const keptPaths = new Set(keptFiles.map((file) => file.path));
     if (input.enableContinuation === true) {
       const partLimitOmittedEntries = rankFilesForOmission(validFiles.filter((file) => !keptPaths.has(file.path)), input.priorityPaths);
       if (partLimitOmittedEntries.length > 0) {
-        const contRes = buildContinuationParts({
+        const contRes = buildContinuationOutcome({
           owner,
           repo,
           branch,
@@ -4686,9 +4792,9 @@ function buildChunkedMixXml(input) {
           escalateChars: limits.escalateChars
         });
         continuationParts = contRes.continuationParts;
-        continuationCoveredPaths = contRes.coveredPaths;
-        continuationFilesCount = contRes.coveredFilesCount;
-        continuationPartsCount = continuationParts.length;
+        continuationCoveredPaths = contRes.continuationCoveredPaths;
+        continuationFilesCount = contRes.continuationFilesCount;
+        continuationPartsCount = contRes.continuationPartsCount;
       }
     }
     const coveredPaths = input.enableContinuation === true && continuationCoveredPaths.length > 0 ? new Set(continuationCoveredPaths) : void 0;
@@ -4703,9 +4809,12 @@ function buildChunkedMixXml(input) {
       platformLabel: limits.label,
       ...input.enableContinuation === true ? { continuationPartsCount, continuationFilesCount } : {}
     });
-    let manifestBudget = manifestMaxChars;
-    if (unrecoverableOmitted.length > 0 && part1ReserveChars < manifestMaxChars + 1200) {
-      const baseLen = fitPart({
+    const manifest = resolvePart1OmittedManifest({
+      unrecoverableOmitted,
+      manifestMaxChars,
+      part1ReserveChars,
+      maxPackBudget,
+      measureBasePart1Length: () => fitPart({
         partNum: 1,
         totalParts: chunkBuckets.length,
         instructionsText: part1Instructions,
@@ -4714,13 +4823,9 @@ function buildChunkedMixXml(input) {
         diffText: part1DiffText,
         treeText: fullTreeXml,
         fileEntries: chunkBuckets[0] ?? []
-      }).xml.length;
-      manifestBudget = Math.max(0, Math.min(manifestMaxChars, maxPackBudget - baseLen - 1));
-    }
-    part1Extras = {
-      notice,
-      manifest: manifestBudget >= 120 || part1ReserveChars >= manifestMaxChars + 1200 ? buildOmittedManifest(unrecoverableOmitted, manifestBudget) : ""
-    };
+      }).xml.length
+    });
+    part1Extras = { notice, manifest };
   }
   const totalParts = chunkBuckets.length;
   const parts = [];
@@ -4919,9 +5024,9 @@ function buildMixBaseResponse(params) {
   };
 }
 
-// packages/edge-worker/src/modules/recentCommits.ts
+// packages/edge-worker/src/modules/recentCommitsUtils.ts
 var MAX_COMPARE_FILE_ENTRIES = 300;
-function formatRecentCommitsXml(commits, volatileFiles) {
+function formatRecentCommitsXmlImpl(commits, volatileFiles) {
   if (!commits || commits.length === 0) {
     return "";
   }
@@ -4969,6 +5074,50 @@ function extractPathsFromChangedFiles(entries) {
   }
   return paths;
 }
+function mapCommitListItem(item) {
+  const rawMsg = typeof item?.commit?.message === "string" ? item.commit.message : "";
+  const title = rawMsg.split(/\r?\n/)[0] || "";
+  const rawDate = item?.commit?.author?.date ?? item?.commit?.committer?.date;
+  const rawAuthor = item?.commit?.author?.name;
+  return {
+    hash: typeof item?.sha === "string" ? item.sha : "",
+    date: typeof rawDate === "string" ? rawDate : "",
+    author: typeof rawAuthor === "string" ? rawAuthor : "",
+    title,
+    files: []
+  };
+}
+function aggregateVolatileFiles(commits) {
+  const fileMap = /* @__PURE__ */ new Map();
+  for (let cIdx = 0; cIdx < commits.length; cIdx++) {
+    const commit = commits[cIdx];
+    for (const f of commit.files) {
+      if (!f.path) continue;
+      const existing = fileMap.get(f.path);
+      if (!existing) {
+        fileMap.set(f.path, {
+          path: f.path,
+          touchCount: 1,
+          latestStatus: f.status,
+          latestCommitIndex: cIdx
+        });
+      } else {
+        existing.touchCount++;
+      }
+    }
+  }
+  return Array.from(fileMap.values()).sort((a, b) => {
+    if (b.touchCount !== a.touchCount) {
+      return b.touchCount - a.touchCount;
+    }
+    return a.latestCommitIndex - b.latestCommitIndex;
+  }).map(({ path, touchCount, latestStatus }) => ({ path, touchCount, latestStatus }));
+}
+
+// packages/edge-worker/src/modules/recentCommits.ts
+function formatRecentCommitsXml(commits, volatileFiles) {
+  return formatRecentCommitsXmlImpl(commits, volatileFiles);
+}
 async function fetchCommitChangedFiles(owner, repo, sha, headers) {
   try {
     const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/${encodeURIComponent(sha)}`;
@@ -4985,19 +5134,6 @@ async function fetchCommitChangedFiles(owner, repo, sha, headers) {
   } catch {
     return null;
   }
-}
-function mapCommitListItem(item) {
-  const rawMsg = typeof item?.commit?.message === "string" ? item.commit.message : "";
-  const title = rawMsg.split(/\r?\n/)[0] || "";
-  const rawDate = item?.commit?.author?.date ?? item?.commit?.committer?.date;
-  const rawAuthor = item?.commit?.author?.name;
-  return {
-    hash: typeof item?.sha === "string" ? item.sha : "",
-    date: typeof rawDate === "string" ? rawDate : "",
-    author: typeof rawAuthor === "string" ? rawAuthor : "",
-    title,
-    files: []
-  };
 }
 async function fetchOnlyLastCommits(owner, repo, branch, token, count = DEFAULT_LAST_COMMITS_COUNT) {
   const clampedCount = clampLastCommitsCount(count);
@@ -5162,30 +5298,7 @@ async function fetchRecentCommitsAndVolatileFiles(owner, repo, branch, token, co
       };
     });
     const commits = await Promise.all(detailPromises);
-    const fileMap = /* @__PURE__ */ new Map();
-    for (let cIdx = 0; cIdx < commits.length; cIdx++) {
-      const commit = commits[cIdx];
-      for (const f of commit.files) {
-        if (!f.path) continue;
-        const existing = fileMap.get(f.path);
-        if (!existing) {
-          fileMap.set(f.path, {
-            path: f.path,
-            touchCount: 1,
-            latestStatus: f.status,
-            latestCommitIndex: cIdx
-          });
-        } else {
-          existing.touchCount++;
-        }
-      }
-    }
-    const volatileFiles = Array.from(fileMap.values()).sort((a, b) => {
-      if (b.touchCount !== a.touchCount) {
-        return b.touchCount - a.touchCount;
-      }
-      return a.latestCommitIndex - b.latestCommitIndex;
-    }).map(({ path, touchCount, latestStatus }) => ({ path, touchCount, latestStatus }));
+    const volatileFiles = aggregateVolatileFiles(commits);
     const xmlContent = formatRecentCommitsXml(commits, volatileFiles);
     return {
       commits,
@@ -6001,7 +6114,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "3.1.3",
+        version: "3.1.4",
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))
