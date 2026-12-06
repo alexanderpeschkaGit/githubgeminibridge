@@ -176,8 +176,10 @@ export async function requestRepoMix(
     repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
     branch: req?.branch || cfg.branch,
     includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : undefined),
+    onlyIncludePaths: req?.onlyIncludePaths ?? cfg.onlyIncludePaths ?? true,
     includeFiles:
       effectiveIncludeFiles && effectiveIncludeFiles.length > 0 ? effectiveIncludeFiles : undefined,
+    onlyIncludeFiles: req?.onlyIncludeFiles ?? cfg.onlyIncludeFiles ?? false,
     persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
     clientPlatform,
     maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== limits.defaultChars ? cfg.maxChunkChars : undefined),

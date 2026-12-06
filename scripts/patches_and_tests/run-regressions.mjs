@@ -172,6 +172,11 @@ const LOCAL_SUITES = [
     script: 'test-branch-merge.mjs',
     finding: 'Edge Worker POST /api/merge forbidden-file preflight, dry-run, Squash & Merge + branch deletion, conflict/empty-diff handling, and HUD inline Merge button transitions',
   },
+  {
+    id: 'mix-scope-modes',
+    script: 'test-mix-scope-modes.mjs',
+    finding: 'Explicit Only vs. Additive RepoMix scope checkboxes (2x2 onlyIncludePaths x onlyIncludeFiles) across normal & onlyLastCommits modes, Worker tar/diff filters, and HUD storage/bindings',
+  },
 ];
 
 const SMOKE_SUITE = {

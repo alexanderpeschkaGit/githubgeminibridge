@@ -173,13 +173,26 @@ export function buildHudRepoFormSection(
   branchGrid.appendChild(targetBranchRow);
   body.appendChild(branchGrid);
 
-  const scopeGrid = createHudElement('div', 'hud-form-grid');
+  const scopeGrid = createHudElement('div', 'hud-scope-grid');
   const pathsRow = createHudElement('div', 'hud-form-row');
-  const pathsLabel = createHudElement('span', 'hud-label', 'Include Paths (comma-separated, optional)');
+  const pathsHeader = createHudElement('div', 'hud-label-row');
+  const pathsLabel = createHudElement('span', 'hud-label', 'Include Paths');
+  pathsLabel.title = 'Include Paths (comma-separated, optional; prefix with ! to exclude)';
+  const onlyIncludePathsLabel = createHudElement('label', 'hud-inline-check');
+  const onlyIncludePathsCheck = createHudElement('input');
+  onlyIncludePathsCheck.type = 'checkbox';
+  onlyIncludePathsCheck.checked = config.onlyIncludePaths !== false;
+  onlyIncludePathsLabel.title = onlyIncludePathsCheck.checked
+    ? 'Exclusive folder filter: mix only files inside Include Paths (intersects Only Last Commits)'
+    : 'Additive folders: add positive Include Paths on top of repo / Only Last Commits';
+  onlyIncludePathsLabel.appendChild(onlyIncludePathsCheck);
+  onlyIncludePathsLabel.appendChild(createHudElement('span', undefined, 'Only these folders'));
+  pathsHeader.appendChild(pathsLabel);
+  pathsHeader.appendChild(onlyIncludePathsLabel);
   const includePathsInput = createHudElement('input', 'hud-input');
   includePathsInput.placeholder = 'e.g. src/, packages/edge-worker/';
   includePathsInput.value = (config.includePaths || []).join(', ');
-  pathsRow.appendChild(pathsLabel);
+  pathsRow.appendChild(pathsHeader);
   pathsRow.appendChild(includePathsInput);
 
   const limits = getActivePlatformLimits();
@@ -201,11 +214,31 @@ export function buildHudRepoFormSection(
   body.appendChild(scopeGrid);
 
   const includeFilesRow = createHudElement('div', 'hud-form-row');
+  const includeFilesHeader = createHudElement('div', 'hud-label-row');
   const includeFilesLabel = createHudElement('span', 'hud-label', 'Additional Files (comma-separated, exact paths)');
+  includeFilesLabel.title = 'Additional Files (comma-separated, exact paths)';
+  const initialEmptyFilesWarning =
+    config.onlyIncludeFiles === true && (!config.includeFiles || config.includeFiles.length === 0);
+  const onlyIncludeFilesLabel = createHudElement(
+    'label',
+    initialEmptyFilesWarning ? 'hud-inline-check warning' : 'hud-inline-check'
+  );
+  const onlyIncludeFilesCheck = createHudElement('input');
+  onlyIncludeFilesCheck.type = 'checkbox';
+  onlyIncludeFilesCheck.checked = config.onlyIncludeFiles === true;
+  onlyIncludeFilesLabel.title = initialEmptyFilesWarning
+    ? '⚠️ Additional Files is empty — "Only these files" has no effect until you enter at least one exact file path'
+    : onlyIncludeFilesCheck.checked
+      ? 'Mix only Additional Files (or union with Include Paths if "Only these folders" is also checked)'
+      : 'Additive files: force-include Additional Files alongside the rest of the mix (bypasses .repomixignore)';
+  onlyIncludeFilesLabel.appendChild(onlyIncludeFilesCheck);
+  onlyIncludeFilesLabel.appendChild(createHudElement('span', undefined, 'Only these files'));
+  includeFilesHeader.appendChild(includeFilesLabel);
+  includeFilesHeader.appendChild(onlyIncludeFilesLabel);
   const includeFilesInput = createHudElement('input', 'hud-input');
   includeFilesInput.placeholder = 'e.g. README.md, shared/types.ts';
   includeFilesInput.value = (config.includeFiles || []).join(', ');
-  includeFilesRow.appendChild(includeFilesLabel);
+  includeFilesRow.appendChild(includeFilesHeader);
   includeFilesRow.appendChild(includeFilesInput);
   body.appendChild(includeFilesRow);
 
@@ -241,7 +274,9 @@ export function buildHudRepoFormSection(
 
   return {
     inputCombo, repoInput, repoHistoryBtn, repoHistoryMenu, ownerInput,
-    branchInput, targetBranchInput, mergeBranchBtn, includePathsInput, includeFilesInput, maxChunkCharsInput,
-    workerUrlInput, secretInput, oidBadge,
+    branchInput, targetBranchInput, mergeBranchBtn,
+    includePathsInput, onlyIncludePathsCheck, onlyIncludePathsLabel,
+    includeFilesInput, onlyIncludeFilesCheck, onlyIncludeFilesLabel,
+    maxChunkCharsInput, workerUrlInput, secretInput, oidBadge,
   };
 }

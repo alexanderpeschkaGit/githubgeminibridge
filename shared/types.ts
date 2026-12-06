@@ -58,7 +58,9 @@ export interface MixRequest {
   branch: string;            // z.B. "main"
   targetBranch?: string;     // Optionaler Zielbranch für den Commit (Standard: wie branch)
   includePaths?: string[];   // Optionaler Subpfad-Filter (z.B. ["src/", "shared/"])
+  onlyIncludePaths?: boolean; // Default true: exclusive folder filter (intersects onlyLastCommits); false: additive folders (unions with onlyLastCommits)
   includeFiles?: string[];   // Exact repo-relative paths force-included despite includePaths/onlyLastCommits/.repomixignore (hard guards still apply)
+  onlyIncludeFiles?: boolean; // Default false: when true, restrict mix strictly to includeFiles (or union with positive includePaths if onlyIncludePaths is true)
   persistToGitHub?: boolean; // Speichert Mix optional nach /_context/repo-mix.xml
   clientPlatform?: ClientPlatform; // Ziel-Client ('gemini' Standard, 'aistudio' für AI Studio Limits)
   maxChunkChars?: number;    // Maximale Zeichenanzahl pro Part (Standard: plattformabhängig — Gemini 85_000 / AI Studio 950_000)

@@ -128,6 +128,7 @@ export interface ScopedDiffForMixParams {
     maxChunkBytes?: number;
     maxChunkTokens?: number;
     includePaths?: string[];
+    onlyIncludePaths?: boolean;
   };
   fileTreeEntries: string[];
   recentCommitsLength: number;
@@ -196,6 +197,7 @@ export function buildScopedDiffXmlForMix(params: ScopedDiffForMixParams): {
     maxChars: diffBudget.maxChars,
     maxFileChars: diffBudget.maxFileChars,
     includePaths: request.includePaths,
+    onlyIncludePaths: request.onlyIncludePaths,
     includeFiles: params.includeFiles,
     ignorePatterns: params.ignorePatterns,
     isDefaultIgnored: params.isDefaultIgnored,

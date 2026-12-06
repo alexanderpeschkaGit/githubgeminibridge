@@ -9,7 +9,9 @@ export interface HudConfig {
   branch: string;
   targetBranch?: string;
   includePaths: string[];
+  onlyIncludePaths: boolean;
   includeFiles: string[];
+  onlyIncludeFiles: boolean;
   persistToGitHub: boolean;
   maxChunkChars: number;
   includeRecentCommits: boolean;

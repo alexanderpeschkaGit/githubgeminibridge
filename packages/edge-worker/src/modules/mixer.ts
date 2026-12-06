@@ -31,7 +31,14 @@ import {
 import { capFileTree } from './mixSelection';
 import { fetchOnlyLastCommits, fetchRecentCommitsAndVolatileFiles } from './recentCommits';
 import { describeTarballAuthFailure, describeTarballNotFound } from './mixerTarErrors';
-import { isDefaultIgnoredPath, scanTarGzipStream, TarScanError, type TarScanResult } from './mixerTarScan';
+import {
+  isDefaultIgnoredPath,
+  isFilesOnlyScopeActive,
+  scanTarGzipStream,
+  TarScanError,
+  type TarScanResult,
+} from './mixerTarScan';
+import { partitionIncludeExcludePaths } from '../utils/tarUtils';
 
 // Preserve the historical module surface for existing importers.
 export { escapeCdata, shouldSkipTarEntry, extractHeadOidFromPaxHeader } from './mixerTarScan';
@@ -59,7 +66,13 @@ export async function handleMixRequest(
   // the plain branch name, and an empty/whitespace field falls back to the default.
   const resolvedBranch = normalizeMixBranch(req.branch);
   const { requestedIncludeFiles, includeFileSet } = buildIncludeFileScope(req.includeFiles);
-  const onlyLastCommits = req.onlyLastCommits === true;
+  const onlyIncludePaths = req.onlyIncludePaths !== false;
+  const onlyIncludeFiles = req.onlyIncludeFiles === true;
+  const filesOnlyActive = isFilesOnlyScopeActive(req.includePaths, includeFileSet, {
+    onlyIncludePaths,
+    onlyIncludeFiles,
+  });
+  const onlyLastCommits = req.onlyLastCommits === true && !filesOnlyActive;
   const includeDiffs = req.includeDiffs === true && onlyLastCommits;
   const includeRelatedFiles = req.includeRelatedFiles === true && onlyLastCommits;
   const requestedOnlyCount = clampLastCommitsCount(req.recentCommitsCount);
@@ -147,6 +160,8 @@ export async function handleMixRequest(
       disableRepomixIgnoreCf: req.disableRepomixIgnoreCf === true,
       onlyPaths,
       includeFiles: includeFileSet,
+      onlyIncludePaths,
+      onlyIncludeFiles,
       matchRelatedTest: relatedTestMatcher,
     });
   } catch (err: any) {
@@ -181,9 +196,17 @@ export async function handleMixRequest(
     }
   }
 
-  // Only-mode inclusion guard: require at least one surviving changed (or explicitly included) file.
+  // Only-mode inclusion guard: require at least one surviving changed, additive-folder, or explicitly included file.
   if (onlyLastCommits && onlyPaths && changedSet) {
-    const survivingChangedCount = countSurvivingChangedFiles(files, changedSet, includeFileSet);
+    const additiveIncludePrefixes = !onlyIncludePaths
+      ? partitionIncludeExcludePaths(req.includePaths).positiveIncludes
+      : undefined;
+    const survivingChangedCount = countSurvivingChangedFiles(
+      files,
+      changedSet,
+      includeFileSet,
+      additiveIncludePrefixes
+    );
     if (survivingChangedCount === 0) {
       return buildMixErrorResponse(
         `Only Last Commits mode matched ${changedSet.size} changed path(s) in the last ${requestedOnlyCount} commit(s) of ${owner}/${repo}@${resolvedBranch}, but none are included in the mix. The changed files may have been deleted, exceed the 512 KB skip limit, or be filtered out by includePaths/.repomixignore. Adjust the filters, increase the commit count, or disable "Only Last Commits".`,

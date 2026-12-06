@@ -12,6 +12,8 @@ export interface TarScanOptions {
   disableRepomixIgnoreCf?: boolean;
   onlyPaths?: ReadonlySet<string>;
   includeFiles?: ReadonlySet<string>;
+  onlyIncludePaths?: boolean;
+  onlyIncludeFiles?: boolean;
   matchRelatedTest?: (normalizedPath: string) => number;
 }
 
@@ -23,6 +25,27 @@ export interface TarScanResult {
   missingIncludePaths?: string[];
   ignorePatterns?: string[];
   matchedRelatedTestPaths?: string[];
+}
+
+/**
+ * Returns true when strict Files-Only scope is active:
+ * - Case (b): onlyIncludePaths === false && onlyIncludeFiles === true && non-empty includeFiles
+ * - Case (a) fallback: onlyIncludePaths === true && onlyIncludeFiles === true && non-empty includeFiles && empty positive includePaths
+ */
+export function isFilesOnlyScopeActive(
+  includePaths?: string[],
+  includeFiles?: ReadonlySet<string>,
+  options?: { onlyIncludePaths?: boolean; onlyIncludeFiles?: boolean }
+): boolean {
+  if (options?.onlyIncludeFiles !== true || !includeFiles || includeFiles.size === 0) {
+    return false;
+  }
+  const onlyIncludePaths = options?.onlyIncludePaths !== false;
+  if (!onlyIncludePaths) {
+    return true;
+  }
+  const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
+  return positiveIncludes.length === 0;
 }
 
 /**
@@ -107,14 +130,18 @@ export function isIgnoreConfigPath(normalizedPath: string): boolean {
 
 /**
  * Checks whether a path would be selected under the caller's `includePaths`,
- * `onlyPaths`, and `includeFiles` filters (used to keep active ignore files
- * parse-only unless explicitly selected).
+ * `onlyPaths`, `includeFiles`, and `onlyIncludePaths`/`onlyIncludeFiles` filters
+ * (used to keep active ignore files parse-only unless explicitly selected).
  */
 export function matchesSelectionFilters(
   normalizedPath: string,
   includePaths?: string[],
   onlyPaths?: ReadonlySet<string>,
-  includeFiles?: ReadonlySet<string>
+  includeFiles?: ReadonlySet<string>,
+  options?: {
+    onlyIncludePaths?: boolean;
+    onlyIncludeFiles?: boolean;
+  }
 ): boolean {
   const canonical = normalizeRepoPath(normalizedPath);
   if (!canonical) {
@@ -123,19 +150,29 @@ export function matchesSelectionFilters(
   if (hasRepoPathIgnoreCase(includeFiles, canonical)) {
     return true;
   }
-  if (includePaths && includePaths.length > 0) {
-    const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
-    if (negativeExcludes.length > 0 && matchesIgnorePattern(canonical, negativeExcludes)) {
-      return false;
-    }
-    if (positiveIncludes.length > 0 && !positiveIncludes.some((prefix) => canonical.startsWith(prefix))) {
-      return false;
-    }
+  if (isFilesOnlyScopeActive(includePaths, includeFiles, options)) {
+    return false;
   }
-  if (onlyPaths && onlyPaths.size > 0) {
-    if (!onlyPaths.has(canonical)) {
+  const onlyIncludePaths = options?.onlyIncludePaths !== false;
+  const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
+  if (negativeExcludes.length > 0 && matchesIgnorePattern(canonical, negativeExcludes)) {
+    return false;
+  }
+  const hasPositiveIncludes = positiveIncludes.length > 0;
+  const matchesPositive =
+    hasPositiveIncludes && positiveIncludes.some((prefix) => canonical.startsWith(prefix));
+  const hasOnlyPaths = Boolean(onlyPaths && onlyPaths.size > 0);
+  const matchesOnly = hasOnlyPaths && onlyPaths!.has(canonical);
+
+  if (onlyIncludePaths) {
+    if (hasPositiveIncludes && !matchesPositive) {
       return false;
     }
+    if (hasOnlyPaths && !matchesOnly) {
+      return false;
+    }
+  } else if (hasOnlyPaths && !matchesOnly && !matchesPositive) {
+    return false;
   }
   return true;
 }
@@ -154,6 +191,8 @@ export function shouldSkipTarEntry(
   options?: {
     disableRepomixIgnore?: boolean;
     disableRepomixIgnoreCf?: boolean;
+    onlyIncludePaths?: boolean;
+    onlyIncludeFiles?: boolean;
     matchRelatedTest?: (normalizedPath: string) => number;
   }
 ): { skip: boolean; reason?: 'DIR_OR_NON_FILE' | 'IGNORED_PATH' | 'OVERSIZED' | 'NOT_INCLUDED' | 'GENERATED_BUNDLE' } {
@@ -190,34 +229,43 @@ export function shouldSkipTarEntry(
   }
 
   if (!explicitlyIncluded) {
+    // Files-Only mode (Case b, or Case a fallback when positive includePaths is empty):
+    // strictly keep only explicitly listed includeFiles (bypasses includePaths, onlyPaths, and .repomixignore*).
+    if (isFilesOnlyScopeActive(includePaths, includeFiles, options)) {
+      return { skip: true, reason: 'NOT_INCLUDED' };
+    }
+
     if (isDefaultIgnoredPath(normalized)) {
       return { skip: true, reason: 'IGNORED_PATH' };
     }
 
-    // 6. Whitelist / Negation includePaths filter
-    if (includePaths && includePaths.length > 0) {
-      if (!isActiveIgnoreConfig) {
-        const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
-        if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
-          return { skip: true, reason: 'IGNORED_PATH' };
-        }
-        if (positiveIncludes.length > 0) {
-          const isIncluded = positiveIncludes.some((prefix) => normalized.startsWith(prefix));
-          if (!isIncluded) {
-            return { skip: true, reason: 'NOT_INCLUDED' };
-          }
-        }
+    // 6. Whitelist / Negation includePaths & onlyPaths 2x2 filter matrix
+    if (!isActiveIgnoreConfig) {
+      const onlyIncludePaths = options?.onlyIncludePaths !== false;
+      const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
+      if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
+        return { skip: true, reason: 'IGNORED_PATH' };
       }
-    }
 
-    if (onlyPaths && onlyPaths.size > 0) {
-      if (!isActiveIgnoreConfig) {
-        if (
-          !onlyPaths.has(normalized) &&
-          !(options?.matchRelatedTest && options.matchRelatedTest(normalized) > 0)
-        ) {
+      const hasPositiveIncludes = positiveIncludes.length > 0;
+      const matchesPositive =
+        hasPositiveIncludes && positiveIncludes.some((prefix) => normalized.startsWith(prefix));
+      const hasOnlyPaths = Boolean(onlyPaths && onlyPaths.size > 0);
+      const matchesOnly =
+        hasOnlyPaths &&
+        (onlyPaths!.has(normalized) ||
+          onlyPaths!.has(canonicalPath) ||
+          Boolean(options?.matchRelatedTest && options.matchRelatedTest(normalized) > 0));
+
+      if (onlyIncludePaths) {
+        if (hasPositiveIncludes && !matchesPositive) {
           return { skip: true, reason: 'NOT_INCLUDED' };
         }
+        if (hasOnlyPaths && !matchesOnly) {
+          return { skip: true, reason: 'NOT_INCLUDED' };
+        }
+      } else if (hasOnlyPaths && !matchesOnly && !matchesPositive) {
+        return { skip: true, reason: 'NOT_INCLUDED' };
       }
     }
   }

@@ -116,6 +116,37 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     }
   };
 
+  const syncScopeCheckTooltips = () => {
+    const onlyPaths = config.onlyIncludePaths !== false;
+    const onlyFiles = config.onlyIncludeFiles === true;
+    const liveFiles = normalizeIncludeFileList(
+      dom.includeFilesInput ? dom.includeFilesInput.value : config.includeFiles
+    );
+    const hasFiles = liveFiles.length > 0;
+    const emptyFilesWarning = onlyFiles && !hasFiles;
+
+    if (dom.onlyIncludePathsLabel) {
+      dom.onlyIncludePathsLabel.title = onlyPaths
+        ? onlyFiles
+          ? 'Exclusive union: mix only Include Paths folders OR Additional Files (folders still intersect Only Last Commits)'
+          : 'Exclusive folder filter: mix only files inside Include Paths (intersects Only Last Commits)'
+        : onlyFiles && hasFiles
+          ? 'Additive folders bypassed while "Only these files" is active'
+          : 'Additive folders: add positive Include Paths on top of repo / Only Last Commits (negative ! rules still exclude)';
+    }
+
+    if (dom.onlyIncludeFilesLabel) {
+      dom.onlyIncludeFilesLabel.classList?.toggle('warning', emptyFilesWarning);
+      dom.onlyIncludeFilesLabel.title = emptyFilesWarning
+        ? '⚠️ Additional Files is empty — "Only these files" has no effect until you enter at least one exact file path'
+        : onlyFiles
+          ? onlyPaths
+            ? 'Union mode: mix only Additional Files + Include Paths folders (bypasses .repomixignore for Additional Files; falls back to Additional Files only if Include Paths is empty)'
+            : 'Files-only mode: mix strictly Additional Files (bypasses Include Paths, Only Last Commits, and .repomixignore)'
+          : 'Additive files: force-include Additional Files alongside the rest of the mix (bypasses .repomixignore)';
+    }
+  };
+
   dom.includePathsInput.onchange = () => {
     try {
       const raw = dom.includePathsInput.value.trim();
@@ -123,11 +154,20 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
       const saved = saveHudConfig({ includePaths: paths });
       config.includePaths = saved.includePaths;
       dom.includePathsInput.value = saved.includePaths.join(', ');
+      syncScopeCheckTooltips();
     } catch (e: any) {
       alert(e.message);
       dom.includePathsInput.value = (config.includePaths || []).join(', ');
     }
   };
+
+  if (dom.onlyIncludePathsCheck) {
+    dom.onlyIncludePathsCheck.onchange = () => {
+      config.onlyIncludePaths = dom.onlyIncludePathsCheck.checked;
+      saveHudConfig({ onlyIncludePaths: config.onlyIncludePaths });
+      syncScopeCheckTooltips();
+    };
+  }
 
   dom.includeFilesInput.onchange = () => {
     try {
@@ -135,11 +175,24 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
       const saved = saveHudConfig({ includeFiles: normalized });
       config.includeFiles = saved.includeFiles;
       dom.includeFilesInput.value = saved.includeFiles.join(', ');
+      syncScopeCheckTooltips();
     } catch (e: any) {
       alert(e.message);
       dom.includeFilesInput.value = (config.includeFiles || []).join(', ');
+      syncScopeCheckTooltips();
     }
   };
+  dom.includeFilesInput?.addEventListener?.('input', syncScopeCheckTooltips);
+
+  if (dom.onlyIncludeFilesCheck) {
+    dom.onlyIncludeFilesCheck.onchange = () => {
+      config.onlyIncludeFiles = dom.onlyIncludeFilesCheck.checked;
+      saveHudConfig({ onlyIncludeFiles: config.onlyIncludeFiles });
+      syncScopeCheckTooltips();
+    };
+  }
+
+  syncScopeCheckTooltips();
 
   dom.maxChunkCharsInput.onchange = () => {
     const limits = getActivePlatformLimits();

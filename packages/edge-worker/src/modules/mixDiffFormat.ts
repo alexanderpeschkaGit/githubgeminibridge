@@ -31,6 +31,7 @@ export interface DiffFormatOptions {
   maxChars: number;
   maxFileChars: number;
   includePaths?: string[];
+  onlyIncludePaths?: boolean;
   includeFiles?: ReadonlySet<string>;
   ignorePatterns?: string[];
   isDefaultIgnored?: (normalizedPath: string) => boolean;
@@ -230,7 +231,11 @@ export function filterAndSortDiffEntries(
       if (negativeExcludes.length > 0 && matchesIgnorePattern(path, negativeExcludes)) {
         continue;
       }
-      if (positiveIncludes.length > 0 && !positiveIncludes.some((prefix) => path.startsWith(prefix))) {
+      if (
+        options.onlyIncludePaths !== false &&
+        positiveIncludes.length > 0 &&
+        !positiveIncludes.some((prefix) => path.startsWith(prefix))
+      ) {
         continue;
       }
       if (options.ignorePatterns && options.ignorePatterns.length > 0 && matchesIgnorePattern(path, options.ignorePatterns)) {

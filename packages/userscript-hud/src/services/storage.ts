@@ -111,7 +111,9 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   branch: 'main',
   targetBranch: '',
   includePaths: [],
+  onlyIncludePaths: true,
   includeFiles: [],
+  onlyIncludeFiles: false,
   persistToGitHub: false,
   // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
   maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
@@ -173,7 +175,9 @@ export function loadHudConfig(): HudConfig {
   const targetBranch = readFlat('target_branch', DEFAULT_HUD_CONFIG.targetBranch ?? '');
   const persistStr = getStoredValue('persist_to_github', 'false');
   const includePathsStr = getStoredValue('include_paths', '');
+  const onlyIncludePathsStr = getStoredValue('only_include_paths', 'true');
   const includeFilesStr = getStoredValue('include_files', '');
+  const onlyIncludeFilesStr = getStoredValue('only_include_files', 'false');
   const includeRecentCommitsStr = getStoredValue('include_recent_commits', 'false');
   const onlyLastCommitsStr = getStoredValue('only_last_commits', 'false');
   const lastCommitsCountStr = getStoredValue('last_commits_count', String(DEFAULT_LAST_COMMITS_COUNT));
@@ -225,7 +229,9 @@ export function loadHudConfig(): HudConfig {
     branch,
     targetBranch,
     includePaths,
+    onlyIncludePaths: onlyIncludePathsStr !== 'false',
     includeFiles,
+    onlyIncludeFiles: onlyIncludeFilesStr === 'true',
     persistToGitHub: persistStr === 'true',
     maxChunkChars,
     includeRecentCommits,
@@ -266,10 +272,16 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
   if (cfg.includePaths !== undefined) {
     setStoredValue('include_paths', JSON.stringify(updated.includePaths));
   }
+  if (cfg.onlyIncludePaths !== undefined) {
+    setStoredValue('only_include_paths', updated.onlyIncludePaths ? 'true' : 'false');
+  }
   if (cfg.includeFiles !== undefined) {
     const normalized = normalizeIncludeFileList(updated.includeFiles);
     setStoredValue('include_files', JSON.stringify(normalized));
     updated.includeFiles = normalized;
+  }
+  if (cfg.onlyIncludeFiles !== undefined) {
+    setStoredValue('only_include_files', updated.onlyIncludeFiles ? 'true' : 'false');
   }
   if (cfg.maxChunkChars !== undefined) {
     setStoredValue(getMaxChunkCharsStorageKey(detectClientPlatform()), String(updated.maxChunkChars));

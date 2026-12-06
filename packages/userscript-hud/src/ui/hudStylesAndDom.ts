@@ -119,6 +119,26 @@ export const HUD_STYLES = `
   .hud-form-grid {
     display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; align-items: start;
   }
+  .hud-scope-grid {
+    display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 0.82fr); gap: 10px 12px; align-items: end;
+  }
+  .hud-label-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0;
+  }
+  .hud-label-row .hud-label {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 10px; letter-spacing: 0.2px;
+  }
+  .hud-inline-check {
+    display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; cursor: pointer;
+    font-size: 10px; font-weight: 600; color: #94a3b8; white-space: nowrap; user-select: none;
+  }
+  .hud-inline-check input {
+    margin: 0; cursor: pointer;
+  }
+  .hud-inline-check.warning {
+    color: #fbbf24;
+  }
   .hud-branch-grid {
     display: grid; grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr); gap: 10px 12px; align-items: start;
   }
@@ -259,7 +279,11 @@ export interface HudDomElements {
   workerUrlInput: HTMLInputElement;
   secretInput: HTMLInputElement;
   includePathsInput: HTMLInputElement;
+  onlyIncludePathsCheck: HTMLInputElement;
+  onlyIncludePathsLabel: HTMLLabelElement;
   includeFilesInput: HTMLInputElement;
+  onlyIncludeFilesCheck: HTMLInputElement;
+  onlyIncludeFilesLabel: HTMLLabelElement;
   maxChunkCharsInput: HTMLInputElement;
   oidBadge: HTMLDivElement;
   mixBtn: HTMLButtonElement;

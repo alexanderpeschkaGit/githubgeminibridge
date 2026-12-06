@@ -82,12 +82,21 @@ export function computeMissingIncludeFiles(
 export function countSurvivingChangedFiles(
   files: ReadonlyArray<{ path: string }>,
   changedSet: ReadonlySet<string>,
-  includeFileSet?: ReadonlySet<string>
+  includeFileSet?: ReadonlySet<string>,
+  additiveIncludePrefixes?: readonly string[]
 ): number {
   return files.filter((file) => {
     if (!isIncludableMixFile(file.path, includeFileSet)) return false;
     const canonical = normalizeRepoPath(file.path);
-    return changedSet.has(canonical) || hasRepoPathIgnoreCase(includeFileSet, canonical);
+    return (
+      changedSet.has(canonical) ||
+      hasRepoPathIgnoreCase(includeFileSet, canonical) ||
+      Boolean(
+        additiveIncludePrefixes &&
+          additiveIncludePrefixes.length > 0 &&
+          additiveIncludePrefixes.some((prefix) => canonical.startsWith(prefix))
+      )
+    );
   }).length;
 }
 

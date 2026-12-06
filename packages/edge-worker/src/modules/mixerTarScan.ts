@@ -10,6 +10,7 @@ import {
   type TarScanResult,
   TarScanError,
   MAX_TOTAL_TAR_BYTES,
+  isFilesOnlyScopeActive,
   matchesSelectionFilters,
   shouldSkipTarEntry,
   extractHeadOidFromPaxHeader,
@@ -59,7 +60,11 @@ export async function scanTarGzipStream(
   const skippedFiles: Array<{ path: string; reason: 'too_large' | 'stream_cap'; bytes?: number; chars?: number }> = [];
   let totalCollectedBytes = 0;
   const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
-  const pendingIncludes = new Set(positiveIncludes);
+  const filesOnlyActive = isFilesOnlyScopeActive(includePaths, options?.includeFiles, {
+    onlyIncludePaths: options?.onlyIncludePaths,
+    onlyIncludeFiles: options?.onlyIncludeFiles,
+  });
+  const pendingIncludes = new Set(filesOnlyActive ? [] : positiveIncludes);
 
   try {
     while (!tarReader.eof) {
@@ -161,6 +166,8 @@ export async function scanTarGzipStream(
         {
           disableRepomixIgnore: options?.disableRepomixIgnore,
           disableRepomixIgnoreCf: options?.disableRepomixIgnoreCf,
+          onlyIncludePaths: options?.onlyIncludePaths,
+          onlyIncludeFiles: options?.onlyIncludeFiles,
           matchRelatedTest: options?.matchRelatedTest,
         }
       );
@@ -178,9 +185,14 @@ export async function scanTarGzipStream(
 
       const isIgnoreConfig = isActiveIgnoreConfig(relPath);
       const canonicalPath = normalizeRepoPath(relPath);
+      const includedByAdditiveFolder =
+        options?.onlyIncludePaths === false &&
+        positiveIncludes.length > 0 &&
+        positiveIncludes.some((prefix) => canonicalPath.startsWith(prefix));
       const relatedTestScore =
         !isIgnoreConfig &&
         !isExplicitlyIncluded(relPath) &&
+        !includedByAdditiveFolder &&
         options?.onlyPaths &&
         options.onlyPaths.size > 0 &&
         !options.onlyPaths.has(canonicalPath) &&
@@ -239,7 +251,12 @@ export async function scanTarGzipStream(
             }
           }
         }
-        if (!matchesSelectionFilters(relPath, includePaths, options?.onlyPaths, options?.includeFiles)) {
+        if (
+          !matchesSelectionFilters(relPath, includePaths, options?.onlyPaths, options?.includeFiles, {
+            onlyIncludePaths: options?.onlyIncludePaths,
+            onlyIncludeFiles: options?.onlyIncludeFiles,
+          })
+        ) {
           continue;
         }
       }
