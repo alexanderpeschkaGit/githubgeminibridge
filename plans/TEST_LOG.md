@@ -849,3 +849,10 @@ Nicht verifizierbar in dieser Umgebung (Automations-Browser ohne Tampermonkey-Ex
 [plan-20261202014719-1d8f / v3.0.1 in place] npm test -- --filter v2-prompt-contract: PASS (1/1 suite passed via runtime ts-loader.mjs, strict zero-< / & / ]]> XML check, selfHealing + REPOMIX_INSTRUCTIONS parity)
 [plan-20261202014719-1d8f / v3.0.1 in place] npm run test:smoke: PASS (14/14 probes passed incl. Probe 1 Monorepo Structural Integrity, Probe 5 live /health, Probe 10 < 500 lines & bundle identity)
 [plan-20261202014719-1d8f / v3.0.1 in place] git diff --check & Combo Anti-Phantom Diff Audit: PASS (0 whitespace/conflict errors; _v1_backup & cf-gemini-git-bridge removed; Hard Stop before git push / wrangler deploy)
+
+[plan-20261206000810-2kue / v3.1.4] npm --prefix packages/edge-worker|userscript-hud|local-cli run typecheck: PASS (0 errors across all 3 packages)
+[plan-20261206000810-2kue / v3.1.4] npm --prefix packages/userscript-hud run release:patch: PASS (lockstep bump 3.1.3 -> 3.1.4; dist/ & root gemini-bridge.user.js synced at 233.6 KB)
+[plan-20261206000810-2kue / v3.1.4] node scripts/patches_and_tests/worker-smoke.mjs: PASS (14/14 probes passed incl. Probe 5 live /health, Probe 8, Probe 10 < 500 lines & bundle parity, Probe 12, Probe 13)
+[plan-20261206000810-2kue / v3.1.4] node scripts/patches_and_tests/run-regressions.mjs: PASS (28/28 suites passed, exit 0; live /health probe excluded by design)
+[plan-20261206000810-2kue / v3.1.4] Line-count audit (all 8 decomposed/new modules): PASS (recentCommitsUtils.ts 152, recentCommits.ts 278, mixChunkerHelpers.ts 117, mixChunker.ts 367, mixerTarStreamReader.ts 202, mixerTarScan.ts 277, harvesterDomHelpers.ts 189, harvester.ts 284; all < 500 lines)
+[plan-20261206000810-2kue / v3.1.4] git diff --check & Combo Anti-Phantom Diff Audit: PASS (Wave 1 commit + Wave 2 docs & release:patch; Hard Stop before git push / wrangler deploy)

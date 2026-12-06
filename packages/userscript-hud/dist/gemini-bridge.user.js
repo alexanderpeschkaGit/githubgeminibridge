@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.3
+// @version      3.1.4
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -5158,7 +5158,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     }
   }
 
-  // src/dom/harvester.ts
+  // src/dom/harvesterDomHelpers.ts
   function hasInlineBtn(root) {
     if (!root || typeof root.querySelector !== "function") return false;
     return Boolean(root.querySelector(".ggb-inline-btn"));
@@ -5269,6 +5269,60 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     checkBtn.title = "Check this patch only (dry-run, no commit). Does not include other queued changes.";
     return checkBtn;
   }
+  function createInlineApplyButton(mode) {
+    const btn = document.createElement("button");
+    btn.className = "ggb-inline-btn";
+    const isV2 = mode === "v2_json";
+    btn.style.cssText = `
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    padding: 5px 10px !important;
+    background: ${isV2 ? "linear-gradient(135deg, #10b981, #059669)" : "linear-gradient(135deg, #6366f1, #4f46e5)"} !important;
+    color: #ffffff !important;
+    border: 1px solid ${isV2 ? "#34d399" : "#818cf8"} !important;
+    border-radius: 8px !important;
+    font-family: ui-sans-serif, system-ui, sans-serif !important;
+    font-size: 12px !important;
+    font-weight: 600 !important;
+    cursor: pointer !important;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.35) !important;
+    margin: 6px 0 6px 6px !important;
+    z-index: 2147483647 !important;
+    user-select: none !important;
+    transition: all 0.2s ease !important;
+  `;
+    btn.textContent = isV2 ? "\u26A1 Apply V2 Patch" : "\u26A1 Apply Patch";
+    btn.title = isV2 ? "Apply this V2 structured JSON patch directly via the Edge Worker bridge" : "Apply this Search/Replace patch directly via the Edge Worker bridge";
+    return btn;
+  }
+  function attachInlineButtons(searchRoots, pre, codeEl, btn, checkBtn) {
+    const scope = resolveCodeBlockScope(pre);
+    const copyBtn = findCopyButton([scope, ...searchRoots]);
+    const codeHeader = findCodeHeader([scope, ...searchRoots], pre, codeEl);
+    if (codeHeader) {
+      if (checkBtn) codeHeader.appendChild(checkBtn);
+      codeHeader.appendChild(btn);
+      return;
+    }
+    if (copyBtn && copyBtn.parentNode) {
+      if (checkBtn) copyBtn.parentNode.insertBefore(checkBtn, copyBtn);
+      copyBtn.parentNode.insertBefore(btn, copyBtn);
+      return;
+    }
+    const parent = pre.parentElement;
+    if (parent) {
+      if (checkBtn) parent.insertBefore(checkBtn, pre);
+      parent.insertBefore(btn, pre);
+      return;
+    }
+    if (codeEl.parentNode) {
+      if (checkBtn) codeEl.parentNode.insertBefore(checkBtn, codeEl);
+      codeEl.parentNode.insertBefore(btn, codeEl);
+    }
+  }
+
+  // src/dom/harvester.ts
   function startDomHarvester(onPatchHarvested, onInlineApply, onInlineCheck) {
     const processedSet = /* @__PURE__ */ new WeakSet();
     const pendingPathFills = [];
