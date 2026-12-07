@@ -4,23 +4,29 @@ import { getActivePlatformLimits } from '../services/platform';
 
 import type { HudConfig, HudState, HudStatus } from '../types';
 import { findPromptInputElement } from '../dom/injector';
-import { requestBranchMerge, requestRepoMix } from '../services/workerClient';
+import { requestRepoMix } from '../services/workerClient';
 import { clearTargetOidState, setSourceHeadOid } from '../services/patchOidStore';
-import { formatFullRepoName, saveHudConfig } from '../services/storage';
 import { recordFromConfig } from '../services/repoHistory';
-import { buildHistoryScopeKey, clearHistoryScope } from '../services/applyHistoryStore';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
 import type { HudDomElements } from './hudStylesAndDom';
+import {
+  bindMergeAction,
+  isMergeButtonEnabled,
+  type HudMergeSuccessInfo,
+} from './hudMergeAction';
+
+export { bindMergeAction, isMergeButtonEnabled, type HudMergeSuccessInfo };
 
 export interface HudMixActionDeps {
   dom: HudDomElements;
   config: HudConfig;
   state: HudState;
   updateState: (partial: Partial<HudState>) => void;
+  onMergeSucceeded?: (info: HudMergeSuccessInfo) => void;
 }
 
 /** Wires the "Load Repo Mix" button: stream the mix, persist the HEAD OID and inject the parts. */
-export function bindMixAction({ dom, config, state, updateState }: HudMixActionDeps): void {
+export function bindMixAction({ dom, config, state, updateState, onMergeSucceeded }: HudMixActionDeps): void {
   dom.mixBtn.onclick = async () => {
     try {
       dom.mixBtn.disabled = true;
@@ -248,171 +254,5 @@ export function bindMixAction({ dom, config, state, updateState }: HudMixActionD
     });
   };
 
-  bindMergeAction({ dom, config, state, updateState });
-}
-
-function normalizeBranchForMergeUi(value: string | undefined): string {
-  return (value || '').trim().replace(/^refs\/heads\//, '').trim();
-}
-
-/** Pure predicate controlling when the inline 🔀 Merge button is actionable. */
-export function isMergeButtonEnabled(
-  config: Pick<HudConfig, 'branch' | 'targetBranch'>,
-  status: HudStatus
-): boolean {
-  if (status === 'MIXING' || status === 'PATCHING') {
-    return false;
-  }
-  const base = normalizeBranchForMergeUi(config.branch);
-  const target = normalizeBranchForMergeUi(config.targetBranch);
-  return Boolean(base && target && target !== base);
-}
-
-/** Wires the inline 🔀 Merge button beside Target Branch for Squash & Merge with preflight audit. */
-export function bindMergeAction({ dom, config, state, updateState }: HudMixActionDeps): void {
-  if (!dom.mergeBranchBtn) return;
-
-  const syncMergeBtnFromInputs = () => {
-    const base = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
-    const target = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
-    const enabled = isMergeButtonEnabled({ branch: base, targetBranch: target }, state.status);
-    dom.mergeBranchBtn.disabled = !enabled;
-    dom.mergeBranchBtn.title = enabled
-      ? `Squash & Merge "${target}" into "${base}"`
-      : 'Set a Target Branch different from Branch to Squash & Merge';
-  };
-
-  dom.branchInput?.addEventListener?.('input', syncMergeBtnFromInputs);
-  dom.targetBranchInput?.addEventListener?.('input', syncMergeBtnFromInputs);
-
-  let isMerging = false;
-
-  dom.mergeBranchBtn.onclick = async () => {
-    if (isMerging || state.status === 'MIXING' || state.status === 'PATCHING') return;
-
-    const baseBranch = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
-    const targetBranch = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
-    if (!isMergeButtonEnabled({ branch: baseBranch, targetBranch }, state.status)) {
-      syncMergeBtnFromInputs();
-      return;
-    }
-
-    isMerging = true;
-    dom.mergeBranchBtn.disabled = true;
-
-    try {
-      const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
-      updateState({
-        status: 'PATCHING',
-        lastErrors: [],
-        statusMessage: `⏳ Preflight & Squash-merging "${targetBranch}" into "${baseBranch}"...`,
-      });
-
-      const res = await requestBranchMerge(config, {
-        repo: fullRepo,
-        baseBranch,
-        targetBranch,
-      });
-
-      if (res.status === 'MERGED') {
-        if (res.mergeCommitOid) {
-          setSourceHeadOid(config, state, res.mergeCommitOid);
-        }
-        clearTargetOidState(state);
-        try {
-          if (res.branchDeleted !== false) {
-            clearHistoryScope(buildHistoryScopeKey(fullRepo, targetBranch, config.owner));
-          }
-        } catch {
-          // Non-fatal history cleanup after merge
-        }
-        config.targetBranch = '';
-        if (dom.targetBranchInput) {
-          dom.targetBranchInput.value = '';
-        }
-        try {
-          saveHudConfig({ targetBranch: '' });
-        } catch {
-          // Ignore storage failures after remote merge succeeded
-        }
-        try {
-          recordFromConfig(config);
-          refreshRepoHistorySelectNow();
-        } catch {
-          // Ignore history persistence errors
-        }
-
-        const shortOid = (res.mergeCommitOid || state.headOid || '').slice(0, 7) || 'OK';
-        const prLabel = res.pullRequestNumber ? `PR #${res.pullRequestNumber}` : 'PR';
-        updateState({
-          status: 'COMMITTED',
-          headOid: state.headOid,
-          targetHeadOid: '',
-          targetHeadBranch: '',
-          retryCount: 0,
-          lastErrors: [],
-          lastFileContexts: [],
-          lastRepairMeta: undefined,
-          statusMessage: `✅ Squash-merged ${prLabel} into ${baseBranch} (@${shortOid}) — CI release triggered (click ⟳ once Actions finish)`,
-        });
-        return;
-      }
-
-      if (res.status === 'PREFLIGHT_FAILED') {
-        const blocked =
-          res.forbiddenFiles && res.forbiddenFiles.length > 0
-            ? res.forbiddenFiles.join(', ')
-            : res.errorMessage || 'forbidden files detected';
-        updateState({
-          status: 'PREFLIGHT_FAILED',
-          lastErrors: [],
-          statusMessage: `🚫 Merge blocked (preflight): forbidden file(s) in "${targetBranch}": ${blocked}`,
-        });
-        return;
-      }
-
-      if (res.status === 'GIT_CONFLICT') {
-        const prSuffix = res.pullRequestUrl ? ` | 🔗 PR: ${res.pullRequestUrl}` : '';
-        updateState({
-          status: 'GIT_CONFLICT',
-          lastErrors: [],
-          statusMessage: `⚠️ Merge conflict merging "${targetBranch}" into "${baseBranch}": ${res.errorMessage || 'Resolve conflicts on GitHub and retry.'}${prSuffix}`,
-        });
-        return;
-      }
-
-      if (res.status === 'NO_CHANGES_NEEDED') {
-        updateState({
-          status: 'IDLE',
-          lastErrors: [],
-          statusMessage: `ℹ️ No changes between "${baseBranch}" and "${targetBranch}" — nothing to merge.`,
-        });
-        return;
-      }
-
-      if (res.status === 'VALIDATED') {
-        updateState({
-          status: 'IDLE',
-          lastErrors: [],
-          statusMessage: `✅ Merge dry-run passed (${res.changedFileCount ?? 0} changed file(s) ready to merge into "${baseBranch}").`,
-        });
-        return;
-      }
-
-      updateState({
-        status: 'ERROR',
-        lastErrors: [],
-        statusMessage: `❌ Merge error: ${res.errorMessage || 'Unknown merge error'}`,
-      });
-    } catch (err: any) {
-      updateState({
-        status: 'ERROR',
-        lastErrors: [],
-        statusMessage: `❌ Merge error: ${err?.message || String(err)}`,
-      });
-    } finally {
-      isMerging = false;
-      syncMergeBtnFromInputs();
-    }
-  };
+  bindMergeAction({ dom, config, state, updateState, onMergeSucceeded });
 }

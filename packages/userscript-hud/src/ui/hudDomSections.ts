@@ -173,8 +173,27 @@ export function buildHudRepoFormSection(
   mergeBranchBtn.title = initialCanMerge
     ? `Squash & Merge "${initialTarget}" into "${initialBase}"`
     : 'Set a Target Branch different from Branch to Squash & Merge';
+  const mergeBumpSelect = createHudElement('select', 'hud-merge-bump-select');
+  mergeBumpSelect.setAttribute('aria-label', 'Release version bump for Squash and Merge');
+  mergeBumpSelect.title = 'Release bump tag: Auto (CI default), Minor, Major, Patch, or No Bump';
+  const bumpOptions: Array<{ value: string; label: string }> = [
+    { value: 'auto', label: 'Auto' },
+    { value: 'minor', label: 'Minor' },
+    { value: 'major', label: 'Major' },
+    { value: 'patch', label: 'Patch' },
+    { value: 'none', label: 'No Bump' },
+  ];
+  for (const opt of bumpOptions) {
+    const optEl = createHudElement('option', undefined, opt.label);
+    optEl.value = opt.value;
+    mergeBumpSelect.appendChild(optEl);
+  }
+  mergeBumpSelect.value = 'auto';
+  mergeBumpSelect.disabled = !initialCanMerge;
+
   targetBranchCombo.appendChild(targetBranchInput);
   targetBranchCombo.appendChild(mergeBranchBtn);
+  targetBranchCombo.appendChild(mergeBumpSelect);
   targetBranchRow.appendChild(targetBranchLabel);
   targetBranchRow.appendChild(targetBranchCombo);
   branchGrid.appendChild(branchRow);
@@ -282,7 +301,7 @@ export function buildHudRepoFormSection(
 
   return {
     inputCombo, repoInput, repoHistoryBtn, repoHistoryMenu, ownerInput,
-    branchInput, targetBranchInput, mergeBranchBtn,
+    branchInput, targetBranchInput, mergeBranchBtn, mergeBumpSelect,
     includePathsInput, onlyIncludePathsCheck, onlyIncludePathsLabel,
     includeFilesInput, onlyIncludeFilesCheck, onlyIncludeFilesLabel,
     maxChunkCharsInput, workerUrlInput, secretInput, oidBadge,

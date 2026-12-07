@@ -1,7 +1,7 @@
 import { execFileSync, execSync } from 'child_process';
-import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { readSharedVersion } from './bump-version.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -33,13 +33,13 @@ async function main() {
     throw new Error('Detached HEAD detected. Checkout a named branch before running deploy-all.');
   }
 
-  // Step 1: Build Userscript with version bump
-  console.log('\n[1/5] Building Userscript with Version Bump...');
-  run('node scripts/build-userscript.mjs --bump=patch', hudDir);
+  // Step 1: Bump shared/version.ts & Build Userscript
+  console.log('\n[1/5] Bumping shared/version.ts & Building Userscript...');
+  run('node scripts/bump-version.mjs patch', rootDir);
+  run('node scripts/build-userscript.mjs', hudDir);
 
   // Read the new version
-  const pkgRaw = fs.readFileSync(path.join(hudDir, 'package.json'), 'utf8');
-  const version = (pkgRaw.match(/"version"\s*:\s*"([^"]+)"/) || [])[1] || 'unknown';
+  const version = readSharedVersion(rootDir);
   console.log(`\n>>> New Release Version: v${version} <<<`);
 
   // Step 2: Build Edge Worker, Local CLI & Run Local Regressions
@@ -60,13 +60,10 @@ async function main() {
   console.log(`\n[5/5] Committing & Pushing to GitHub (${currentBranch})...`);
   runGit([
     'add',
+    'shared/version.ts',
     'gemini-bridge.user.js',
     'packages/userscript-hud/dist/gemini-bridge.user.js',
-    'packages/userscript-hud/package.json',
-    'packages/edge-worker/package.json',
-    'packages/edge-worker/src/index.ts',
     'packages/edge-worker/dist/worker.mjs',
-    'packages/local-cli/package.json',
     'packages/local-cli/dist/cli.mjs',
     'scripts/patches_and_tests/worker-baseline.json',
   ]);

@@ -379,8 +379,12 @@ function findByTag(root, tag) {
   assert.equal(togglesRows.length, 1, 'single-row container .hud-toggles-row must exist');
 
   const selects = findByTag(dom.host, 'select');
-  assert.equal(selects.length, 0, 'standalone <select> must be completely absent from HUD DOM');
-  console.log('PASS: 4-row compact HUD containers exist and standalone <select> is absent');
+  assert.equal(selects.length, 1, 'only the compact inline .hud-merge-bump-select may exist (no standalone repo-history <select>)');
+  assert.ok(
+    (selects[0].className || '').split(/\s+/).includes('hud-merge-bump-select'),
+    'the single <select> in HUD DOM must be .hud-merge-bump-select'
+  );
+  console.log('PASS: 4-row compact HUD containers exist and only inline .hud-merge-bump-select is present');
 }
 
 // 2.2: repoHistoryBtn opens/closes repoHistoryMenu, item selection updates state, Escape closes menu

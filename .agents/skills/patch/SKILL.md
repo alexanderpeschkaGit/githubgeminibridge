@@ -25,9 +25,9 @@ Use this workflow whenever the user invokes `#patch` (or `/patch`, `#hud-patch`)
      - **Deleted file:** `{ "path": "repo/relative/old.ts", "action": "delete" }`
 
 4. **Multi-Batch Splitting (Large Changes > ~10 Files):**
-   - Split large waves into **2–3 clean batches** (e.g. Batch 1: core code + version lockstep; Batch 2: regression tests; Batch 3: docs + `worker-baseline.json`).
+   - Split large waves into **2–3 clean batches** (e.g. Batch 1: core code; Batch 2: regression tests; Batch 3: docs + `worker-baseline.json`). Routine patches do **not** touch `shared/version.ts` (CI auto-bumps on merge, or choose `Minor`/`Major`/`No Bump` in the HUD Merge selector).
    - Output **one batch per reply** and stop until the user confirms `"Next batch"`.
-   - Recommend setting a HUD **`Target Branch`** (e.g. `feat/<topic>` or `wave-2-3.1.0`) and doing **Squash & Merge** into `main` afterwards so CI runs once.
+   - Recommend setting a HUD **`Target Branch`** (e.g. `feat/<topic>` or `wave-2-3.2.0`) and doing **Squash & Merge** into `main` afterwards so CI runs once.
 
 5. **Mandatory Exclusions & Guardrails (`githubgeminibridge`):**
    - **Zero placeholders (`validateNoPlaceholders`):** NEVER emit `// ... existing code ...`, `/* rest unchanged */`, or `# ... remaining code`.

@@ -222,6 +222,7 @@ export async function requestBranchMerge(
     baseBranch: (req?.baseBranch ?? cfg.branch ?? '').trim(),
     targetBranch: (req?.targetBranch ?? cfg.targetBranch ?? '').trim(),
     ...(req?.title !== undefined ? { title: req.title } : {}),
+    ...(req?.bump !== undefined ? { bump: req.bump } : {}),
     ...(req?.dryRun !== undefined ? { dryRun: req.dryRun } : {}),
     ...(req?.deleteBranch !== undefined ? { deleteBranch: req.deleteBranch } : {}),
   };

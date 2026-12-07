@@ -197,6 +197,9 @@ export function renderHudState({
       : isBusy
         ? 'Busy — wait for current operation to finish'
         : 'Set a Target Branch different from Branch to Squash & Merge';
+    if (dom.mergeBumpSelect) {
+      dom.mergeBumpSelect.disabled = !canMerge;
+    }
   }
 
   dom.checkAllBtn.disabled = activeCount === 0 || isBusy;

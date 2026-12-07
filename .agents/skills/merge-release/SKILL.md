@@ -11,7 +11,7 @@ All deterministic work lives in `scripts/merge-release.mjs` (needs `gh` logged i
 1. Find the branch name (user message, or `git fetch origin --prune; git branch -r`). Ask only if ambiguous.
 2. Dry run first: `node scripts/merge-release.mjs <branch> --dry-run`
    - Exit 1 → report forbidden files / missing diff; stop.
-3. Real run: `node scripts/merge-release.mjs <branch> [--title "feat: ..."]` (use `WaitMsBeforeAsync` 10000 + `NotificationTimeoutSeconds`; it takes ~1–2 min).
+3. Real run: `node scripts/merge-release.mjs <branch> [--title "feat: ..."] [--bump patch|minor|major|none]` (use `WaitMsBeforeAsync` 10000 + `NotificationTimeoutSeconds`; it takes ~1–2 min). Version checks read `shared/version.ts` (`BRIDGE_VERSION`).
 4. Handle exit codes:
    - `0` → done; relay the "Manual" hints (HUD `⟳` → `⬆ Update`, reload, clear Target Branch).
    - `2` (CI failed) → read the printed log tail. Cloudflare `Authentication failed 9106/6111` or `No access to the specified service` = bad `CLOUDFLARE_API_TOKEN`: user must set a **pure token** from template *Edit Cloudflare Workers* for the account (`gh secret set CLOUDFLARE_API_TOKEN --body "<token>"`, no `Bearer`, no quotes). Then run `node scripts/merge-release.mjs --redeploy`.
@@ -19,4 +19,4 @@ All deterministic work lives in `scripts/merge-release.mjs` (needs `gh` logged i
 5. Never print or ask to paste the token in chat. Never touch the user's dirty local working tree (no `git pull`/`checkout` on it; the script only uses `git fetch`/`git show`).
 
 ## Flags
-`--dry-run` (checks only) · `--redeploy` (workflow_dispatch `bump=none` on main, watch, verify) · `--title` · `--base`.
+`--dry-run` (checks only) · `--redeploy` (workflow_dispatch `bump=none` on main, watch, verify) · `--bump patch|minor|major|none` (tags PR & squash commit title with `[patch]`/`[minor]`/`[major]`/`[no-bump]`) · `--title` · `--base`.

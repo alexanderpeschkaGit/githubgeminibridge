@@ -211,11 +211,14 @@ export type GitHubErrorCode =
 // ==========================================
 // 3b. BRANCH MERGER (/api/merge)
 // ==========================================
+export type MergeBumpKind = 'auto' | 'patch' | 'minor' | 'major' | 'none';
+
 export interface WorkerMergeRequest {
   repo: string;
   baseBranch: string;
   targetBranch: string;
   title?: string;
+  bump?: MergeBumpKind;
   dryRun?: boolean;
   deleteBranch?: boolean;
 }

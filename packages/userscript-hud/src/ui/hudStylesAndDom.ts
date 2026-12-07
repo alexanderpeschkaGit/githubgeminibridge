@@ -187,6 +187,15 @@ export const HUD_STYLES = `
   .hud-merge-btn {
     flex: 0 0 auto; padding: 6px 8px; font-size: 11px; white-space: nowrap;
   }
+  .hud-merge-bump-select {
+    flex: 0 0 auto; max-width: 76px; padding: 5px 4px; font-size: 11px; font-weight: 600;
+    border-radius: 8px; background: #1e293b; color: #cbd5e1; border: 1px solid #334155;
+    cursor: pointer; outline: none; transition: border-color 0.2s, opacity 0.2s;
+  }
+  .hud-merge-bump-select:focus {
+    border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+  }
+  .hud-merge-bump-select:disabled { opacity: 0.45; cursor: not-allowed; }
   .hud-repo-owner-grid {
     display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); gap: 10px; align-items: start;
   }
@@ -330,7 +339,9 @@ export interface HudDomElements {
   ownerInput: HTMLInputElement;
   branchInput: HTMLInputElement;
   targetBranchInput: HTMLInputElement;
+  targetBranchClearBtn?: HTMLButtonElement;
   mergeBranchBtn: HTMLButtonElement;
+  mergeBumpSelect?: HTMLSelectElement;
   workerUrlInput: HTMLInputElement;
   secretInput: HTMLInputElement;
   includePathsInput: HTMLInputElement;

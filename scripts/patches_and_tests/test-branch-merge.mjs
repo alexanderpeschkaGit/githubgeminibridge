@@ -117,7 +117,96 @@ try {
       'gh-token'
     );
     assert.equal(traversalBranch.status, 'ERROR');
+
+    const badBump = await handleMergeRequest(
+      { repo: 'owner/repo', baseBranch: 'main', targetBranch: 'feat/a', bump: 'ultra' },
+      'gh-token'
+    );
+    assert.equal(badBump.status, 'ERROR');
+    assert.match(badBump.errorMessage, /Invalid "bump"/);
     assert.equal(fetchCount, 0, 'invalid merge requests must not make outbound GitHub calls');
+
+    // 1.2b: Bump tagging propagates [minor]/[major]/[no-bump] into PR squash commit_title & direct squash commit message
+    let prCreateTitle = '';
+    let prMergeCommitTitle = '';
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      const m = (init?.method || 'GET').toUpperCase();
+      if (u.includes('/compare/')) {
+        return makeJsonResponse(200, {
+          status: 'ahead',
+          behind_by: 0,
+          ahead_by: 1,
+          base_commit: { sha: INITIAL_SHA },
+          commits: [{ sha: MERGE_SHA, commit: { tree: { sha: INITIAL_SHA } } }],
+          files: [{ filename: 'shared/version.ts' }],
+        });
+      }
+      if (m === 'GET' && u.includes('/pulls?')) {
+        return makeJsonResponse(200, []);
+      }
+      if (m === 'POST' && u.endsWith('/pulls')) {
+        prCreateTitle = JSON.parse(String(init.body)).title;
+        return makeJsonResponse(201, { number: 77, html_url: 'https://github.com/owner/repo/pull/77' });
+      }
+      if (m === 'PUT' && u.endsWith('/pulls/77/merge')) {
+        prMergeCommitTitle = JSON.parse(String(init.body)).commit_title || '';
+        return makeJsonResponse(200, { sha: MERGE_SHA });
+      }
+      if (m === 'DELETE' && u.includes('/git/refs/heads/')) {
+        return makeJsonResponse(204, '');
+      }
+      throw new Error(`Unexpected fetch ${m} ${u}`);
+    };
+    const minorMerge = await handleMergeRequest(
+      { repo: 'owner/repo', baseBranch: 'main', targetBranch: 'feat/minor-bump', bump: 'minor' },
+      'gh-token'
+    );
+    assert.equal(minorMerge.status, 'MERGED');
+    assert.match(prCreateTitle, /\[minor\]$/);
+    assert.equal(prMergeCommitTitle, prCreateTitle, 'PR squash commit_title must carry [minor]');
+
+    // Direct squash fallback embeds [no-bump] in commit message when PR permissions return 403
+    let directCommitMsg = '';
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      const m = (init?.method || 'GET').toUpperCase();
+      if (u.includes('/compare/')) {
+        return makeJsonResponse(200, {
+          status: 'ahead',
+          behind_by: 0,
+          ahead_by: 1,
+          base_commit: { sha: INITIAL_SHA },
+          commits: [{ sha: MERGE_SHA, commit: { tree: { sha: INITIAL_SHA } } }],
+          files: [{ filename: 'README.md' }],
+        });
+      }
+      if (m === 'GET' && u.includes('/pulls?')) {
+        return makeJsonResponse(403, { message: 'Resource not accessible by personal access token' });
+      }
+      if (m === 'GET' && u.includes('/git/ref/heads/main')) {
+        return makeJsonResponse(200, { object: { sha: INITIAL_SHA } });
+      }
+      if (m === 'POST' && u.endsWith('/git/commits')) {
+        directCommitMsg = JSON.parse(String(init.body)).message;
+        return makeJsonResponse(201, { sha: MERGE_SHA });
+      }
+      if (m === 'PATCH' && u.includes('/git/refs/heads/main')) {
+        return makeJsonResponse(200, { object: { sha: MERGE_SHA } });
+      }
+      if (m === 'DELETE' && u.includes('/git/refs/heads/')) {
+        return makeJsonResponse(204, '');
+      }
+      throw new Error(`Unexpected direct squash fetch ${m} ${u}`);
+    };
+    const noBumpDirect = await handleMergeRequest(
+      { repo: 'owner/repo', baseBranch: 'main', targetBranch: 'docs/typo', bump: 'none' },
+      'gh-token'
+    );
+    assert.equal(noBumpDirect.status, 'MERGED');
+    assert.equal(noBumpDirect.mergeMethod, 'direct_squash');
+    assert.match(directCommitMsg, /^Merge docs\/typo into main \[no-bump\]/);
+    console.log('PASS: handleMergeRequest validates bump and propagates [minor]/[no-bump] tags across PR & direct squash');
     console.log('PASS: input validation rejects identical branches, missing fields, and unsafe branch names');
   }
 
@@ -504,8 +593,11 @@ try {
 
     const dom = buildHudDomTree(config, state);
     assert.ok(dom.mergeBranchBtn, 'inline mergeBranchBtn must exist in HUD DOM');
+    assert.ok(dom.mergeBumpSelect, 'inline mergeBumpSelect dropdown must exist in HUD DOM');
     assert.equal(dom.mergeBranchBtn.textContent, '🔀 Merge');
     assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled initially when targetBranch is empty');
+    assert.equal(dom.mergeBumpSelect.disabled, true, 'bump selector disabled initially when targetBranch is empty');
+    assert.equal(dom.mergeBumpSelect.value, 'auto', 'bump selector defaults to auto');
 
     const updateState = (partial) => {
       Object.assign(state, partial);
@@ -513,30 +605,38 @@ try {
     };
     bindMixAction({ dom, config, state, updateState });
 
-    // Live input enables button when distinct target branch is typed
+    // Live input enables button & bump selector when distinct target branch is typed
     dom.targetBranchInput.value = 'feat/track-1';
     dom.targetBranchInput.dispatchEvent({ type: 'input' });
     assert.equal(dom.mergeBranchBtn.disabled, false, 'enabled once targetBranch differs from branch');
+    assert.equal(dom.mergeBumpSelect.disabled, false, 'bump selector enabled with merge button');
 
-    // Typing same branch disables button again
+    // Typing same branch disables button & bump selector again
     dom.targetBranchInput.value = 'main';
     dom.targetBranchInput.dispatchEvent({ type: 'input' });
     assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled when targetBranch equals branch');
+    assert.equal(dom.mergeBumpSelect.disabled, true, 'bump selector disabled when targetBranch equals branch');
 
-    // Busy states (MIXING / PATCHING) lock the button even when targetBranch is set
+    // Busy states (MIXING / PATCHING) lock the button & selector even when targetBranch is set
     config.targetBranch = 'feat/track-1';
     dom.targetBranchInput.value = 'feat/track-1';
     updateState({ status: 'MIXING' });
     assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled while MIXING');
+    assert.equal(dom.mergeBumpSelect.disabled, true, 'bump selector disabled while MIXING');
     updateState({ status: 'PATCHING' });
     assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled while PATCHING');
+    assert.equal(dom.mergeBumpSelect.disabled, true, 'bump selector disabled while PATCHING');
     updateState({ status: 'IDLE' });
     assert.equal(dom.mergeBranchBtn.disabled, false, 're-enabled when IDLE');
+    assert.equal(dom.mergeBumpSelect.disabled, false, 'bump selector re-enabled when IDLE');
 
     // 2.3: Click -> PREFLIGHT_FAILED shows blocked forbiddenFiles and preserves targetBranch
     let lockedDuringCall = false;
     globalThis.fetch = async () => {
-      lockedDuringCall = state.status === 'PATCHING' && dom.mergeBranchBtn.disabled === true;
+      lockedDuringCall =
+        state.status === 'PATCHING' &&
+        dom.mergeBranchBtn.disabled === true &&
+        dom.mergeBumpSelect.disabled === true;
       return makeJsonResponse(200, {
         status: 'PREFLIGHT_FAILED',
         forbiddenFiles: ['server.mjs', 'package.json'],
@@ -551,12 +651,15 @@ try {
     assert.equal(config.targetBranch, 'feat/track-1', 'PREFLIGHT_FAILED must not clear targetBranch');
     assert.equal(dom.mergeBranchBtn.disabled, false, 'button unlocks after PREFLIGHT_FAILED');
 
-    // 2.4: Click -> MERGED updates headOid, clears targetBranch + targetHeadOid, persists config, shows exact banner
+    // 2.4: Click -> MERGED forwards selected bump, updates headOid, clears targetBranch, and resets bump selector to auto
     gmStore.set('target_branch', 'feat/track-1');
     gmStore.set('target_head_oid', '2222222222222222222222222222222222222222');
     gmStore.set('target_head_branch', 'feat/track-1');
-    globalThis.fetch = async () =>
-      makeJsonResponse(200, {
+    dom.mergeBumpSelect.value = 'minor';
+    let mergedRequestPayload = null;
+    globalThis.fetch = async (_url, init) => {
+      mergedRequestPayload = JSON.parse(String(init.body));
+      return makeJsonResponse(200, {
         status: 'MERGED',
         mergeCommitOid: MERGE_SHA,
         pullRequestNumber: 42,
@@ -564,13 +667,17 @@ try {
         changedFileCount: 2,
         branchDeleted: true,
       });
+    };
 
     await dom.mergeBranchBtn.onclick();
+    assert.equal(mergedRequestPayload?.bump, 'minor', 'HUD forwards selected merge bump to /api/merge');
     assert.equal(state.status, 'COMMITTED');
     assert.equal(state.headOid, MERGE_SHA, 'headOid updated to mergeCommitOid');
     assert.equal(gmStore.get('head_oid'), MERGE_SHA, 'head_oid persisted');
     assert.equal(config.targetBranch, '', 'config.targetBranch cleared');
     assert.equal(dom.targetBranchInput.value, '', 'targetBranchInput cleared');
+    assert.equal(dom.mergeBumpSelect.value, 'auto', 'bump selector resets to auto after MERGED');
+    assert.equal(dom.mergeBumpSelect.disabled, true, 'bump selector disables after targetBranch is cleared');
     assert.equal(gmStore.get('target_branch'), '', 'target_branch cleared in storage');
     assert.equal(state.targetHeadOid, '', 'targetHeadOid cleared');
     assert.equal(state.targetHeadBranch, '', 'targetHeadBranch cleared');
@@ -580,7 +687,7 @@ try {
       state.statusMessage,
       '✅ Squash-merged PR #42 into main (@9988776) — CI release triggered (click ⟳ once Actions finish)'
     );
-    console.log('PASS: HUD Merge button handles disable/enable transitions, PREFLIGHT_FAILED display, and MERGED state/persistence reset');
+    console.log('PASS: HUD Merge button & bump selector handle disable/enable transitions, PREFLIGHT_FAILED, bump forwarding, and MERGED reset');
   }
 } finally {
   globalThis.fetch = originalFetch;

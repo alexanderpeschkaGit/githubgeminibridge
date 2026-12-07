@@ -14,6 +14,7 @@ import {
   isPullRequestPermissionError,
   type DirectSquashCompareMeta,
 } from './mergerDirectSquash';
+import { resolveMergeCommitTitle, validateMergeBump } from './mergerTitle';
 
 export const FORBIDDEN_MERGE_PATTERNS: readonly RegExp[] = [
   /(^|\/)server\.mjs$/,
@@ -225,6 +226,10 @@ export async function handleMergeRequest(
       errorMessage: `baseBranch and targetBranch must be different (both are "${baseBranch}").`,
     };
   }
+  const bumpCheck = validateMergeBump(req.bump);
+  if (!bumpCheck.ok) {
+    return { status: 'ERROR', errorMessage: bumpCheck.errorMessage };
+  }
 
   const repoSlug = `${owner}/${repo}`;
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
@@ -308,8 +313,12 @@ export async function handleMergeRequest(
     }
 
     // 4. Find existing open PR or create a new one (fall back to direct squash on PR 403)
-    const customTitle = typeof req.title === 'string' ? req.title.trim() : '';
-    const effectiveTitle = customTitle || `Merge ${targetBranch} into ${baseBranch}`;
+    const { effectiveTitle, commitTitle } = resolveMergeCommitTitle(
+      baseBranch,
+      targetBranch,
+      req.title,
+      bumpCheck.bump
+    );
     const shouldDeleteBranch = req.deleteBranch !== false;
 
     let pr: { number: number; url: string } | null = null;
@@ -421,8 +430,8 @@ export async function handleMergeRequest(
 
     // 5. Execute Squash & Merge
     const mergePayload: Record<string, string> = { merge_method: 'squash' };
-    if (customTitle) {
-      mergePayload.commit_title = customTitle;
+    if (commitTitle) {
+      mergePayload.commit_title = commitTitle;
     }
 
     const mergeRes = await fetch(`${repoApiBase}/pulls/${pr.number}/merge`, {

@@ -108,19 +108,23 @@ check(
 );
 
 const expectedStagedFiles = [
+  'shared/version.ts',
   'gemini-bridge.user.js',
   'packages/userscript-hud/dist/gemini-bridge.user.js',
-  'packages/userscript-hud/package.json',
-  'packages/edge-worker/package.json',
-  'packages/edge-worker/src/index.ts',
   'packages/edge-worker/dist/worker.mjs',
-  'packages/local-cli/package.json',
   'packages/local-cli/dist/cli.mjs',
 ];
 const commitSection = workflowYaml.slice(commitIndex, deployStepIndex);
 for (const file of expectedStagedFiles) {
-  check(commitSection.includes(file), `bot git add stages lockstep artifact: ${file}`);
+  check(commitSection.includes(file), `bot git add stages SSOT/bundle artifact: ${file}`);
 }
+check(
+  !commitSection.includes('packages/userscript-hud/package.json') &&
+    !commitSection.includes('packages/edge-worker/package.json') &&
+    !commitSection.includes('packages/local-cli/package.json') &&
+    !commitSection.includes('packages/edge-worker/src/index.ts'),
+  'bot git add does not stage static sub-package manifests or edge-worker index.ts'
+);
 
 // ---------------------------------------------------------------------------
 // 2. Execute the workflow's embedded `check_bump` Node script in temp git repos
@@ -134,17 +138,23 @@ function runGit(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-function makeTempGitRepo(initialPkgVer, initialBannerVer) {
+function makeTempGitRepo(initialSharedVer, initialBannerVer) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ggh-ci-bump-'));
   runGit(dir, ['init']);
   runGit(dir, ['config', 'user.email', 'ci-test@example.com']);
   runGit(dir, ['config', 'user.name', 'CI Test']);
 
+  fs.mkdirSync(path.join(dir, 'shared'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'packages/userscript-hud'), { recursive: true });
   fs.mkdirSync(path.join(dir, 'packages/edge-worker/src'), { recursive: true });
   fs.writeFileSync(
+    path.join(dir, 'shared/version.ts'),
+    `export const BRIDGE_VERSION = '${initialSharedVer}';\n`,
+    'utf8'
+  );
+  fs.writeFileSync(
     path.join(dir, 'packages/userscript-hud/package.json'),
-    JSON.stringify({ name: 'gemini-edge-hud', version: initialPkgVer }, null, 2) + '\n',
+    JSON.stringify({ name: 'gemini-edge-hud', version: '0.0.0' }, null, 2) + '\n',
     'utf8'
   );
   fs.writeFileSync(
@@ -171,33 +181,28 @@ function evalEmbeddedBump(cwd) {
 
 const tempDirs = [];
 try {
-  // Scenario A: code change in packages/ without manual bump -> patch
-  const repoA = makeTempGitRepo('0.80.48', '0.80.48');
+  // Scenario A: code change in packages/ without manual bump or tag -> patch
+  const repoA = makeTempGitRepo('3.1.9', '3.1.9');
   tempDirs.push(repoA);
   fs.writeFileSync(path.join(repoA, 'packages/edge-worker/src/index.ts'), 'export const v = 2;\n', 'utf8');
   runGit(repoA, ['add', '.']);
   runGit(repoA, ['commit', '-m', 'feat: update worker logic']);
   check(evalEmbeddedBump(repoA) === 'patch', 'push with package code change & no bump -> resolves "patch"');
 
-  // Scenario B: commit already touched packages/userscript-hud/package.json -> none
-  const repoB = makeTempGitRepo('0.80.48', '0.80.48');
+  // Scenario B: commit already touched shared/version.ts -> none (even with [minor] tag)
+  const repoB = makeTempGitRepo('3.1.9', '3.1.9');
   tempDirs.push(repoB);
   fs.writeFileSync(
-    path.join(repoB, 'packages/userscript-hud/package.json'),
-    JSON.stringify({ name: 'gemini-edge-hud', version: '0.80.49' }, null, 2) + '\n',
-    'utf8'
-  );
-  fs.writeFileSync(
-    path.join(repoB, 'gemini-bridge.user.js'),
-    '// ==UserScript==\n// @version      0.80.49\n// ==/UserScript==\n',
+    path.join(repoB, 'shared/version.ts'),
+    "export const BRIDGE_VERSION = '3.2.0';\n",
     'utf8'
   );
   runGit(repoB, ['add', '.']);
-  runGit(repoB, ['commit', '-m', 'chore: manual bump']);
-  check(evalEmbeddedBump(repoB) === 'none', 'push that already bumped package/bundle -> resolves "none"');
+  runGit(repoB, ['commit', '-m', 'chore: manual bump [minor]']);
+  check(evalEmbeddedBump(repoB) === 'none', 'push that already edited shared/version.ts -> resolves "none"');
 
-  // Scenario C: banner @version out of sync with package.json -> none (rebuild without double bump)
-  const repoC = makeTempGitRepo('0.80.49', '0.80.48');
+  // Scenario C: banner @version out of sync with shared/version.ts -> none (rebuild without double bump)
+  const repoC = makeTempGitRepo('3.1.10', '3.1.9');
   tempDirs.push(repoC);
   fs.writeFileSync(path.join(repoC, 'packages/edge-worker/src/index.ts'), 'export const v = 3;\n', 'utf8');
   runGit(repoC, ['add', '.']);
@@ -205,17 +210,55 @@ try {
   check(evalEmbeddedBump(repoC) === 'none', 'push with out-of-sync @version banner -> resolves "none"');
 
   // Scenario D: docs-only change outside packages/ and shared/ -> none
-  const repoD = makeTempGitRepo('0.80.48', '0.80.48');
+  const repoD = makeTempGitRepo('3.1.9', '3.1.9');
   tempDirs.push(repoD);
   fs.writeFileSync(path.join(repoD, 'README.md'), '# Updated docs\n', 'utf8');
   runGit(repoD, ['add', '.']);
   runGit(repoD, ['commit', '-m', 'docs: update readme']);
   check(evalEmbeddedBump(repoD) === 'none', 'push with docs-only change -> resolves "none"');
 
+  // Scenario E: commit tag overrides ([minor], [major], [patch], [no-bump] + [bump:*] aliases)
+  const repoE = makeTempGitRepo('3.1.9', '3.1.9');
+  tempDirs.push(repoE);
+  const tagCases = [
+    ['feat: add bump selector [minor]', 'minor'],
+    ['feat: alias bump selector [bump:minor]', 'minor'],
+    ['feat!: breaking api [major]', 'major'],
+    ['feat!: alias breaking [bump:major]', 'major'],
+    ['fix: explicit patch [patch]', 'patch'],
+    ['chore: skip release [no-bump] [major]', 'none'],
+    ['chore: alias skip [bump:none] [minor]', 'none'],
+  ];
+  for (let i = 0; i < tagCases.length; i += 1) {
+    const [msg, expected] = tagCases[i];
+    fs.writeFileSync(path.join(repoE, 'packages/edge-worker/src/index.ts'), `export const v = ${10 + i};\n`, 'utf8');
+    runGit(repoE, ['add', '.']);
+    runGit(repoE, ['commit', '-m', msg]);
+    check(evalEmbeddedBump(repoE) === expected, `commit "${msg}" -> resolves "${expected}"`);
+  }
+
   // -------------------------------------------------------------------------
-  // 3. Isolated sandbox run of build-userscript.mjs lockstep version bumping
+  // 3. Isolated sandbox run of build-userscript.mjs + scripts/bump-version.mjs
   // -------------------------------------------------------------------------
-  console.log('\n[3/4] Running build-userscript.mjs in an isolated temporary sandbox...');
+  console.log('\n[3/4] Running build-userscript.mjs & bump-version.mjs in an isolated sandbox...');
+  const {
+    readSharedVersion,
+    writeSharedVersion,
+    bumpSemver,
+    parseBumpTagFromMessage,
+  } = await import(pathToFileURL(path.join(ROOT, 'scripts/bump-version.mjs')).href);
+
+  check(bumpSemver('3.1.9', 'patch') === '3.1.10', 'bumpSemver patch increments patch');
+  check(bumpSemver('3.1.9', 'minor') === '3.2.0', 'bumpSemver minor increments minor and resets patch');
+  check(bumpSemver('3.1.9', 'major') === '4.0.0', 'bumpSemver major increments major and resets minor/patch');
+  check(parseBumpTagFromMessage('feat: x [minor]') === 'minor', 'parseBumpTagFromMessage reads [minor]');
+  check(parseBumpTagFromMessage('feat: x [bump:major]') === 'major', 'parseBumpTagFromMessage reads [bump:major]');
+  check(
+    parseBumpTagFromMessage('chore: x [major] [no-bump]') === 'none',
+    'parseBumpTagFromMessage gives [no-bump] highest precedence'
+  );
+  check(parseBumpTagFromMessage('feat: plain commit') === '', 'parseBumpTagFromMessage returns empty when untagged');
+
   const sandboxRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ggh-build-sandbox-'));
   tempDirs.push(sandboxRoot);
 
@@ -239,6 +282,11 @@ try {
   fs.copyFileSync(
     BUILD_USERSCRIPT_PATH,
     path.join(sandboxRoot, 'packages/userscript-hud/scripts/build-userscript.mjs')
+  );
+  fs.writeFileSync(
+    path.join(sandboxRoot, 'shared/version.ts'),
+    "export const BRIDGE_VERSION = '1.2.3';\n",
+    'utf8'
   );
   fs.writeFileSync(
     path.join(sandboxRoot, 'packages/userscript-hud/tsconfig.json'),
@@ -266,22 +314,17 @@ try {
   );
   fs.writeFileSync(
     path.join(sandboxRoot, 'packages/userscript-hud/package.json'),
-    JSON.stringify({ name: 'gemini-edge-hud', version: '1.2.3', type: 'module' }, null, 2) + '\n',
+    JSON.stringify({ name: 'gemini-edge-hud', version: '0.0.0', type: 'module' }, null, 2) + '\n',
     'utf8'
   );
   fs.writeFileSync(
     path.join(sandboxRoot, 'packages/edge-worker/package.json'),
-    JSON.stringify({ name: 'gemini-git-bridge', version: '1.2.3', type: 'module' }, null, 2) + '\n',
-    'utf8'
-  );
-  fs.writeFileSync(
-    path.join(sandboxRoot, 'packages/edge-worker/src/index.ts'),
-    "export const health = { service: 'gemini-git-bridge', version: '1.2.3', status: 'ok' };\n",
+    JSON.stringify({ name: 'gemini-git-bridge', version: '0.0.0', type: 'module' }, null, 2) + '\n',
     'utf8'
   );
   fs.writeFileSync(
     path.join(sandboxRoot, 'packages/local-cli/package.json'),
-    JSON.stringify({ name: 'gemini-bridge-local-cli', version: '1.2.3', type: 'module' }, null, 2) + '\n',
+    JSON.stringify({ name: 'gemini-bridge-local-cli', version: '0.0.0', type: 'module' }, null, 2) + '\n',
     'utf8'
   );
 
@@ -297,44 +340,47 @@ try {
     );
   }
 
-  function assertSandboxLockstep(expectedVer, label) {
+  function assertSandboxSsot(expectedVer, label) {
+    const sharedVer = readSharedVersion(sandboxRoot);
     const hudVer = JSON.parse(fs.readFileSync(path.join(sandboxRoot, 'packages/userscript-hud/package.json'), 'utf8')).version;
     const workerVer = JSON.parse(fs.readFileSync(path.join(sandboxRoot, 'packages/edge-worker/package.json'), 'utf8')).version;
     const cliVer = JSON.parse(fs.readFileSync(path.join(sandboxRoot, 'packages/local-cli/package.json'), 'utf8')).version;
-    const workerIndex = fs.readFileSync(path.join(sandboxRoot, 'packages/edge-worker/src/index.ts'), 'utf8');
     const rootBundle = fs.readFileSync(path.join(sandboxRoot, 'gemini-bridge.user.js'), 'utf8');
     const distBundle = fs.readFileSync(path.join(sandboxRoot, 'packages/userscript-hud/dist/gemini-bridge.user.js'), 'utf8');
     const bannerVer = (rootBundle.match(/@version\s+(\S+)/) || [])[1];
     check(
-      hudVer === expectedVer &&
-        workerVer === expectedVer &&
-        cliVer === expectedVer &&
-        workerIndex.includes(`version: '${expectedVer}',`) &&
+      sharedVer === expectedVer &&
         bannerVer === expectedVer &&
-        rootBundle === distBundle,
-      `${label} -> all 5 lockstep targets synced to v${expectedVer}`
+        rootBundle === distBundle &&
+        hudVer === '0.0.0' &&
+        workerVer === '0.0.0' &&
+        cliVer === '0.0.0',
+      `${label} -> shared/version.ts & bundles synced to v${expectedVer} while sub-package manifests remain static 0.0.0`
     );
   }
 
   const plainRes = runSandboxBuild([]);
   assert.equal(plainRes.status, 0, `plain build failed: ${plainRes.stderr}`);
-  assertSandboxLockstep('1.2.3', 'plain build (bump=none)');
+  assertSandboxSsot('1.2.3', 'plain build (bump=none)');
 
   const patchRes = runSandboxBuild(['--bump=patch']);
   assert.equal(patchRes.status, 0, `patch build failed: ${patchRes.stderr}`);
-  assertSandboxLockstep('1.2.4', '--bump=patch');
+  assertSandboxSsot('1.2.4', '--bump=patch');
 
   const minorRes = runSandboxBuild(['--bump=minor']);
   assert.equal(minorRes.status, 0, `minor build failed: ${minorRes.stderr}`);
-  assertSandboxLockstep('1.3.0', '--bump=minor');
+  assertSandboxSsot('1.3.0', '--bump=minor');
 
   const majorRes = runSandboxBuild(['--bump=major']);
   assert.equal(majorRes.status, 0, `major build failed: ${majorRes.stderr}`);
-  assertSandboxLockstep('2.0.0', '--bump=major');
+  assertSandboxSsot('2.0.0', '--bump=major');
 
   const pinnedRes = runSandboxBuild(['--version=3.4.5']);
   assert.equal(pinnedRes.status, 0, `pinned build failed: ${pinnedRes.stderr}`);
-  assertSandboxLockstep('3.4.5', '--version=3.4.5');
+  assertSandboxSsot('3.4.5', '--version=3.4.5');
+
+  writeSharedVersion('4.5.6', sandboxRoot);
+  check(readSharedVersion(sandboxRoot) === '4.5.6', 'writeSharedVersion updates shared/version.ts cleanly');
 
   const invalidRes = runSandboxBuild(['--bump=invalid']);
   check(invalidRes.status !== 0, 'invalid --bump value exits non-zero');

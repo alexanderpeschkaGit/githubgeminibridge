@@ -292,15 +292,15 @@ try {
   if (failCommitRepoDir) fs.rmSync(failCommitRepoDir, { recursive: true, force: true });
 }
 
-// 8. Release pipeline contract: lockstep local-cli version sync & safe execFileSync git calls
+// 8. Release pipeline contract: shared/version.ts SSOT & safe execFileSync git calls
 {
   const buildUserscriptSrc = fs.readFileSync(
     path.join(ROOT_DIR, 'packages/userscript-hud/scripts/build-userscript.mjs'),
     'utf-8'
   );
   assert(
-    buildUserscriptSrc.includes('packages/local-cli/package.json'),
-    'build-userscript.mjs synchronizes packages/local-cli/package.json in lockstep'
+    buildUserscriptSrc.includes('shared/version.ts'),
+    'build-userscript.mjs reads single-source version from shared/version.ts'
   );
 
   const deployAllSrc = fs.readFileSync(path.join(ROOT_DIR, 'scripts/deploy-all.mjs'), 'utf-8');

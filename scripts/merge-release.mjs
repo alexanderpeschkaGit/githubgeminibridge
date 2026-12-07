@@ -1,17 +1,21 @@
 #!/usr/bin/env node
 // Automates: PR (branch -> main) -> sanity check -> Squash & Merge -> watch CI -> verify live /health.
-// Usage: node scripts/merge-release.mjs <branch> [--title "..."] [--base main] [--dry-run] [--redeploy]
+// Usage: node scripts/merge-release.mjs <branch> [--title "..."] [--bump patch|minor|major|none] [--base main] [--dry-run] [--redeploy]
+//   --bump      : append [patch], [minor], [major], or [no-bump] to PR & squash commit title
 //   --dry-run   : only preflight + sanity check, no PR / merge
 //   --redeploy  : skip PR/merge, dispatch workflow (bump=none) on main, watch, verify (use after fixing the CF token)
 // Exit codes: 0 ok | 1 preflight/sanity failed | 2 CI failed | 3 live version mismatch
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { parseSharedVersionSource } from './bump-version.mjs';
 
 const args = process.argv.slice(2);
 const flag = (n) => args.includes(n);
 const opt = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
-const branch = args.find((a) => !a.startsWith('--') && args[args.indexOf(a) - 1] !== '--title' && args[args.indexOf(a) - 1] !== '--base');
+const VALUE_FLAGS = new Set(['--title', '--base', '--bump']);
+const branch = args.find((a, idx) => !a.startsWith('--') && !VALUE_FLAGS.has(args[idx - 1]));
 const base = opt('--base', 'main');
+const bumpOpt = (opt('--bump', '') || '').trim().toLowerCase();
+const BUMP_TAGS = { patch: '[patch]', minor: '[minor]', major: '[major]', none: '[no-bump]' };
 const WORKFLOW = 'release-and-deploy.yml';
 const HEALTH = 'https://gemini-git-bridge.sikanda.workers.dev/health';
 const FORBIDDEN = [/(^|\/)server\.mjs$/, /^package\.json$/, /(^|\/)dist\//, /^gemini-bridge\.user\.js$/];
@@ -60,6 +64,29 @@ async function watchRun(sha, event) {
   return id;
 }
 
+function readRefVersion(ref) {
+  const sharedRaw = run('git', ['show', `${ref}:shared/version.ts`], { allowFail: true });
+  if (sharedRaw) {
+    try {
+      return parseSharedVersionSource(sharedRaw);
+    } catch {
+      // Fall back to legacy manifest if ref predates shared/version.ts
+    }
+  }
+  return JSON.parse(run('git', ['show', `${ref}:packages/userscript-hud/package.json`])).version;
+}
+
+function applyBumpTag(rawTitle, bump) {
+  if (!bump) return rawTitle;
+  const tag = BUMP_TAGS[bump];
+  if (!tag) {
+    console.error(`Invalid --bump "${bump}". Expected one of: patch, minor, major, none.`);
+    process.exit(1);
+  }
+  if (rawTitle.toLowerCase().includes(tag.toLowerCase())) return rawTitle;
+  return `${rawTitle} ${tag}`;
+}
+
 async function main() {
   gh('auth', 'status');
   const secrets = gh('secret', 'list');
@@ -70,23 +97,33 @@ async function main() {
     await sleep(5000);
     await watchRun(null, 'workflow_dispatch');
     run('git', ['fetch', 'origin', base]);
-    const v = JSON.parse(run('git', ['show', `origin/${base}:packages/userscript-hud/package.json`])).version;
+    const v = readRefVersion(`origin/${base}`);
     process.exit((await verifyLive(v)) ? 0 : 3);
   }
 
-  if (!branch) { console.error('Usage: node scripts/merge-release.mjs <branch> [--title ".."] [--dry-run|--redeploy]'); process.exit(1); }
+  if (!branch) { console.error('Usage: node scripts/merge-release.mjs <branch> [--title ".."] [--bump patch|minor|major|none] [--dry-run|--redeploy]'); process.exit(1); }
+  if (bumpOpt && !BUMP_TAGS[bumpOpt]) {
+    console.error(`Invalid --bump "${bumpOpt}". Expected one of: patch, minor, major, none.`);
+    process.exit(1);
+  }
   run('git', ['fetch', 'origin', '--prune']);
   const files = run('git', ['diff', '--name-only', `origin/${base}...origin/${branch}`]).split(/\r?\n/).filter(Boolean);
   if (!files.length) { console.error('Branch has no diff vs ' + base); process.exit(1); }
   // dist/ + bundle are rebuilt by CI; AI Studio scaffolding must not land on main
   const bad = files.filter((f) => FORBIDDEN.some((re) => re.test(f)));
   if (bad.length) { console.error('Forbidden files in branch diff:\n' + bad.join('\n')); process.exit(1); }
-  const version = JSON.parse(run('git', ['show', `origin/${branch}:packages/userscript-hud/package.json`])).version;
-  const mainVersion = JSON.parse(run('git', ['show', `origin/${base}:packages/userscript-hud/package.json`])).version;
-  log(`${files.length} files OK, version ${mainVersion} -> ${version}${version === mainVersion ? ' (NOT bumped: CI will auto patch-bump)' : ''}`);
+  const version = readRefVersion(`origin/${branch}`);
+  const mainVersion = readRefVersion(`origin/${base}`);
+  const bumpNote = bumpOpt
+    ? ` (tag ${BUMP_TAGS[bumpOpt]})`
+    : version === mainVersion
+      ? ' (NOT bumped: CI will auto patch-bump)'
+      : '';
+  log(`${files.length} files OK, version ${mainVersion} -> ${version}${bumpNote}`);
   if (flag('--dry-run')) return log('dry-run done');
 
-  const title = opt('--title', run('git', ['log', '-1', '--format=%s', `origin/${branch}`]).replace(/^batch:\s*/, ''));
+  const rawTitle = opt('--title', run('git', ['log', '-1', '--format=%s', `origin/${branch}`]).replace(/^batch:\s*/, ''));
+  const title = applyBumpTag(rawTitle, bumpOpt);
   let pr = JSON.parse(gh('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url'))[0];
   if (!pr) {
     gh('pr', 'create', '--base', base, '--head', branch, '--title', title, '--body', `Squash & merge of \`${branch}\` (v${version}).`);
@@ -99,7 +136,7 @@ async function main() {
 
   await watchRun(sha);
   run('git', ['fetch', 'origin', base]);
-  const finalV = JSON.parse(run('git', ['show', `origin/${base}:packages/userscript-hud/package.json`])).version;
+  const finalV = readRefVersion(`origin/${base}`);
   if (!(await verifyLive(finalV))) { console.error('Live version mismatch (deploy skipped/failed?).'); process.exit(3); }
   log(`DONE v${finalV} live. Manual: HUD "⟳" -> "⬆ Update", reload tab, clear Target Branch. Local clone: stash dirty files before git pull.`);
 }

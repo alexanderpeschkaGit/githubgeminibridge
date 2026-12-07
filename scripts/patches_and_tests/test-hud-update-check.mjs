@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveEsbuild } from './ts-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -97,9 +97,8 @@ assert.equal(evaluateUpdateState('2.0.26', '2.0.26').hasUpdate, false);
 // 3. Update URL mirrors the published metadata block
 // ---------------------------------------------------------------------------
 const rootBundle = fs.readFileSync(path.join(ROOT, 'gemini-bridge.user.js'), 'utf8');
-const pkg = JSON.parse(
-  fs.readFileSync(path.join(ROOT, 'packages/userscript-hud/package.json'), 'utf8')
-);
+const { readSharedVersion } = await import(pathToFileURL(path.join(ROOT, 'scripts/bump-version.mjs')).href);
+const sharedVersion = readSharedVersion(ROOT);
 const bannerUpdateUrl = (rootBundle.match(/^\/\/ @updateURL\s+(\S+)$/m) || [])[1];
 
 assert.equal(bannerUpdateUrl, SCRIPT_SOURCE_URL);
@@ -109,9 +108,9 @@ assert.equal(buildUpdateUrl(''), SCRIPT_SOURCE_URL);
 // ---------------------------------------------------------------------------
 // 4. The shipped bundle is a valid update source
 // ---------------------------------------------------------------------------
-assert.equal(parseUserscriptVersion(rootBundle), pkg.version);
+assert.equal(parseUserscriptVersion(rootBundle), sharedVersion);
 assert.match(rootBundle, /^\/\/ @downloadURL\s+https:\/\/raw\.githubusercontent\.com\//m);
 assert.match(rootBundle, /^\/\/ @connect\s+raw\.githubusercontent\.com$/m);
-assert.ok(compareVersions(pkg.version, '0.80.0') > 0, 'release version must advance beyond 0.80.0');
+assert.ok(compareVersions(sharedVersion, '0.80.0') > 0, 'release version must advance beyond 0.80.0');
 
 console.log('✅ hud-update-check: metadata parsing, semver ordering and update URL are consistent.');

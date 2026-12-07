@@ -32,6 +32,14 @@ function readArgValue(argv, flag) {
 }
 
 export function readLocalEdgeWorkerVersion(rootDir = ROOT_DIR) {
+  const sharedVersionPath = path.join(rootDir, 'shared/version.ts');
+  if (fs.existsSync(sharedVersionPath)) {
+    const raw = fs.readFileSync(sharedVersionPath, 'utf-8');
+    const match = raw.match(/export\s+const\s+BRIDGE_VERSION\s*=\s*['"]([^'"]+)['"]\s*;/);
+    if (match && match[1]) {
+      return match[1].trim();
+    }
+  }
   const pkgPath = path.join(rootDir, 'packages/edge-worker/package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
   return String(pkg.version || '').trim();

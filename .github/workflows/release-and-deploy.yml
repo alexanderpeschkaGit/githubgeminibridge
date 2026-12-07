@@ -68,27 +68,41 @@ jobs:
             BUMP_ARG=$(node -e '
               const fs = require("fs");
               const { execFileSync } = require("child_process");
-              const pkg = JSON.parse(fs.readFileSync("packages/userscript-hud/package.json", "utf8"));
+              const versionSrc = fs.existsSync("shared/version.ts") ? fs.readFileSync("shared/version.ts", "utf8") : "";
+              const sharedVer = (versionSrc.match(/BRIDGE_VERSION\s*=\s*[\x27"]([^\x27"]+)[\x27"]/) || [])[1] || "";
               const script = fs.existsSync("gemini-bridge.user.js") ? fs.readFileSync("gemini-bridge.user.js", "utf8") : "";
               const bannerVer = (script.match(/@version\s+([^\s]+)/) || [])[1] || "";
               let changed = [];
+              let commitMsg = "";
               try {
                 changed = execFileSync("git", ["diff", "--name-only", "HEAD~1", "HEAD"], { encoding: "utf8" })
                   .split(/\r?\n/)
                   .map((s) => s.trim())
                   .filter(Boolean);
               } catch {}
+              try {
+                commitMsg = execFileSync("git", ["log", "-1", "--pretty=%B"], { encoding: "utf8" });
+              } catch {}
+              const hasNoBumpTag = /\[(?:no-bump|bump:none)\]/i.test(commitMsg);
               const alreadyBumpedInCommit = changed.some(
-                (f) => f === "gemini-bridge.user.js" || f === "packages/userscript-hud/package.json"
+                (f) => f === "gemini-bridge.user.js" || f === "shared/version.ts"
               );
-              const bannerOutOfSync = Boolean(bannerVer && bannerVer !== pkg.version);
+              const bannerOutOfSync = Boolean(bannerVer && sharedVer && bannerVer !== sharedVer);
               const codeChanged = changed.some(
                 (f) => f.startsWith("packages/") || f.startsWith("shared/")
               );
-              if (alreadyBumpedInCommit || bannerOutOfSync || !codeChanged) {
+              if (hasNoBumpTag || alreadyBumpedInCommit || bannerOutOfSync) {
                 process.stdout.write("none");
-              } else {
+              } else if (/\[(?:major|bump:major)\]/i.test(commitMsg)) {
+                process.stdout.write("major");
+              } else if (/\[(?:minor|bump:minor)\]/i.test(commitMsg)) {
+                process.stdout.write("minor");
+              } else if (/\[(?:patch|bump:patch)\]/i.test(commitMsg)) {
                 process.stdout.write("patch");
+              } else if (codeChanged) {
+                process.stdout.write("patch");
+              } else {
+                process.stdout.write("none");
               }
             ')
             echo "bump_arg=${BUMP_ARG}" >> "$GITHUB_OUTPUT"
@@ -116,16 +130,13 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add gemini-bridge.user.js \
+          git add shared/version.ts \
+                  gemini-bridge.user.js \
                   packages/userscript-hud/dist/gemini-bridge.user.js \
-                  packages/userscript-hud/package.json \
-                  packages/edge-worker/package.json \
-                  packages/edge-worker/src/index.ts \
                   packages/edge-worker/dist/worker.mjs \
-                  packages/local-cli/package.json \
                   packages/local-cli/dist/cli.mjs
           if ! git diff --cached --quiet; then
-            VERSION=$(node -p "JSON.parse(require('fs').readFileSync('./packages/userscript-hud/package.json', 'utf8')).version")
+            VERSION=$(node scripts/bump-version.mjs --print)
             git commit -m "chore(release): auto-build gemini-bridge.user.js v${VERSION} [skip ci]"
             git pull --rebase --autostash origin main
             git push origin HEAD:main

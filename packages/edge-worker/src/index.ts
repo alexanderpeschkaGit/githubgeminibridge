@@ -20,10 +20,7 @@ import { handleHistoryRequest } from './modules/history';
 import { handleReleaseStatusRequest } from './modules/releaseStatus';
 import { handleGithubWebhookRequest } from './modules/webhookHandler';
 import { executeGraphQL, classifyGitHubError } from './utils/github';
-
-const WORKER_BUILD_INFO = {
-  version: '3.1.9',
-};
+import { BRIDGE_VERSION } from '../../../shared/version';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -113,7 +110,7 @@ export default {
       return jsonResponse({
         status: 'ok',
         service: 'gemini-git-bridge',
-        version: WORKER_BUILD_INFO.version,
+        version: BRIDGE_VERSION,
         timestamp: new Date().toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))
@@ -195,7 +192,7 @@ export default {
         const releaseResult = await handleReleaseStatusRequest(
           body,
           githubToken,
-          WORKER_BUILD_INFO.version
+          BRIDGE_VERSION
         );
         return jsonResponse(releaseResult, releaseResult.status === 'ERROR' ? 400 : 200);
       }

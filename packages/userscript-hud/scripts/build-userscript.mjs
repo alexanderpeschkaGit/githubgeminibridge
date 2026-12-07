@@ -43,6 +43,7 @@ const USERSCRIPT_BANNER = (version) => `// ==UserScript==
 
 const SEMVER_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
 const BUMP_KINDS = ['major', 'minor', 'patch'];
+const SHARED_VERSION_PATTERN = /(export\s+const\s+BRIDGE_VERSION\s*=\s*['"])([^'"]+)(['"]\s*;)/;
 
 function readCliOption(name) {
   const option = process.argv.slice(2).find((arg) => arg.startsWith(`--${name}=`));
@@ -59,49 +60,22 @@ function bumpSemver(version, kind) {
 }
 
 /**
- * Synchronizes edge-worker and local-cli versions with userscript-hud so versions never drift.
- */
-function syncEdgeWorkerVersion(version) {
-  const edgePkgPath = path.join(rootDir, 'packages/edge-worker/package.json');
-  if (fs.existsSync(edgePkgPath)) {
-    const edgePkg = fs.readFileSync(edgePkgPath, 'utf8');
-    const updated = edgePkg.replace(/("version"\s*:\s*")([^"]+)(")/, `$1${version}$3`);
-    if (updated !== edgePkg) {
-      fs.writeFileSync(edgePkgPath, updated, 'utf8');
-      console.log(`[Build Userscript] Synced packages/edge-worker/package.json -> v${version}`);
-    }
-  }
-
-  const edgeIndexPath = path.join(rootDir, 'packages/edge-worker/src/index.ts');
-  if (fs.existsSync(edgeIndexPath)) {
-    const edgeIndex = fs.readFileSync(edgeIndexPath, 'utf8');
-    const updated = edgeIndex.replace(/(version:\s*')([^']+)(',)/, `$1${version}$3`);
-    if (updated !== edgeIndex) {
-      fs.writeFileSync(edgeIndexPath, updated, 'utf8');
-      console.log(`[Build Userscript] Synced packages/edge-worker/src/index.ts -> v${version}`);
-    }
-  }
-
-  const cliPkgPath = path.join(rootDir, 'packages/local-cli/package.json');
-  if (fs.existsSync(cliPkgPath)) {
-    const cliPkg = fs.readFileSync(cliPkgPath, 'utf8');
-    const updated = cliPkg.replace(/("version"\s*:\s*")([^"]+)(")/, `$1${version}$3`);
-    if (updated !== cliPkg) {
-      fs.writeFileSync(cliPkgPath, updated, 'utf8');
-      console.log(`[Build Userscript] Synced packages/local-cli/package.json -> v${version}`);
-    }
-  }
-}
-
-/**
- * package.json is the single source of truth for the userscript version.
+ * shared/version.ts is the single source of truth for the release version.
  * Tampermonkey only re-downloads when @version increases, so releases pass
  * --bump=patch|minor|major (or --version=x.y.z); a plain build never bumps.
+ * Sub-package package.json manifests remain static ("0.0.0") and are never mutated.
  */
-function resolveVersion(pkgPath) {
-  const raw = fs.readFileSync(pkgPath, 'utf8');
-  const current = (raw.match(/"version"\s*:\s*"([^"]+)"/) || [])[1];
-  if (!current) throw new Error(`No "version" field in ${pkgPath}`);
+function resolveSharedVersion(targetRootDir) {
+  const sharedVersionPath = path.join(targetRootDir, 'shared/version.ts');
+  if (!fs.existsSync(sharedVersionPath)) {
+    throw new Error(`Shared version file not found: ${sharedVersionPath}`);
+  }
+  const raw = fs.readFileSync(sharedVersionPath, 'utf8');
+  const match = raw.match(SHARED_VERSION_PATTERN);
+  const current = match ? match[2].trim() : '';
+  if (!SEMVER_PATTERN.test(current)) {
+    throw new Error(`Invalid or missing BRIDGE_VERSION in ${sharedVersionPath}`);
+  }
 
   const bumpKind = readCliOption('bump').toLowerCase();
   const pinned = readCliOption('version');
@@ -114,19 +88,15 @@ function resolveVersion(pkgPath) {
 
   const next = pinned || (bumpKind ? bumpSemver(current, bumpKind) : current);
   if (next !== current) {
-    fs.writeFileSync(pkgPath, raw.replace(/("version"\s*:\s*")([^"]+)(")/, `$1${next}$3`), 'utf8');
-    console.log(`[Build Userscript] Version ${current} -> ${next}`);
+    fs.writeFileSync(sharedVersionPath, raw.replace(SHARED_VERSION_PATTERN, `$1${next}$3`), 'utf8');
+    console.log(`[Build Userscript] Version ${current} -> ${next} (shared/version.ts)`);
   }
-
-  // Always keep edge-worker and local-cli in lockstep with userscript-hud
-  syncEdgeWorkerVersion(next);
 
   return next;
 }
 
 async function build() {
-  const pkgPath = path.join(hudDir, 'package.json');
-  const version = resolveVersion(pkgPath);
+  const version = resolveSharedVersion(rootDir);
   console.log(`[Build Userscript] Bundling packages/userscript-hud/src/index.ts... (v${version})`);
   const entryPoint = path.join(hudDir, 'src/index.ts');
   const distDir = path.join(hudDir, 'dist');
