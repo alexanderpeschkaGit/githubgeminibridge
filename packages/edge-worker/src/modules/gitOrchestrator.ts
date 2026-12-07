@@ -54,6 +54,7 @@ export type GitPipelineOutcome<TEarly> =
   | {
       kind: 'COMMITTED';
       commit: GitHubCommitResult;
+      previousHeadOid: string;
       newHeadOid: string;
       commitUrl: string;
       sourceBranch: string;
@@ -293,6 +294,7 @@ export async function executeGitPatchPipeline<TEarly>(
     return {
       kind: 'COMMITTED',
       commit: commitResult,
+      previousHeadOid: commitExpectedHeadOid,
       newHeadOid: commitResult.oid,
       commitUrl: commitResult.url,
       sourceBranch: sourceInfo.resolvedBranch,

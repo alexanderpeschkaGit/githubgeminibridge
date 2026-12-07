@@ -238,6 +238,33 @@ export interface WorkerMergeResponse {
 }
 
 // ==========================================
+// 3c. APPLY HISTORY UNDO / REDO (/api/history)
+// ==========================================
+export type WorkerHistoryDirection = 'undo' | 'redo';
+export type WorkerHistoryMode = 'ref_move' | 'revert_commit';
+
+export interface WorkerHistoryRequest {
+  repo: string;
+  branch: string;
+  direction: WorkerHistoryDirection;
+  expectedHeadOid: string;
+  targetOid: string;
+  commitMessage?: string;
+}
+
+export interface WorkerHistoryResponse {
+  status: 'UPDATED' | 'GIT_CONFLICT' | 'NO_CHANGES_NEEDED' | 'ERROR';
+  mode?: WorkerHistoryMode;
+  branch?: string;
+  previousHeadOid?: string;
+  newHeadOid?: string;
+  commitUrl?: string;
+  errorCode?: GitHubErrorCode;
+  retryable?: boolean;
+  errorMessage?: string;
+}
+
+// ==========================================
 // 4. V1 LEGACY COMPATIBILITY INTERFACES (/push, /commit)
 // ==========================================
 export type PatchItem = PatchBlock;

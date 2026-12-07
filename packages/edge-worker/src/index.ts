@@ -4,7 +4,8 @@ import type {
   CommitRequest,
   MixRequest,
   WorkerPatchRequest,
-  WorkerMergeRequest
+  WorkerMergeRequest,
+  WorkerHistoryRequest
 } from './types';
 import {
   handleCommitRequest,
@@ -14,6 +15,7 @@ import {
 } from './modules/patcher';
 import { handleMixRequest } from './modules/mixer';
 import { handleMergeRequest } from './modules/merger';
+import { handleHistoryRequest } from './modules/history';
 import { handleGithubWebhookRequest } from './modules/webhookHandler';
 import { executeGraphQL, classifyGitHubError } from './utils/github';
 
@@ -166,6 +168,16 @@ export default {
 
         const mergeResult = await handleMergeRequest(body, githubToken);
         return jsonResponse(mergeResult, mergeResult.status === 'ERROR' ? 400 : 200);
+      }
+
+      // 6c. V2 Apply History Undo / Redo Endpoint
+      if (request.method === 'POST' && path === '/api/history') {
+        const body = (await request.json().catch(() => {
+          throw new ClientValidationError('Malformed JSON payload');
+        })) as WorkerHistoryRequest;
+
+        const historyResult = await handleHistoryRequest(body, githubToken);
+        return jsonResponse(historyResult, historyResult.status === 'ERROR' ? 400 : 200);
       }
 
       // 7. Raw GraphQL Proxy Endpoint
