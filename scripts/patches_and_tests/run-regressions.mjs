@@ -168,6 +168,11 @@ const LOCAL_SUITES = [
     finding: 'Release GitHub Action YAML safety (no secrets in if:, [skip ci] loop guard, step-scoped CF token), bump-resolution matrix, isolated lockstep build, and smoke parity flags',
   },
   {
+    id: 'release-status',
+    script: 'test-release-status.mjs',
+    finding: 'Edge Worker POST /api/release-status exact headSha matching, public 403->200 fallback, private 403->404 Actions: Read preservation, failed step extraction, validation, and auth gate',
+  },
+  {
     id: 'branch-merge',
     script: 'test-branch-merge.mjs',
     finding: 'Edge Worker POST /api/merge forbidden-file preflight, dry-run, Squash & Merge + branch deletion, conflict/empty-diff handling, and HUD inline Merge button transitions',

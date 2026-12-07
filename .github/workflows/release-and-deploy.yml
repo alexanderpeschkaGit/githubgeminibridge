@@ -48,7 +48,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -61,6 +61,8 @@ jobs:
 
       - name: Determine if version was already bumped in this commit
         id: check_bump
+        env:
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "bump_arg=${{ inputs.bump }}" >> "$GITHUB_OUTPUT"
@@ -68,25 +70,49 @@ jobs:
             BUMP_ARG=$(node -e '
               const fs = require("fs");
               const { execFileSync } = require("child_process");
+              const extractSharedVer = (src) =>
+                (String(src || "").match(/BRIDGE_VERSION\s*=\s*[\x27"]([^\x27"]+)[\x27"]/) || [])[1] || "";
+              const extractBannerVer = (src) =>
+                (String(src || "").match(/@version\s+([^\s]+)/) || [])[1] || "";
               const versionSrc = fs.existsSync("shared/version.ts") ? fs.readFileSync("shared/version.ts", "utf8") : "";
-              const sharedVer = (versionSrc.match(/BRIDGE_VERSION\s*=\s*[\x27"]([^\x27"]+)[\x27"]/) || [])[1] || "";
+              const sharedVer = extractSharedVer(versionSrc);
               const script = fs.existsSync("gemini-bridge.user.js") ? fs.readFileSync("gemini-bridge.user.js", "utf8") : "";
-              const bannerVer = (script.match(/@version\s+([^\s]+)/) || [])[1] || "";
+              const bannerVer = extractBannerVer(script);
+              const rawBefore = (process.env.GITHUB_EVENT_BEFORE || "").trim();
+              let baseRef = "HEAD~1";
+              if (/^[0-9a-f]{40}$/i.test(rawBefore) && !/^0+$/.test(rawBefore)) {
+                try {
+                  execFileSync("git", ["merge-base", "--is-ancestor", rawBefore, "HEAD"], { stdio: "ignore" });
+                  baseRef = rawBefore;
+                } catch {}
+              }
               let changed = [];
               let commitMsg = "";
+              let prevSharedVer = "";
+              let prevBannerVer = "";
               try {
-                changed = execFileSync("git", ["diff", "--name-only", "HEAD~1", "HEAD"], { encoding: "utf8" })
+                changed = execFileSync("git", ["diff", "--name-only", baseRef, "HEAD"], { encoding: "utf8" })
                   .split(/\r?\n/)
                   .map((s) => s.trim())
                   .filter(Boolean);
               } catch {}
               try {
+                prevSharedVer = extractSharedVer(
+                  execFileSync("git", ["show", baseRef + ":shared/version.ts"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+                );
+              } catch {}
+              try {
+                prevBannerVer = extractBannerVer(
+                  execFileSync("git", ["show", baseRef + ":gemini-bridge.user.js"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
+                );
+              } catch {}
+              try {
                 commitMsg = execFileSync("git", ["log", "-1", "--pretty=%B"], { encoding: "utf8" });
               } catch {}
               const hasNoBumpTag = /\[(?:no-bump|bump:none)\]/i.test(commitMsg);
-              const alreadyBumpedInCommit = changed.some(
-                (f) => f === "gemini-bridge.user.js" || f === "shared/version.ts"
-              );
+              const sharedVersionChanged = Boolean(sharedVer && prevSharedVer && sharedVer !== prevSharedVer);
+              const bannerVersionChanged = Boolean(bannerVer && prevBannerVer && bannerVer !== prevBannerVer);
+              const alreadyBumpedInCommit = sharedVersionChanged || bannerVersionChanged;
               const bannerOutOfSync = Boolean(bannerVer && sharedVer && bannerVer !== sharedVer);
               const codeChanged = changed.some(
                 (f) => f.startsWith("packages/") || f.startsWith("shared/")

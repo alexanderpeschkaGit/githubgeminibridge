@@ -409,6 +409,69 @@ try {
     console.log('PASS: 405 and 409 merge errors normalize as GIT_CONFLICT without deleting feature branch');
   }
 
+  // 1.8b: Direct-squash fallback fast-forward 403 rate-limit / workflow-scope must not report branch protection
+  {
+    const setupDirectSquashPatch403 = (patchBody) => {
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        const m = (init?.method || 'GET').toUpperCase();
+        if (u.includes('/compare/')) {
+          return makeJsonResponse(200, {
+            status: 'ahead',
+            behind_by: 0,
+            ahead_by: 1,
+            base_commit: { sha: INITIAL_SHA },
+            commits: [{ sha: MERGE_SHA, commit: { tree: { sha: INITIAL_SHA } } }],
+            files: [{ filename: 'shared/types.ts' }],
+          });
+        }
+        if (m === 'GET' && u.includes('/pulls?')) {
+          return makeJsonResponse(403, { message: 'Resource not accessible by personal access token' });
+        }
+        if (m === 'GET' && u.includes('/git/ref/heads/main')) {
+          return makeJsonResponse(200, { object: { sha: INITIAL_SHA } });
+        }
+        if (m === 'POST' && u.endsWith('/git/commits')) {
+          return makeJsonResponse(201, { sha: MERGE_SHA });
+        }
+        if (m === 'PATCH' && u.includes('/git/refs/heads/main')) {
+          return makeJsonResponse(403, patchBody);
+        }
+        throw new Error(`Unexpected direct squash 403 test fetch ${m} ${u}`);
+      };
+    };
+
+    setupDirectSquashPatch403({ message: 'API rate limit exceeded for user' });
+    const rateRes = await handleMergeRequest(
+      { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/rate-limit' },
+      'gh-token'
+    );
+    assert.equal(rateRes.status, 'ERROR');
+    assert.match(rateRes.errorMessage, /rate limit/i);
+    assert.doesNotMatch(rateRes.errorMessage, /branch protection/i);
+
+    setupDirectSquashPatch403({
+      message:
+        'refusing to allow a Personal Access Token to create or update workflow `.github/workflows/release-and-deploy.yml` without `workflow` scope',
+    });
+    const workflowRes = await handleMergeRequest(
+      { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/workflow-scope' },
+      'gh-token'
+    );
+    assert.equal(workflowRes.status, 'ERROR');
+    assert.match(workflowRes.errorMessage, /Workflows: Read and write/i);
+    assert.doesNotMatch(workflowRes.errorMessage, /branch protection/i);
+
+    setupDirectSquashPatch403({ message: 'Protected branch update failed for refs/heads/main' });
+    const protectedRes = await handleMergeRequest(
+      { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/protected' },
+      'gh-token'
+    );
+    assert.equal(protectedRes.status, 'ERROR');
+    assert.match(protectedRes.errorMessage, /branch protection/i);
+    console.log('PASS: direct-squash fallback 403 separates rate-limit & workflow-scope from branch protection');
+  }
+
   // 1.9: POST /api/merge route enforces verifyAuth and maps HTTP status codes
   {
     const env = { WORKER_SECRET: 'top-secret', BRIDGE_SECRET: '', GITHUB_PAT: 'gh-pat', GITHUB_TOKEN: '' };

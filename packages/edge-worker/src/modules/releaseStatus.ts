@@ -89,14 +89,14 @@ function isFailureConclusion(conclusion: string | null): boolean {
   return conclusion === 'failure' || conclusion === 'timed_out' || conclusion === 'cancelled';
 }
 
-function selectRelevantRun(runs: RawWorkflowRun[], headSha?: string): RawWorkflowRun | null {
+export function selectRelevantRun(runs: RawWorkflowRun[], headSha?: string): RawWorkflowRun | null {
   if (!Array.isArray(runs) || runs.length === 0) return null;
   if (headSha) {
     const normalized = headSha.toLowerCase();
     const exactMatch = runs.find(
       (r) => typeof r?.head_sha === 'string' && r.head_sha.toLowerCase().startsWith(normalized)
     );
-    if (exactMatch) return exactMatch;
+    return exactMatch || null;
   }
   return runs[0] || null;
 }
@@ -232,8 +232,6 @@ export async function handleReleaseStatusRequest(
         res = publicRes;
         activeHeaders = publicHeaders;
         actionsAccess = 'public_fallback';
-      } else {
-        res = publicRes;
       }
     }
 

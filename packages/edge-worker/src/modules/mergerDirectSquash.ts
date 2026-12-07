@@ -11,6 +11,11 @@
 
 import type { WorkerMergeResponse } from '../types';
 import { classifyGitHubError } from '../utils/github';
+import {
+  isRateLimitBody,
+  isAuthFailureBody,
+  isWorkflowAuthFailure,
+} from '../utils/githubError';
 
 const OID_REGEX = /^[0-9a-f]{40}$/i;
 
@@ -274,7 +279,10 @@ export async function executeDirectSquashFallback(
       };
     }
     if (
-      refUpdateRes.status === 403 ||
+      (refUpdateRes.status === 403 &&
+        !isRateLimitBody(detail) &&
+        !isAuthFailureBody(detail) &&
+        !isWorkflowAuthFailure(detail)) ||
       (refUpdateRes.status === 422 && /protect|rule|pull request|required status/i.test(detail))
     ) {
       return {

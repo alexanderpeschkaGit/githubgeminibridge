@@ -222,6 +222,63 @@ function makeJsonResponse(status, body) {
     );
     assert.equal(rateLimited.status, 'ERROR');
     assert.equal(commitCreatedOnRateLimit, false);
+
+    // 1f. Fallback fast-forward PATCH 403 rate-limit / workflow-scope must NOT report BRANCH_PROTECTED
+    const mockFallbackFastForward403 = (ffBody) => {
+      globalThis.fetch = async (url, init = {}) => {
+        const u = String(url);
+        const method = init.method || 'GET';
+        const body = init.body ? JSON.parse(String(init.body)) : undefined;
+        if (method === 'GET' && u.endsWith('/git/ref/heads/main')) {
+          return makeJsonResponse(200, { object: { sha: OID_B } });
+        }
+        if (method === 'PATCH' && u.endsWith('/git/refs/heads/main')) {
+          if (body.force === true) {
+            return makeJsonResponse(422, { message: 'Cannot force-push to protected branch main' });
+          }
+          return makeJsonResponse(403, ffBody);
+        }
+        if (method === 'GET' && u.endsWith(`/git/commits/${OID_A}`)) {
+          return makeJsonResponse(200, { sha: OID_A, tree: { sha: TREE_A } });
+        }
+        if (method === 'POST' && u.endsWith('/git/commits')) {
+          return makeJsonResponse(201, { sha: OID_C });
+        }
+        throw new Error(`Unexpected fetch: ${method} ${u}`);
+      };
+    };
+
+    mockFallbackFastForward403({ message: 'API rate limit exceeded for user' });
+    const ffRateLimited = await handleHistoryRequest(
+      { repo: 'octo/repo', branch: 'main', direction: 'undo', expectedHeadOid: OID_B, targetOid: OID_A },
+      'tok'
+    );
+    assert.equal(ffRateLimited.status, 'ERROR');
+    assert.equal(ffRateLimited.errorCode, 'RATE_LIMITED');
+    assert.equal(ffRateLimited.retryable, true);
+    assert.doesNotMatch(ffRateLimited.errorMessage, /branch protection/i);
+
+    mockFallbackFastForward403({
+      message:
+        'refusing to allow a Personal Access Token to create or update workflow `.github/workflows/release-and-deploy.yml` without `workflow` scope',
+    });
+    const ffWorkflowScope = await handleHistoryRequest(
+      { repo: 'octo/repo', branch: 'main', direction: 'undo', expectedHeadOid: OID_B, targetOid: OID_A },
+      'tok'
+    );
+    assert.equal(ffWorkflowScope.status, 'ERROR');
+    assert.equal(ffWorkflowScope.errorCode, 'AUTH_FORBIDDEN');
+    assert.equal(ffWorkflowScope.retryable, false);
+    assert.match(ffWorkflowScope.errorMessage, /Workflows: Read and write/i);
+    assert.doesNotMatch(ffWorkflowScope.errorMessage, /branch protection/i);
+
+    mockFallbackFastForward403({ message: 'Protected branch update failed for refs/heads/main' });
+    const ffProtected = await handleHistoryRequest(
+      { repo: 'octo/repo', branch: 'main', direction: 'undo', expectedHeadOid: OID_B, targetOid: OID_A },
+      'tok'
+    );
+    assert.equal(ffProtected.status, 'ERROR');
+    assert.equal(ffProtected.errorCode, 'BRANCH_PROTECTED');
   } finally {
     globalThis.fetch = origFetch;
   }

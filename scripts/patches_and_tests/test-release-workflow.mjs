@@ -169,9 +169,10 @@ function makeTempGitRepo(initialSharedVer, initialBannerVer) {
   return dir;
 }
 
-function evalEmbeddedBump(cwd) {
+function evalEmbeddedBump(cwd, extraEnv = {}) {
   const res = spawnSync(process.execPath, ['-e', embeddedBumpScript], {
     cwd,
+    env: { ...process.env, ...extraEnv },
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -236,6 +237,47 @@ try {
     runGit(repoE, ['commit', '-m', msg]);
     check(evalEmbeddedBump(repoE) === expected, `commit "${msg}" -> resolves "${expected}"`);
   }
+
+  // Scenario F: shared/version.ts edited without changing BRIDGE_VERSION -> still resolves patch / tag
+  const repoF = makeTempGitRepo('3.1.9', '3.1.9');
+  tempDirs.push(repoF);
+  fs.writeFileSync(
+    path.join(repoF, 'shared/version.ts'),
+    "// comment tweak only\nexport const BRIDGE_VERSION = '3.1.9';\n",
+    'utf8'
+  );
+  runGit(repoF, ['add', '.']);
+  runGit(repoF, ['commit', '-m', 'chore: merge branch touching version.ts without bumping']);
+  check(
+    evalEmbeddedBump(repoF) === 'patch',
+    'push editing shared/version.ts without changing BRIDGE_VERSION -> resolves "patch"'
+  );
+  fs.writeFileSync(
+    path.join(repoF, 'shared/version.ts'),
+    "// second comment tweak\nexport const BRIDGE_VERSION = '3.1.9';\n",
+    'utf8'
+  );
+  runGit(repoF, ['add', '.']);
+  runGit(repoF, ['commit', '-m', 'feat: merge plan30 into main [minor]']);
+  check(
+    evalEmbeddedBump(repoF) === 'minor',
+    'push editing shared/version.ts without changing BRIDGE_VERSION + [minor] -> resolves "minor"'
+  );
+
+  // Scenario G: multi-commit push inspects GITHUB_EVENT_BEFORE..HEAD when before is a valid ancestor
+  const repoG = makeTempGitRepo('3.1.9', '3.1.9');
+  tempDirs.push(repoG);
+  const beforeSha = runGit(repoG, ['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(repoG, 'packages/edge-worker/src/index.ts'), 'export const v = 99;\n', 'utf8');
+  runGit(repoG, ['add', '.']);
+  runGit(repoG, ['commit', '-m', 'feat: code change in first commit']);
+  fs.writeFileSync(path.join(repoG, 'README.md'), '# Docs follow-up\n', 'utf8');
+  runGit(repoG, ['add', '.']);
+  runGit(repoG, ['commit', '-m', 'docs: follow-up in second commit']);
+  check(
+    evalEmbeddedBump(repoG, { GITHUB_EVENT_BEFORE: beforeSha }) === 'patch',
+    'multi-commit push with GITHUB_EVENT_BEFORE detects earlier package change -> resolves "patch"'
+  );
 
   // -------------------------------------------------------------------------
   // 3. Isolated sandbox run of build-userscript.mjs + scripts/bump-version.mjs

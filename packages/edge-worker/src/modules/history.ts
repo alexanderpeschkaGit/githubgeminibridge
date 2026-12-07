@@ -16,6 +16,11 @@ import type {
   WorkerHistoryResponse,
 } from '../types';
 import { parseRepoOwner, classifyGitHubError } from '../utils/github';
+import {
+  isRateLimitBody,
+  isAuthFailureBody,
+  isWorkflowAuthFailure,
+} from '../utils/githubError';
 
 const OID_REGEX = /^[0-9a-f]{40}$/i;
 const INVALID_BRANCH_PATTERN = /(?:^\/|\/$|\/\/|\.\.|[\s~^:?*[\]\\]|\u0000)/;
@@ -80,13 +85,10 @@ function extractApiMessage(bodyText: string): string {
 function isAuthOrRateLimitDetail(status: number, detail: string): boolean {
   const lower = detail.toLowerCase();
   if (status === 401) return true;
-  if (lower.includes('rate limit') || lower.includes('abuse detection')) return true;
-  if (
-    lower.includes('bad credentials') ||
-    lower.includes('resource not accessible by personal access token') ||
-    lower.includes('resource not accessible by integration') ||
-    lower.includes('must have push access')
-  ) {
+  if (isRateLimitBody(detail) || isAuthFailureBody(detail) || isWorkflowAuthFailure(detail)) {
+    return true;
+  }
+  if (lower.includes('resource not accessible by integration')) {
     return true;
   }
   return false;
@@ -421,7 +423,10 @@ export async function handleHistoryRequest(
     }
 
     if (
-      ffRes.status === 403 ||
+      (ffRes.status === 403 &&
+        !isRateLimitBody(ffDetail) &&
+        !isAuthFailureBody(ffDetail) &&
+        !isWorkflowAuthFailure(ffDetail)) ||
       (ffRes.status === 422 && /protect|rule|pull request|required status/i.test(ffDetail))
     ) {
       return {
