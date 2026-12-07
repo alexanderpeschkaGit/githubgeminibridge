@@ -145,6 +145,10 @@ function buildWorkflowAuthFixHint(repo) {
   const repoLabel = repo ? ` for "${repo}"` : "";
   return ` [Actionable Fix: Modifying ".github/workflows/*" requires the "Workflows: Read and write" repository permission (Fine-grained PAT) or the "workflow" scope (Classic PAT) in addition to "Contents: Read and write" on the Worker's GITHUB_PAT / GITHUB_TOKEN${repoLabel}.]`;
 }
+function buildPullRequestAuthFixHint(repo) {
+  const repoLabel = repo ? ` for "${repo}"` : "";
+  return ` [Actionable Fix: Creating or merging Pull Requests requires "Pull requests: Read and write" permission (Fine-grained PAT) or the "repo" scope (Classic PAT) on the Worker's GITHUB_PAT / GITHUB_TOKEN${repoLabel}.]`;
+}
 function isRateLimitBody(body) {
   return RATE_LIMIT_PATTERN.test(body);
 }
@@ -218,7 +222,8 @@ function classifyGitHubError(err, context) {
     };
   }
   if (isAuthForbidden) {
-    const hint = buildAuthFixHint(context?.repo);
+    const isPullRequestOp = context?.operation === "pull_request" || /GitHub REST (?:create PR|merge PR|list pulls) HTTP error (?:401|403)/i.test(rawMessage);
+    const hint = isPullRequestOp ? buildPullRequestAuthFixHint(context?.repo) : buildAuthFixHint(context?.repo);
     return {
       code: "AUTH_FORBIDDEN",
       httpStatus: /HTTP error 401|Bad credentials/i.test(rawMessage) ? 401 : 403,
@@ -824,6 +829,7 @@ async function executeGitPatchPipeline(params) {
     return {
       kind: "COMMITTED",
       commit: commitResult,
+      previousHeadOid: commitExpectedHeadOid,
       newHeadOid: commitResult.oid,
       commitUrl: commitResult.url,
       sourceBranch: sourceInfo.resolvedBranch,
@@ -2462,6 +2468,7 @@ function mapPipelineOutcome(outcome) {
     case "COMMITTED":
       return {
         status: "COMMITTED",
+        previousHeadOid: outcome.previousHeadOid,
         newHeadOid: outcome.newHeadOid,
         commitUrl: outcome.commitUrl,
         targetBranch: outcome.targetBranch,
@@ -5655,6 +5662,204 @@ async function handleMixRequest(req, githubToken) {
   };
 }
 
+// packages/edge-worker/src/modules/mergerDirectSquash.ts
+var OID_REGEX = /^[0-9a-f]{40}$/i;
+function isPullRequestPermissionError(status, detail) {
+  if (status !== 403) return false;
+  const lower = (detail || "").toLowerCase();
+  if (lower.includes("rate limit") || lower.includes("abuse detection")) return false;
+  if (lower.includes("protected branch") || lower.includes("repository rule")) return false;
+  return lower.includes("resource not accessible by personal access token") || lower.includes("resource not accessible by integration") || lower.includes("insufficient_scopes") || lower.includes("must have") || lower.includes("forbidden") || lower.length === 0;
+}
+async function fetchBranchRefOid(repoApiBase, branch, headers, encodeBranchPath3, extractApiMessage3) {
+  const res = await fetch(`${repoApiBase}/git/ref/heads/${encodeBranchPath3(branch)}`, {
+    method: "GET",
+    headers
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    return { ok: false, status: res.status, detail: extractApiMessage3(body) || res.statusText };
+  }
+  const data = await res.json().catch(() => null);
+  const oid = typeof data?.object?.sha === "string" ? data.object.sha.trim().toLowerCase() : "";
+  if (!OID_REGEX.test(oid)) {
+    return { ok: false, status: 502, detail: "GitHub ref response did not contain a valid 40-char commit SHA." };
+  }
+  return { ok: true, oid };
+}
+async function fetchCommitTreeSha(repoApiBase, commitOid, headers, extractApiMessage3) {
+  const res = await fetch(`${repoApiBase}/git/commits/${encodeURIComponent(commitOid)}`, {
+    method: "GET",
+    headers
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    return { ok: false, status: res.status, detail: extractApiMessage3(body) || res.statusText };
+  }
+  const data = await res.json().catch(() => null);
+  const treeSha = typeof data?.tree?.sha === "string" ? data.tree.sha.trim().toLowerCase() : "";
+  if (!OID_REGEX.test(treeSha)) {
+    return { ok: false, status: 502, detail: "GitHub commit response did not contain a valid tree SHA." };
+  }
+  return { ok: true, treeSha };
+}
+async function executeDirectSquashFallback(params) {
+  const {
+    repoApiBase,
+    repoSlug,
+    baseBranch,
+    targetBranch,
+    effectiveTitle,
+    changedFileCount,
+    deleteBranch,
+    readHeaders,
+    writeHeaders,
+    compareMeta,
+    prErrorMessage,
+    encodeBranchPath: encodeBranchPath3,
+    extractApiMessage: extractApiMessage3,
+    deleteBranchRef: deleteBranchRef2
+  } = params;
+  const isStrictlyAhead = compareMeta.status === "ahead" && typeof compareMeta.behindBy === "number" && compareMeta.behindBy === 0;
+  if (!isStrictlyAhead) {
+    const behindCount = typeof compareMeta.behindBy === "number" && compareMeta.behindBy > 0 ? ` (${baseBranch} is ahead by ${compareMeta.behindBy} commit(s))` : "";
+    return {
+      status: "GIT_CONFLICT",
+      changedFileCount,
+      errorMessage: `PR creation was denied by token permissions and Contents-only direct squash cannot fast-forward safely because "${targetBranch}" is not strictly ahead of "${baseBranch}"${behindCount}. Grant "Pull requests: Read and write" on GITHUB_PAT or merge on GitHub.`
+    };
+  }
+  const liveBase = await fetchBranchRefOid(
+    repoApiBase,
+    baseBranch,
+    readHeaders,
+    encodeBranchPath3,
+    extractApiMessage3
+  );
+  if (!liveBase.ok) {
+    return {
+      status: "ERROR",
+      changedFileCount,
+      errorMessage: `${prErrorMessage} (Direct squash fallback failed reading "${baseBranch}" ref: ${liveBase.detail})`
+    };
+  }
+  const baseHeadOid = liveBase.oid;
+  if (compareMeta.baseHeadOid && compareMeta.baseHeadOid.toLowerCase() !== baseHeadOid) {
+    return {
+      status: "GIT_CONFLICT",
+      changedFileCount,
+      errorMessage: `Branch "${baseBranch}" moved concurrently during direct squash fallback (expected ${compareMeta.baseHeadOid.slice(0, 7)}, live HEAD is ${baseHeadOid.slice(0, 7)}). Retry Merge.`
+    };
+  }
+  let targetTreeSha = compareMeta.targetTreeSha && OID_REGEX.test(compareMeta.targetTreeSha) ? compareMeta.targetTreeSha.toLowerCase() : "";
+  if (!targetTreeSha) {
+    let targetHeadOid = compareMeta.targetHeadOid && OID_REGEX.test(compareMeta.targetHeadOid) ? compareMeta.targetHeadOid.toLowerCase() : "";
+    if (!targetHeadOid) {
+      const liveTarget = await fetchBranchRefOid(
+        repoApiBase,
+        targetBranch,
+        readHeaders,
+        encodeBranchPath3,
+        extractApiMessage3
+      );
+      if (!liveTarget.ok) {
+        return {
+          status: "ERROR",
+          changedFileCount,
+          errorMessage: `${prErrorMessage} (Direct squash fallback failed reading "${targetBranch}" ref: ${liveTarget.detail})`
+        };
+      }
+      targetHeadOid = liveTarget.oid;
+    }
+    const commitInfo = await fetchCommitTreeSha(repoApiBase, targetHeadOid, readHeaders, extractApiMessage3);
+    if (!commitInfo.ok) {
+      return {
+        status: "ERROR",
+        changedFileCount,
+        errorMessage: `${prErrorMessage} (Direct squash fallback failed reading commit tree: ${commitInfo.detail})`
+      };
+    }
+    targetTreeSha = commitInfo.treeSha;
+  }
+  const commitMessage = `${effectiveTitle}
+
+Squashed "${targetBranch}" into "${baseBranch}" via Cloudflare Edge Bridge (Contents-only direct squash).`;
+  const createCommitRes = await fetch(`${repoApiBase}/git/commits`, {
+    method: "POST",
+    headers: writeHeaders,
+    body: JSON.stringify({
+      message: commitMessage,
+      tree: targetTreeSha,
+      parents: [baseHeadOid]
+    })
+  });
+  if (!createCommitRes.ok) {
+    const errBody = await createCommitRes.text().catch(() => "");
+    const detail = extractApiMessage3(errBody) || createCommitRes.statusText;
+    const classified = classifyGitHubError(
+      new Error(`GitHub REST create commit HTTP error ${createCommitRes.status}: ${detail}`),
+      { repo: repoSlug, branch: baseBranch }
+    );
+    return {
+      status: "ERROR",
+      changedFileCount,
+      errorMessage: `${prErrorMessage} (Direct squash fallback failed: ${classified.message})`
+    };
+  }
+  const createdCommit = await createCommitRes.json().catch(() => null);
+  const newCommitOid = typeof createdCommit?.sha === "string" ? createdCommit.sha.trim().toLowerCase() : "";
+  if (!OID_REGEX.test(newCommitOid)) {
+    return {
+      status: "ERROR",
+      changedFileCount,
+      errorMessage: "Direct squash commit did not return a valid 40-char commit SHA."
+    };
+  }
+  const refUpdateRes = await fetch(`${repoApiBase}/git/refs/heads/${encodeBranchPath3(baseBranch)}`, {
+    method: "PATCH",
+    headers: writeHeaders,
+    body: JSON.stringify({
+      sha: newCommitOid,
+      force: false
+    })
+  });
+  if (!refUpdateRes.ok) {
+    const errBody = await refUpdateRes.text().catch(() => "");
+    const detail = extractApiMessage3(errBody) || refUpdateRes.statusText;
+    if (refUpdateRes.status === 422 && /not a fast forward/i.test(detail)) {
+      return {
+        status: "GIT_CONFLICT",
+        changedFileCount,
+        errorMessage: `Branch "${baseBranch}" moved concurrently while fast-forwarding the direct squash commit. Retry Merge.`
+      };
+    }
+    if (refUpdateRes.status === 403 || refUpdateRes.status === 422 && /protect|rule|pull request|required status/i.test(detail)) {
+      return {
+        status: "ERROR",
+        changedFileCount,
+        errorMessage: `Direct squash onto "${baseBranch}" was blocked by branch protection (${detail}), and PR creation failed because the Worker's GITHUB_PAT lacks "Pull requests: Read and write" permission for "${repoSlug}".`
+      };
+    }
+    const classified = classifyGitHubError(
+      new Error(`GitHub REST fast-forward ref HTTP error ${refUpdateRes.status}: ${detail}`),
+      { repo: repoSlug, branch: baseBranch }
+    );
+    return {
+      status: "ERROR",
+      changedFileCount,
+      errorMessage: classified.message
+    };
+  }
+  const branchDeleted = deleteBranch ? await deleteBranchRef2(repoApiBase, targetBranch, readHeaders) : false;
+  return {
+    status: "MERGED",
+    mergeMethod: "direct_squash",
+    mergeCommitOid: newCommitOid,
+    changedFileCount,
+    branchDeleted
+  };
+}
+
 // packages/edge-worker/src/modules/merger.ts
 var FORBIDDEN_MERGE_PATTERNS = [
   /(^|\/)server\.mjs$/,
@@ -5727,12 +5932,33 @@ function extractApiMessage(bodyText) {
   }
   return bodyText.slice(0, 240).trim();
 }
+async function deleteBranchRef(repoApiBase, targetBranch, readHeaders) {
+  try {
+    const delUrl = `${repoApiBase}/git/refs/heads/${encodeBranchPath(targetBranch)}`;
+    const delRes = await fetch(delUrl, { method: "DELETE", headers: readHeaders });
+    if (delRes.ok || delRes.status === 404 || delRes.status === 422) {
+      return true;
+    }
+  } catch {
+  }
+  return false;
+}
+var PullRequestApiError = class extends Error {
+  status;
+  detail;
+  constructor(status, detail, operationLabel) {
+    super(`GitHub REST ${operationLabel} HTTP error ${status}: ${detail}`);
+    this.name = "PullRequestApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+};
 async function findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch, headers) {
   const listUrl = `${repoApiBase}/pulls?state=open&head=${encodeURIComponent(`${owner}:${targetBranch}`)}&base=${encodeURIComponent(baseBranch)}&per_page=10`;
   const res = await fetch(listUrl, { method: "GET", headers });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`GitHub REST list pulls HTTP error ${res.status}: ${extractApiMessage(text) || res.statusText}`);
+    throw new PullRequestApiError(res.status, extractApiMessage(text) || res.statusText, "list pulls");
   }
   const data = await res.json().catch(() => null);
   if (!Array.isArray(data)) return null;
@@ -5809,6 +6035,18 @@ async function handleMergeRequest(req, githubToken) {
     const compareData = await compareRes.json().catch(() => null);
     const files = Array.isArray(compareData?.files) ? compareData.files : [];
     const changedFileCount = files.length;
+    const compareCommits = Array.isArray(compareData?.commits) ? compareData.commits : [];
+    const aheadBy = typeof compareData?.ahead_by === "number" ? compareData.ahead_by : void 0;
+    const hasExactTipCommit = compareCommits.length > 0 && aheadBy !== void 0 && compareCommits.length === aheadBy;
+    const tipCommit = hasExactTipCommit ? compareCommits[compareCommits.length - 1] : void 0;
+    const compareMeta = {
+      status: typeof compareData?.status === "string" ? compareData.status : void 0,
+      behindBy: typeof compareData?.behind_by === "number" ? compareData.behind_by : void 0,
+      aheadBy,
+      baseHeadOid: typeof compareData?.base_commit?.sha === "string" ? compareData.base_commit.sha.trim() : void 0,
+      targetHeadOid: typeof tipCommit?.sha === "string" ? tipCommit.sha.trim() : void 0,
+      targetTreeSha: typeof tipCommit?.commit?.tree?.sha === "string" ? tipCommit.commit.tree.sha.trim() : void 0
+    };
     if (changedFileCount === 0) {
       return {
         status: "NO_CHANGES_NEEDED",
@@ -5832,7 +6070,36 @@ async function handleMergeRequest(req, githubToken) {
     }
     const customTitle = typeof req.title === "string" ? req.title.trim() : "";
     const effectiveTitle = customTitle || `Merge ${targetBranch} into ${baseBranch}`;
-    let pr = await findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch, readHeaders);
+    const shouldDeleteBranch = req.deleteBranch !== false;
+    let pr = null;
+    try {
+      pr = await findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch, readHeaders);
+    } catch (listErr) {
+      if (listErr instanceof PullRequestApiError && isPullRequestPermissionError(listErr.status, listErr.detail)) {
+        const classified = classifyGitHubError(listErr, {
+          repo: repoSlug,
+          branch: baseBranch,
+          operation: "pull_request"
+        });
+        return executeDirectSquashFallback({
+          repoApiBase,
+          repoSlug,
+          baseBranch,
+          targetBranch,
+          effectiveTitle,
+          changedFileCount,
+          deleteBranch: shouldDeleteBranch,
+          readHeaders,
+          writeHeaders,
+          compareMeta,
+          prErrorMessage: classified.message,
+          encodeBranchPath,
+          extractApiMessage,
+          deleteBranchRef
+        });
+      }
+      throw listErr;
+    }
     if (!pr) {
       const createRes = await fetch(`${repoApiBase}/pulls`, {
         method: "POST",
@@ -5867,8 +6134,26 @@ async function handleMergeRequest(req, githubToken) {
         const detail = extractApiMessage(errBody) || createRes.statusText;
         const classified = classifyGitHubError(
           new Error(`GitHub REST create PR HTTP error ${createRes.status}: ${detail}`),
-          { repo: repoSlug, branch: baseBranch }
+          { repo: repoSlug, branch: baseBranch, operation: "pull_request" }
         );
+        if (isPullRequestPermissionError(createRes.status, detail)) {
+          return executeDirectSquashFallback({
+            repoApiBase,
+            repoSlug,
+            baseBranch,
+            targetBranch,
+            effectiveTitle,
+            changedFileCount,
+            deleteBranch: shouldDeleteBranch,
+            readHeaders,
+            writeHeaders,
+            compareMeta,
+            prErrorMessage: classified.message,
+            encodeBranchPath,
+            extractApiMessage,
+            deleteBranchRef
+          });
+        }
         return {
           status: "ERROR",
           changedFileCount,
@@ -5909,7 +6194,7 @@ async function handleMergeRequest(req, githubToken) {
       const detail = extractApiMessage(errBody) || mergeRes.statusText;
       const classified = classifyGitHubError(
         new Error(`GitHub REST merge PR HTTP error ${mergeRes.status}: ${detail}`),
-        { repo: repoSlug, branch: baseBranch }
+        { repo: repoSlug, branch: baseBranch, operation: "pull_request" }
       );
       return {
         status: "ERROR",
@@ -5921,20 +6206,10 @@ async function handleMergeRequest(req, githubToken) {
     }
     const mergeData = await mergeRes.json().catch(() => null);
     const mergeCommitOid = typeof mergeData?.sha === "string" && mergeData.sha.trim() ? mergeData.sha.trim() : void 0;
-    let branchDeleted = false;
-    if (req.deleteBranch !== false) {
-      try {
-        const delUrl = `${repoApiBase}/git/refs/heads/${encodeBranchPath(targetBranch)}`;
-        const delRes = await fetch(delUrl, { method: "DELETE", headers: readHeaders });
-        if (delRes.ok || delRes.status === 404 || delRes.status === 422) {
-          branchDeleted = true;
-        }
-      } catch {
-        branchDeleted = false;
-      }
-    }
+    const branchDeleted = shouldDeleteBranch ? await deleteBranchRef(repoApiBase, targetBranch, readHeaders) : false;
     return {
       status: "MERGED",
+      mergeMethod: "pr_squash",
       mergeCommitOid,
       pullRequestNumber: pr.number,
       pullRequestUrl,
@@ -5946,6 +6221,559 @@ async function handleMergeRequest(req, githubToken) {
     return {
       status: "ERROR",
       errorMessage: classified.message || "Unexpected error during branch merge."
+    };
+  }
+}
+
+// packages/edge-worker/src/modules/history.ts
+var OID_REGEX2 = /^[0-9a-f]{40}$/i;
+var INVALID_BRANCH_PATTERN2 = /(?:^\/|\/$|\/\/|\.\.|[\s~^:?*[\]\\]|\u0000)/;
+var SAFE_REPO_SEGMENT_PATTERN2 = /^[a-zA-Z0-9._-]+$/;
+function normalizeHistoryBranch(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.trim().replace(/^refs\/heads\//, "").trim();
+}
+function isValidBranchName2(branch) {
+  if (!branch || branch.length > 255) return false;
+  if (INVALID_BRANCH_PATTERN2.test(branch)) return false;
+  for (let i = 0; i < branch.length; i++) {
+    if (branch.charCodeAt(i) < 32 || branch.charCodeAt(i) === 127) return false;
+  }
+  return true;
+}
+function encodeBranchPath2(branch) {
+  return branch.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+}
+function buildGithubHeaders2(githubToken, includeJsonBody = false) {
+  const headers = {
+    "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
+    "Authorization": `Bearer ${githubToken}`,
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+  if (includeJsonBody) {
+    headers["Content-Type"] = "application/json";
+  }
+  return headers;
+}
+function extractApiMessage2(bodyText) {
+  if (!bodyText) return "";
+  try {
+    const parsed = JSON.parse(bodyText);
+    const main = typeof parsed?.message === "string" ? parsed.message.trim() : "";
+    const extra = Array.isArray(parsed?.errors) ? parsed.errors.map((e) => typeof e?.message === "string" ? e.message.trim() : "").filter(Boolean).join("; ") : "";
+    if (main && extra) return `${main} (${extra})`;
+    if (main) return main;
+  } catch {
+  }
+  return bodyText.slice(0, 240).trim();
+}
+function isAuthOrRateLimitDetail(status, detail) {
+  const lower = detail.toLowerCase();
+  if (status === 401) return true;
+  if (lower.includes("rate limit") || lower.includes("abuse detection")) return true;
+  if (lower.includes("bad credentials") || lower.includes("resource not accessible by personal access token") || lower.includes("resource not accessible by integration") || lower.includes("must have push access")) {
+    return true;
+  }
+  return false;
+}
+function shouldFallbackToForwardCommit(status, detail) {
+  if (status === 422) return true;
+  if (status === 403 && !isAuthOrRateLimitDetail(status, detail)) return true;
+  return false;
+}
+function buildFallbackCommitMessage(direction, expectedHeadOid, targetOid, rawMessage) {
+  const singleLine = (rawMessage || "").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  const clipped = singleLine.length > 72 ? `${singleLine.slice(0, 69)}...` : singleLine;
+  const headline = direction === "undo" ? clipped ? `Revert "${clipped}"` : `Revert ${expectedHeadOid.slice(0, 7)} to ${targetOid.slice(0, 7)}` : clipped ? `Redo "${clipped}"` : `Redo ${targetOid.slice(0, 7)}`;
+  const body = `Restored tree from ${targetOid} via gemini-git-bridge (${direction} fallback).`;
+  return `${headline}
+
+${body}`;
+}
+async function fetchLiveBranchRefOid(repoApiBase, branch, headers) {
+  const refUrl = `${repoApiBase}/git/ref/heads/${encodeBranchPath2(branch)}`;
+  const res = await fetch(refUrl, { method: "GET", headers });
+  if (!res.ok) {
+    const bodyText = await res.text().catch(() => "");
+    return {
+      ok: false,
+      status: res.status,
+      detail: extractApiMessage2(bodyText) || res.statusText
+    };
+  }
+  const data = await res.json().catch(() => null);
+  const oid = typeof data?.object?.sha === "string" ? data.object.sha.trim() : "";
+  if (!OID_REGEX2.test(oid)) {
+    return { ok: false, status: 502, detail: "GitHub ref response did not contain a valid 40-char commit SHA." };
+  }
+  return { ok: true, oid };
+}
+async function handleHistoryRequest(req, githubToken) {
+  if (!req || typeof req !== "object") {
+    return { status: "ERROR", errorCode: "VALIDATION_FAILED", errorMessage: "Missing history request body." };
+  }
+  const rawRepo = typeof req.repo === "string" ? req.repo.trim() : "";
+  if (!rawRepo) {
+    return { status: "ERROR", errorCode: "VALIDATION_FAILED", errorMessage: 'Missing required field: "repo".' };
+  }
+  let owner = "";
+  let repo = "";
+  try {
+    ({ owner, repo } = parseRepoOwner(rawRepo));
+  } catch (err) {
+    return {
+      status: "ERROR",
+      errorCode: "VALIDATION_FAILED",
+      errorMessage: err?.message || "Invalid repository format."
+    };
+  }
+  if (!SAFE_REPO_SEGMENT_PATTERN2.test(owner) || !SAFE_REPO_SEGMENT_PATTERN2.test(repo)) {
+    return {
+      status: "ERROR",
+      errorCode: "VALIDATION_FAILED",
+      errorMessage: `Invalid repository format "${rawRepo}". Expected "owner/repo".`
+    };
+  }
+  const branch = normalizeHistoryBranch(req.branch);
+  if (!branch || !isValidBranchName2(branch)) {
+    return {
+      status: "ERROR",
+      errorCode: "VALIDATION_FAILED",
+      errorMessage: 'Missing or invalid required field: "branch".'
+    };
+  }
+  const direction = req.direction;
+  if (direction !== "undo" && direction !== "redo") {
+    return {
+      status: "ERROR",
+      errorCode: "VALIDATION_FAILED",
+      errorMessage: 'Invalid "direction": expected "undo" or "redo".'
+    };
+  }
+  const expectedHeadOid = typeof req.expectedHeadOid === "string" ? req.expectedHeadOid.trim().toLowerCase() : "";
+  const targetOid = typeof req.targetOid === "string" ? req.targetOid.trim().toLowerCase() : "";
+  if (!OID_REGEX2.test(expectedHeadOid) || !OID_REGEX2.test(targetOid)) {
+    return {
+      status: "ERROR",
+      errorCode: "VALIDATION_FAILED",
+      errorMessage: 'Both "expectedHeadOid" and "targetOid" must be 40-character hexadecimal Git commit SHAs.'
+    };
+  }
+  if (expectedHeadOid === targetOid) {
+    return {
+      status: "NO_CHANGES_NEEDED",
+      branch,
+      previousHeadOid: expectedHeadOid,
+      newHeadOid: targetOid
+    };
+  }
+  const repoSlug = `${owner}/${repo}`;
+  const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const readHeaders = buildGithubHeaders2(githubToken, false);
+  const writeHeaders = buildGithubHeaders2(githubToken, true);
+  const refUpdateUrl = `${repoApiBase}/git/refs/heads/${encodeBranchPath2(branch)}`;
+  try {
+    const liveRef = await fetchLiveBranchRefOid(repoApiBase, branch, readHeaders);
+    if (!liveRef.ok) {
+      if (liveRef.status === 404) {
+        return {
+          status: "ERROR",
+          branch,
+          errorCode: "BRANCH_NOT_FOUND",
+          retryable: false,
+          errorMessage: `Branch "${branch}" was not found in ${repoSlug}.`
+        };
+      }
+      const classified2 = classifyGitHubError(
+        new Error(`GitHub REST ref lookup HTTP error ${liveRef.status}: ${liveRef.detail}`),
+        { repo: repoSlug, branch }
+      );
+      return {
+        status: "ERROR",
+        branch,
+        errorCode: classified2.code,
+        retryable: classified2.retryable,
+        errorMessage: classified2.message
+      };
+    }
+    const liveHeadOid = liveRef.oid.toLowerCase();
+    if (liveHeadOid !== expectedHeadOid) {
+      return {
+        status: "GIT_CONFLICT",
+        branch,
+        errorCode: "GIT_CONFLICT",
+        retryable: false,
+        previousHeadOid: expectedHeadOid,
+        newHeadOid: liveHeadOid,
+        errorMessage: `Branch "${branch}" moved externally (expected ${expectedHeadOid.slice(0, 7)}, live HEAD is ${liveHeadOid.slice(0, 7)}). Refusing to overwrite external commits.`
+      };
+    }
+    const primaryRes = await fetch(refUpdateUrl, {
+      method: "PATCH",
+      headers: writeHeaders,
+      body: JSON.stringify({
+        sha: targetOid,
+        force: direction === "undo"
+      })
+    });
+    if (primaryRes.ok) {
+      return {
+        status: "UPDATED",
+        mode: "ref_move",
+        branch,
+        previousHeadOid: expectedHeadOid,
+        newHeadOid: targetOid,
+        commitUrl: `https://github.com/${repoSlug}/commit/${targetOid}`
+      };
+    }
+    const primaryErrBody = await primaryRes.text().catch(() => "");
+    const primaryDetail = extractApiMessage2(primaryErrBody) || primaryRes.statusText;
+    if (!shouldFallbackToForwardCommit(primaryRes.status, primaryDetail)) {
+      const classified2 = classifyGitHubError(
+        new Error(`GitHub REST ref update HTTP error ${primaryRes.status}: ${primaryDetail}`),
+        { repo: repoSlug, branch }
+      );
+      return {
+        status: "ERROR",
+        branch,
+        errorCode: classified2.code,
+        retryable: classified2.retryable,
+        errorMessage: classified2.message
+      };
+    }
+    const targetCommitRes = await fetch(`${repoApiBase}/git/commits/${encodeURIComponent(targetOid)}`, {
+      method: "GET",
+      headers: readHeaders
+    });
+    if (!targetCommitRes.ok) {
+      const errBody = await targetCommitRes.text().catch(() => "");
+      const detail = extractApiMessage2(errBody) || targetCommitRes.statusText;
+      return {
+        status: "ERROR",
+        branch,
+        errorCode: targetCommitRes.status === 404 ? "VALIDATION_FAILED" : "UPSTREAM_ERROR",
+        retryable: targetCommitRes.status >= 500,
+        errorMessage: `Unable to read target commit ${targetOid.slice(0, 7)} for fallback commit: ${detail}`
+      };
+    }
+    const targetCommitData = await targetCommitRes.json().catch(() => null);
+    const targetTreeSha = typeof targetCommitData?.tree?.sha === "string" ? targetCommitData.tree.sha.trim() : "";
+    if (!OID_REGEX2.test(targetTreeSha)) {
+      return {
+        status: "ERROR",
+        branch,
+        errorCode: "UPSTREAM_ERROR",
+        retryable: false,
+        errorMessage: `Target commit ${targetOid.slice(0, 7)} did not return a valid Git tree SHA.`
+      };
+    }
+    const commitMessage = buildFallbackCommitMessage(
+      direction,
+      expectedHeadOid,
+      targetOid,
+      req.commitMessage
+    );
+    const createCommitRes = await fetch(`${repoApiBase}/git/commits`, {
+      method: "POST",
+      headers: writeHeaders,
+      body: JSON.stringify({
+        message: commitMessage,
+        tree: targetTreeSha,
+        parents: [expectedHeadOid]
+      })
+    });
+    if (!createCommitRes.ok) {
+      const errBody = await createCommitRes.text().catch(() => "");
+      const detail = extractApiMessage2(errBody) || createCommitRes.statusText;
+      const classified2 = classifyGitHubError(
+        new Error(`GitHub REST create commit HTTP error ${createCommitRes.status}: ${detail}`),
+        { repo: repoSlug, branch }
+      );
+      return {
+        status: "ERROR",
+        branch,
+        errorCode: classified2.code,
+        retryable: classified2.retryable,
+        errorMessage: classified2.message
+      };
+    }
+    const createdCommit = await createCommitRes.json().catch(() => null);
+    const newCommitOid = typeof createdCommit?.sha === "string" ? createdCommit.sha.trim().toLowerCase() : "";
+    if (!OID_REGEX2.test(newCommitOid)) {
+      return {
+        status: "ERROR",
+        branch,
+        errorCode: "UPSTREAM_ERROR",
+        retryable: false,
+        errorMessage: "GitHub commit creation did not return a valid 40-char commit SHA."
+      };
+    }
+    const ffRes = await fetch(refUpdateUrl, {
+      method: "PATCH",
+      headers: writeHeaders,
+      body: JSON.stringify({
+        sha: newCommitOid,
+        force: false
+      })
+    });
+    if (ffRes.ok) {
+      const commitUrl = typeof createdCommit?.html_url === "string" && createdCommit.html_url.trim() ? createdCommit.html_url.trim() : `https://github.com/${repoSlug}/commit/${newCommitOid}`;
+      return {
+        status: "UPDATED",
+        mode: "revert_commit",
+        branch,
+        previousHeadOid: expectedHeadOid,
+        newHeadOid: newCommitOid,
+        commitUrl
+      };
+    }
+    const ffErrBody = await ffRes.text().catch(() => "");
+    const ffDetail = extractApiMessage2(ffErrBody) || ffRes.statusText;
+    if (ffRes.status === 422 && /not a fast forward/i.test(ffDetail)) {
+      const latestCheck = await fetchLiveBranchRefOid(repoApiBase, branch, readHeaders);
+      const conflictHead = latestCheck.ok ? latestCheck.oid.toLowerCase() : void 0;
+      return {
+        status: "GIT_CONFLICT",
+        branch,
+        errorCode: "GIT_CONFLICT",
+        retryable: false,
+        previousHeadOid: expectedHeadOid,
+        ...conflictHead ? { newHeadOid: conflictHead } : {},
+        errorMessage: `Branch "${branch}" moved concurrently while creating the ${direction} commit.`
+      };
+    }
+    if (ffRes.status === 403 || ffRes.status === 422 && /protect|rule|pull request|required status/i.test(ffDetail)) {
+      return {
+        status: "ERROR",
+        branch,
+        errorCode: "BRANCH_PROTECTED",
+        retryable: false,
+        errorMessage: `Direct commits and force-pushes are blocked by branch protection on "${branch}" (${ffDetail}).`
+      };
+    }
+    const classified = classifyGitHubError(
+      new Error(`GitHub REST fast-forward ref HTTP error ${ffRes.status}: ${ffDetail}`),
+      { repo: repoSlug, branch }
+    );
+    return {
+      status: "ERROR",
+      branch,
+      errorCode: classified.code,
+      retryable: classified.retryable,
+      errorMessage: classified.message
+    };
+  } catch (err) {
+    const classified = classifyGitHubError(err, { repo: repoSlug, branch });
+    return {
+      status: "ERROR",
+      branch,
+      errorCode: classified.code,
+      retryable: classified.retryable,
+      errorMessage: classified.message || `Unexpected error during ${direction}.`
+    };
+  }
+}
+
+// packages/edge-worker/src/modules/releaseStatus.ts
+var SAFE_REPO_SEGMENT_PATTERN3 = /^[a-zA-Z0-9._-]+$/;
+var INVALID_BRANCH_PATTERN3 = /(?:^\/|\/$|\/\/|\.\.|[\s~^:?*[\]\\]|\u0000)/;
+var SAFE_WORKFLOW_FILE_PATTERN = /^[a-zA-Z0-9._-]+\.ya?ml$/;
+var SAFE_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
+var DEFAULT_BRANCH = "main";
+var DEFAULT_WORKFLOW_FILE = "release-and-deploy.yml";
+function isValidBranchName3(branch) {
+  if (!branch || branch.length > 255) return false;
+  if (INVALID_BRANCH_PATTERN3.test(branch)) return false;
+  for (let i = 0; i < branch.length; i++) {
+    if (branch.charCodeAt(i) < 32 || branch.charCodeAt(i) === 127) return false;
+  }
+  return true;
+}
+function buildGithubHeaders3(githubToken) {
+  const headers = {
+    "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+  if (githubToken) {
+    headers["Authorization"] = `Bearer ${githubToken}`;
+  }
+  return headers;
+}
+function sanitizeGithubHtmlUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" && parsed.hostname === "github.com") {
+      return parsed.toString();
+    }
+  } catch {
+  }
+  return "";
+}
+function isFailureConclusion(conclusion) {
+  return conclusion === "failure" || conclusion === "timed_out" || conclusion === "cancelled";
+}
+function selectRelevantRun(runs, headSha) {
+  if (!Array.isArray(runs) || runs.length === 0) return null;
+  if (headSha) {
+    const normalized = headSha.toLowerCase();
+    const exactMatch = runs.find(
+      (r) => typeof r?.head_sha === "string" && r.head_sha.toLowerCase().startsWith(normalized)
+    );
+    if (exactMatch) return exactMatch;
+  }
+  return runs[0] || null;
+}
+async function fetchFailedStepName(repoApiBase, runId, headers) {
+  try {
+    const res = await fetch(`${repoApiBase}/actions/runs/${runId}/jobs?per_page=10`, {
+      method: "GET",
+      headers
+    });
+    if (!res.ok) return void 0;
+    const data = await res.json().catch(() => null);
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    for (const job of jobs) {
+      const steps = Array.isArray(job?.steps) ? job.steps : [];
+      const failedStep = steps.find(
+        (s) => typeof s?.conclusion === "string" && isFailureConclusion(s.conclusion) && typeof s?.name === "string" && s.name.trim()
+      );
+      if (failedStep && typeof failedStep.name === "string") {
+        return failedStep.name.trim().slice(0, 120);
+      }
+      if (typeof job?.conclusion === "string" && isFailureConclusion(job.conclusion) && typeof job?.name === "string" && job.name.trim()) {
+        return job.name.trim().slice(0, 120);
+      }
+    }
+  } catch {
+  }
+  return void 0;
+}
+function toWorkflowRunSummary(raw, failedStepName) {
+  if (typeof raw?.id !== "number" || !Number.isInteger(raw.id) || raw.id <= 0) {
+    return null;
+  }
+  const status = typeof raw.status === "string" && raw.status.trim() ? raw.status.trim() : "unknown";
+  const conclusion = typeof raw.conclusion === "string" && raw.conclusion.trim() ? raw.conclusion.trim() : null;
+  const headSha = typeof raw.head_sha === "string" ? raw.head_sha.trim() : "";
+  const htmlUrl = sanitizeGithubHtmlUrl(raw.html_url);
+  return {
+    id: raw.id,
+    status,
+    conclusion,
+    headSha,
+    htmlUrl,
+    ...typeof raw.created_at === "string" ? { createdAt: raw.created_at } : {},
+    ...typeof raw.updated_at === "string" ? { updatedAt: raw.updated_at } : {},
+    ...failedStepName ? { failedStepName } : {}
+  };
+}
+async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
+  if (!req || typeof req !== "object") {
+    return { status: "ERROR", workerVersion, errorMessage: "Missing release-status request body." };
+  }
+  const rawRepo = typeof req.repo === "string" ? req.repo.trim() : "";
+  if (!rawRepo) {
+    return { status: "ERROR", workerVersion, errorMessage: 'Missing required field: "repo".' };
+  }
+  let owner = "";
+  let repo = "";
+  try {
+    ({ owner, repo } = parseRepoOwner(rawRepo));
+  } catch (err) {
+    return { status: "ERROR", workerVersion, errorMessage: err?.message || "Invalid repository format." };
+  }
+  if (!SAFE_REPO_SEGMENT_PATTERN3.test(owner) || !SAFE_REPO_SEGMENT_PATTERN3.test(repo)) {
+    return {
+      status: "ERROR",
+      workerVersion,
+      errorMessage: `Invalid repository format "${rawRepo}". Expected "owner/repo".`
+    };
+  }
+  const branch = typeof req.branch === "string" && req.branch.trim() ? req.branch.trim().replace(/^refs\/heads\//, "").trim() : DEFAULT_BRANCH;
+  if (!isValidBranchName3(branch)) {
+    return { status: "ERROR", workerVersion, errorMessage: "Invalid branch name." };
+  }
+  const workflowFile = typeof req.workflowFile === "string" && req.workflowFile.trim() ? req.workflowFile.trim() : DEFAULT_WORKFLOW_FILE;
+  if (!SAFE_WORKFLOW_FILE_PATTERN.test(workflowFile)) {
+    return { status: "ERROR", workerVersion, errorMessage: "Invalid workflowFile name." };
+  }
+  const headSha = typeof req.headSha === "string" && req.headSha.trim() ? req.headSha.trim() : void 0;
+  if (headSha && !SAFE_SHA_PATTERN.test(headSha)) {
+    return { status: "ERROR", workerVersion, errorMessage: "Invalid headSha format." };
+  }
+  const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const runsUrl = `${repoApiBase}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?branch=${encodeURIComponent(branch)}&per_page=8`;
+  try {
+    let activeHeaders = buildGithubHeaders3(githubToken);
+    let actionsAccess = "ok";
+    let res = await fetch(runsUrl, { method: "GET", headers: activeHeaders });
+    if (res.status === 403 && githubToken) {
+      const publicHeaders = buildGithubHeaders3();
+      const publicRes = await fetch(runsUrl, { method: "GET", headers: publicHeaders });
+      if (publicRes.ok) {
+        res = publicRes;
+        activeHeaders = publicHeaders;
+        actionsAccess = "public_fallback";
+      } else {
+        res = publicRes;
+      }
+    }
+    if (res.status === 401 || res.status === 403) {
+      return {
+        status: "OK",
+        workerVersion,
+        actionsAccess: "unavailable",
+        run: null,
+        errorMessage: 'GitHub Actions status unavailable (grant "Actions: Read" on GITHUB_PAT to track workflow steps).'
+      };
+    }
+    if (res.status === 404) {
+      return {
+        status: "OK",
+        workerVersion,
+        actionsAccess: "unavailable",
+        run: null,
+        errorMessage: `Workflow "${workflowFile}" not found in ${owner}/${repo}.`
+      };
+    }
+    if (!res.ok) {
+      return {
+        status: "OK",
+        workerVersion,
+        actionsAccess: "unavailable",
+        run: null,
+        errorMessage: `GitHub Actions API returned HTTP ${res.status}.`
+      };
+    }
+    const payload = await res.json().catch(() => null);
+    const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
+    const selected = selectRelevantRun(runs, headSha);
+    if (!selected) {
+      return { status: "OK", workerVersion, actionsAccess, run: null };
+    }
+    const conclusion = typeof selected.conclusion === "string" && selected.conclusion.trim() ? selected.conclusion.trim() : null;
+    let failedStepName;
+    if (selected.status === "completed" && isFailureConclusion(conclusion) && typeof selected.id === "number" && selected.id > 0) {
+      failedStepName = await fetchFailedStepName(repoApiBase, selected.id, activeHeaders);
+    }
+    return {
+      status: "OK",
+      workerVersion,
+      actionsAccess,
+      run: toWorkflowRunSummary(selected, failedStepName)
+    };
+  } catch (err) {
+    return {
+      status: "OK",
+      workerVersion,
+      actionsAccess: "unavailable",
+      run: null,
+      errorMessage: `Failed to query GitHub Actions: ${err?.message || "Network error"}`
     };
   }
 }
@@ -6384,6 +7212,9 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // packages/edge-worker/src/index.ts
+var WORKER_BUILD_INFO = {
+  version: "3.1.8"
+};
 var CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -6458,7 +7289,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: "3.1.7",
+        version: WORKER_BUILD_INFO.version,
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))
@@ -6502,6 +7333,24 @@ var index_default = {
         });
         const mergeResult = await handleMergeRequest(body, githubToken);
         return jsonResponse(mergeResult, mergeResult.status === "ERROR" ? 400 : 200);
+      }
+      if (request.method === "POST" && path === "/api/history") {
+        const body = await request.json().catch(() => {
+          throw new ClientValidationError("Malformed JSON payload");
+        });
+        const historyResult = await handleHistoryRequest(body, githubToken);
+        return jsonResponse(historyResult, historyResult.status === "ERROR" ? 400 : 200);
+      }
+      if (request.method === "POST" && path === "/api/release-status") {
+        const body = await request.json().catch(() => {
+          throw new ClientValidationError("Malformed JSON payload");
+        });
+        const releaseResult = await handleReleaseStatusRequest(
+          body,
+          githubToken,
+          WORKER_BUILD_INFO.version
+        );
+        return jsonResponse(releaseResult, releaseResult.status === "ERROR" ? 400 : 200);
       }
       if (request.method === "POST" && path === "/graphql") {
         const body = await request.json().catch(() => {

@@ -22,7 +22,7 @@ import { handleGithubWebhookRequest } from './modules/webhookHandler';
 import { executeGraphQL, classifyGitHubError } from './utils/github';
 
 const WORKER_BUILD_INFO = {
-  version: '3.1.7',
+  version: '3.1.8',
 };
 
 const CORS_HEADERS: Record<string, string> = {

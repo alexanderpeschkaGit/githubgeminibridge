@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.7
+// @version      3.1.8
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1023,6 +1023,20 @@
     transform: translateY(-2px); box-shadow: 0 10px 28px rgba(56, 189, 248, 0.4);
     background: #0284c7; color: #ffffff;
   }
+  .hud-trigger.has-update {
+    border-color: #f59e0b;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6), 0 0 14px rgba(245, 158, 11, 0.55);
+  }
+  .hud-trigger.has-update .hud-trigger-dot.idle {
+    background: #f59e0b;
+  }
+  .hud-trigger-update-glyph {
+    display: none; color: #fcd34d; font-size: 11px; font-weight: 800; line-height: 1;
+    flex: 0 0 auto;
+  }
+  .hud-trigger.has-update .hud-trigger-update-glyph {
+    display: inline-flex; align-items: center;
+  }
   .hud-trigger-dot {
     width: 8px; height: 8px; border-radius: 999px; flex: 0 0 auto; background: #94a3b8;
   }
@@ -1082,11 +1096,32 @@
   }
   .hud-close-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.1); }
   .hud-header-icon {
-    background: transparent; border: none; color: #94a3b8; font-size: 15px;
+    background: transparent; border: 1px solid transparent; color: #94a3b8; font-size: 15px;
     line-height: 1; cursor: pointer; padding: 4px 7px; border-radius: 6px;
+    transition: background 0.18s, color 0.18s, border-color 0.18s, box-shadow 0.18s;
   }
   .hud-header-icon:hover:not(:disabled) { color: #ffffff; background: rgba(255, 255, 255, 0.1); }
   .hud-header-icon:disabled { opacity: 0.45; cursor: progress; }
+  .hud-header-icon.has-update {
+    background: rgba(217, 119, 6, 0.24); color: #fcd34d; border-color: #f59e0b;
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.45);
+  }
+  .hud-header-icon.has-update:hover:not(:disabled) {
+    background: rgba(217, 119, 6, 0.42); color: #fef3c7; border-color: #fbbf24;
+    box-shadow: 0 0 14px rgba(245, 158, 11, 0.65);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    @keyframes hudUpdateGlow {
+      0%, 100% { box-shadow: 0 0 8px rgba(245, 158, 11, 0.35); }
+      50% { box-shadow: 0 0 15px rgba(245, 158, 11, 0.72); }
+    }
+    .hud-header-icon.has-update {
+      animation: hudUpdateGlow 2.4s ease-in-out infinite;
+    }
+    .hud-trigger.has-update {
+      animation: hudUpdateGlow 2.4s ease-in-out infinite;
+    }
+  }
   .hud-update-banner {
     display: none; align-items: center; justify-content: space-between; gap: 10px;
     padding: 8px 10px; border-radius: 8px; font-size: 11px; line-height: 1.4; border: 1px solid transparent;
@@ -1241,6 +1276,22 @@
   .hud-patch-item-meta {
     display: flex; flex-direction: column; gap: 2px; overflow: hidden; flex: 1; min-width: 0;
   }
+  .hud-queue-header-wrap {
+    display: flex; flex-direction: column; gap: 6px; margin-top: 4px;
+  }
+  .hud-queue-title-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .hud-queue-history-meta {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums; font-size: 10px; color: #94a3b8; white-space: nowrap;
+  }
+  .hud-queue-actions-row {
+    display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+  }
+  .hud-btn-icon-sm {
+    padding: 3px 7px; font-size: 12px; line-height: 1.2; min-width: 26px; flex: 0 0 auto;
+  }
   .hud-patch-item-sub {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: #94a3b8;
   }
@@ -1294,6 +1345,8 @@
     trigger.title = initialFullRepo ? `Gemini Edge HUD (${initialFullRepo}${config.branch ? ` @ ${config.branch}` : ""})` : "Gemini Edge HUD";
     const triggerIcon = createHudElement("span", void 0, "\u26A1");
     const triggerDot = createHudElement("span", "hud-trigger-dot idle");
+    const triggerUpdateGlyph = createHudElement("span", "hud-trigger-update-glyph", "\u2B06");
+    triggerUpdateGlyph.setAttribute("aria-hidden", "true");
     const triggerExpand = createHudElement("span", "hud-trigger-expand");
     const triggerLabel = createHudElement("span", void 0, "Gemini Edge HUD");
     const triggerBadge = createHudElement("span", "hud-trigger-badge idle", "IDLE");
@@ -1301,6 +1354,7 @@
     triggerExpand.appendChild(triggerBadge);
     trigger.appendChild(triggerIcon);
     trigger.appendChild(triggerDot);
+    trigger.appendChild(triggerUpdateGlyph);
     trigger.appendChild(triggerExpand);
     shadowRoot.appendChild(trigger);
     const panel = createHudElement("div", "hud-panel");
@@ -1308,8 +1362,11 @@
     header.title = "Drag to move panel (double-click or Alt+Click to re-dock)";
     const title = createHudElement("div", "hud-title", "\u26A1 Cloudflare Edge HUD");
     const updateCheckBtn = createHudElement("button", "hud-header-icon", "\u27F3");
+    updateCheckBtn.type = "button";
     updateCheckBtn.title = "Check published userscript version";
+    updateCheckBtn.setAttribute("aria-label", "Check published userscript version");
     const closeBtn = createHudElement("button", "hud-close-btn", "\xD7");
+    closeBtn.type = "button";
     closeBtn.title = "Close Panel";
     closeBtn.setAttribute("aria-label", "Close Panel");
     header.appendChild(title);
@@ -1328,6 +1385,7 @@
       shadowRoot,
       trigger,
       triggerDot,
+      triggerUpdateGlyph,
       triggerBadge,
       panel,
       header,
@@ -1601,26 +1659,45 @@
     ignoreTogglesRow.appendChild(disableRepomixIgnoreLabel);
     ignoreTogglesRow.appendChild(disableRepomixIgnoreCfLabel);
     body.appendChild(ignoreTogglesRow);
-    const queueHeaderRow = createHudElement("div");
-    queueHeaderRow.style.cssText = "display: flex; align-items: center; justify-content: space-between; margin-top: 4px;";
+    const queueHeaderRow = createHudElement("div", "hud-queue-header-wrap");
+    const queueTitleRow = createHudElement("div", "hud-queue-title-row");
     const queueLabel = createHudElement("span", "hud-label", "Harvested Patches");
-    const queueActions = createHudElement("div");
-    queueActions.style.cssText = "display: flex; gap: 6px;";
+    const queueHistoryMeta = createHudElement("span", "hud-queue-history-meta", "");
+    queueHistoryMeta.style.display = "none";
+    queueTitleRow.appendChild(queueLabel);
+    queueTitleRow.appendChild(queueHistoryMeta);
+    const queueActions = createHudElement("div", "hud-queue-actions-row");
     const checkAllBtn = createHudElement("button", "hud-btn hud-btn-secondary", "\u{1F50D} Check All");
-    checkAllBtn.style.cssText = "padding: 3px 8px; font-size: 11px;";
+    checkAllBtn.type = "button";
+    checkAllBtn.style.cssText = "padding: 3px 8px; font-size: 11px; white-space: nowrap;";
     checkAllBtn.title = "Run holistic preflight check on all queued snippets (dry-run)";
     checkAllBtn.setAttribute("aria-label", "Check All (holistic dry-run)");
     const applyAllBtn = createHudElement("button", "hud-btn hud-btn-primary", "\u26A1 Apply All");
-    applyAllBtn.style.cssText = "padding: 3px 8px; font-size: 11px;";
+    applyAllBtn.type = "button";
+    applyAllBtn.style.cssText = "padding: 3px 8px; font-size: 11px; white-space: nowrap;";
     applyAllBtn.title = "Validate and apply all queued patches as a batch";
     applyAllBtn.setAttribute("aria-label", "Apply All");
-    const clearQueueBtn = createHudElement("button", "hud-btn hud-btn-secondary", "\u{1F5D1}\uFE0F Clear Queue");
-    clearQueueBtn.style.cssText = "padding: 3px 8px; font-size: 11px;";
+    const undoApplyBtn = createHudElement("button", "hud-btn hud-btn-secondary hud-btn-icon-sm", "\u21A9");
+    undoApplyBtn.type = "button";
+    undoApplyBtn.disabled = true;
+    undoApplyBtn.title = "Nothing to undo";
+    undoApplyBtn.setAttribute("aria-label", "Undo last apply");
+    const redoApplyBtn = createHudElement("button", "hud-btn hud-btn-secondary hud-btn-icon-sm", "\u21AA");
+    redoApplyBtn.type = "button";
+    redoApplyBtn.disabled = true;
+    redoApplyBtn.title = "Nothing to redo";
+    redoApplyBtn.setAttribute("aria-label", "Redo apply");
+    const clearQueueBtn = createHudElement("button", "hud-btn hud-btn-secondary", "\u{1F5D1}\uFE0F Clear");
+    clearQueueBtn.type = "button";
+    clearQueueBtn.style.cssText = "padding: 3px 8px; font-size: 11px; white-space: nowrap; margin-left: auto;";
     clearQueueBtn.title = "Clear all harvested patches from queue";
+    clearQueueBtn.setAttribute("aria-label", "Clear Queue");
     queueActions.appendChild(checkAllBtn);
     queueActions.appendChild(applyAllBtn);
+    queueActions.appendChild(undoApplyBtn);
+    queueActions.appendChild(redoApplyBtn);
     queueActions.appendChild(clearQueueBtn);
-    queueHeaderRow.appendChild(queueLabel);
+    queueHeaderRow.appendChild(queueTitleRow);
     queueHeaderRow.appendChild(queueActions);
     body.appendChild(queueHeaderRow);
     const patchQueueEl = createHudElement("div", "hud-patch-queue");
@@ -1646,8 +1723,11 @@
       disableRepomixIgnoreCfCheck,
       disableRepomixIgnoreCfLabel,
       retryIndicator,
+      queueHistoryMeta,
       checkAllBtn,
       applyAllBtn,
+      undoApplyBtn,
+      redoApplyBtn,
       clearQueueBtn,
       patchQueueEl,
       emptyQueueMsg,
@@ -1665,6 +1745,7 @@
       shadowRoot: shell.shadowRoot,
       trigger: shell.trigger,
       triggerDot: shell.triggerDot,
+      triggerUpdateGlyph: shell.triggerUpdateGlyph,
       triggerBadge: shell.triggerBadge,
       panel: shell.panel,
       header: shell.header,
@@ -1682,6 +1763,7 @@
   // src/services/updateChecker.ts
   var SCRIPT_SOURCE_URL = "https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js";
   var LAST_EXECUTED_VERSION_KEY = "last_executed_version";
+  var LAST_KNOWN_LATEST_VERSION_KEY = "script_update_latest_version";
   var LAST_CHECK_KEY = "script_update_last_check";
   var CHECK_INTERVAL_MS = 6 * 60 * 60 * 1e3;
   var CHECK_TIMEOUT_MS = 15e3;
@@ -1690,6 +1772,12 @@
   }
   function setLastExecutedVersion(version) {
     setStoredValue(LAST_EXECUTED_VERSION_KEY, (version || "").trim());
+  }
+  function getCachedLatestVersion() {
+    return getStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, "").trim();
+  }
+  function setCachedLatestVersion(version) {
+    setStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, (version || "").trim());
   }
   function parseUserscriptVersion(source) {
     const block = (source || "").match(/\/\/\s*==UserScript==\r?\n([\s\S]*?)\/\/\s*==\/UserScript==/);
@@ -1779,18 +1867,38 @@
     };
   }
   async function checkForScriptUpdate(options = {}) {
-    if (!options.force && !isUpdateCheckDue()) return null;
+    if (!options.force && !options.startup && !isUpdateCheckDue()) return null;
     const latestVersion = await fetchLatestScriptVersion();
     setStoredValue(LAST_CHECK_KEY, String(Date.now()));
+    setCachedLatestVersion(latestVersion);
     return evaluateUpdateState(getRunningScriptVersion(), latestVersion);
   }
 
   // src/ui/updateBanner.ts
   var TRANSIENT_MESSAGE_MS = 6e3;
+  var TRIGGER_UPDATE_SUFFIX_RX = /\s*—\s*⬆ Update v[^\s]+ available$/;
+  function toggleElementClass(el, className, enabled) {
+    if (!el) return;
+    if (el.classList && typeof el.classList.toggle === "function") {
+      el.classList.toggle(className, enabled);
+      return;
+    }
+    const tokens = (el.className || "").split(/\s+/).filter(Boolean);
+    const exists = tokens.includes(className);
+    if (enabled && !exists) {
+      tokens.push(className);
+    } else if (!enabled && exists) {
+      const idx = tokens.indexOf(className);
+      if (idx >= 0) tokens.splice(idx, 1);
+    }
+    el.className = tokens.join(" ");
+  }
   function initHudUpdateBanner(dom, deps = {}) {
     const check = deps.check ?? checkForScriptUpdate;
     const getLastVersion = deps.getLastVersion ?? getLastExecutedVersion;
     const setLastVersion = deps.setLastVersion ?? setLastExecutedVersion;
+    const getCachedLatest = deps.getCachedLatest ?? getCachedLatestVersion;
+    const setCachedLatest = deps.setCachedLatest ?? setCachedLatestVersion;
     const getRunningVersion = deps.getRunningVersion ?? getRunningScriptVersion;
     const reload = deps.reload ?? (() => {
       try {
@@ -1809,10 +1917,33 @@
     let installUrl = "";
     let installVersion = "";
     const runningVersion = (getRunningVersion() || "").trim();
-    if (runningVersion) {
-      dom.updateCheckBtn.title = `Check published userscript version (running v${runningVersion})`;
-    }
+    const baseHeaderTitle = runningVersion ? `Check published userscript version (running v${runningVersion})` : "Check published userscript version";
+    dom.updateCheckBtn.title = baseHeaderTitle;
     dom.updateBanner.style.display = "none";
+    const setUpdateWaitingIndicator = (latestVersion) => {
+      const waiting = (latestVersion || "").trim();
+      const hasWaiting = Boolean(waiting);
+      toggleElementClass(dom.updateCheckBtn, "has-update", hasWaiting);
+      dom.updateCheckBtn.title = hasWaiting ? `Update available: v${waiting}${runningVersion ? ` (running v${runningVersion})` : ""} \u2014 click to install or re-check` : baseHeaderTitle;
+      dom.updateCheckBtn.setAttribute?.(
+        "aria-label",
+        hasWaiting ? `Update available: v${waiting}` : "Check published userscript version"
+      );
+      if (dom.trigger) {
+        toggleElementClass(dom.trigger, "has-update", hasWaiting);
+        if (hasWaiting) {
+          dom.trigger.setAttribute?.("data-update-version", waiting);
+        } else {
+          dom.trigger.removeAttribute?.("data-update-version");
+        }
+        const cleanBaseTitle = (dom.trigger.title || "Gemini Edge HUD").replace(TRIGGER_UPDATE_SUFFIX_RX, "").trim();
+        dom.trigger.title = hasWaiting ? `${cleanBaseTitle} \u2014 \u2B06 Update v${waiting} available` : cleanBaseTitle;
+        dom.trigger.setAttribute?.(
+          "aria-label",
+          hasWaiting ? `Toggle Gemini Edge HUD (update v${waiting} available)` : "Toggle Gemini Edge HUD"
+        );
+      }
+    };
     let dismissBtn = null;
     if (typeof document !== "undefined" && typeof dom.updateBanner?.appendChild === "function") {
       dismissBtn = document.createElement("button");
@@ -1861,6 +1992,19 @@
         hideTimer = setTimeout(hide, TRANSIENT_MESSAGE_MS);
       }
     };
+    const showAvailableUpdate = (currentVer, latestVer) => {
+      setUpdateWaitingIndicator(latestVer);
+      show(
+        `\u2B06 HUD v${latestVer} is available (running v${currentVer}).`,
+        "update",
+        {
+          label: `\u2B06 Install v${latestVer}`,
+          url: buildUpdateUrl(latestVer),
+          version: latestVer
+        },
+        true
+      );
+    };
     dom.updateBannerBtn.addEventListener("click", () => {
       if (currentAction?.onClick) {
         currentAction.onClick();
@@ -1890,10 +2034,10 @@
         true
       );
     });
-    const runCheck = async (force) => {
+    const runCheck = async (force, startup = false) => {
       dom.updateCheckBtn.disabled = true;
       try {
-        const info = await check({ force });
+        const info = await check(startup ? { force, startup: true } : { force });
         if (!info) return;
         if (!info.currentVersion) {
           const message = `\u26A0\uFE0F Running version unknown \u2014 published is v${info.latestVersion}. Reinstall the userscript if this persists.`;
@@ -1905,18 +2049,12 @@
           return;
         }
         if (info.hasUpdate) {
-          show(
-            `\u2B06 HUD v${info.latestVersion} is available (running v${info.currentVersion}).`,
-            "update",
-            {
-              label: `\u2B06 Install v${info.latestVersion}`,
-              url: buildUpdateUrl(info.latestVersion),
-              version: info.latestVersion
-            },
-            true
-          );
-        } else if (force) {
-          show(`\u2705 HUD is up to date (v${info.currentVersion}).`, "ok");
+          showAvailableUpdate(info.currentVersion, info.latestVersion);
+        } else {
+          setUpdateWaitingIndicator(null);
+          if (force) {
+            show(`\u2705 HUD is up to date (v${info.currentVersion}).`, "ok");
+          }
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -1940,8 +2078,18 @@
           show(`\u2705 Updated to v${runningVersion}.`, "ok");
         }
       }
+      const cachedLatest = (getCachedLatest() || "").trim();
+      if (cachedLatest) {
+        const cachedState = evaluateUpdateState(runningVersion, cachedLatest);
+        if (cachedState.hasUpdate) {
+          showAvailableUpdate(cachedState.currentVersion, cachedState.latestVersion);
+        } else {
+          setCachedLatest("");
+          setUpdateWaitingIndicator(null);
+        }
+      }
     }
-    void runCheck(false);
+    void runCheck(false, true);
   }
 
   // src/ui/hudConfigBindings.ts
@@ -3240,6 +3388,15 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     };
     return gmRequestJson(url, "POST", cfg.workerSecret, payload);
   }
+  async function requestHistoryStep(cfg, req) {
+    const url = `${cfg.workerUrl}/api/history`;
+    const payload = {
+      ...req,
+      repo: formatFullRepoName(req.repo || cfg.repo, cfg.owner),
+      branch: (req.branch || "").trim()
+    };
+    return gmRequestJson(url, "POST", cfg.workerSecret, payload);
+  }
   var OID_REGEX2 = /^[0-9a-f]{40}$/i;
   function parseRepoSlug(repo) {
     const cleaned = (repo || "").trim().replace(/^https?:\/\/github\.com\//i, "").replace(/^git@github\.com:/i, "").replace(/\.git$/i, "").replace(/\/+$/, "");
@@ -3282,6 +3439,192 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
   async function requestLegacyCommit(cfg, req) {
     const url = `${cfg.workerUrl}/push`;
     return gmRequestJson(url, "POST", cfg.workerSecret, req, { resolveV2Errors: false });
+  }
+
+  // src/services/applyHistoryStore.ts
+  var APPLY_HISTORY_STORAGE_KEY = "apply_history_v1";
+  var MAX_HISTORY_DEPTH_PER_SCOPE = 10;
+  var MAX_HISTORY_SCOPES = 15;
+  var OID_REGEX3 = /^[0-9a-f]{40}$/i;
+  function normalizeHistoryBranchName(branch) {
+    return (branch || "").trim().replace(/^refs\/heads\//, "").trim();
+  }
+  function resolveEffectiveTargetBranch(config, explicitBranch) {
+    const explicit = normalizeHistoryBranchName(explicitBranch);
+    if (explicit) return explicit;
+    const target = normalizeHistoryBranchName(config.targetBranch);
+    if (target) return target;
+    return normalizeHistoryBranchName(config.branch);
+  }
+  function buildHistoryScopeKey(repo, branch, owner) {
+    const fullRepo = formatFullRepoName(repo, owner).trim().toLowerCase();
+    const cleanBranch = normalizeHistoryBranchName(branch).toLowerCase();
+    if (!fullRepo || !cleanBranch) return "";
+    return `${fullRepo}#${cleanBranch}`;
+  }
+  function buildConfigHistoryScopeKey(config, explicitBranch) {
+    const effectiveBranch = resolveEffectiveTargetBranch(config, explicitBranch);
+    return buildHistoryScopeKey(config.repo, effectiveBranch, config.owner);
+  }
+  function isValidOid(value) {
+    return typeof value === "string" && OID_REGEX3.test(value.trim());
+  }
+  function sanitizeEntry(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const candidate = raw;
+    if (!isValidOid(candidate.beforeOid) || !isValidOid(candidate.afterOid)) return null;
+    const beforeOid = candidate.beforeOid.trim().toLowerCase();
+    const afterOid = candidate.afterOid.trim().toLowerCase();
+    if (beforeOid === afterOid) return null;
+    const id = typeof candidate.id === "string" && candidate.id.trim() ? candidate.id.trim() : `${beforeOid.slice(0, 7)}-${afterOid.slice(0, 7)}`;
+    const commitMessage = typeof candidate.commitMessage === "string" ? candidate.commitMessage.trim() : "";
+    const timestamp = typeof candidate.timestamp === "number" && Number.isFinite(candidate.timestamp) ? candidate.timestamp : 0;
+    const filesChanged = typeof candidate.filesChanged === "number" && Number.isFinite(candidate.filesChanged) && candidate.filesChanged >= 0 ? Math.floor(candidate.filesChanged) : void 0;
+    return {
+      id,
+      beforeOid,
+      afterOid,
+      commitMessage,
+      ...filesChanged !== void 0 ? { filesChanged } : {},
+      timestamp
+    };
+  }
+  function sanitizeScope(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const candidate = raw;
+    const headOid = isValidOid(candidate.headOid) ? candidate.headOid.trim().toLowerCase() : "";
+    const undoStack = Array.isArray(candidate.undoStack) ? candidate.undoStack.map(sanitizeEntry).filter((item) => item !== null).slice(-MAX_HISTORY_DEPTH_PER_SCOPE) : [];
+    const redoStack = Array.isArray(candidate.redoStack) ? candidate.redoStack.map(sanitizeEntry).filter((item) => item !== null).slice(-MAX_HISTORY_DEPTH_PER_SCOPE) : [];
+    if (!headOid || undoStack.length === 0 && redoStack.length === 0) {
+      return null;
+    }
+    const updatedAt = typeof candidate.updatedAt === "number" && Number.isFinite(candidate.updatedAt) ? candidate.updatedAt : 0;
+    return { headOid, undoStack, redoStack, updatedAt };
+  }
+  function loadHistoryMap() {
+    try {
+      const raw = getStoredValue(APPLY_HISTORY_STORAGE_KEY, "");
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const result = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        const cleanKey = key.trim().toLowerCase();
+        if (!cleanKey) continue;
+        const sanitized = sanitizeScope(value);
+        if (sanitized) {
+          result[cleanKey] = sanitized;
+        }
+      }
+      return result;
+    } catch {
+      return {};
+    }
+  }
+  function saveHistoryMap(map) {
+    const entries = Object.entries(map).filter(([, scope]) => scope.undoStack.length > 0 || scope.redoStack.length > 0).sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, MAX_HISTORY_SCOPES);
+    const trimmed = {};
+    for (const [key, value] of entries) {
+      trimmed[key] = value;
+    }
+    try {
+      setStoredValue(APPLY_HISTORY_STORAGE_KEY, JSON.stringify(trimmed));
+    } catch {
+    }
+  }
+  function emptyScope() {
+    return { headOid: "", undoStack: [], redoStack: [], updatedAt: 0 };
+  }
+  function loadScopedApplyHistory(scopeKey) {
+    const normalized = (scopeKey || "").trim().toLowerCase();
+    if (!normalized) return emptyScope();
+    const map = loadHistoryMap();
+    return map[normalized] || emptyScope();
+  }
+  function getApplyHistorySummary(scopeKey) {
+    const normalized = (scopeKey || "").trim().toLowerCase();
+    const scope = loadScopedApplyHistory(normalized);
+    return {
+      scopeKey: normalized,
+      headOid: scope.headOid,
+      undoCount: scope.undoStack.length,
+      redoCount: scope.redoStack.length,
+      nextUndo: scope.undoStack.length > 0 ? scope.undoStack[scope.undoStack.length - 1] : null,
+      nextRedo: scope.redoStack.length > 0 ? scope.redoStack[scope.redoStack.length - 1] : null
+    };
+  }
+  function recordAppliedCommit(scopeKey, input) {
+    const normalized = (scopeKey || "").trim().toLowerCase();
+    if (!normalized || !isValidOid(input.beforeOid) || !isValidOid(input.afterOid)) {
+      return null;
+    }
+    const beforeOid = input.beforeOid.trim().toLowerCase();
+    const afterOid = input.afterOid.trim().toLowerCase();
+    if (beforeOid === afterOid) return null;
+    const now = input.nowMs ?? Date.now();
+    const map = loadHistoryMap();
+    const existing = map[normalized] || emptyScope();
+    const entry = {
+      id: `${now.toString(36)}-${afterOid.slice(0, 7)}`,
+      beforeOid,
+      afterOid,
+      commitMessage: (input.commitMessage || "").trim() || `Commit ${afterOid.slice(0, 7)}`,
+      ...input.filesChanged !== void 0 ? { filesChanged: input.filesChanged } : {},
+      timestamp: now
+    };
+    const nextScope = {
+      headOid: afterOid,
+      undoStack: [...existing.undoStack, entry].slice(-MAX_HISTORY_DEPTH_PER_SCOPE),
+      redoStack: [],
+      updatedAt: now
+    };
+    map[normalized] = nextScope;
+    saveHistoryMap(map);
+    return nextScope;
+  }
+  function commitUndoTransition(scopeKey, entryId, newHeadOid, nowMs = Date.now()) {
+    const normalized = (scopeKey || "").trim().toLowerCase();
+    if (!normalized || !isValidOid(newHeadOid)) return null;
+    const map = loadHistoryMap();
+    const existing = map[normalized];
+    if (!existing || existing.undoStack.length === 0) return null;
+    const top = existing.undoStack[existing.undoStack.length - 1];
+    if (top.id !== entryId) return null;
+    const nextScope = {
+      headOid: newHeadOid.trim().toLowerCase(),
+      undoStack: existing.undoStack.slice(0, -1),
+      redoStack: [...existing.redoStack, top].slice(-MAX_HISTORY_DEPTH_PER_SCOPE),
+      updatedAt: nowMs
+    };
+    map[normalized] = nextScope;
+    saveHistoryMap(map);
+    return nextScope;
+  }
+  function commitRedoTransition(scopeKey, entryId, newHeadOid, nowMs = Date.now()) {
+    const normalized = (scopeKey || "").trim().toLowerCase();
+    if (!normalized || !isValidOid(newHeadOid)) return null;
+    const map = loadHistoryMap();
+    const existing = map[normalized];
+    if (!existing || existing.redoStack.length === 0) return null;
+    const top = existing.redoStack[existing.redoStack.length - 1];
+    if (top.id !== entryId) return null;
+    const nextScope = {
+      headOid: newHeadOid.trim().toLowerCase(),
+      undoStack: [...existing.undoStack, top].slice(-MAX_HISTORY_DEPTH_PER_SCOPE),
+      redoStack: existing.redoStack.slice(0, -1),
+      updatedAt: nowMs
+    };
+    map[normalized] = nextScope;
+    saveHistoryMap(map);
+    return nextScope;
+  }
+  function clearHistoryScope(scopeKey) {
+    const normalized = (scopeKey || "").trim().toLowerCase();
+    if (!normalized) return;
+    const map = loadHistoryMap();
+    if (!(normalized in map)) return;
+    delete map[normalized];
+    saveHistoryMap(map);
   }
 
   // src/ui/hudMixAction.ts
@@ -3505,6 +3848,12 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
             setSourceHeadOid(config, state, res.mergeCommitOid);
           }
           clearTargetOidState(state);
+          try {
+            if (res.branchDeleted !== false) {
+              clearHistoryScope(buildHistoryScopeKey(fullRepo, targetBranch, config.owner));
+            }
+          } catch {
+          }
           config.targetBranch = "";
           if (dom.targetBranchInput) {
             dom.targetBranchInput.value = "";
@@ -3585,6 +3934,162 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     };
   }
 
+  // src/ui/hudHistoryAction.ts
+  var OID_REGEX4 = /^[0-9a-f]{40}$/i;
+  function capturePreApplyBranchOid(config, state) {
+    const sourceBranch = normalizeHistoryBranchName(config.branch);
+    const targetBranch = resolveEffectiveTargetBranch(config);
+    if (targetBranch && targetBranch !== sourceBranch && state.targetHeadOid && normalizeHistoryBranchName(state.targetHeadBranch) === targetBranch) {
+      return state.targetHeadOid;
+    }
+    return state.headOid || "";
+  }
+  function recordCommittedApplyInHistory(config, res, fallbackBeforeOid, commitMessage, filesChanged) {
+    if (res.status !== "COMMITTED" || !res.newHeadOid || !OID_REGEX4.test(res.newHeadOid)) {
+      return;
+    }
+    const beforeOid = res.previousHeadOid && OID_REGEX4.test(res.previousHeadOid) ? res.previousHeadOid : fallbackBeforeOid;
+    if (!beforeOid || !OID_REGEX4.test(beforeOid)) {
+      return;
+    }
+    const effectiveBranch = resolveEffectiveTargetBranch(config, res.targetBranch);
+    const scopeKey = buildConfigHistoryScopeKey(config, effectiveBranch);
+    if (!scopeKey) return;
+    try {
+      recordAppliedCommit(scopeKey, {
+        beforeOid,
+        afterOid: res.newHeadOid,
+        commitMessage,
+        filesChanged
+      });
+    } catch {
+    }
+  }
+  function applyHistoryOidToHud(config, state, branch, newHeadOid) {
+    const cleanSource = normalizeHistoryBranchName(config.branch);
+    const cleanTarget = normalizeHistoryBranchName(branch);
+    if (!cleanTarget || cleanTarget === cleanSource) {
+      setSourceHeadOid(config, state, newHeadOid);
+      return;
+    }
+    state.targetHeadOid = newHeadOid;
+    state.targetHeadBranch = cleanTarget;
+    setStoredValue("target_head_oid", newHeadOid);
+    setStoredValue("target_head_branch", cleanTarget);
+  }
+  function syncHistoryButtons(dom, config, state) {
+    const isBusy = state.status === "MIXING" || state.status === "PATCHING";
+    const branch = resolveEffectiveTargetBranch(config);
+    const fullRepo = formatFullRepoName(config.repo, config.owner);
+    const scopeLabel = fullRepo && branch ? `${fullRepo}@${branch}` : branch || "current branch";
+    const scopeKey = buildConfigHistoryScopeKey(config, branch);
+    const summary = getApplyHistorySummary(scopeKey);
+    if (dom.undoApplyBtn) {
+      const entry = summary.nextUndo;
+      const canUndo = Boolean(!isBusy && entry && summary.headOid);
+      dom.undoApplyBtn.disabled = !canUndo;
+      const tip = entry ? `Undo "${entry.commitMessage}" on ${branch} (${summary.headOid.slice(0, 7)} \u2192 ${entry.beforeOid.slice(0, 7)})` : `Nothing to undo for ${scopeLabel}`;
+      dom.undoApplyBtn.title = isBusy ? "Busy \u2014 wait for current operation to finish" : tip;
+      dom.undoApplyBtn.setAttribute("aria-label", entry ? `Undo last apply: ${entry.commitMessage}` : "Undo last apply");
+    }
+    if (dom.redoApplyBtn) {
+      const entry = summary.nextRedo;
+      const canRedo = Boolean(!isBusy && entry && summary.headOid);
+      dom.redoApplyBtn.disabled = !canRedo;
+      const tip = entry ? `Redo "${entry.commitMessage}" on ${branch} (${summary.headOid.slice(0, 7)} \u2192 ${entry.afterOid.slice(0, 7)})` : `Nothing to redo for ${scopeLabel}`;
+      dom.redoApplyBtn.title = isBusy ? "Busy \u2014 wait for current operation to finish" : tip;
+      dom.redoApplyBtn.setAttribute("aria-label", entry ? `Redo apply: ${entry.commitMessage}` : "Redo apply");
+    }
+    if (dom.queueHistoryMeta) {
+      const parts = [];
+      if (summary.undoCount > 0) parts.push(`\u21A9 ${summary.undoCount}`);
+      if (summary.redoCount > 0) parts.push(`\u21AA ${summary.redoCount}`);
+      dom.queueHistoryMeta.textContent = parts.join(" \xB7 ");
+      dom.queueHistoryMeta.style.display = parts.length > 0 ? "inline" : "none";
+      dom.queueHistoryMeta.title = parts.length > 0 ? `Apply history on ${scopeLabel}: ${summary.undoCount} undo, ${summary.redoCount} redo` : "";
+    }
+  }
+  async function executeHudHistoryStep(direction, { config, state, openPanel, updateState, requestStep = requestHistoryStep }) {
+    if (state.status === "MIXING" || state.status === "PATCHING") {
+      return false;
+    }
+    const branch = resolveEffectiveTargetBranch(config);
+    const fullRepo = formatFullRepoName(config.repo, config.owner);
+    const scopeKey = buildConfigHistoryScopeKey(config, branch);
+    const summary = getApplyHistorySummary(scopeKey);
+    const entry = direction === "undo" ? summary.nextUndo : summary.nextRedo;
+    if (!branch || !fullRepo || !entry || !summary.headOid) {
+      return false;
+    }
+    openPanel();
+    const targetOid = direction === "undo" ? entry.beforeOid : entry.afterOid;
+    const verb = direction === "undo" ? "Undoing" : "Redoing";
+    updateState({
+      status: "PATCHING",
+      statusMessage: `\u23F3 ${verb} "${entry.commitMessage}" on ${branch} (${summary.headOid.slice(0, 7)} \u2192 ${targetOid.slice(0, 7)})...`,
+      lastErrors: []
+    });
+    try {
+      const res = await requestStep(config, {
+        repo: fullRepo,
+        branch,
+        direction,
+        expectedHeadOid: summary.headOid,
+        targetOid,
+        commitMessage: entry.commitMessage
+      });
+      if (res.status === "UPDATED" && res.newHeadOid) {
+        if (direction === "undo") {
+          commitUndoTransition(scopeKey, entry.id, res.newHeadOid);
+        } else {
+          commitRedoTransition(scopeKey, entry.id, res.newHeadOid);
+        }
+        applyHistoryOidToHud(config, state, res.branch || branch, res.newHeadOid);
+        const shortNew = res.newHeadOid.slice(0, 7);
+        const modeDetail = res.mode === "revert_commit" ? direction === "undo" ? `via revert commit ${shortNew}` : `via reapply commit ${shortNew}` : `moved ref to ${shortNew}`;
+        const icon = direction === "undo" ? "\u21A9" : "\u21AA";
+        const pastTense = direction === "undo" ? "Undid" : "Redid";
+        updateState({
+          status: "COMMITTED",
+          headOid: state.headOid,
+          targetHeadOid: state.targetHeadOid,
+          targetHeadBranch: state.targetHeadBranch,
+          retryCount: 0,
+          lastErrors: [],
+          lastFileContexts: [],
+          lastRepairMeta: void 0,
+          statusMessage: `${icon} ${pastTense} "${entry.commitMessage}" on ${res.branch || branch} (${modeDetail}).`
+        });
+        return true;
+      }
+      if (res.status === "NO_CHANGES_NEEDED") {
+        updateState({
+          status: "IDLE",
+          statusMessage: `\u2139\uFE0F Branch "${branch}" is already at ${targetOid.slice(0, 7)}.`
+        });
+        return true;
+      }
+      if (res.status === "GIT_CONFLICT") {
+        updateState({
+          status: "GIT_CONFLICT",
+          statusMessage: `\u26A0\uFE0F ${res.errorMessage || `Branch "${branch}" moved externally; ${direction} aborted.`}`
+        });
+        return false;
+      }
+      updateState({
+        status: "ERROR",
+        statusMessage: `\u274C ${direction === "undo" ? "Undo" : "Redo"} failed: ${res.errorMessage || "Unknown worker error."}`
+      });
+      return false;
+    } catch (err) {
+      updateState({
+        status: "ERROR",
+        statusMessage: `\u274C ${direction === "undo" ? "Undo" : "Redo"} error: ${err?.message || String(err)}`
+      });
+      return false;
+    }
+  }
+
   // src/ui/hudRender.ts
   function formatCompactErrorText(err) {
     const loc = err.line ? err.column ? `:${err.line}:${err.column}` : `:${err.line}` : "";
@@ -3616,7 +4121,9 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     if (dom.inputCombo) {
       dom.inputCombo.title = repoTip;
     }
-    dom.trigger.title = fullRepo ? `Gemini Edge HUD (${fullRepo}${config.branch ? ` @ ${config.branch}` : ""})` : "Gemini Edge HUD";
+    const baseTriggerTitle = fullRepo ? `Gemini Edge HUD (${fullRepo}${config.branch ? ` @ ${config.branch}` : ""})` : "Gemini Edge HUD";
+    const waitingUpdateVersion = typeof dom.trigger.getAttribute === "function" ? (dom.trigger.getAttribute("data-update-version") || "").trim() : "";
+    dom.trigger.title = waitingUpdateVersion ? `${baseTriggerTitle} \u2014 \u2B06 Update v${waitingUpdateVersion} available` : baseTriggerTitle;
     if (state.headOid) {
       dom.oidBadge.textContent = state.headOid;
       dom.oidBadge.style.color = "#6ee7b7";
@@ -3728,6 +4235,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     dom.checkAllBtn.title = "Check = this patch only (dry-run). Check All = complete queue including dependencies.";
     dom.applyAllBtn.disabled = activeCount === 0 || isBusy;
     dom.applyAllBtn.textContent = activeCount > 0 ? `\u26A1 Apply All (${activeCount})` : "\u26A1 Apply All";
+    syncHistoryButtons(dom, config, state);
     dom.clearQueueBtn.disabled = patchCount === 0 || isBusy;
     dom.patchQueueEl.textContent = "";
     if (state.harvestedPatches.length === 0) {
@@ -3965,6 +4473,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     try {
       await ensureSourceHeadOid(config, state, updateState, patch.commitMessage);
       if (state.headOid) {
+        const preApplyOid = capturePreApplyBranchOid(config, state);
         const patchReq = buildWorkerPatchRequest(config, state, effectivePayload);
         const res = await requestWorkerPatch(config, patchReq);
         if (res.status === "COMMITTED") {
@@ -3973,6 +4482,13 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
             refreshRepoHistorySelectNow();
           } catch {
           }
+          recordCommittedApplyInHistory(
+            config,
+            res,
+            preApplyOid,
+            effectivePayload.commitMessage || patch.commitMessage,
+            effectivePayload.patches.length
+          );
           state.harvestedPatches = removeHarvestedPatch(state.harvestedPatches, patch.id);
           applyPatchResponseOids(config, state, res);
           const branchLabel = res.targetBranch || config.branch;
@@ -4069,8 +4585,10 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         return false;
       }
       let workerRes;
+      let preApplyBatchOid = "";
       if (partition.validBatch) {
         await ensureSourceHeadOid(deps.config, deps.state, deps.updateState);
+        preApplyBatchOid = capturePreApplyBranchOid(deps.config, deps.state);
         const effectiveDryRun = deps.dryRun || partition.localErrors.length > 0;
         const patchReq = buildWorkerPatchRequest(deps.config, deps.state, partition.validBatch.payload, effectiveDryRun);
         workerRes = await requestWorkerPatch(deps.config, patchReq);
@@ -4164,6 +4682,15 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
           recordFromConfig(deps.config);
           refreshRepoHistorySelectNow();
         } catch {
+        }
+        if (workerRes.status === "COMMITTED") {
+          recordCommittedApplyInHistory(
+            deps.config,
+            workerRes,
+            preApplyBatchOid,
+            partition.validBatch?.commitMessage || queue[0]?.commitMessage || `Apply ${totalSnippets} snippet(s)`,
+            targetFiles.length
+          );
         }
         deps.state.harvestedPatches = deps.state.harvestedPatches.filter((p) => p.reviewStatus === "revision-pending");
         applyPatchResponseOids(deps.config, deps.state, workerRes);
@@ -4964,6 +5491,22 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         updateState: (partial) => updateState(partial),
         dryRun: false,
         isFocused: false
+      });
+    };
+    dom.undoApplyBtn.onclick = async () => {
+      await executeHudHistoryStep("undo", {
+        config,
+        state,
+        openPanel,
+        updateState: (partial) => updateState(partial)
+      });
+    };
+    dom.redoApplyBtn.onclick = async () => {
+      await executeHudHistoryStep("redo", {
+        config,
+        state,
+        openPanel,
+        updateState: (partial) => updateState(partial)
       });
     };
     const controller = {
