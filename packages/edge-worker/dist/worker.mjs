@@ -7213,7 +7213,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 
 // packages/edge-worker/src/index.ts
 var WORKER_BUILD_INFO = {
-  version: "3.1.8"
+  version: "3.1.9"
 };
 var CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",

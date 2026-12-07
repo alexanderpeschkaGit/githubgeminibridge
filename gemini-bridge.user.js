@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.8
+// @version      3.1.9
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1083,8 +1083,9 @@
   .hud-header {
     padding: 14px 18px; background: #1e293b; display: flex;
     align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    cursor: grab; user-select: none; touch-action: none;
+    cursor: grab; user-select: none; touch-action: none; transition: background 0.15s ease;
   }
+  .hud-header:hover { background: #263549; }
   .hud-panel.dragging .hud-header { cursor: grabbing; }
   .hud-title {
     font-size: 14px; font-weight: 700; color: #38bdf8;
@@ -1359,7 +1360,7 @@
     shadowRoot.appendChild(trigger);
     const panel = createHudElement("div", "hud-panel");
     const header = createHudElement("div", "hud-header");
-    header.title = "Drag to move panel (double-click or Alt+Click to re-dock)";
+    header.title = "Click to minimize panel, drag to move (Alt+Click to re-dock)";
     const title = createHudElement("div", "hud-title", "\u26A1 Cloudflare Edge HUD");
     const updateCheckBtn = createHudElement("button", "hud-header-icon", "\u27F3");
     updateCheckBtn.type = "button";
@@ -5118,7 +5119,8 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
   function bindHudPanelDrag({
     header,
     trigger,
-    panel
+    panel,
+    onMinimize
   }) {
     const applyClamped = (x, y) => {
       const vp = getViewportSize();
@@ -5195,9 +5197,14 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         savePanelPosition(finalPos);
         return;
       }
-      if (!isCancel && e.altKey && !isInteractiveHeaderTarget(e.target, header)) {
-        scheduleClickSuppression();
-        resetToTriggerAnchor();
+      if (!isCancel && !isInteractiveHeaderTarget(e.target, header)) {
+        if (e.altKey) {
+          scheduleClickSuppression();
+          resetToTriggerAnchor();
+        } else if (onMinimize) {
+          scheduleClickSuppression();
+          onMinimize();
+        }
       }
     };
     const onPointerUp = (e) => finishPointer(e, false);
@@ -5213,9 +5220,15 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         e.stopPropagation();
         return;
       }
-      if (e.altKey && !isInteractiveHeaderTarget(e.target, header)) {
+      if (isInteractiveHeaderTarget(e.target, header)) return;
+      if (e.altKey) {
         e.preventDefault();
         resetToTriggerAnchor();
+        return;
+      }
+      if (onMinimize) {
+        e.preventDefault();
+        onMinimize();
       }
     };
     const onDblClick = (e) => {
@@ -5401,7 +5414,8 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     bindHudPanelDrag({
       header: dom.header,
       trigger: dom.trigger,
-      panel: dom.panel
+      panel: dom.panel,
+      onMinimize: closePanel
     });
     dom.closeBtn.onclick = closePanel;
     const refreshRepoHistoryDropdown = bindRepoHistoryDropdown({
