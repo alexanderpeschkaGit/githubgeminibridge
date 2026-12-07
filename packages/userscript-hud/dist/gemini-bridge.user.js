@@ -1179,6 +1179,15 @@
   .hud-merge-btn {
     flex: 0 0 auto; padding: 6px 8px; font-size: 11px; white-space: nowrap;
   }
+  .hud-merge-bump-select {
+    flex: 0 0 auto; max-width: 76px; padding: 5px 4px; font-size: 11px; font-weight: 600;
+    border-radius: 8px; background: #1e293b; color: #cbd5e1; border: 1px solid #334155;
+    cursor: pointer; outline: none; transition: border-color 0.2s, opacity 0.2s;
+  }
+  .hud-merge-bump-select:focus {
+    border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+  }
+  .hud-merge-bump-select:disabled { opacity: 0.45; cursor: not-allowed; }
   .hud-repo-owner-grid {
     display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); gap: 10px; align-items: start;
   }
@@ -1452,8 +1461,26 @@
     const initialCanMerge = Boolean(initialBase && initialTarget && initialTarget !== initialBase) && state.status !== "MIXING" && state.status !== "PATCHING";
     mergeBranchBtn.disabled = !initialCanMerge;
     mergeBranchBtn.title = initialCanMerge ? `Squash & Merge "${initialTarget}" into "${initialBase}"` : "Set a Target Branch different from Branch to Squash & Merge";
+    const mergeBumpSelect = createHudElement("select", "hud-merge-bump-select");
+    mergeBumpSelect.setAttribute("aria-label", "Release version bump for Squash and Merge");
+    mergeBumpSelect.title = "Release bump tag: Auto (CI default), Minor, Major, Patch, or No Bump";
+    const bumpOptions = [
+      { value: "auto", label: "Auto" },
+      { value: "minor", label: "Minor" },
+      { value: "major", label: "Major" },
+      { value: "patch", label: "Patch" },
+      { value: "none", label: "No Bump" }
+    ];
+    for (const opt of bumpOptions) {
+      const optEl = createHudElement("option", void 0, opt.label);
+      optEl.value = opt.value;
+      mergeBumpSelect.appendChild(optEl);
+    }
+    mergeBumpSelect.value = "auto";
+    mergeBumpSelect.disabled = !initialCanMerge;
     targetBranchCombo.appendChild(targetBranchInput);
     targetBranchCombo.appendChild(mergeBranchBtn);
+    targetBranchCombo.appendChild(mergeBumpSelect);
     targetBranchRow.appendChild(targetBranchLabel);
     targetBranchRow.appendChild(targetBranchCombo);
     branchGrid.appendChild(branchRow);
@@ -1554,6 +1581,7 @@
       branchInput,
       targetBranchInput,
       mergeBranchBtn,
+      mergeBumpSelect,
       includePathsInput,
       onlyIncludePathsCheck,
       onlyIncludePathsLabel,
@@ -3384,6 +3412,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       baseBranch: (req?.baseBranch ?? cfg.branch ?? "").trim(),
       targetBranch: (req?.targetBranch ?? cfg.targetBranch ?? "").trim(),
       ...req?.title !== void 0 ? { title: req.title } : {},
+      ...req?.bump !== void 0 ? { bump: req.bump } : {},
       ...req?.dryRun !== void 0 ? { dryRun: req.dryRun } : {},
       ...req?.deleteBranch !== void 0 ? { deleteBranch: req.deleteBranch } : {}
     };
@@ -3628,8 +3657,203 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     saveHistoryMap(map);
   }
 
+  // src/ui/hudMergeAction.ts
+  var VALID_BUMP_VALUES = ["auto", "patch", "minor", "major", "none"];
+  function normalizeBranchForMergeUi(value) {
+    return (value || "").trim().replace(/^refs\/heads\//, "").trim();
+  }
+  function normalizeMergeBumpSelection(value) {
+    const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+    return VALID_BUMP_VALUES.includes(normalized) ? normalized : "auto";
+  }
+  function isMergeButtonEnabled(config, status) {
+    if (status === "MIXING" || status === "PATCHING") {
+      return false;
+    }
+    const base = normalizeBranchForMergeUi(config.branch);
+    const target = normalizeBranchForMergeUi(config.targetBranch);
+    return Boolean(base && target && target !== base);
+  }
+  function bindMergeAction({
+    dom,
+    config,
+    state,
+    updateState,
+    onMergeSucceeded
+  }) {
+    if (!dom.mergeBranchBtn) return;
+    const syncMergeBtnFromInputs = () => {
+      const base = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
+      const target = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
+      const enabled = isMergeButtonEnabled({ branch: base, targetBranch: target }, state.status);
+      dom.mergeBranchBtn.disabled = !enabled;
+      dom.mergeBranchBtn.title = enabled ? `Squash & Merge "${target}" into "${base}"` : "Set a Target Branch different from Branch to Squash & Merge";
+      if (dom.mergeBumpSelect) {
+        dom.mergeBumpSelect.disabled = !enabled;
+      }
+      if (dom.targetBranchClearBtn) {
+        dom.targetBranchClearBtn.style.display = target ? "inline-flex" : "none";
+        dom.targetBranchClearBtn.disabled = state.status === "MIXING" || state.status === "PATCHING";
+      }
+    };
+    dom.branchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
+    dom.targetBranchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
+    if (dom.targetBranchClearBtn) {
+      dom.targetBranchClearBtn.onclick = () => {
+        if (state.status === "MIXING" || state.status === "PATCHING") return;
+        config.targetBranch = "";
+        if (dom.targetBranchInput) {
+          dom.targetBranchInput.value = "";
+        }
+        clearTargetOidState(state);
+        try {
+          saveHudConfig({ targetBranch: "" });
+        } catch {
+        }
+        syncMergeBtnFromInputs();
+        updateState({
+          targetHeadOid: "",
+          targetHeadBranch: "",
+          statusMessage: `\u{1F9F9} Target Branch cleared \u2014 commits now target "${normalizeBranchForMergeUi(config.branch) || "main"}".`
+        });
+      };
+    }
+    let isMerging = false;
+    dom.mergeBranchBtn.onclick = async () => {
+      if (isMerging || state.status === "MIXING" || state.status === "PATCHING") return;
+      const baseBranch = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
+      const targetBranch = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
+      if (!isMergeButtonEnabled({ branch: baseBranch, targetBranch }, state.status)) {
+        syncMergeBtnFromInputs();
+        return;
+      }
+      const selectedBump = dom.mergeBumpSelect ? normalizeMergeBumpSelection(dom.mergeBumpSelect.value) : void 0;
+      isMerging = true;
+      dom.mergeBranchBtn.disabled = true;
+      if (dom.mergeBumpSelect) {
+        dom.mergeBumpSelect.disabled = true;
+      }
+      try {
+        const fullRepo = formatFullRepoName(
+          dom.repoInput?.value || config.repo,
+          dom.ownerInput?.value || config.owner
+        );
+        const bumpLabel = selectedBump && selectedBump !== "auto" ? ` [${selectedBump === "none" ? "no-bump" : selectedBump}]` : "";
+        updateState({
+          status: "PATCHING",
+          lastErrors: [],
+          statusMessage: `\u23F3 Preflight & Squash-merging "${targetBranch}" into "${baseBranch}"${bumpLabel}...`
+        });
+        const res = await requestBranchMerge(config, {
+          repo: fullRepo,
+          baseBranch,
+          targetBranch,
+          ...selectedBump !== void 0 ? { bump: selectedBump } : {}
+        });
+        if (res.status === "MERGED") {
+          if (res.mergeCommitOid) {
+            setSourceHeadOid(config, state, res.mergeCommitOid);
+          }
+          clearTargetOidState(state);
+          try {
+            if (res.branchDeleted !== false) {
+              clearHistoryScope(buildHistoryScopeKey(fullRepo, targetBranch, config.owner));
+            }
+          } catch {
+          }
+          config.targetBranch = "";
+          if (dom.targetBranchInput) {
+            dom.targetBranchInput.value = "";
+          }
+          if (dom.mergeBumpSelect) {
+            dom.mergeBumpSelect.value = "auto";
+          }
+          try {
+            saveHudConfig({ targetBranch: "" });
+          } catch {
+          }
+          try {
+            recordFromConfig(config);
+            refreshRepoHistorySelectNow();
+          } catch {
+          }
+          const shortOid = (res.mergeCommitOid || state.headOid || "").slice(0, 7) || "OK";
+          const prLabel = res.pullRequestNumber ? `PR #${res.pullRequestNumber}` : "PR";
+          const mergeStatusMessage = res.mergeMethod === "direct_squash" ? `\u2705 Direct-squashed "${targetBranch}" into ${baseBranch} (@${shortOid}) \u2014 Target Branch cleared (CI release triggered)` : `\u2705 Squash-merged ${prLabel} into ${baseBranch} (@${shortOid}) \u2014 CI release triggered (click \u27F3 once Actions finish)`;
+          updateState({
+            status: "COMMITTED",
+            headOid: state.headOid,
+            targetHeadOid: "",
+            targetHeadBranch: "",
+            retryCount: 0,
+            lastErrors: [],
+            lastFileContexts: [],
+            lastRepairMeta: void 0,
+            statusMessage: mergeStatusMessage
+          });
+          onMergeSucceeded?.({
+            repo: fullRepo,
+            baseBranch,
+            targetBranch,
+            mergeCommitOid: res.mergeCommitOid,
+            mergeMethod: res.mergeMethod
+          });
+          return;
+        }
+        if (res.status === "PREFLIGHT_FAILED") {
+          const blocked = res.forbiddenFiles && res.forbiddenFiles.length > 0 ? res.forbiddenFiles.join(", ") : res.errorMessage || "forbidden files detected";
+          updateState({
+            status: "PREFLIGHT_FAILED",
+            lastErrors: [],
+            statusMessage: `\u{1F6AB} Merge blocked (preflight): forbidden file(s) in "${targetBranch}": ${blocked}`
+          });
+          return;
+        }
+        if (res.status === "GIT_CONFLICT") {
+          const prSuffix = res.pullRequestUrl ? ` | \u{1F517} PR: ${res.pullRequestUrl}` : "";
+          updateState({
+            status: "GIT_CONFLICT",
+            lastErrors: [],
+            statusMessage: `\u26A0\uFE0F Merge conflict merging "${targetBranch}" into "${baseBranch}": ${res.errorMessage || "Resolve conflicts on GitHub and retry."}${prSuffix}`
+          });
+          return;
+        }
+        if (res.status === "NO_CHANGES_NEEDED") {
+          updateState({
+            status: "IDLE",
+            lastErrors: [],
+            statusMessage: `\u2139\uFE0F No changes between "${baseBranch}" and "${targetBranch}" \u2014 nothing to merge.`
+          });
+          return;
+        }
+        if (res.status === "VALIDATED") {
+          updateState({
+            status: "IDLE",
+            lastErrors: [],
+            statusMessage: `\u2705 Merge dry-run passed (${res.changedFileCount ?? 0} changed file(s) ready to merge into "${baseBranch}").`
+          });
+          return;
+        }
+        updateState({
+          status: "ERROR",
+          lastErrors: [],
+          statusMessage: `\u274C Merge error: ${res.errorMessage || "Unknown merge error"}`
+        });
+      } catch (err) {
+        updateState({
+          status: "ERROR",
+          lastErrors: [],
+          statusMessage: `\u274C Merge error: ${err?.message || String(err)}`
+        });
+      } finally {
+        isMerging = false;
+        syncMergeBtnFromInputs();
+      }
+    };
+  }
+
   // src/ui/hudMixAction.ts
-  function bindMixAction({ dom, config, state, updateState }) {
+  function bindMixAction({ dom, config, state, updateState, onMergeSucceeded }) {
     dom.mixBtn.onclick = async () => {
       try {
         dom.mixBtn.disabled = true;
@@ -3797,142 +4021,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         statusMessage: injected ? "\u{1F4CB} Injected optimal V2 Batch Formula into chat prompt." : "\u274C Could not find the chat prompt input to inject the Batch Formula."
       });
     };
-    bindMergeAction({ dom, config, state, updateState });
-  }
-  function normalizeBranchForMergeUi(value) {
-    return (value || "").trim().replace(/^refs\/heads\//, "").trim();
-  }
-  function isMergeButtonEnabled(config, status) {
-    if (status === "MIXING" || status === "PATCHING") {
-      return false;
-    }
-    const base = normalizeBranchForMergeUi(config.branch);
-    const target = normalizeBranchForMergeUi(config.targetBranch);
-    return Boolean(base && target && target !== base);
-  }
-  function bindMergeAction({ dom, config, state, updateState }) {
-    if (!dom.mergeBranchBtn) return;
-    const syncMergeBtnFromInputs = () => {
-      const base = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
-      const target = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
-      const enabled = isMergeButtonEnabled({ branch: base, targetBranch: target }, state.status);
-      dom.mergeBranchBtn.disabled = !enabled;
-      dom.mergeBranchBtn.title = enabled ? `Squash & Merge "${target}" into "${base}"` : "Set a Target Branch different from Branch to Squash & Merge";
-    };
-    dom.branchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
-    dom.targetBranchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
-    let isMerging = false;
-    dom.mergeBranchBtn.onclick = async () => {
-      if (isMerging || state.status === "MIXING" || state.status === "PATCHING") return;
-      const baseBranch = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
-      const targetBranch = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
-      if (!isMergeButtonEnabled({ branch: baseBranch, targetBranch }, state.status)) {
-        syncMergeBtnFromInputs();
-        return;
-      }
-      isMerging = true;
-      dom.mergeBranchBtn.disabled = true;
-      try {
-        const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
-        updateState({
-          status: "PATCHING",
-          lastErrors: [],
-          statusMessage: `\u23F3 Preflight & Squash-merging "${targetBranch}" into "${baseBranch}"...`
-        });
-        const res = await requestBranchMerge(config, {
-          repo: fullRepo,
-          baseBranch,
-          targetBranch
-        });
-        if (res.status === "MERGED") {
-          if (res.mergeCommitOid) {
-            setSourceHeadOid(config, state, res.mergeCommitOid);
-          }
-          clearTargetOidState(state);
-          try {
-            if (res.branchDeleted !== false) {
-              clearHistoryScope(buildHistoryScopeKey(fullRepo, targetBranch, config.owner));
-            }
-          } catch {
-          }
-          config.targetBranch = "";
-          if (dom.targetBranchInput) {
-            dom.targetBranchInput.value = "";
-          }
-          try {
-            saveHudConfig({ targetBranch: "" });
-          } catch {
-          }
-          try {
-            recordFromConfig(config);
-            refreshRepoHistorySelectNow();
-          } catch {
-          }
-          const shortOid = (res.mergeCommitOid || state.headOid || "").slice(0, 7) || "OK";
-          const prLabel = res.pullRequestNumber ? `PR #${res.pullRequestNumber}` : "PR";
-          updateState({
-            status: "COMMITTED",
-            headOid: state.headOid,
-            targetHeadOid: "",
-            targetHeadBranch: "",
-            retryCount: 0,
-            lastErrors: [],
-            lastFileContexts: [],
-            lastRepairMeta: void 0,
-            statusMessage: `\u2705 Squash-merged ${prLabel} into ${baseBranch} (@${shortOid}) \u2014 CI release triggered (click \u27F3 once Actions finish)`
-          });
-          return;
-        }
-        if (res.status === "PREFLIGHT_FAILED") {
-          const blocked = res.forbiddenFiles && res.forbiddenFiles.length > 0 ? res.forbiddenFiles.join(", ") : res.errorMessage || "forbidden files detected";
-          updateState({
-            status: "PREFLIGHT_FAILED",
-            lastErrors: [],
-            statusMessage: `\u{1F6AB} Merge blocked (preflight): forbidden file(s) in "${targetBranch}": ${blocked}`
-          });
-          return;
-        }
-        if (res.status === "GIT_CONFLICT") {
-          const prSuffix = res.pullRequestUrl ? ` | \u{1F517} PR: ${res.pullRequestUrl}` : "";
-          updateState({
-            status: "GIT_CONFLICT",
-            lastErrors: [],
-            statusMessage: `\u26A0\uFE0F Merge conflict merging "${targetBranch}" into "${baseBranch}": ${res.errorMessage || "Resolve conflicts on GitHub and retry."}${prSuffix}`
-          });
-          return;
-        }
-        if (res.status === "NO_CHANGES_NEEDED") {
-          updateState({
-            status: "IDLE",
-            lastErrors: [],
-            statusMessage: `\u2139\uFE0F No changes between "${baseBranch}" and "${targetBranch}" \u2014 nothing to merge.`
-          });
-          return;
-        }
-        if (res.status === "VALIDATED") {
-          updateState({
-            status: "IDLE",
-            lastErrors: [],
-            statusMessage: `\u2705 Merge dry-run passed (${res.changedFileCount ?? 0} changed file(s) ready to merge into "${baseBranch}").`
-          });
-          return;
-        }
-        updateState({
-          status: "ERROR",
-          lastErrors: [],
-          statusMessage: `\u274C Merge error: ${res.errorMessage || "Unknown merge error"}`
-        });
-      } catch (err) {
-        updateState({
-          status: "ERROR",
-          lastErrors: [],
-          statusMessage: `\u274C Merge error: ${err?.message || String(err)}`
-        });
-      } finally {
-        isMerging = false;
-        syncMergeBtnFromInputs();
-      }
-    };
+    bindMergeAction({ dom, config, state, updateState, onMergeSucceeded });
   }
 
   // src/ui/hudHistoryAction.ts
@@ -4230,6 +4319,9 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       const baseLabel = (config.branch || "").trim().replace(/^refs\/heads\//, "").trim();
       const targetLabel = (config.targetBranch || "").trim().replace(/^refs\/heads\//, "").trim();
       dom.mergeBranchBtn.title = canMerge ? `Squash & Merge "${targetLabel}" into "${baseLabel}"` : isBusy ? "Busy \u2014 wait for current operation to finish" : "Set a Target Branch different from Branch to Squash & Merge";
+      if (dom.mergeBumpSelect) {
+        dom.mergeBumpSelect.disabled = !canMerge;
+      }
     }
     dom.checkAllBtn.disabled = activeCount === 0 || isBusy;
     dom.checkAllBtn.textContent = activeCount > 0 ? `\u{1F50D} Check All (${activeCount})` : "\u{1F50D} Check All";

@@ -5860,6 +5860,61 @@ Squashed "${targetBranch}" into "${baseBranch}" via Cloudflare Edge Bridge (Cont
   };
 }
 
+// packages/edge-worker/src/modules/mergerTitle.ts
+var VALID_MERGE_BUMPS = [
+  "auto",
+  "patch",
+  "minor",
+  "major",
+  "none"
+];
+var BUMP_TAG_MAP = {
+  patch: { tag: "[patch]", existingPattern: /\[(?:patch|bump:patch)\]/i },
+  minor: { tag: "[minor]", existingPattern: /\[(?:minor|bump:minor)\]/i },
+  major: { tag: "[major]", existingPattern: /\[(?:major|bump:major)\]/i },
+  none: { tag: "[no-bump]", existingPattern: /\[(?:no-bump|bump:none)\]/i }
+};
+function validateMergeBump(raw) {
+  if (raw === void 0 || raw === null || raw === "") {
+    return { ok: true, bump: "auto" };
+  }
+  if (typeof raw !== "string") {
+    return {
+      ok: false,
+      errorMessage: `Invalid "bump" value: expected one of ${VALID_MERGE_BUMPS.join(", ")}.`
+    };
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) {
+    return { ok: true, bump: "auto" };
+  }
+  if (VALID_MERGE_BUMPS.includes(normalized)) {
+    return { ok: true, bump: normalized };
+  }
+  return {
+    ok: false,
+    errorMessage: `Invalid "bump" value "${raw}": expected one of ${VALID_MERGE_BUMPS.join(", ")}.`
+  };
+}
+function resolveMergeCommitTitle(baseBranch, targetBranch, customTitle, bump = "auto") {
+  const trimmedCustom = typeof customTitle === "string" ? customTitle.trim() : "";
+  const baseTitle = trimmedCustom || `Merge ${targetBranch} into ${baseBranch}`;
+  if (bump === "auto") {
+    return {
+      effectiveTitle: baseTitle,
+      ...trimmedCustom ? { commitTitle: trimmedCustom } : {},
+      bumpTag: ""
+    };
+  }
+  const { tag, existingPattern } = BUMP_TAG_MAP[bump];
+  const effectiveTitle = existingPattern.test(baseTitle) ? baseTitle : `${baseTitle} ${tag}`;
+  return {
+    effectiveTitle,
+    commitTitle: effectiveTitle,
+    bumpTag: tag
+  };
+}
+
 // packages/edge-worker/src/modules/merger.ts
 var FORBIDDEN_MERGE_PATTERNS = [
   /(^|\/)server\.mjs$/,
@@ -6010,6 +6065,10 @@ async function handleMergeRequest(req, githubToken) {
       errorMessage: `baseBranch and targetBranch must be different (both are "${baseBranch}").`
     };
   }
+  const bumpCheck = validateMergeBump(req.bump);
+  if (!bumpCheck.ok) {
+    return { status: "ERROR", errorMessage: bumpCheck.errorMessage };
+  }
   const repoSlug = `${owner}/${repo}`;
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const readHeaders = buildGithubHeaders(githubToken, false);
@@ -6068,8 +6127,12 @@ async function handleMergeRequest(req, githubToken) {
         changedFileCount
       };
     }
-    const customTitle = typeof req.title === "string" ? req.title.trim() : "";
-    const effectiveTitle = customTitle || `Merge ${targetBranch} into ${baseBranch}`;
+    const { effectiveTitle, commitTitle } = resolveMergeCommitTitle(
+      baseBranch,
+      targetBranch,
+      req.title,
+      bumpCheck.bump
+    );
     const shouldDeleteBranch = req.deleteBranch !== false;
     let pr = null;
     try {
@@ -6170,8 +6233,8 @@ async function handleMergeRequest(req, githubToken) {
     }
     const pullRequestUrl = pr.url || `https://github.com/${owner}/${repo}/pull/${pr.number}`;
     const mergePayload = { merge_method: "squash" };
-    if (customTitle) {
-      mergePayload.commit_title = customTitle;
+    if (commitTitle) {
+      mergePayload.commit_title = commitTitle;
     }
     const mergeRes = await fetch(`${repoApiBase}/pulls/${pr.number}/merge`, {
       method: "PUT",
@@ -7211,10 +7274,10 @@ async function handleGithubWebhookRequest(request, env, ctx) {
   );
 }
 
+// shared/version.ts
+var BRIDGE_VERSION = "3.1.9";
+
 // packages/edge-worker/src/index.ts
-var WORKER_BUILD_INFO = {
-  version: "3.1.9"
-};
 var CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -7289,7 +7352,7 @@ var index_default = {
       return jsonResponse({
         status: "ok",
         service: "gemini-git-bridge",
-        version: WORKER_BUILD_INFO.version,
+        version: BRIDGE_VERSION,
         timestamp: (/* @__PURE__ */ new Date()).toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))
@@ -7348,7 +7411,7 @@ var index_default = {
         const releaseResult = await handleReleaseStatusRequest(
           body,
           githubToken,
-          WORKER_BUILD_INFO.version
+          BRIDGE_VERSION
         );
         return jsonResponse(releaseResult, releaseResult.status === "ERROR" ? 400 : 200);
       }
