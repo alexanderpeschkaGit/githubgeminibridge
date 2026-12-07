@@ -276,12 +276,6 @@ export function bindHudPanelDrag({
     }
   };
 
-  const onDblClick = (e: MouseEvent) => {
-    if (isInteractiveHeaderTarget(e.target, header)) return;
-    e.preventDefault();
-    resetToTriggerAnchor();
-  };
-
   const onResize = () => {
     if (panel.classList.contains('open') && loadPanelPosition() !== null) {
       syncPanelPosition(trigger, panel);
@@ -293,7 +287,6 @@ export function bindHudPanelDrag({
   header.addEventListener('pointerup', onPointerUp);
   header.addEventListener('pointercancel', onPointerCancel);
   header.addEventListener('click', onClick);
-  header.addEventListener('dblclick', onDblClick);
   if (typeof window !== 'undefined') {
     window.addEventListener('resize', onResize);
   }
@@ -308,7 +301,6 @@ export function bindHudPanelDrag({
     header.removeEventListener('pointerup', onPointerUp);
     header.removeEventListener('pointercancel', onPointerCancel);
     header.removeEventListener('click', onClick);
-    header.removeEventListener('dblclick', onDblClick);
     if (typeof window !== 'undefined') {
       window.removeEventListener('resize', onResize);
     }

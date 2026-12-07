@@ -6,19 +6,67 @@
 //   --redeploy  : skip PR/merge, dispatch workflow (bump=none) on main, watch, verify (use after fixing the CF token)
 // Exit codes: 0 ok | 1 preflight/sanity failed | 2 CI failed | 3 live version mismatch
 import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseSharedVersionSource } from './bump-version.mjs';
 
-const args = process.argv.slice(2);
-const flag = (n) => args.includes(n);
-const opt = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
-const VALUE_FLAGS = new Set(['--title', '--base', '--bump']);
-const branch = args.find((a, idx) => !a.startsWith('--') && !VALUE_FLAGS.has(args[idx - 1]));
-const base = opt('--base', 'main');
-const bumpOpt = (opt('--bump', '') || '').trim().toLowerCase();
-const BUMP_TAGS = { patch: '[patch]', minor: '[minor]', major: '[major]', none: '[no-bump]' };
+export const VALUE_FLAGS = new Set(['--title', '--base', '--bump']);
+export const BUMP_TAGS = { patch: '[patch]', minor: '[minor]', major: '[major]', none: '[no-bump]' };
+export const ANY_BUMP_TAG_PATTERN =
+  /\s*\[(?:no-bump|bump:none|major|bump:major|minor|bump:minor|patch|bump:patch)\]/gi;
 const WORKFLOW = 'release-and-deploy.yml';
 const HEALTH = 'https://gemini-git-bridge.sikanda.workers.dev/health';
-const FORBIDDEN = [/(^|\/)server\.mjs$/, /^package\.json$/, /(^|\/)dist\//, /^gemini-bridge\.user\.js$/];
+export const FORBIDDEN = [
+  /(^|\/)server\.mjs$/,
+  /^package\.json$/,
+  /(^|\/)dist\//,
+  /^gemini-bridge\.user\.js$/,
+  /^public\/assets\/aistudio\//,
+  /^scripts\/dev-server/,
+  /^scripts\/hud-preview-entry\.mjs$/,
+];
+
+export function parseCliArgs(argv = process.argv.slice(2)) {
+  const flags = new Set();
+  const opts = new Map();
+  let positionalBranch;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg.startsWith('--')) {
+      const eqIdx = arg.indexOf('=');
+      if (eqIdx !== -1) {
+        const key = arg.slice(0, eqIdx);
+        const val = arg.slice(eqIdx + 1);
+        if (VALUE_FLAGS.has(key)) {
+          opts.set(key, val);
+        } else {
+          flags.add(arg);
+        }
+      } else if (VALUE_FLAGS.has(arg)) {
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('--')) {
+          opts.set(arg, next);
+          i++;
+        } else {
+          opts.set(arg, '');
+        }
+      } else {
+        flags.add(arg);
+      }
+    } else if (positionalBranch === undefined) {
+      positionalBranch = arg;
+    }
+  }
+  return {
+    branch: positionalBranch,
+    flag: (n) => flags.has(n),
+    opt: (n, d) => (opts.has(n) && opts.get(n) !== '' ? opts.get(n) : d),
+  };
+}
+
+const { branch, flag, opt } = parseCliArgs(process.argv.slice(2));
+const base = opt('--base', 'main');
+const bumpOpt = (opt('--bump', '') || '').trim().toLowerCase();
 
 const run = (cmd, a, { allowFail = false } = {}) => {
   const r = spawnSync(cmd, a, { encoding: 'utf8' });
@@ -76,15 +124,18 @@ function readRefVersion(ref) {
   return JSON.parse(run('git', ['show', `${ref}:packages/userscript-hud/package.json`])).version;
 }
 
-function applyBumpTag(rawTitle, bump) {
-  if (!bump) return rawTitle;
-  const tag = BUMP_TAGS[bump];
+export function applyBumpTag(rawTitle, bump) {
+  const normalized = typeof bump === 'string' ? bump.trim().toLowerCase() : '';
+  if (!normalized || normalized === 'auto') return rawTitle;
+  const tag = BUMP_TAGS[normalized];
   if (!tag) {
-    console.error(`Invalid --bump "${bump}". Expected one of: patch, minor, major, none.`);
-    process.exit(1);
+    throw new Error(`Invalid --bump "${bump}". Expected one of: auto, patch, minor, major, none.`);
   }
-  if (rawTitle.toLowerCase().includes(tag.toLowerCase())) return rawTitle;
-  return `${rawTitle} ${tag}`;
+  const cleaned = String(rawTitle || '')
+    .replace(ANY_BUMP_TAG_PATTERN, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return cleaned ? `${cleaned} ${tag}` : tag;
 }
 
 async function main() {
@@ -101,9 +152,9 @@ async function main() {
     process.exit((await verifyLive(v)) ? 0 : 3);
   }
 
-  if (!branch) { console.error('Usage: node scripts/merge-release.mjs <branch> [--title ".."] [--bump patch|minor|major|none] [--dry-run|--redeploy]'); process.exit(1); }
-  if (bumpOpt && !BUMP_TAGS[bumpOpt]) {
-    console.error(`Invalid --bump "${bumpOpt}". Expected one of: patch, minor, major, none.`);
+  if (!branch) { console.error('Usage: node scripts/merge-release.mjs <branch> [--title ".."] [--bump auto|patch|minor|major|none] [--dry-run|--redeploy]'); process.exit(1); }
+  if (bumpOpt && bumpOpt !== 'auto' && !BUMP_TAGS[bumpOpt]) {
+    console.error(`Invalid --bump "${bumpOpt}". Expected one of: auto, patch, minor, major, none.`);
     process.exit(1);
   }
   run('git', ['fetch', 'origin', '--prune']);
@@ -114,7 +165,7 @@ async function main() {
   if (bad.length) { console.error('Forbidden files in branch diff:\n' + bad.join('\n')); process.exit(1); }
   const version = readRefVersion(`origin/${branch}`);
   const mainVersion = readRefVersion(`origin/${base}`);
-  const bumpNote = bumpOpt
+  const bumpNote = bumpOpt && bumpOpt !== 'auto'
     ? ` (tag ${BUMP_TAGS[bumpOpt]})`
     : version === mainVersion
       ? ' (NOT bumped: CI will auto patch-bump)'
@@ -140,4 +191,9 @@ async function main() {
   if (!(await verifyLive(finalV))) { console.error('Live version mismatch (deploy skipped/failed?).'); process.exit(3); }
   log(`DONE v${finalV} live. Manual: HUD "⟳" -> "⬆ Update", reload tab, clear Target Branch. Local clone: stash dirty files before git pull.`);
 }
-main();
+
+const isDirectExecution =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectExecution) {
+  main();
+}

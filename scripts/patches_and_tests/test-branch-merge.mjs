@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveEsbuild } from './ts-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -45,6 +45,11 @@ const INITIAL_SHA = '1111111111111111111111111111111111111111';
 // ============================================================================
 const mergerUrl = await bundleModule('packages/edge-worker/src/modules/merger.ts');
 const { handleMergeRequest, findForbiddenMergeFiles, FORBIDDEN_MERGE_PATTERNS } = await import(mergerUrl);
+
+const mergerTitleUrl = await bundleModule('packages/edge-worker/src/modules/mergerTitle.ts');
+const { resolveMergeCommitTitle } = await import(mergerTitleUrl);
+
+const mergeReleaseCli = await import(pathToFileURL(path.join(ROOT, 'scripts/merge-release.mjs')).href);
 
 const workerEntryUrl = await bundleModule('packages/edge-worker/src/index.ts');
 const { default: workerEntry } = await import(workerEntryUrl);
@@ -206,7 +211,77 @@ try {
     assert.equal(noBumpDirect.status, 'MERGED');
     assert.equal(noBumpDirect.mergeMethod, 'direct_squash');
     assert.match(directCommitMsg, /^Merge docs\/typo into main \[no-bump\]/);
-    console.log('PASS: handleMergeRequest validates bump and propagates [minor]/[no-bump] tags across PR & direct squash');
+
+    // 1.2c: Conflicting bump-tag override in mergerTitle.ts & scripts/merge-release.mjs CLI parity
+    assert.deepEqual(resolveMergeCommitTitle('main', 'feat/x', 'feat: x [major]', 'patch'), {
+      effectiveTitle: 'feat: x [patch]',
+      commitTitle: 'feat: x [patch]',
+      bumpTag: '[patch]',
+    });
+    assert.equal(
+      resolveMergeCommitTitle('main', 'feat/x', 'feat: x [no-bump] [bump:minor]', 'patch').effectiveTitle,
+      'feat: x [patch]'
+    );
+    assert.equal(
+      resolveMergeCommitTitle('main', 'feat/x', '[bump:major] feat: x', 'none').effectiveTitle,
+      'feat: x [no-bump]'
+    );
+    assert.equal(
+      resolveMergeCommitTitle('main', 'feat/x', '[major]', 'patch').effectiveTitle,
+      'Merge feat/x into main [patch]'
+    );
+    assert.equal(
+      resolveMergeCommitTitle('main', 'feat/x', 'feat: x [major]', 'auto').effectiveTitle,
+      'feat: x [major]'
+    );
+
+    // CLI parity: applyBumpTag, FORBIDDEN (all 7 patterns), and --flag value / --flag=value parsing
+    assert.equal(mergeReleaseCli.applyBumpTag('feat: x [major]', 'patch'), 'feat: x [patch]');
+    assert.equal(mergeReleaseCli.applyBumpTag('feat: x [no-bump] [bump:minor]', 'patch'), 'feat: x [patch]');
+    assert.equal(mergeReleaseCli.applyBumpTag('feat: x [major]', 'auto'), 'feat: x [major]');
+    assert.equal(mergeReleaseCli.FORBIDDEN.length, FORBIDDEN_MERGE_PATTERNS.length);
+    for (const sample of [
+      'server.mjs',
+      'package.json',
+      'dist/bundle.js',
+      'gemini-bridge.user.js',
+      'public/assets/aistudio/logo.png',
+      'scripts/dev-server-ui.mjs',
+      'scripts/hud-preview-entry.mjs',
+    ]) {
+      assert.equal(
+        mergeReleaseCli.FORBIDDEN.some((re) => re.test(sample)),
+        true,
+        `CLI FORBIDDEN must block ${sample}`
+      );
+    }
+    const parsedEq = mergeReleaseCli.parseCliArgs([
+      '--bump=patch',
+      '--base=release',
+      '--title=feat: x [major]',
+      'feat/parity',
+      '--dry-run',
+    ]);
+    assert.equal(parsedEq.branch, 'feat/parity');
+    assert.equal(parsedEq.opt('--bump', ''), 'patch');
+    assert.equal(parsedEq.opt('--base', 'main'), 'release');
+    assert.equal(parsedEq.opt('--title', ''), 'feat: x [major]');
+    assert.equal(parsedEq.flag('--dry-run'), true);
+
+    const parsedSpace = mergeReleaseCli.parseCliArgs([
+      'feat/parity-2',
+      '--bump',
+      'minor',
+      '--base',
+      'main',
+      '--title',
+      'feat: y',
+    ]);
+    assert.equal(parsedSpace.branch, 'feat/parity-2');
+    assert.equal(parsedSpace.opt('--bump', ''), 'minor');
+    assert.equal(parsedSpace.opt('--base', 'dev'), 'main');
+    assert.equal(parsedSpace.opt('--title', ''), 'feat: y');
+    console.log('PASS: handleMergeRequest, mergerTitle, and merge-release CLI enforce bump-tag override and CLI parity');
     console.log('PASS: input validation rejects identical branches, missing fields, and unsafe branch names');
   }
 

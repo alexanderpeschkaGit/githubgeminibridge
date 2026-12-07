@@ -49,7 +49,7 @@ export function isMergeButtonEnabled(
   return Boolean(base && target && target !== base);
 }
 
-/** Wires the inline 🔀 Merge button, bump selector, and Target Branch clear button. */
+/** Wires the inline 🔀 Merge button and bump selector. */
 export function bindMergeAction({
   dom,
   config,
@@ -70,36 +70,10 @@ export function bindMergeAction({
     if (dom.mergeBumpSelect) {
       dom.mergeBumpSelect.disabled = !enabled;
     }
-    if (dom.targetBranchClearBtn) {
-      dom.targetBranchClearBtn.style.display = target ? 'inline-flex' : 'none';
-      dom.targetBranchClearBtn.disabled = state.status === 'MIXING' || state.status === 'PATCHING';
-    }
   };
 
   dom.branchInput?.addEventListener?.('input', syncMergeBtnFromInputs);
   dom.targetBranchInput?.addEventListener?.('input', syncMergeBtnFromInputs);
-
-  if (dom.targetBranchClearBtn) {
-    dom.targetBranchClearBtn.onclick = () => {
-      if (state.status === 'MIXING' || state.status === 'PATCHING') return;
-      config.targetBranch = '';
-      if (dom.targetBranchInput) {
-        dom.targetBranchInput.value = '';
-      }
-      clearTargetOidState(state);
-      try {
-        saveHudConfig({ targetBranch: '' });
-      } catch {
-        // Non-fatal storage error
-      }
-      syncMergeBtnFromInputs();
-      updateState({
-        targetHeadOid: '',
-        targetHeadBranch: '',
-        statusMessage: `🧹 Target Branch cleared — commits now target "${normalizeBranchForMergeUi(config.branch) || 'main'}".`,
-      });
-    };
-  }
 
   let isMerging = false;
 

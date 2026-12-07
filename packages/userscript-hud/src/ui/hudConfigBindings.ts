@@ -40,9 +40,11 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     dom.repoInput.title = tip;
     dom.inputCombo.title = tip;
     const branchVal = dom.branchInput.value || config.branch;
-    dom.trigger.title = full
+    const baseTitle = full
       ? `Gemini Edge HUD (${full}${branchVal ? ` @ ${branchVal}` : ''})`
       : 'Gemini Edge HUD';
+    const waiting = dom.trigger.getAttribute?.('data-update-version')?.trim() || '';
+    dom.trigger.title = waiting ? `${baseTitle} — ⬆ Update v${waiting} available` : baseTitle;
   };
 
   dom.repoInput.onchange = () => {
@@ -99,6 +101,8 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
       updateRepoTooltips();
     }
   };
+
+  dom.branchInput.addEventListener?.('input', updateRepoTooltips);
 
   dom.targetBranchInput.onchange = () => {
     try {

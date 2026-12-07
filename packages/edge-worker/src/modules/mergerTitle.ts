@@ -16,12 +16,15 @@ export const VALID_MERGE_BUMPS: readonly MergeBumpKind[] = [
   'none',
 ];
 
-const BUMP_TAG_MAP: Record<Exclude<MergeBumpKind, 'auto'>, { tag: string; existingPattern: RegExp }> = {
-  patch: { tag: '[patch]', existingPattern: /\[(?:patch|bump:patch)\]/i },
-  minor: { tag: '[minor]', existingPattern: /\[(?:minor|bump:minor)\]/i },
-  major: { tag: '[major]', existingPattern: /\[(?:major|bump:major)\]/i },
-  none: { tag: '[no-bump]', existingPattern: /\[(?:no-bump|bump:none)\]/i },
+const BUMP_TAG_MAP: Record<Exclude<MergeBumpKind, 'auto'>, string> = {
+  patch: '[patch]',
+  minor: '[minor]',
+  major: '[major]',
+  none: '[no-bump]',
 };
+
+const ANY_BUMP_TAG_PATTERN =
+  /\s*\[(?:no-bump|bump:none|major|bump:major|minor|bump:minor|patch|bump:patch)\]/gi;
 
 export function validateMergeBump(
   raw: unknown
@@ -50,7 +53,7 @@ export function validateMergeBump(
 
 export function formatBumpCommitTag(bump: MergeBumpKind): string {
   if (bump === 'auto') return '';
-  return BUMP_TAG_MAP[bump].tag;
+  return BUMP_TAG_MAP[bump];
 }
 
 export interface ResolvedMergeCommitTitle {
@@ -66,7 +69,8 @@ export function resolveMergeCommitTitle(
   bump: MergeBumpKind = 'auto'
 ): ResolvedMergeCommitTitle {
   const trimmedCustom = typeof customTitle === 'string' ? customTitle.trim() : '';
-  const baseTitle = trimmedCustom || `Merge ${targetBranch} into ${baseBranch}`;
+  const fallbackTitle = `Merge ${targetBranch} into ${baseBranch}`;
+  const baseTitle = trimmedCustom || fallbackTitle;
 
   if (bump === 'auto') {
     return {
@@ -76,8 +80,12 @@ export function resolveMergeCommitTitle(
     };
   }
 
-  const { tag, existingPattern } = BUMP_TAG_MAP[bump];
-  const effectiveTitle = existingPattern.test(baseTitle) ? baseTitle : `${baseTitle} ${tag}`;
+  const tag = BUMP_TAG_MAP[bump];
+  const strippedTitle = baseTitle
+    .replace(ANY_BUMP_TAG_PATTERN, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  const effectiveTitle = `${strippedTitle || fallbackTitle} ${tag}`;
   return {
     effectiveTitle,
     commitTitle: effectiveTitle,

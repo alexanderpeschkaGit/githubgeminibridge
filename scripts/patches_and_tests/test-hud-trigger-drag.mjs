@@ -673,6 +673,7 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   assert.equal(isInteractiveHeaderTarget(titleSpan, header), false);
   assert.equal(isInteractiveHeaderTarget(header, header), false);
 
+  let panelMinimizeCalls = 0;
   const unbindTrigger = bindHudTriggerDrag({
     trigger,
     panel,
@@ -680,7 +681,14 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
     onTriggerReposition: () => savePanelPosition(null),
     onSyncPanel: () => syncPanelPosition(trigger, panel),
   });
-  const unbindPanel = bindHudPanelDrag({ header, trigger, panel });
+  const unbindPanel = bindHudPanelDrag({
+    header,
+    trigger,
+    panel,
+    onMinimize: () => {
+      panelMinimizeCalls += 1;
+    },
+  });
 
   // 5.1: Pointerdown on a button child inside header must NOT initiate drag
   const btnDown = new FakeEvent('pointerdown', { pointerId: 10, clientX: 1240, clientY: 130 });
@@ -720,15 +728,28 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   assert.equal(panel.style.top, `${520 - 480 - 8}px`, 'resize clamps custom panel top to viewport');
   assert.deepEqual(loadPanelPosition(), { left: 152, top: 32 });
 
-  // 5.5: dblclick on header resets hud_panel_pos and re-anchors panel relative to trigger
+  // 5.5: Alt+Click on header re-docks panel while onMinimize is active (and dead dblclick listener is removed)
   globalThis.window.innerWidth = 1280;
   globalThis.window.innerHeight = 800;
   const dbl = new FakeEvent('dblclick');
   dbl.target = title;
   header.dispatchEvent(dbl);
-  assert.equal(loadPanelPosition(), null, 'dblclick on header clears hud_panel_pos');
-  assert.equal(panel.style.left, `${1228 + 36 - 440}px`, 'dblclick re-anchors panel to trigger');
+  assert.deepEqual(loadPanelPosition(), { left: 152, top: 32 }, 'dead dblclick must not reset hud_panel_pos');
+  assert.equal(panelMinimizeCalls, 0, 'dblclick must not invoke onMinimize');
+
+  const altDown = new FakeEvent('pointerdown', { pointerId: 115, clientX: 200, clientY: 50, altKey: true });
+  altDown.target = title;
+  header.dispatchEvent(altDown);
+  const altUp = new FakeEvent('pointerup', { pointerId: 115, clientX: 200, clientY: 50, altKey: true });
+  altUp.target = title;
+  header.dispatchEvent(altUp);
+  const altTrailingClick = new FakeEvent('click', { altKey: true });
+  altTrailingClick.target = title;
+  header.dispatchEvent(altTrailingClick);
+  assert.equal(loadPanelPosition(), null, 'Alt+Click on header clears hud_panel_pos while onMinimize is active');
+  assert.equal(panel.style.left, `${1228 + 36 - 440}px`, 'Alt+Click re-anchors panel to trigger');
   assert.equal(panel.style.top, '72px');
+  assert.equal(panelMinimizeCalls, 0, 'Alt+Click re-dock must not trigger onMinimize');
 
   // 5.6: Dragging trigger clears custom hud_panel_pos so open panel follows trigger again
   const hdrDown2 = new FakeEvent('pointerdown', { pointerId: 12, clientX: 900, clientY: 130 });
@@ -814,9 +835,12 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   assert.equal(minimizeCalls, 2, 'clicking update button in header must not minimize panel');
 
   // Alt+Click on header re-docks without minimizing
+  savePanelPosition({ left: 180, top: 140 });
+  applyPanelPosition(panel, { left: 180, top: 140 });
   const altClick = new FakeEvent('click', { altKey: true });
   altClick.target = titleMin;
   headerMin.dispatchEvent(altClick);
+  assert.equal(loadPanelPosition(), null, 'direct Alt+Click clears hud_panel_pos');
   assert.equal(minimizeCalls, 2, 'Alt+Click on header re-docks without minimizing');
 
   unbindMin();
@@ -885,6 +909,97 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   assert.equal(trigger.getAttribute('aria-expanded'), 'false', 'closing panel sets aria-expanded="false" on trigger');
 
   console.log('PASS: mountShadowHud hides expanded trigger, minimizes via header click, syncs ARIA, and handles layered Escape close');
+}
+
+// ============================================================================
+// 7. hudConfigBindings: Trigger Tooltip Preserves data-update-version Suffix
+// ============================================================================
+{
+  const configBindingsUrl = await bundleModule('packages/userscript-hud/src/ui/hudConfigBindings.ts');
+  const { bindHudConfigInputs } = await import(configBindingsUrl);
+
+  const config = {
+    owner: 'acme',
+    repo: 'acme/project',
+    branch: 'main',
+    targetBranch: '',
+    workerUrl: 'https://edge.example.com',
+    workerSecret: 'secret',
+    includePaths: [],
+    includeFiles: [],
+    maxChunkChars: 85000,
+    includeRecentCommits: false,
+  };
+  const state = {
+    headOid: '',
+    targetHeadOid: '',
+    targetHeadBranch: '',
+    status: 'IDLE',
+    statusMessage: 'Ready',
+    retryCount: 0,
+    lastErrors: [],
+    harvestedPatches: [],
+    continuationQueue: [],
+  };
+
+  const dom = buildHudDomTree(config, state);
+  bindHudConfigInputs({
+    dom,
+    config,
+    state,
+    resetPatchOidState: () => {},
+    clearTargetOidState: () => {},
+    renderState: () => {},
+  });
+
+  dom.trigger.setAttribute('data-update-version', '2.9.0');
+
+  dom.repoInput.value = 'acme/bridge';
+  dom.repoInput.dispatchEvent(new FakeEvent('input'));
+  assert.equal(
+    dom.trigger.title,
+    'Gemini Edge HUD (acme/bridge @ main) — ⬆ Update v2.9.0 available',
+    'repoInput input preserves data-update-version tooltip suffix'
+  );
+
+  dom.inputCombo.dispatchEvent(new FakeEvent('mouseenter'));
+  assert.equal(
+    dom.trigger.title,
+    'Gemini Edge HUD (acme/bridge @ main) — ⬆ Update v2.9.0 available',
+    'inputCombo hover preserves data-update-version tooltip suffix'
+  );
+
+  dom.repoInput.value = 'bridge';
+  dom.ownerInput.value = 'other-org';
+  dom.ownerInput.dispatchEvent(new FakeEvent('input'));
+  assert.equal(
+    dom.trigger.title,
+    'Gemini Edge HUD (other-org/bridge @ main) — ⬆ Update v2.9.0 available',
+    'ownerInput input preserves data-update-version tooltip suffix'
+  );
+
+  dom.branchInput.value = 'feat/hud';
+  dom.branchInput.dispatchEvent(new FakeEvent('input'));
+  assert.equal(
+    dom.trigger.title,
+    'Gemini Edge HUD (other-org/bridge @ feat/hud) — ⬆ Update v2.9.0 available',
+    'branchInput input preserves data-update-version tooltip suffix'
+  );
+  dom.branchInput.onchange();
+  assert.equal(
+    dom.trigger.title,
+    'Gemini Edge HUD (other-org/bridge @ feat/hud) — ⬆ Update v2.9.0 available',
+    'branchInput onchange preserves data-update-version tooltip suffix'
+  );
+
+  dom.trigger.setAttribute('data-update-version', '');
+  dom.repoInput.dispatchEvent(new FakeEvent('mouseenter'));
+  assert.equal(
+    dom.trigger.title,
+    'Gemini Edge HUD (other-org/bridge @ feat/hud)',
+    'empty data-update-version omits update tooltip suffix'
+  );
+  console.log('PASS: hudConfigBindings preserves data-update-version suffix on repo/owner/branch input and hover');
 }
 
 console.log('HUD trigger drag & anchoring suite: PASS');

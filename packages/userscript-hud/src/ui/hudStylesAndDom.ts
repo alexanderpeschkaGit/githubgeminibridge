@@ -339,7 +339,6 @@ export interface HudDomElements {
   ownerInput: HTMLInputElement;
   branchInput: HTMLInputElement;
   targetBranchInput: HTMLInputElement;
-  targetBranchClearBtn?: HTMLButtonElement;
   mergeBranchBtn: HTMLButtonElement;
   mergeBumpSelect?: HTMLSelectElement;
   workerUrlInput: HTMLInputElement;
