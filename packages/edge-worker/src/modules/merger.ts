@@ -9,6 +9,11 @@
 
 import type { WorkerMergeRequest, WorkerMergeResponse } from '../types';
 import { parseRepoOwner, classifyGitHubError } from '../utils/github';
+import {
+  executeDirectSquashFallback,
+  isPullRequestPermissionError,
+  type DirectSquashCompareMeta,
+} from './mergerDirectSquash';
 
 export const FORBIDDEN_MERGE_PATTERNS: readonly RegExp[] = [
   /(^|\/)server\.mjs$/,
@@ -117,6 +122,34 @@ function extractApiMessage(bodyText: string): string {
   return bodyText.slice(0, 240).trim();
 }
 
+async function deleteBranchRef(
+  repoApiBase: string,
+  targetBranch: string,
+  readHeaders: Record<string, string>
+): Promise<boolean> {
+  try {
+    const delUrl = `${repoApiBase}/git/refs/heads/${encodeBranchPath(targetBranch)}`;
+    const delRes = await fetch(delUrl, { method: 'DELETE', headers: readHeaders });
+    if (delRes.ok || delRes.status === 404 || delRes.status === 422) {
+      return true;
+    }
+  } catch {
+    // Non-fatal: the merge already succeeded on GitHub.
+  }
+  return false;
+}
+
+class PullRequestApiError extends Error {
+  readonly status: number;
+  readonly detail: string;
+  constructor(status: number, detail: string, operationLabel: string) {
+    super(`GitHub REST ${operationLabel} HTTP error ${status}: ${detail}`);
+    this.name = 'PullRequestApiError';
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
 async function findOpenPullRequest(
   repoApiBase: string,
   owner: string,
@@ -130,7 +163,7 @@ async function findOpenPullRequest(
   const res = await fetch(listUrl, { method: 'GET', headers });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new Error(`GitHub REST list pulls HTTP error ${res.status}: ${extractApiMessage(text) || res.statusText}`);
+    throw new PullRequestApiError(res.status, extractApiMessage(text) || res.statusText, 'list pulls');
   }
   const data = (await res.json().catch(() => null)) as unknown;
   if (!Array.isArray(data)) return null;
@@ -220,10 +253,33 @@ export async function handleMergeRequest(
     }
 
     const compareData = (await compareRes.json().catch(() => null)) as {
+      status?: unknown;
+      behind_by?: unknown;
+      ahead_by?: unknown;
+      base_commit?: { sha?: unknown };
+      commits?: Array<{ sha?: unknown; commit?: { tree?: { sha?: unknown } } }>;
       files?: CompareFileEntry[];
     } | null;
     const files = Array.isArray(compareData?.files) ? compareData.files : [];
     const changedFileCount = files.length;
+
+    const compareCommits = Array.isArray(compareData?.commits) ? compareData.commits : [];
+    const aheadBy = typeof compareData?.ahead_by === 'number' ? compareData.ahead_by : undefined;
+    const hasExactTipCommit =
+      compareCommits.length > 0 && aheadBy !== undefined && compareCommits.length === aheadBy;
+    const tipCommit = hasExactTipCommit ? compareCommits[compareCommits.length - 1] : undefined;
+    const compareMeta: DirectSquashCompareMeta = {
+      status: typeof compareData?.status === 'string' ? compareData.status : undefined,
+      behindBy: typeof compareData?.behind_by === 'number' ? compareData.behind_by : undefined,
+      aheadBy,
+      baseHeadOid:
+        typeof compareData?.base_commit?.sha === 'string' ? compareData.base_commit.sha.trim() : undefined,
+      targetHeadOid: typeof tipCommit?.sha === 'string' ? tipCommit.sha.trim() : undefined,
+      targetTreeSha:
+        typeof tipCommit?.commit?.tree?.sha === 'string'
+          ? tipCommit.commit.tree.sha.trim()
+          : undefined,
+    };
 
     if (changedFileCount === 0) {
       return {
@@ -251,11 +307,41 @@ export async function handleMergeRequest(
       };
     }
 
-    // 4. Find existing open PR or create a new one
+    // 4. Find existing open PR or create a new one (fall back to direct squash on PR 403)
     const customTitle = typeof req.title === 'string' ? req.title.trim() : '';
     const effectiveTitle = customTitle || `Merge ${targetBranch} into ${baseBranch}`;
+    const shouldDeleteBranch = req.deleteBranch !== false;
 
-    let pr = await findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch, readHeaders);
+    let pr: { number: number; url: string } | null = null;
+    try {
+      pr = await findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch, readHeaders);
+    } catch (listErr: any) {
+      if (listErr instanceof PullRequestApiError && isPullRequestPermissionError(listErr.status, listErr.detail)) {
+        const classified = classifyGitHubError(listErr, {
+          repo: repoSlug,
+          branch: baseBranch,
+          operation: 'pull_request',
+        });
+        return executeDirectSquashFallback({
+          repoApiBase,
+          repoSlug,
+          baseBranch,
+          targetBranch,
+          effectiveTitle,
+          changedFileCount,
+          deleteBranch: shouldDeleteBranch,
+          readHeaders,
+          writeHeaders,
+          compareMeta,
+          prErrorMessage: classified.message,
+          encodeBranchPath,
+          extractApiMessage,
+          deleteBranchRef,
+        });
+      }
+      throw listErr;
+    }
+
     if (!pr) {
       const createRes = await fetch(`${repoApiBase}/pulls`, {
         method: 'POST',
@@ -295,8 +381,26 @@ export async function handleMergeRequest(
         const detail = extractApiMessage(errBody) || createRes.statusText;
         const classified = classifyGitHubError(
           new Error(`GitHub REST create PR HTTP error ${createRes.status}: ${detail}`),
-          { repo: repoSlug, branch: baseBranch }
+          { repo: repoSlug, branch: baseBranch, operation: 'pull_request' }
         );
+        if (isPullRequestPermissionError(createRes.status, detail)) {
+          return executeDirectSquashFallback({
+            repoApiBase,
+            repoSlug,
+            baseBranch,
+            targetBranch,
+            effectiveTitle,
+            changedFileCount,
+            deleteBranch: shouldDeleteBranch,
+            readHeaders,
+            writeHeaders,
+            compareMeta,
+            prErrorMessage: classified.message,
+            encodeBranchPath,
+            extractApiMessage,
+            deleteBranchRef,
+          });
+        }
         return {
           status: 'ERROR',
           changedFileCount,
@@ -344,7 +448,7 @@ export async function handleMergeRequest(
       const detail = extractApiMessage(errBody) || mergeRes.statusText;
       const classified = classifyGitHubError(
         new Error(`GitHub REST merge PR HTTP error ${mergeRes.status}: ${detail}`),
-        { repo: repoSlug, branch: baseBranch }
+        { repo: repoSlug, branch: baseBranch, operation: 'pull_request' }
       );
       return {
         status: 'ERROR',
@@ -360,22 +464,13 @@ export async function handleMergeRequest(
       typeof mergeData?.sha === 'string' && mergeData.sha.trim() ? mergeData.sha.trim() : undefined;
 
     // 6. Delete feature branch ref unless explicitly disabled
-    let branchDeleted = false;
-    if (req.deleteBranch !== false) {
-      try {
-        const delUrl = `${repoApiBase}/git/refs/heads/${encodeBranchPath(targetBranch)}`;
-        const delRes = await fetch(delUrl, { method: 'DELETE', headers: readHeaders });
-        if (delRes.ok || delRes.status === 404 || delRes.status === 422) {
-          branchDeleted = true;
-        }
-      } catch {
-        // Non-fatal: the PR is already merged on GitHub.
-        branchDeleted = false;
-      }
-    }
+    const branchDeleted = shouldDeleteBranch
+      ? await deleteBranchRef(repoApiBase, targetBranch, readHeaders)
+      : false;
 
     return {
       status: 'MERGED',
+      mergeMethod: 'pr_squash',
       mergeCommitOid,
       pullRequestNumber: pr.number,
       pullRequestUrl,

@@ -13,6 +13,7 @@ export const SCRIPT_SOURCE_URL =
   'https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js';
 
 export const LAST_EXECUTED_VERSION_KEY = 'last_executed_version';
+export const LAST_KNOWN_LATEST_VERSION_KEY = 'script_update_latest_version';
 const LAST_CHECK_KEY = 'script_update_last_check';
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const CHECK_TIMEOUT_MS = 15_000;
@@ -25,6 +26,16 @@ export function getLastExecutedVersion(): string {
 /** Persists the currently running userscript version. */
 export function setLastExecutedVersion(version: string): void {
   setStoredValue(LAST_EXECUTED_VERSION_KEY, (version || '').trim());
+}
+
+/** Reads the most recently discovered published userscript version from storage. */
+export function getCachedLatestVersion(): string {
+  return getStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, '').trim();
+}
+
+/** Persists the most recently discovered published userscript version. */
+export function setCachedLatestVersion(version: string): void {
+  setStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, (version || '').trim());
 }
 
 export interface ScriptUpdateInfo {
@@ -152,20 +163,32 @@ export function evaluateUpdateState(
   };
 }
 
+/** Evaluates whether a cached published version is already ahead of the running script. */
+export function getCachedUpdateInfo(
+  currentVersion: string = getRunningScriptVersion()
+): ScriptUpdateInfo | null {
+  const cachedLatest = getCachedLatestVersion();
+  if (!cachedLatest) return null;
+  return evaluateUpdateState(currentVersion, cachedLatest);
+}
+
 /**
- * Returns `null` only when the check is throttled. An unknown running version is
- * reported via `currentVersion: ''` so the caller can surface it instead of
- * leaving a manual click without any feedback. Errors propagate for reporting.
+ * Returns `null` only when the check is throttled. Startup checks (`startup: true`)
+ * bypass the 6h interval so waiting updates light up immediately on every page load,
+ * while callers keep `force: false` so offline startup errors remain silent.
+ * An unknown running version is reported via `currentVersion: ''` so the caller can
+ * surface it instead of leaving a manual click without feedback.
  */
 export async function checkForScriptUpdate(
-  options: { force?: boolean } = {}
+  options: { force?: boolean; startup?: boolean } = {}
 ): Promise<ScriptUpdateInfo | null> {
-  if (!options.force && !isUpdateCheckDue()) return null;
+  if (!options.force && !options.startup && !isUpdateCheckDue()) return null;
 
   const latestVersion = await fetchLatestScriptVersion();
-  // Only a successful read may reset the throttle, otherwise offline users would
-  // stay silent for hours after one failed attempt.
+  // Only a successful read may reset the throttle and refresh the cached version,
+  // otherwise offline users would lose visibility or stay silent for hours.
   setStoredValue(LAST_CHECK_KEY, String(Date.now()));
+  setCachedLatestVersion(latestVersion);
 
   return evaluateUpdateState(getRunningScriptVersion(), latestVersion);
 }

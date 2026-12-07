@@ -4,7 +4,9 @@ import type {
   CommitRequest,
   MixRequest,
   WorkerPatchRequest,
-  WorkerMergeRequest
+  WorkerMergeRequest,
+  WorkerHistoryRequest,
+  WorkerReleaseStatusRequest
 } from './types';
 import {
   handleCommitRequest,
@@ -14,8 +16,14 @@ import {
 } from './modules/patcher';
 import { handleMixRequest } from './modules/mixer';
 import { handleMergeRequest } from './modules/merger';
+import { handleHistoryRequest } from './modules/history';
+import { handleReleaseStatusRequest } from './modules/releaseStatus';
 import { handleGithubWebhookRequest } from './modules/webhookHandler';
 import { executeGraphQL, classifyGitHubError } from './utils/github';
+
+const WORKER_BUILD_INFO = {
+  version: '3.1.7',
+};
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -105,7 +113,7 @@ export default {
       return jsonResponse({
         status: 'ok',
         service: 'gemini-git-bridge',
-        version: '3.1.7',
+        version: WORKER_BUILD_INFO.version,
         timestamp: new Date().toISOString(),
         hasBridgeSecret: Boolean(resolveSecret(env)),
         hasGithubToken: Boolean(resolveGithubToken(env))
@@ -166,6 +174,30 @@ export default {
 
         const mergeResult = await handleMergeRequest(body, githubToken);
         return jsonResponse(mergeResult, mergeResult.status === 'ERROR' ? 400 : 200);
+      }
+
+      // 6c. V2 Apply History Undo / Redo Endpoint
+      if (request.method === 'POST' && path === '/api/history') {
+        const body = (await request.json().catch(() => {
+          throw new ClientValidationError('Malformed JSON payload');
+        })) as WorkerHistoryRequest;
+
+        const historyResult = await handleHistoryRequest(body, githubToken);
+        return jsonResponse(historyResult, historyResult.status === 'ERROR' ? 400 : 200);
+      }
+
+      // 6d. V2 Self-Hosting Release & Deploy Status Endpoint
+      if (request.method === 'POST' && path === '/api/release-status') {
+        const body = (await request.json().catch(() => {
+          throw new ClientValidationError('Malformed JSON payload');
+        })) as WorkerReleaseStatusRequest;
+
+        const releaseResult = await handleReleaseStatusRequest(
+          body,
+          githubToken,
+          WORKER_BUILD_INFO.version
+        );
+        return jsonResponse(releaseResult, releaseResult.status === 'ERROR' ? 400 : 200);
       }
 
       // 7. Raw GraphQL Proxy Endpoint

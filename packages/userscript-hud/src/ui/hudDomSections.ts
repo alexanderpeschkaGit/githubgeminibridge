@@ -56,6 +56,8 @@ export function buildHudHostShellSection(config: HudConfig) {
     : 'Gemini Edge HUD';
   const triggerIcon = createHudElement('span', undefined, '⚡');
   const triggerDot = createHudElement('span', 'hud-trigger-dot idle');
+  const triggerUpdateGlyph = createHudElement('span', 'hud-trigger-update-glyph', '⬆');
+  triggerUpdateGlyph.setAttribute('aria-hidden', 'true');
   const triggerExpand = createHudElement('span', 'hud-trigger-expand');
   const triggerLabel = createHudElement('span', undefined, 'Gemini Edge HUD');
   const triggerBadge = createHudElement('span', 'hud-trigger-badge idle', 'IDLE');
@@ -63,6 +65,7 @@ export function buildHudHostShellSection(config: HudConfig) {
   triggerExpand.appendChild(triggerBadge);
   trigger.appendChild(triggerIcon);
   trigger.appendChild(triggerDot);
+  trigger.appendChild(triggerUpdateGlyph);
   trigger.appendChild(triggerExpand);
   shadowRoot.appendChild(trigger);
 
@@ -71,8 +74,11 @@ export function buildHudHostShellSection(config: HudConfig) {
   header.title = 'Drag to move panel (double-click or Alt+Click to re-dock)';
   const title = createHudElement('div', 'hud-title', '⚡ Cloudflare Edge HUD');
   const updateCheckBtn = createHudElement('button', 'hud-header-icon', '⟳');
+  updateCheckBtn.type = 'button';
   updateCheckBtn.title = 'Check published userscript version';
+  updateCheckBtn.setAttribute('aria-label', 'Check published userscript version');
   const closeBtn = createHudElement('button', 'hud-close-btn', '×');
+  closeBtn.type = 'button';
   closeBtn.title = 'Close Panel';
   closeBtn.setAttribute('aria-label', 'Close Panel');
   header.appendChild(title);
@@ -90,7 +96,7 @@ export function buildHudHostShellSection(config: HudConfig) {
   body.appendChild(updateBanner);
 
   return {
-    host, shadowRoot, trigger, triggerDot, triggerBadge, panel, header, title,
+    host, shadowRoot, trigger, triggerDot, triggerUpdateGlyph, triggerBadge, panel, header, title,
     updateCheckBtn, updateBanner, updateBannerText, updateBannerBtn, closeBtn, body, initialFullRepo,
   };
 }

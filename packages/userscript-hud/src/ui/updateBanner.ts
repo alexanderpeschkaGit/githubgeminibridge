@@ -3,13 +3,17 @@ import {
   buildUpdateUrl,
   checkForScriptUpdate,
   compareVersions,
+  evaluateUpdateState,
+  getCachedLatestVersion,
   getLastExecutedVersion,
   isLegacyV2Running,
+  setCachedLatestVersion,
   setLastExecutedVersion,
 } from '../services/updateChecker';
 import { getRunningScriptVersion } from '../services/runtimeInfo';
 
 const TRANSIENT_MESSAGE_MS = 6_000;
+const TRIGGER_UPDATE_SUFFIX_RX = /\s*—\s*⬆ Update v[^\s]+ available$/;
 
 type BannerTone = 'update' | 'ok' | 'error';
 
@@ -26,18 +30,45 @@ export interface HudUpdateBannerDeps {
   check?: typeof checkForScriptUpdate;
   getLastVersion?: typeof getLastExecutedVersion;
   setLastVersion?: typeof setLastExecutedVersion;
+  getCachedLatest?: typeof getCachedLatestVersion;
+  setCachedLatest?: typeof setCachedLatestVersion;
   getRunningVersion?: typeof getRunningScriptVersion;
   reload?: () => void;
 }
 
+function toggleElementClass(
+  el: { className?: string; classList?: DOMTokenList } | null | undefined,
+  className: string,
+  enabled: boolean
+): void {
+  if (!el) return;
+  if (el.classList && typeof el.classList.toggle === 'function') {
+    el.classList.toggle(className, enabled);
+    return;
+  }
+  const tokens = (el.className || '').split(/\s+/).filter(Boolean);
+  const exists = tokens.includes(className);
+  if (enabled && !exists) {
+    tokens.push(className);
+  } else if (!enabled && exists) {
+    const idx = tokens.indexOf(className);
+    if (idx >= 0) tokens.splice(idx, 1);
+  }
+  el.className = tokens.join(' ');
+}
+
 /**
- * Surfaces the self-update state inside the panel. The raw-URL button only opens
- * Tampermonkey's install page — updates are never triggered programmatically.
+ * Surfaces the self-update state inside the panel AND lights up both the header
+ * update button and collapsed floating trigger whenever a newer release is waiting.
+ * The raw-URL button only opens Tampermonkey's install page — updates are never
+ * triggered programmatically.
  */
 export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDeps = {}): void {
   const check = deps.check ?? checkForScriptUpdate;
   const getLastVersion = deps.getLastVersion ?? getLastExecutedVersion;
   const setLastVersion = deps.setLastVersion ?? setLastExecutedVersion;
+  const getCachedLatest = deps.getCachedLatest ?? getCachedLatestVersion;
+  const setCachedLatest = deps.setCachedLatest ?? setCachedLatestVersion;
   const getRunningVersion = deps.getRunningVersion ?? getRunningScriptVersion;
   const reload =
     deps.reload ??
@@ -61,12 +92,45 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   let installVersion = '';
 
   const runningVersion = (getRunningVersion() || '').trim();
-  if (runningVersion) {
-    dom.updateCheckBtn.title = `Check published userscript version (running v${runningVersion})`;
-  }
+  const baseHeaderTitle = runningVersion
+    ? `Check published userscript version (running v${runningVersion})`
+    : 'Check published userscript version';
+  dom.updateCheckBtn.title = baseHeaderTitle;
+
   // The panel stylesheet starts the banner hidden; keep that state explicit so a
   // silent background check never leaves a visible empty banner behind.
   dom.updateBanner.style.display = 'none';
+
+  const setUpdateWaitingIndicator = (latestVersion: string | null) => {
+    const waiting = (latestVersion || '').trim();
+    const hasWaiting = Boolean(waiting);
+
+    toggleElementClass(dom.updateCheckBtn, 'has-update', hasWaiting);
+    dom.updateCheckBtn.title = hasWaiting
+      ? `Update available: v${waiting}${runningVersion ? ` (running v${runningVersion})` : ''} — click to install or re-check`
+      : baseHeaderTitle;
+    dom.updateCheckBtn.setAttribute?.(
+      'aria-label',
+      hasWaiting ? `Update available: v${waiting}` : 'Check published userscript version'
+    );
+
+    if (dom.trigger) {
+      toggleElementClass(dom.trigger, 'has-update', hasWaiting);
+      if (hasWaiting) {
+        dom.trigger.setAttribute?.('data-update-version', waiting);
+      } else {
+        dom.trigger.removeAttribute?.('data-update-version');
+      }
+      const cleanBaseTitle = (dom.trigger.title || 'Gemini Edge HUD').replace(TRIGGER_UPDATE_SUFFIX_RX, '').trim();
+      dom.trigger.title = hasWaiting
+        ? `${cleanBaseTitle} — ⬆ Update v${waiting} available`
+        : cleanBaseTitle;
+      dom.trigger.setAttribute?.(
+        'aria-label',
+        hasWaiting ? `Toggle Gemini Edge HUD (update v${waiting} available)` : 'Toggle Gemini Edge HUD'
+      );
+    }
+  };
 
   let dismissBtn: HTMLButtonElement | null = null;
   if (typeof document !== 'undefined' && typeof dom.updateBanner?.appendChild === 'function') {
@@ -128,6 +192,20 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     }
   };
 
+  const showAvailableUpdate = (currentVer: string, latestVer: string) => {
+    setUpdateWaitingIndicator(latestVer);
+    show(
+      `⬆ HUD v${latestVer} is available (running v${currentVer}).`,
+      'update',
+      {
+        label: `⬆ Install v${latestVer}`,
+        url: buildUpdateUrl(latestVer),
+        version: latestVer,
+      },
+      true
+    );
+  };
+
   dom.updateBannerBtn.addEventListener('click', () => {
     if (currentAction?.onClick) {
       currentAction.onClick();
@@ -162,10 +240,10 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     );
   });
 
-  const runCheck = async (force: boolean) => {
+  const runCheck = async (force: boolean, startup: boolean = false) => {
     dom.updateCheckBtn.disabled = true;
     try {
-      const info = await check({ force });
+      const info = await check(startup ? { force, startup: true } : { force });
       if (!info) return; // throttled background check
 
       if (!info.currentVersion) {
@@ -181,20 +259,14 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
       }
 
       if (info.hasUpdate) {
-        show(
-          `⬆ HUD v${info.latestVersion} is available (running v${info.currentVersion}).`,
-          'update',
-          {
-            label: `⬆ Install v${info.latestVersion}`,
-            url: buildUpdateUrl(info.latestVersion),
-            version: info.latestVersion,
-          },
-          true
-        );
-      } else if (force) {
-        // A manual "up to date" stays a toast: a sticky all-clear banner would
-        // outlive its usefulness and just sit in the panel.
-        show(`✅ HUD is up to date (v${info.currentVersion}).`, 'ok');
+        showAvailableUpdate(info.currentVersion, info.latestVersion);
+      } else {
+        setUpdateWaitingIndicator(null);
+        if (force) {
+          // A manual "up to date" stays a toast: a sticky all-clear banner would
+          // outlive its usefulness and just sit in the panel.
+          show(`✅ HUD is up to date (v${info.currentVersion}).`, 'ok');
+        }
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -224,8 +296,22 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
         show(`✅ Updated to v${runningVersion}.`, 'ok');
       }
     }
+
+    // Immediate zero-latency hydration: if a newer published version was already
+    // discovered earlier, light up the header button and floating trigger right away.
+    const cachedLatest = (getCachedLatest() || '').trim();
+    if (cachedLatest) {
+      const cachedState = evaluateUpdateState(runningVersion, cachedLatest);
+      if (cachedState.hasUpdate) {
+        showAvailableUpdate(cachedState.currentVersion, cachedState.latestVersion);
+      } else {
+        setCachedLatest('');
+        setUpdateWaitingIndicator(null);
+      }
+    }
   }
 
-  // Throttled background check (once per 6h); manual checks always bypass it.
-  void runCheck(false);
+  // Live startup check on every page load (bypasses 6h throttle, stays silent on
+  // offline errors and up-to-date responses).
+  void runCheck(false, true);
 }

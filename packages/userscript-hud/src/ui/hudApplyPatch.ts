@@ -26,6 +26,10 @@ import {
   handleConflictOrError,
   handlePreflightFailure,
 } from './hudPatchStatus';
+import {
+  capturePreApplyBranchOid,
+  recordCommittedApplyInHistory,
+} from './hudHistoryAction';
 
 export interface HudApplyPatchDeps {
   config: HudConfig;
@@ -104,6 +108,7 @@ export async function applyHudPatch(
     await ensureSourceHeadOid(config, state, updateState, patch.commitMessage);
 
     if (state.headOid) {
+      const preApplyOid = capturePreApplyBranchOid(config, state);
       const patchReq = buildWorkerPatchRequest(config, state, effectivePayload);
 
       const res = await requestWorkerPatch(config, patchReq);
@@ -112,6 +117,13 @@ export async function applyHudPatch(
           recordFromConfig(config);
           refreshRepoHistorySelectNow();
         } catch {}
+        recordCommittedApplyInHistory(
+          config,
+          res,
+          preApplyOid,
+          effectivePayload.commitMessage || patch.commitMessage,
+          effectivePayload.patches.length
+        );
         state.harvestedPatches = removeHarvestedPatch(state.harvestedPatches, patch.id);
         applyPatchResponseOids(config, state, res);
         const branchLabel = res.targetBranch || config.branch;
@@ -244,8 +256,10 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
     }
 
     let workerRes: WorkerPatchResponse | undefined;
+    let preApplyBatchOid = '';
     if (partition.validBatch) {
       await ensureSourceHeadOid(deps.config, deps.state, deps.updateState);
+      preApplyBatchOid = capturePreApplyBranchOid(deps.config, deps.state);
 
       const effectiveDryRun = deps.dryRun || partition.localErrors.length > 0;
       const patchReq = buildWorkerPatchRequest(deps.config, deps.state, partition.validBatch.payload, effectiveDryRun);
@@ -355,6 +369,15 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         recordFromConfig(deps.config);
         refreshRepoHistorySelectNow();
       } catch {}
+      if (workerRes.status === 'COMMITTED') {
+        recordCommittedApplyInHistory(
+          deps.config,
+          workerRes,
+          preApplyBatchOid,
+          partition.validBatch?.commitMessage || queue[0]?.commitMessage || `Apply ${totalSnippets} snippet(s)`,
+          targetFiles.length
+        );
+      }
       deps.state.harvestedPatches = deps.state.harvestedPatches.filter((p) => p.reviewStatus === 'revision-pending');
       applyPatchResponseOids(deps.config, deps.state, workerRes);
       const branchLabel = workerRes.targetBranch || deps.config.targetBranch?.trim() || deps.config.branch;

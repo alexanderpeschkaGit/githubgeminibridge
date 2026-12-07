@@ -31,6 +31,20 @@ export const HUD_STYLES = `
     transform: translateY(-2px); box-shadow: 0 10px 28px rgba(56, 189, 248, 0.4);
     background: #0284c7; color: #ffffff;
   }
+  .hud-trigger.has-update {
+    border-color: #f59e0b;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6), 0 0 14px rgba(245, 158, 11, 0.55);
+  }
+  .hud-trigger.has-update .hud-trigger-dot.idle {
+    background: #f59e0b;
+  }
+  .hud-trigger-update-glyph {
+    display: none; color: #fcd34d; font-size: 11px; font-weight: 800; line-height: 1;
+    flex: 0 0 auto;
+  }
+  .hud-trigger.has-update .hud-trigger-update-glyph {
+    display: inline-flex; align-items: center;
+  }
   .hud-trigger-dot {
     width: 8px; height: 8px; border-radius: 999px; flex: 0 0 auto; background: #94a3b8;
   }
@@ -90,11 +104,32 @@ export const HUD_STYLES = `
   }
   .hud-close-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.1); }
   .hud-header-icon {
-    background: transparent; border: none; color: #94a3b8; font-size: 15px;
+    background: transparent; border: 1px solid transparent; color: #94a3b8; font-size: 15px;
     line-height: 1; cursor: pointer; padding: 4px 7px; border-radius: 6px;
+    transition: background 0.18s, color 0.18s, border-color 0.18s, box-shadow 0.18s;
   }
   .hud-header-icon:hover:not(:disabled) { color: #ffffff; background: rgba(255, 255, 255, 0.1); }
   .hud-header-icon:disabled { opacity: 0.45; cursor: progress; }
+  .hud-header-icon.has-update {
+    background: rgba(217, 119, 6, 0.24); color: #fcd34d; border-color: #f59e0b;
+    box-shadow: 0 0 10px rgba(245, 158, 11, 0.45);
+  }
+  .hud-header-icon.has-update:hover:not(:disabled) {
+    background: rgba(217, 119, 6, 0.42); color: #fef3c7; border-color: #fbbf24;
+    box-shadow: 0 0 14px rgba(245, 158, 11, 0.65);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    @keyframes hudUpdateGlow {
+      0%, 100% { box-shadow: 0 0 8px rgba(245, 158, 11, 0.35); }
+      50% { box-shadow: 0 0 15px rgba(245, 158, 11, 0.72); }
+    }
+    .hud-header-icon.has-update {
+      animation: hudUpdateGlow 2.4s ease-in-out infinite;
+    }
+    .hud-trigger.has-update {
+      animation: hudUpdateGlow 2.4s ease-in-out infinite;
+    }
+  }
   .hud-update-banner {
     display: none; align-items: center; justify-content: space-between; gap: 10px;
     padding: 8px 10px; border-radius: 8px; font-size: 11px; line-height: 1.4; border: 1px solid transparent;
@@ -249,6 +284,22 @@ export const HUD_STYLES = `
   .hud-patch-item-meta {
     display: flex; flex-direction: column; gap: 2px; overflow: hidden; flex: 1; min-width: 0;
   }
+  .hud-queue-header-wrap {
+    display: flex; flex-direction: column; gap: 6px; margin-top: 4px;
+  }
+  .hud-queue-title-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .hud-queue-history-meta {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums; font-size: 10px; color: #94a3b8; white-space: nowrap;
+  }
+  .hud-queue-actions-row {
+    display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+  }
+  .hud-btn-icon-sm {
+    padding: 3px 7px; font-size: 12px; line-height: 1.2; min-width: 26px; flex: 0 0 auto;
+  }
   .hud-patch-item-sub {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: #94a3b8;
   }
@@ -261,6 +312,7 @@ export interface HudDomElements {
   shadowRoot: ShadowRoot;
   trigger: HTMLDivElement;
   triggerDot: HTMLSpanElement;
+  triggerUpdateGlyph: HTMLSpanElement;
   triggerBadge: HTMLSpanElement;
   panel: HTMLDivElement;
   header: HTMLDivElement;
@@ -303,8 +355,11 @@ export interface HudDomElements {
   disableRepomixIgnoreCfCheck: HTMLInputElement;
   disableRepomixIgnoreCfLabel: HTMLLabelElement;
   retryIndicator: HTMLSpanElement;
+  queueHistoryMeta: HTMLSpanElement;
   checkAllBtn: HTMLButtonElement;
   applyAllBtn: HTMLButtonElement;
+  undoApplyBtn: HTMLButtonElement;
+  redoApplyBtn: HTMLButtonElement;
   clearQueueBtn: HTMLButtonElement;
   patchQueueEl: HTMLDivElement;
   emptyQueueMsg: HTMLDivElement;

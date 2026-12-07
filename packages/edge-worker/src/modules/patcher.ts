@@ -44,6 +44,7 @@ function mapPipelineOutcome(outcome: GitPipelineOutcome<WorkerPatchResponse>): W
     case 'COMMITTED':
       return {
         status: 'COMMITTED',
+        previousHeadOid: outcome.previousHeadOid,
         newHeadOid: outcome.newHeadOid,
         commitUrl: outcome.commitUrl,
         targetBranch: outcome.targetBranch,

@@ -11,6 +11,7 @@ import {
 } from '../services/patchReviewStore';
 import { activeQueue } from '../services/patchQueue';
 import { isMergeButtonEnabled } from './hudMixAction';
+import { syncHistoryButtons } from './hudHistoryAction';
 
 function formatCompactErrorText(err: LinterError): string {
   const loc = err.line ? (err.column ? `:${err.line}:${err.column}` : `:${err.line}`) : '';
@@ -60,9 +61,16 @@ export function renderHudState({
   if (dom.inputCombo) {
     dom.inputCombo.title = repoTip;
   }
-  dom.trigger.title = fullRepo
+  const baseTriggerTitle = fullRepo
     ? `Gemini Edge HUD (${fullRepo}${config.branch ? ` @ ${config.branch}` : ''})`
     : 'Gemini Edge HUD';
+  const waitingUpdateVersion =
+    typeof dom.trigger.getAttribute === 'function'
+      ? (dom.trigger.getAttribute('data-update-version') || '').trim()
+      : '';
+  dom.trigger.title = waitingUpdateVersion
+    ? `${baseTriggerTitle} — ⬆ Update v${waitingUpdateVersion} available`
+    : baseTriggerTitle;
 
   if (state.headOid) {
     dom.oidBadge.textContent = state.headOid;
@@ -196,6 +204,7 @@ export function renderHudState({
   dom.checkAllBtn.title = 'Check = this patch only (dry-run). Check All = complete queue including dependencies.';
   dom.applyAllBtn.disabled = activeCount === 0 || isBusy;
   dom.applyAllBtn.textContent = activeCount > 0 ? `⚡ Apply All (${activeCount})` : '⚡ Apply All';
+  syncHistoryButtons(dom, config, state);
   dom.clearQueueBtn.disabled = patchCount === 0 || isBusy;
 
   // Render Patch Queue

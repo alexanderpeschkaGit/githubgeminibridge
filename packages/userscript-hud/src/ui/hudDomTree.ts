@@ -122,32 +122,53 @@ export function buildHudMixTogglesAndQueueSection(body: HTMLElement, config: Hud
   ignoreTogglesRow.appendChild(disableRepomixIgnoreCfLabel);
   body.appendChild(ignoreTogglesRow);
 
-  // Patch Queue Header Row
-  const queueHeaderRow = createHudElement('div');
-  queueHeaderRow.style.cssText = 'display: flex; align-items: center; justify-content: space-between; margin-top: 4px;';
+  // Patch Queue Header Row (title + quiet history counter above single-line action toolbar)
+  const queueHeaderRow = createHudElement('div', 'hud-queue-header-wrap');
+  const queueTitleRow = createHudElement('div', 'hud-queue-title-row');
   const queueLabel = createHudElement('span', 'hud-label', 'Harvested Patches');
+  const queueHistoryMeta = createHudElement('span', 'hud-queue-history-meta', '');
+  queueHistoryMeta.style.display = 'none';
+  queueTitleRow.appendChild(queueLabel);
+  queueTitleRow.appendChild(queueHistoryMeta);
 
-  const queueActions = createHudElement('div');
-  queueActions.style.cssText = 'display: flex; gap: 6px;';
+  const queueActions = createHudElement('div', 'hud-queue-actions-row');
 
   const checkAllBtn = createHudElement('button', 'hud-btn hud-btn-secondary', '🔍 Check All');
-  checkAllBtn.style.cssText = 'padding: 3px 8px; font-size: 11px;';
+  checkAllBtn.type = 'button';
+  checkAllBtn.style.cssText = 'padding: 3px 8px; font-size: 11px; white-space: nowrap;';
   checkAllBtn.title = 'Run holistic preflight check on all queued snippets (dry-run)';
   checkAllBtn.setAttribute('aria-label', 'Check All (holistic dry-run)');
 
   const applyAllBtn = createHudElement('button', 'hud-btn hud-btn-primary', '⚡ Apply All');
-  applyAllBtn.style.cssText = 'padding: 3px 8px; font-size: 11px;';
+  applyAllBtn.type = 'button';
+  applyAllBtn.style.cssText = 'padding: 3px 8px; font-size: 11px; white-space: nowrap;';
   applyAllBtn.title = 'Validate and apply all queued patches as a batch';
   applyAllBtn.setAttribute('aria-label', 'Apply All');
 
-  const clearQueueBtn = createHudElement('button', 'hud-btn hud-btn-secondary', '🗑️ Clear Queue');
-  clearQueueBtn.style.cssText = 'padding: 3px 8px; font-size: 11px;';
+  const undoApplyBtn = createHudElement('button', 'hud-btn hud-btn-secondary hud-btn-icon-sm', '↩');
+  undoApplyBtn.type = 'button';
+  undoApplyBtn.disabled = true;
+  undoApplyBtn.title = 'Nothing to undo';
+  undoApplyBtn.setAttribute('aria-label', 'Undo last apply');
+
+  const redoApplyBtn = createHudElement('button', 'hud-btn hud-btn-secondary hud-btn-icon-sm', '↪');
+  redoApplyBtn.type = 'button';
+  redoApplyBtn.disabled = true;
+  redoApplyBtn.title = 'Nothing to redo';
+  redoApplyBtn.setAttribute('aria-label', 'Redo apply');
+
+  const clearQueueBtn = createHudElement('button', 'hud-btn hud-btn-secondary', '🗑️ Clear');
+  clearQueueBtn.type = 'button';
+  clearQueueBtn.style.cssText = 'padding: 3px 8px; font-size: 11px; white-space: nowrap; margin-left: auto;';
   clearQueueBtn.title = 'Clear all harvested patches from queue';
+  clearQueueBtn.setAttribute('aria-label', 'Clear Queue');
 
   queueActions.appendChild(checkAllBtn);
   queueActions.appendChild(applyAllBtn);
+  queueActions.appendChild(undoApplyBtn);
+  queueActions.appendChild(redoApplyBtn);
   queueActions.appendChild(clearQueueBtn);
-  queueHeaderRow.appendChild(queueLabel);
+  queueHeaderRow.appendChild(queueTitleRow);
   queueHeaderRow.appendChild(queueActions);
   body.appendChild(queueHeaderRow);
 
@@ -176,8 +197,11 @@ export function buildHudMixTogglesAndQueueSection(body: HTMLElement, config: Hud
     disableRepomixIgnoreCfCheck,
     disableRepomixIgnoreCfLabel,
     retryIndicator,
+    queueHistoryMeta,
     checkAllBtn,
     applyAllBtn,
+    undoApplyBtn,
+    redoApplyBtn,
     clearQueueBtn,
     patchQueueEl,
     emptyQueueMsg,
@@ -198,6 +222,7 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     shadowRoot: shell.shadowRoot,
     trigger: shell.trigger,
     triggerDot: shell.triggerDot,
+    triggerUpdateGlyph: shell.triggerUpdateGlyph,
     triggerBadge: shell.triggerBadge,
     panel: shell.panel,
     header: shell.header,

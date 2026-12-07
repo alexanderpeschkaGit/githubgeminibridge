@@ -177,6 +177,11 @@ const LOCAL_SUITES = [
     script: 'test-mix-scope-modes.mjs',
     finding: 'Explicit Only vs. Additive RepoMix scope checkboxes (2x2 onlyIncludePaths x onlyIncludeFiles) across normal & onlyLastCommits modes, Worker tar/diff filters, and HUD storage/bindings',
   },
+  {
+    id: 'apply-undo-redo-and-startup-update',
+    script: 'test-apply-undo-redo-and-startup-update.mjs',
+    finding: 'Hybrid Git Undo/Redo (/api/history ref rollback + protected-branch commit fallback), persisted per-repo/branch multi-step stack, and startup update lighting on header button and collapsed trigger',
+  },
 ];
 
 const SMOKE_SUITE = {
