@@ -5873,11 +5873,12 @@ var VALID_MERGE_BUMPS = [
   "none"
 ];
 var BUMP_TAG_MAP = {
-  patch: { tag: "[patch]", existingPattern: /\[(?:patch|bump:patch)\]/i },
-  minor: { tag: "[minor]", existingPattern: /\[(?:minor|bump:minor)\]/i },
-  major: { tag: "[major]", existingPattern: /\[(?:major|bump:major)\]/i },
-  none: { tag: "[no-bump]", existingPattern: /\[(?:no-bump|bump:none)\]/i }
+  patch: "[patch]",
+  minor: "[minor]",
+  major: "[major]",
+  none: "[no-bump]"
 };
+var ANY_BUMP_TAG_PATTERN = /\s*\[(?:no-bump|bump:none|major|bump:major|minor|bump:minor|patch|bump:patch)\]/gi;
 function validateMergeBump(raw) {
   if (raw === void 0 || raw === null || raw === "") {
     return { ok: true, bump: "auto" };
@@ -5902,7 +5903,8 @@ function validateMergeBump(raw) {
 }
 function resolveMergeCommitTitle(baseBranch, targetBranch, customTitle, bump = "auto") {
   const trimmedCustom = typeof customTitle === "string" ? customTitle.trim() : "";
-  const baseTitle = trimmedCustom || `Merge ${targetBranch} into ${baseBranch}`;
+  const fallbackTitle = `Merge ${targetBranch} into ${baseBranch}`;
+  const baseTitle = trimmedCustom || fallbackTitle;
   if (bump === "auto") {
     return {
       effectiveTitle: baseTitle,
@@ -5910,8 +5912,9 @@ function resolveMergeCommitTitle(baseBranch, targetBranch, customTitle, bump = "
       bumpTag: ""
     };
   }
-  const { tag, existingPattern } = BUMP_TAG_MAP[bump];
-  const effectiveTitle = existingPattern.test(baseTitle) ? baseTitle : `${baseTitle} ${tag}`;
+  const tag = BUMP_TAG_MAP[bump];
+  const strippedTitle = baseTitle.replace(ANY_BUMP_TAG_PATTERN, "").replace(/\s{2,}/g, " ").trim();
+  const effectiveTitle = `${strippedTitle || fallbackTitle} ${tag}`;
   return {
     effectiveTitle,
     commitTitle: effectiveTitle,
@@ -7279,7 +7282,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // shared/version.ts
-var BRIDGE_VERSION = "3.1.11";
+var BRIDGE_VERSION = "3.1.12";
 
 // packages/edge-worker/src/index.ts
 var CORS_HEADERS = {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.11
+// @version      3.1.12
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -2140,7 +2140,9 @@
       dom.repoInput.title = tip;
       dom.inputCombo.title = tip;
       const branchVal = dom.branchInput.value || config.branch;
-      dom.trigger.title = full ? `Gemini Edge HUD (${full}${branchVal ? ` @ ${branchVal}` : ""})` : "Gemini Edge HUD";
+      const baseTitle = full ? `Gemini Edge HUD (${full}${branchVal ? ` @ ${branchVal}` : ""})` : "Gemini Edge HUD";
+      const waiting = dom.trigger.getAttribute?.("data-update-version")?.trim() || "";
+      dom.trigger.title = waiting ? `${baseTitle} \u2014 \u2B06 Update v${waiting} available` : baseTitle;
     };
     dom.repoInput.onchange = () => {
       try {
@@ -2192,6 +2194,7 @@
         updateRepoTooltips();
       }
     };
+    dom.branchInput.addEventListener?.("input", updateRepoTooltips);
     dom.targetBranchInput.onchange = () => {
       try {
         const sanitized = sanitizeNoGithubPat(dom.targetBranchInput.value.trim(), "targetBranch");
@@ -3691,33 +3694,9 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       if (dom.mergeBumpSelect) {
         dom.mergeBumpSelect.disabled = !enabled;
       }
-      if (dom.targetBranchClearBtn) {
-        dom.targetBranchClearBtn.style.display = target ? "inline-flex" : "none";
-        dom.targetBranchClearBtn.disabled = state.status === "MIXING" || state.status === "PATCHING";
-      }
     };
     dom.branchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
     dom.targetBranchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
-    if (dom.targetBranchClearBtn) {
-      dom.targetBranchClearBtn.onclick = () => {
-        if (state.status === "MIXING" || state.status === "PATCHING") return;
-        config.targetBranch = "";
-        if (dom.targetBranchInput) {
-          dom.targetBranchInput.value = "";
-        }
-        clearTargetOidState(state);
-        try {
-          saveHudConfig({ targetBranch: "" });
-        } catch {
-        }
-        syncMergeBtnFromInputs();
-        updateState({
-          targetHeadOid: "",
-          targetHeadBranch: "",
-          statusMessage: `\u{1F9F9} Target Branch cleared \u2014 commits now target "${normalizeBranchForMergeUi(config.branch) || "main"}".`
-        });
-      };
-    }
     let isMerging = false;
     dom.mergeBranchBtn.onclick = async () => {
       if (isMerging || state.status === "MIXING" || state.status === "PATCHING") return;
@@ -5323,11 +5302,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         onMinimize();
       }
     };
-    const onDblClick = (e) => {
-      if (isInteractiveHeaderTarget(e.target, header)) return;
-      e.preventDefault();
-      resetToTriggerAnchor();
-    };
     const onResize = () => {
       if (panel.classList.contains("open") && loadPanelPosition() !== null) {
         syncPanelPosition(trigger, panel);
@@ -5338,7 +5312,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     header.addEventListener("pointerup", onPointerUp);
     header.addEventListener("pointercancel", onPointerCancel);
     header.addEventListener("click", onClick);
-    header.addEventListener("dblclick", onDblClick);
     if (typeof window !== "undefined") {
       window.addEventListener("resize", onResize);
     }
@@ -5352,7 +5325,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       header.removeEventListener("pointerup", onPointerUp);
       header.removeEventListener("pointercancel", onPointerCancel);
       header.removeEventListener("click", onClick);
-      header.removeEventListener("dblclick", onDblClick);
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", onResize);
       }
