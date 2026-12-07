@@ -56,6 +56,8 @@ export interface ShadowHudController {
   getHostElement?: () => HTMLDivElement;
 }
 
+let activePanelEscapeHandler: ((event: Event) => void) | null = null;
+
 export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => Promise<boolean>): ShadowHudController {
   if (typeof document === 'undefined') {
     throw new Error('mountShadowHud requires a DOM environment');
@@ -192,12 +194,32 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   const openPanel = () => {
     dom.panel.classList.add('open');
     dom.trigger.classList.add('expanded');
+    dom.trigger.setAttribute('aria-hidden', 'true');
+    dom.trigger.setAttribute('aria-expanded', 'true');
     syncPanelPosition(dom.trigger, dom.panel);
   };
   const closePanel = () => {
     dom.panel.classList.remove('open');
     dom.trigger.classList.remove('expanded');
+    dom.trigger.setAttribute('aria-hidden', 'false');
+    dom.trigger.setAttribute('aria-expanded', 'false');
   };
+
+  if (activePanelEscapeHandler && typeof document.removeEventListener === 'function') {
+    document.removeEventListener('keydown', activePanelEscapeHandler);
+    activePanelEscapeHandler = null;
+  }
+  const handlePanelEscape = (event: Event) => {
+    if ((event as KeyboardEvent).key !== 'Escape') return;
+    if (!dom.panel.classList.contains('open')) return;
+    if (dom.repoHistoryMenu.style.display !== 'none') return;
+    closePanel();
+  };
+  dom.shadowRoot.addEventListener?.('keydown', handlePanelEscape);
+  if (typeof document.addEventListener === 'function') {
+    activePanelEscapeHandler = handlePanelEscape;
+    document.addEventListener('keydown', handlePanelEscape);
+  }
 
   bindHudTriggerDrag({
     trigger: dom.trigger,

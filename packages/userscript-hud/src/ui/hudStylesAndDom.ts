@@ -13,14 +13,17 @@ export const HUD_STYLES = `
     border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 28px;
     padding: 6px 8px; font-size: 13px; font-weight: 700; cursor: grab;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); display: flex; align-items: center; gap: 6px;
-    user-select: none; touch-action: none; transition: transform 0.2s, box-shadow 0.2s, background 0.2s, padding 0.2s;
+    user-select: none; touch-action: none;
+    transition: transform 0.2s, box-shadow 0.2s, background 0.2s, padding 0.2s, opacity 0.15s ease, visibility 0.15s ease;
   }
   .hud-trigger.dragging {
     cursor: grabbing; transition: none;
   }
+  .hud-trigger.expanded {
+    opacity: 0; visibility: hidden; pointer-events: none;
+  }
   .hud-trigger:hover,
   .hud-trigger:focus-visible,
-  .hud-trigger.expanded,
   .hud-trigger.active-state {
     padding: 8px 14px; gap: 8px;
   }
@@ -45,7 +48,6 @@ export const HUD_STYLES = `
   }
   .hud-trigger:hover .hud-trigger-expand,
   .hud-trigger:focus-visible .hud-trigger-expand,
-  .hud-trigger.expanded .hud-trigger-expand,
   .hud-trigger.active-state .hud-trigger-expand {
     max-width: 240px; opacity: 1;
   }
@@ -69,8 +71,8 @@ export const HUD_STYLES = `
   .hud-panel.open { display: flex; }
   .hud-panel.dragging { transition: none; box-shadow: 0 24px 56px rgba(0, 0, 0, 0.85); }
   @keyframes hudFadeIn {
-    from { opacity: 0; transform: translateY(10px) scale(0.98); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
+    from { opacity: 0; transform: scale(0.97); }
+    to { opacity: 1; transform: scale(1); }
   }
   .hud-header {
     padding: 14px 18px; background: #1e293b; display: flex;

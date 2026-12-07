@@ -68,8 +68,8 @@ export function computePanelPosition(
   const triggerCenterY = triggerRect.top + triggerRect.height / 2;
   const isUpperHalf = triggerCenterY <= safeVH / 2;
   const rawTop = isUpperHalf
-    ? triggerRect.top + triggerRect.height + margin
-    : triggerRect.top - safePanelH - margin;
+    ? triggerRect.top
+    : triggerRect.top + triggerRect.height - safePanelH;
 
   const triggerCenterX = triggerRect.left + triggerRect.width / 2;
   const isLeftHalf = triggerCenterX < safeVW / 2;

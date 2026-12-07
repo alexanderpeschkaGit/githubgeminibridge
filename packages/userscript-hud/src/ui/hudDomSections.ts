@@ -49,6 +49,7 @@ export function buildHudHostShellSection(config: HudConfig) {
   trigger.tabIndex = 0;
   trigger.setAttribute('role', 'button');
   trigger.setAttribute('aria-label', 'Toggle Gemini Edge HUD');
+  trigger.setAttribute('aria-expanded', 'false');
   const initialFullRepo = formatFullRepoName(config.repo, config.owner);
   trigger.title = initialFullRepo
     ? `Gemini Edge HUD (${initialFullRepo}${config.branch ? ` @ ${config.branch}` : ''})`
@@ -73,6 +74,7 @@ export function buildHudHostShellSection(config: HudConfig) {
   updateCheckBtn.title = 'Check published userscript version';
   const closeBtn = createHudElement('button', 'hud-close-btn', '×');
   closeBtn.title = 'Close Panel';
+  closeBtn.setAttribute('aria-label', 'Close Panel');
   header.appendChild(title);
   header.appendChild(updateCheckBtn);
   header.appendChild(closeBtn);

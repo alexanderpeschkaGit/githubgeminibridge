@@ -5,8 +5,8 @@
  * Asserts:
  * 1. Geometry helpers (`clampTriggerPosition`, `computePanelPosition`):
  *    - Clamps coordinates inside [margin, viewport - size - margin], handles narrow viewports and non-finite inputs.
- *    - Anchors `.hud-panel` below trigger in upper viewport half and above trigger in lower viewport half,
- *      with horizontal clamping so the 440px drawer never clips off-screen.
+ *    - Anchors `.hud-panel` seamlessly at the trigger's corner (top-aligned in upper viewport half,
+ *      bottom-aligned in lower viewport half) with horizontal clamping so the 440px drawer never clips off-screen.
  * 2. Persistence (`hud_trigger_pos` via `storage.ts`):
  *    - Round-trip save/load with rounding, malformed JSON fallback to null, and clearing via null.
  * 3. Pointer-Event drag-vs-click & resize behavior (`bindHudTriggerDrag`):
@@ -239,6 +239,7 @@ globalThis.window = {
   },
 };
 
+const documentListeners = new Map();
 globalThis.document = {
   body: new FakeElement('body'),
   createElement(tag) {
@@ -246,6 +247,18 @@ globalThis.document = {
   },
   getElementById() {
     return null;
+  },
+  addEventListener(t, f) {
+    const arr = documentListeners.get(t) || [];
+    arr.push(f);
+    documentListeners.set(t, arr);
+  },
+  removeEventListener(t, f) {
+    const arr = documentListeners.get(t) || [];
+    documentListeners.set(t, arr.filter((x) => x !== f));
+  },
+  dispatchEvent(e) {
+    for (const f of documentListeners.get(e.type) || []) f(e);
   },
 };
 
@@ -311,9 +324,9 @@ assert.deepEqual(clampTriggerPosition(Number.NaN, Number.POSITIVE_INFINITY, 0, -
 });
 console.log('PASS: clampTriggerPosition enforces viewport margins and handles narrow/non-finite inputs');
 
-// 1.2: computePanelPosition (upper-half opens below, lower-half opens above, horizontal clamp)
+// 1.2: computePanelPosition (upper-half aligns top, lower-half aligns bottom, horizontal clamp)
 {
-  // Upper-right trigger (default dock area): centerY = 90 <= 400 -> opens below; right-aligned & clamped
+  // Upper-right trigger (default dock area): centerY = 90 <= 400 -> top-aligned at trigger top; right-aligned & clamped
   const upperRight = computePanelPosition(
     { left: 1228, top: 72, width: 36, height: 36 },
     440,
@@ -321,10 +334,10 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
     1280,
     800
   );
-  assert.equal(upperRight.top, 72 + 36 + 8, 'upper-half trigger opens panel below trigger');
+  assert.equal(upperRight.top, 72, 'upper-half trigger unfolds panel seamlessly at trigger top');
   assert.equal(upperRight.left, 1228 + 36 - 440, 'right-half trigger right-aligns panel with trigger');
 
-  // Lower-right trigger: centerY = 718 > 400 -> opens above
+  // Lower-right trigger: centerY = 718 > 400 -> bottom-aligned with trigger bottom edge
   const lowerRight = computePanelPosition(
     { left: 1200, top: 700, width: 36, height: 36 },
     440,
@@ -332,10 +345,10 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
     1280,
     800
   );
-  assert.equal(lowerRight.top, 700 - 480 - 8, 'lower-half trigger opens panel above trigger');
+  assert.equal(lowerRight.top, 700 + 36 - 480, 'lower-half trigger unfolds panel upward from trigger bottom edge');
   assert.equal(lowerRight.left, 1200 + 36 - 440);
 
-  // Upper-left trigger near left edge -> left-aligned, clamped to margin
+  // Upper-left trigger near left edge -> left-aligned, top-aligned at trigger top
   const upperLeft = computePanelPosition(
     { left: 10, top: 20, width: 36, height: 36 },
     440,
@@ -344,7 +357,7 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
     800
   );
   assert.equal(upperLeft.left, 10);
-  assert.equal(upperLeft.top, 20 + 36 + 8);
+  assert.equal(upperLeft.top, 20);
 
   // Narrow viewport (380px wide < 440px panel): horizontal clamp keeps left = margin (8)
   const narrow = computePanelPosition(
@@ -355,8 +368,8 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
     700
   );
   assert.equal(narrow.left, 8, 'narrow viewport clamps panel left to margin instead of negative');
-  assert.equal(narrow.top, 60 + 36 + 8);
-  console.log('PASS: computePanelPosition flips upper/lower half and clamps horizontally on narrow viewports');
+  assert.equal(narrow.top, 60);
+  console.log('PASS: computePanelPosition unfolds seamlessly at trigger corner and clamps horizontally on narrow viewports');
 }
 
 // ============================================================================
@@ -451,8 +464,8 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   assert.equal(trigger.style.left, '196px');
   assert.equal(trigger.style.top, '116px');
   assert.deepEqual(loadTriggerPosition(), { left: 196, top: 116 }, 'drag release persists hud_trigger_pos');
-  // Panel is open and trigger is now in upper-left half (centerY = 134 <= 400) -> opens below
-  assert.equal(panel.style.top, `${116 + 36 + 8}px`, 'open panel follows dragged trigger below');
+  // Panel is open and trigger is now in upper-left half (centerY = 134 <= 400) -> aligns at trigger top-left
+  assert.equal(panel.style.top, '116px', 'open panel follows dragged trigger seamlessly at top');
   assert.equal(panel.style.left, '196px');
 
   // Trailing click after drag must be suppressed
@@ -520,6 +533,11 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   // 4.1: CSS assertions
   assert.match(HUD_STYLES, /\.hud-trigger\s*\{[^}]*top:\s*72px;\s*right:\s*16px;/, 'default trigger dock is top: 72px; right: 16px;');
   assert.match(HUD_STYLES, /\.hud-trigger\.dragging\s*\{[^}]*cursor:\s*grabbing;/, '.hud-trigger.dragging style exists');
+  assert.match(
+    HUD_STYLES,
+    /\.hud-trigger\.expanded\s*\{[^}]*opacity:\s*0;\s*visibility:\s*hidden;\s*pointer-events:\s*none;/,
+    '.hud-trigger.expanded hides trigger via opacity/visibility/pointer-events without display:none'
+  );
   assert.match(HUD_STYLES, /\.hud-panel\.dragging\s*\{[^}]*transition:\s*none;/, '.hud-panel.dragging disables transition');
   assert.match(HUD_STYLES, /\.hud-header\s*\{[^}]*cursor:\s*grab;[^}]*touch-action:\s*none;/, '.hud-header has grab cursor and touch-action: none');
   assert.match(HUD_STYLES, /\.hud-panel\.dragging\s+\.hud-header\s*\{[^}]*cursor:\s*grabbing;/, '.hud-panel.dragging .hud-header switches to grabbing');
@@ -710,7 +728,7 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   header.dispatchEvent(dbl);
   assert.equal(loadPanelPosition(), null, 'dblclick on header clears hud_panel_pos');
   assert.equal(panel.style.left, `${1228 + 36 - 440}px`, 'dblclick re-anchors panel to trigger');
-  assert.equal(panel.style.top, `${72 + 36 + 8}px`);
+  assert.equal(panel.style.top, '72px');
 
   // 5.6: Dragging trigger clears custom hud_panel_pos so open panel follows trigger again
   const hdrDown2 = new FakeEvent('pointerdown', { pointerId: 12, clientX: 900, clientY: 130 });
@@ -729,6 +747,50 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   unbindPanel();
   unbindTrigger();
   console.log('PASS: bindHudPanelDrag supports header dragging, button-click protection, persistence, resize clamp, and re-dock reset');
+}
+
+// ============================================================================
+// 6. mountShadowHud: Hidden Expanded Trigger, ARIA Sync & Escape Key Close
+// ============================================================================
+{
+  gmStore.clear();
+  globalThis.window.innerWidth = 1280;
+  globalThis.window.innerHeight = 800;
+
+  const shadowHudUrl = await bundleModule('packages/userscript-hud/src/ui/shadowHud.ts');
+  const { mountShadowHud } = await import(shadowHudUrl);
+  const controller = mountShadowHud();
+  const host = controller.getHostElement();
+  const trigger = host.shadowRoot.querySelector('.hud-trigger');
+  const panel = host.shadowRoot.querySelector('.hud-panel');
+  const repoMenu = host.shadowRoot.querySelector('.hud-repo-menu');
+
+  assert.equal(trigger.classList.contains('expanded'), false, 'trigger starts collapsed');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false', 'trigger starts aria-expanded="false"');
+  assert.equal(panel.classList.contains('open'), false, 'panel starts closed');
+
+  // Opening panel hides trigger via .expanded + aria-hidden="true" and anchors seamlessly
+  controller.openPanel();
+  assert.equal(panel.classList.contains('open'), true, 'openPanel opens panel');
+  assert.equal(trigger.classList.contains('expanded'), true, 'openPanel marks trigger expanded (hidden)');
+  assert.equal(trigger.getAttribute('aria-hidden'), 'true', 'openPanel sets aria-hidden="true" on trigger');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true', 'openPanel sets aria-expanded="true" on trigger');
+  assert.equal(panel.style.top, '72px', 'openPanel unfolds panel seamlessly at trigger top');
+
+  // Escape closes open repo history menu first without closing the HUD panel
+  repoMenu.style.display = 'flex';
+  globalThis.document.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+  assert.equal(repoMenu.style.display, 'none', 'first Escape closes repo history dropdown');
+  assert.equal(panel.classList.contains('open'), true, 'first Escape keeps HUD panel open while dropdown was open');
+
+  // Second Escape (with dropdown closed) closes HUD panel and restores trigger
+  globalThis.document.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
+  assert.equal(panel.classList.contains('open'), false, 'second Escape closes HUD panel');
+  assert.equal(trigger.classList.contains('expanded'), false, 'closing panel restores visible trigger');
+  assert.equal(trigger.getAttribute('aria-hidden'), 'false', 'closing panel sets aria-hidden="false" on trigger');
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false', 'closing panel sets aria-expanded="false" on trigger');
+
+  console.log('PASS: mountShadowHud hides expanded trigger, syncs ARIA, and handles layered Escape close');
 }
 
 console.log('HUD trigger drag & anchoring suite: PASS');
