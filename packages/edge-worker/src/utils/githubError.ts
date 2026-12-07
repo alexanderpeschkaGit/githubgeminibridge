@@ -120,6 +120,11 @@ export function buildWorkflowAuthFixHint(repo?: string): string {
   return ` [Actionable Fix: Modifying ".github/workflows/*" requires the "Workflows: Read and write" repository permission (Fine-grained PAT) or the "workflow" scope (Classic PAT) in addition to "Contents: Read and write" on the Worker's GITHUB_PAT / GITHUB_TOKEN${repoLabel}.]`;
 }
 
+export function buildPullRequestAuthFixHint(repo?: string): string {
+  const repoLabel = repo ? ` for "${repo}"` : '';
+  return ` [Actionable Fix: Creating or merging Pull Requests requires "Pull requests: Read and write" permission (Fine-grained PAT) or the "repo" scope (Classic PAT) on the Worker's GITHUB_PAT / GITHUB_TOKEN${repoLabel}.]`;
+}
+
 export function isRateLimitBody(body: string): boolean {
   return RATE_LIMIT_PATTERN.test(body);
 }
@@ -233,7 +238,12 @@ export function classifyGitHubError(
 
   // 6. Authentication / Fine-Grained PAT Permission Scope
   if (isAuthForbidden) {
-    const hint = buildAuthFixHint(context?.repo);
+    const isPullRequestOp =
+      context?.operation === 'pull_request' ||
+      /GitHub REST (?:create PR|merge PR|list pulls) HTTP error (?:401|403)/i.test(rawMessage);
+    const hint = isPullRequestOp
+      ? buildPullRequestAuthFixHint(context?.repo)
+      : buildAuthFixHint(context?.repo);
     return {
       code: 'AUTH_FORBIDDEN',
       httpStatus: /HTTP error 401|Bad credentials/i.test(rawMessage) ? 401 : 403,

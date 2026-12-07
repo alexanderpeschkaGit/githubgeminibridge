@@ -228,12 +228,42 @@ export interface WorkerMergeResponse {
     | 'GIT_CONFLICT'
     | 'NO_CHANGES_NEEDED'
     | 'ERROR';
+  mergeMethod?: 'pr_squash' | 'direct_squash';
   mergeCommitOid?: string;
   pullRequestNumber?: number;
   pullRequestUrl?: string;
   forbiddenFiles?: string[];
   changedFileCount?: number;
   branchDeleted?: boolean;
+  errorMessage?: string;
+}
+
+// ==========================================
+// 3d. RELEASE & DEPLOY STATUS (/api/release-status)
+// ==========================================
+export interface WorkerReleaseStatusRequest {
+  repo: string;
+  branch?: string;        // Default: 'main'
+  workflowFile?: string;  // Default: 'release-and-deploy.yml'
+  headSha?: string;       // Optional 40-char commit SHA to match the triggered run
+}
+
+export interface WorkflowRunSummary {
+  id: number;
+  status: string;
+  conclusion: string | null;
+  headSha: string;
+  htmlUrl: string;
+  createdAt?: string;
+  updatedAt?: string;
+  failedStepName?: string;
+}
+
+export interface WorkerReleaseStatusResponse {
+  status: 'OK' | 'ERROR';
+  workerVersion: string;
+  actionsAccess?: 'ok' | 'public_fallback' | 'unavailable';
+  run?: WorkflowRunSummary | null;
   errorMessage?: string;
 }
 
