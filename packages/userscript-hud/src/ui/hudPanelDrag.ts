@@ -16,6 +16,7 @@ export interface BindHudPanelDragOptions {
   header: HTMLElement;
   trigger: HTMLElement;
   panel: HTMLElement;
+  onMinimize?: () => void;
 }
 
 function getViewportSize() {
@@ -151,6 +152,7 @@ export function bindHudPanelDrag({
   header,
   trigger,
   panel,
+  onMinimize,
 }: BindHudPanelDragOptions): () => void {
   const applyClamped = (x: number, y: number): TriggerPosition => {
     const vp = getViewportSize();
@@ -237,9 +239,14 @@ export function bindHudPanelDrag({
       return;
     }
 
-    if (!isCancel && e.altKey && !isInteractiveHeaderTarget(e.target, header)) {
-      scheduleClickSuppression();
-      resetToTriggerAnchor();
+    if (!isCancel && !isInteractiveHeaderTarget(e.target, header)) {
+      if (e.altKey) {
+        scheduleClickSuppression();
+        resetToTriggerAnchor();
+      } else if (onMinimize) {
+        scheduleClickSuppression();
+        onMinimize();
+      }
     }
   };
 
@@ -257,9 +264,15 @@ export function bindHudPanelDrag({
       e.stopPropagation();
       return;
     }
-    if (e.altKey && !isInteractiveHeaderTarget(e.target, header)) {
+    if (isInteractiveHeaderTarget(e.target, header)) return;
+    if (e.altKey) {
       e.preventDefault();
       resetToTriggerAnchor();
+      return;
+    }
+    if (onMinimize) {
+      e.preventDefault();
+      onMinimize();
     }
   };
 

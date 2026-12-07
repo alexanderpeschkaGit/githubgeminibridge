@@ -71,7 +71,7 @@ export function buildHudHostShellSection(config: HudConfig) {
 
   const panel = createHudElement('div', 'hud-panel');
   const header = createHudElement('div', 'hud-header');
-  header.title = 'Drag to move panel (double-click or Alt+Click to re-dock)';
+  header.title = 'Click to minimize panel, drag to move (Alt+Click to re-dock)';
   const title = createHudElement('div', 'hud-title', '⚡ Cloudflare Edge HUD');
   const updateCheckBtn = createHudElement('button', 'hud-header-icon', '⟳');
   updateCheckBtn.type = 'button';

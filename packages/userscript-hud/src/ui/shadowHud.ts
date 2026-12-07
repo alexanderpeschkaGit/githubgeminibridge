@@ -239,6 +239,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     header: dom.header,
     trigger: dom.trigger,
     panel: dom.panel,
+    onMinimize: closePanel,
   });
   dom.closeBtn.onclick = closePanel;
 

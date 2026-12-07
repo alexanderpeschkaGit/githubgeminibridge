@@ -746,7 +746,81 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
 
   unbindPanel();
   unbindTrigger();
-  console.log('PASS: bindHudPanelDrag supports header dragging, button-click protection, persistence, resize clamp, and re-dock reset');
+
+  // 5.7: Header click minimizes panel (excluding interactive buttons, drag, and Alt+Click)
+  let minimizeCalls = 0;
+  const headerMin = new FakeElement('div');
+  headerMin.className = 'hud-header';
+  const titleMin = new FakeElement('div');
+  const titleTextMin = new FakeElement('span');
+  titleMin.appendChild(titleTextMin);
+  const updateBtnMin = new FakeElement('button');
+  const updateIconMin = new FakeElement('span');
+  updateBtnMin.appendChild(updateIconMin);
+  const closeBtnMin = new FakeElement('button');
+  headerMin.appendChild(titleMin);
+  headerMin.appendChild(updateBtnMin);
+  headerMin.appendChild(closeBtnMin);
+  panel.appendChild(headerMin);
+
+  const unbindMin = bindHudPanelDrag({
+    header: headerMin,
+    trigger,
+    panel,
+    onMinimize: () => { minimizeCalls += 1; },
+  });
+
+  // Pointerdown + pointerup + trailing click on title fires onMinimize exactly once
+  const minDown = new FakeEvent('pointerdown', { pointerId: 20, clientX: 900, clientY: 130 });
+  minDown.target = titleTextMin;
+  headerMin.dispatchEvent(minDown);
+  const minUp = new FakeEvent('pointerup', { pointerId: 20, clientX: 901, clientY: 131 });
+  minUp.target = titleTextMin;
+  headerMin.dispatchEvent(minUp);
+  const minClick = new FakeEvent('click');
+  minClick.target = titleTextMin;
+  headerMin.dispatchEvent(minClick);
+  assert.equal(minimizeCalls, 1, 'clicking header title minimizes once even with trailing click');
+
+  // Direct click on empty header area without pointerup also minimizes
+  const directClick = new FakeEvent('click');
+  directClick.target = headerMin;
+  headerMin.dispatchEvent(directClick);
+  assert.equal(minimizeCalls, 2, 'direct click on header empty area invokes onMinimize');
+
+  // Dragging > 5px moves panel without minimizing
+  const dragDown = new FakeEvent('pointerdown', { pointerId: 21, clientX: 900, clientY: 130 });
+  dragDown.target = headerMin;
+  headerMin.dispatchEvent(dragDown);
+  headerMin.dispatchEvent(new FakeEvent('pointermove', { pointerId: 21, clientX: 800, clientY: 160 }));
+  const dragUp = new FakeEvent('pointerup', { pointerId: 21, clientX: 800, clientY: 160 });
+  dragUp.target = headerMin;
+  headerMin.dispatchEvent(dragUp);
+  const dragClick = new FakeEvent('click');
+  dragClick.target = headerMin;
+  headerMin.dispatchEvent(dragClick);
+  assert.equal(minimizeCalls, 2, 'dragging header must not trigger onMinimize');
+
+  // Clicking update button (or its child) inside header must NOT minimize
+  const updDown = new FakeEvent('pointerdown', { pointerId: 22, clientX: 1180, clientY: 130 });
+  updDown.target = updateIconMin;
+  headerMin.dispatchEvent(updDown);
+  const updUp = new FakeEvent('pointerup', { pointerId: 22, clientX: 1180, clientY: 130 });
+  updUp.target = updateIconMin;
+  headerMin.dispatchEvent(updUp);
+  const updClick = new FakeEvent('click');
+  updClick.target = updateIconMin;
+  headerMin.dispatchEvent(updClick);
+  assert.equal(minimizeCalls, 2, 'clicking update button in header must not minimize panel');
+
+  // Alt+Click on header re-docks without minimizing
+  const altClick = new FakeEvent('click', { altKey: true });
+  altClick.target = titleMin;
+  headerMin.dispatchEvent(altClick);
+  assert.equal(minimizeCalls, 2, 'Alt+Click on header re-docks without minimizing');
+
+  unbindMin();
+  console.log('PASS: bindHudPanelDrag supports header dragging, click-to-minimize, button-click protection, persistence, resize clamp, and re-dock reset');
 }
 
 // ============================================================================
@@ -763,6 +837,9 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   const host = controller.getHostElement();
   const trigger = host.shadowRoot.querySelector('.hud-trigger');
   const panel = host.shadowRoot.querySelector('.hud-panel');
+  const header = host.shadowRoot.querySelector('.hud-header');
+  const title = host.shadowRoot.querySelector('.hud-title');
+  const updateCheckBtn = host.shadowRoot.querySelector('.hud-header-icon');
   const repoMenu = host.shadowRoot.querySelector('.hud-repo-menu');
 
   assert.equal(trigger.classList.contains('expanded'), false, 'trigger starts collapsed');
@@ -777,6 +854,23 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   assert.equal(trigger.getAttribute('aria-expanded'), 'true', 'openPanel sets aria-expanded="true" on trigger');
   assert.equal(panel.style.top, '72px', 'openPanel unfolds panel seamlessly at trigger top');
 
+  // Clicking the update button inside the header keeps the panel open
+  const updateClick = new FakeEvent('click');
+  updateClick.target = updateCheckBtn;
+  header.dispatchEvent(updateClick);
+  assert.equal(panel.classList.contains('open'), true, 'clicking update button in header keeps panel open');
+
+  // Clicking the header title area minimizes the panel and restores the trigger
+  const headerClick = new FakeEvent('click');
+  headerClick.target = title;
+  header.dispatchEvent(headerClick);
+  assert.equal(panel.classList.contains('open'), false, 'clicking header title minimizes HUD panel');
+  assert.equal(trigger.classList.contains('expanded'), false, 'minimizing via header restores visible trigger');
+
+  // Re-open for Escape key layering assertions
+  controller.openPanel();
+  assert.equal(panel.classList.contains('open'), true, 'panel re-opens for Escape assertions');
+
   // Escape closes open repo history menu first without closing the HUD panel
   repoMenu.style.display = 'flex';
   globalThis.document.dispatchEvent(new FakeEvent('keydown', { key: 'Escape' }));
@@ -790,7 +884,7 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   assert.equal(trigger.getAttribute('aria-hidden'), 'false', 'closing panel sets aria-hidden="false" on trigger');
   assert.equal(trigger.getAttribute('aria-expanded'), 'false', 'closing panel sets aria-expanded="false" on trigger');
 
-  console.log('PASS: mountShadowHud hides expanded trigger, syncs ARIA, and handles layered Escape close');
+  console.log('PASS: mountShadowHud hides expanded trigger, minimizes via header click, syncs ARIA, and handles layered Escape close');
 }
 
 console.log('HUD trigger drag & anchoring suite: PASS');

@@ -91,8 +91,9 @@ export const HUD_STYLES = `
   .hud-header {
     padding: 14px 18px; background: #1e293b; display: flex;
     align-items: center; justify-content: space-between; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-    cursor: grab; user-select: none; touch-action: none;
+    cursor: grab; user-select: none; touch-action: none; transition: background 0.15s ease;
   }
+  .hud-header:hover { background: #263549; }
   .hud-panel.dragging .hud-header { cursor: grabbing; }
   .hud-title {
     font-size: 14px; font-weight: 700; color: #38bdf8;
