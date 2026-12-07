@@ -8,6 +8,7 @@ import { requestBranchMerge, requestRepoMix } from '../services/workerClient';
 import { clearTargetOidState, setSourceHeadOid } from '../services/patchOidStore';
 import { formatFullRepoName, saveHudConfig } from '../services/storage';
 import { recordFromConfig } from '../services/repoHistory';
+import { buildHistoryScopeKey, clearHistoryScope } from '../services/applyHistoryStore';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
 import type { HudDomElements } from './hudStylesAndDom';
 
@@ -318,6 +319,13 @@ export function bindMergeAction({ dom, config, state, updateState }: HudMixActio
           setSourceHeadOid(config, state, res.mergeCommitOid);
         }
         clearTargetOidState(state);
+        try {
+          if (res.branchDeleted !== false) {
+            clearHistoryScope(buildHistoryScopeKey(fullRepo, targetBranch, config.owner));
+          }
+        } catch {
+          // Non-fatal history cleanup after merge
+        }
         config.targetBranch = '';
         if (dom.targetBranchInput) {
           dom.targetBranchInput.value = '';

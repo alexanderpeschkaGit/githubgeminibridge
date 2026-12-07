@@ -25,6 +25,7 @@ import { bindRepoHistoryDropdown } from './hudRepoHistoryDropdown';
 import { renderHudState } from './hudRender';
 import { bindMixAction } from './hudMixAction';
 import { applyHudPatch, runHolisticQueuePatch } from './hudApplyPatch';
+import { executeHudHistoryStep } from './hudHistoryAction';
 import { bindHudTriggerDrag } from './hudTriggerDrag';
 import { bindHudPanelDrag, savePanelPosition, syncPanelPosition } from './hudPanelDrag';
 import {
@@ -341,6 +342,24 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
       updateState: (partial) => updateState(partial),
       dryRun: false,
       isFocused: false,
+    });
+  };
+
+  dom.undoApplyBtn.onclick = async () => {
+    await executeHudHistoryStep('undo', {
+      config,
+      state,
+      openPanel,
+      updateState: (partial) => updateState(partial),
+    });
+  };
+
+  dom.redoApplyBtn.onclick = async () => {
+    await executeHudHistoryStep('redo', {
+      config,
+      state,
+      openPanel,
+      updateState: (partial) => updateState(partial),
     });
   };
 
