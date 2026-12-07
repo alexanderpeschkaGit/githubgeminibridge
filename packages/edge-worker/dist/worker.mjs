@@ -134,6 +134,10 @@ var NOT_FOUND_404_PATTERN = /HTTP error 404|\b404\b[^\n]*not found|resource not 
 function hasWorkflowFilePath(paths) {
   return Array.isArray(paths) && paths.some((p) => typeof p === "string" && WORKFLOW_PATH_PATTERN.test(p));
 }
+function isWorkflowAuthFailure(body, paths) {
+  const touchesWorkflow = hasWorkflowFilePath(paths) || WORKFLOW_PATH_PATTERN.test(body);
+  return WORKFLOW_PERMISSION_ERROR_PATTERN.test(body) || (isAuthFailureBody(body) || NOT_FOUND_404_PATTERN.test(body) || REPO_NOT_FOUND_PATTERN.test(body)) && touchesWorkflow;
+}
 function isAuthFailureBody(body) {
   return AUTH_FORBIDDEN_PATTERN.test(body);
 }
@@ -5833,7 +5837,7 @@ Squashed "${targetBranch}" into "${baseBranch}" via Cloudflare Edge Bridge (Cont
         errorMessage: `Branch "${baseBranch}" moved concurrently while fast-forwarding the direct squash commit. Retry Merge.`
       };
     }
-    if (refUpdateRes.status === 403 || refUpdateRes.status === 422 && /protect|rule|pull request|required status/i.test(detail)) {
+    if (refUpdateRes.status === 403 && !isRateLimitBody(detail) && !isAuthFailureBody(detail) && !isWorkflowAuthFailure(detail) || refUpdateRes.status === 422 && /protect|rule|pull request|required status/i.test(detail)) {
       return {
         status: "ERROR",
         changedFileCount,
@@ -6334,8 +6338,10 @@ function extractApiMessage2(bodyText) {
 function isAuthOrRateLimitDetail(status, detail) {
   const lower = detail.toLowerCase();
   if (status === 401) return true;
-  if (lower.includes("rate limit") || lower.includes("abuse detection")) return true;
-  if (lower.includes("bad credentials") || lower.includes("resource not accessible by personal access token") || lower.includes("resource not accessible by integration") || lower.includes("must have push access")) {
+  if (isRateLimitBody(detail) || isAuthFailureBody(detail) || isWorkflowAuthFailure(detail)) {
+    return true;
+  }
+  if (lower.includes("resource not accessible by integration")) {
     return true;
   }
   return false;
@@ -6606,7 +6612,7 @@ async function handleHistoryRequest(req, githubToken) {
         errorMessage: `Branch "${branch}" moved concurrently while creating the ${direction} commit.`
       };
     }
-    if (ffRes.status === 403 || ffRes.status === 422 && /protect|rule|pull request|required status/i.test(ffDetail)) {
+    if (ffRes.status === 403 && !isRateLimitBody(ffDetail) && !isAuthFailureBody(ffDetail) && !isWorkflowAuthFailure(ffDetail) || ffRes.status === 422 && /protect|rule|pull request|required status/i.test(ffDetail)) {
       return {
         status: "ERROR",
         branch,
@@ -6687,7 +6693,7 @@ function selectRelevantRun(runs, headSha) {
     const exactMatch = runs.find(
       (r) => typeof r?.head_sha === "string" && r.head_sha.toLowerCase().startsWith(normalized)
     );
-    if (exactMatch) return exactMatch;
+    return exactMatch || null;
   }
   return runs[0] || null;
 }
@@ -6782,8 +6788,6 @@ async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
         res = publicRes;
         activeHeaders = publicHeaders;
         actionsAccess = "public_fallback";
-      } else {
-        res = publicRes;
       }
     }
     if (res.status === 401 || res.status === 403) {
@@ -7275,7 +7279,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // shared/version.ts
-var BRIDGE_VERSION = "3.1.10";
+var BRIDGE_VERSION = "3.1.11";
 
 // packages/edge-worker/src/index.ts
 var CORS_HEADERS = {
