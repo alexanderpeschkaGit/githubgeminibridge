@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.6
+// @version      3.1.7
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1005,14 +1005,17 @@
     border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 28px;
     padding: 6px 8px; font-size: 13px; font-weight: 700; cursor: grab;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6); display: flex; align-items: center; gap: 6px;
-    user-select: none; touch-action: none; transition: transform 0.2s, box-shadow 0.2s, background 0.2s, padding 0.2s;
+    user-select: none; touch-action: none;
+    transition: transform 0.2s, box-shadow 0.2s, background 0.2s, padding 0.2s, opacity 0.15s ease, visibility 0.15s ease;
   }
   .hud-trigger.dragging {
     cursor: grabbing; transition: none;
   }
+  .hud-trigger.expanded {
+    opacity: 0; visibility: hidden; pointer-events: none;
+  }
   .hud-trigger:hover,
   .hud-trigger:focus-visible,
-  .hud-trigger.expanded,
   .hud-trigger.active-state {
     padding: 8px 14px; gap: 8px;
   }
@@ -1037,7 +1040,6 @@
   }
   .hud-trigger:hover .hud-trigger-expand,
   .hud-trigger:focus-visible .hud-trigger-expand,
-  .hud-trigger.expanded .hud-trigger-expand,
   .hud-trigger.active-state .hud-trigger-expand {
     max-width: 240px; opacity: 1;
   }
@@ -1061,8 +1063,8 @@
   .hud-panel.open { display: flex; }
   .hud-panel.dragging { transition: none; box-shadow: 0 24px 56px rgba(0, 0, 0, 0.85); }
   @keyframes hudFadeIn {
-    from { opacity: 0; transform: translateY(10px) scale(0.98); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
+    from { opacity: 0; transform: scale(0.97); }
+    to { opacity: 1; transform: scale(1); }
   }
   .hud-header {
     padding: 14px 18px; background: #1e293b; display: flex;
@@ -1287,6 +1289,7 @@
     trigger.tabIndex = 0;
     trigger.setAttribute("role", "button");
     trigger.setAttribute("aria-label", "Toggle Gemini Edge HUD");
+    trigger.setAttribute("aria-expanded", "false");
     const initialFullRepo = formatFullRepoName(config.repo, config.owner);
     trigger.title = initialFullRepo ? `Gemini Edge HUD (${initialFullRepo}${config.branch ? ` @ ${config.branch}` : ""})` : "Gemini Edge HUD";
     const triggerIcon = createHudElement("span", void 0, "\u26A1");
@@ -1308,6 +1311,7 @@
     updateCheckBtn.title = "Check published userscript version";
     const closeBtn = createHudElement("button", "hud-close-btn", "\xD7");
     closeBtn.title = "Close Panel";
+    closeBtn.setAttribute("aria-label", "Close Panel");
     header.appendChild(title);
     header.appendChild(updateCheckBtn);
     header.appendChild(closeBtn);
@@ -4218,7 +4222,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     const safePanelH = Number.isFinite(panelH) && panelH > 0 ? panelH : FALLBACK_PANEL_HEIGHT;
     const triggerCenterY = triggerRect.top + triggerRect.height / 2;
     const isUpperHalf = triggerCenterY <= safeVH / 2;
-    const rawTop = isUpperHalf ? triggerRect.top + triggerRect.height + margin : triggerRect.top - safePanelH - margin;
+    const rawTop = isUpperHalf ? triggerRect.top : triggerRect.top + triggerRect.height - safePanelH;
     const triggerCenterX = triggerRect.left + triggerRect.width / 2;
     const isLeftHalf = triggerCenterX < safeVW / 2;
     const rawLeft = isLeftHalf ? triggerRect.left : triggerRect.left + triggerRect.width - safePanelW;
@@ -4724,6 +4728,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
   }
 
   // src/ui/shadowHud.ts
+  var activePanelEscapeHandler = null;
   function mountShadowHud(onApplyPatchCustom) {
     if (typeof document === "undefined") {
       throw new Error("mountShadowHud requires a DOM environment");
@@ -4828,12 +4833,31 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     const openPanel = () => {
       dom.panel.classList.add("open");
       dom.trigger.classList.add("expanded");
+      dom.trigger.setAttribute("aria-hidden", "true");
+      dom.trigger.setAttribute("aria-expanded", "true");
       syncPanelPosition(dom.trigger, dom.panel);
     };
     const closePanel = () => {
       dom.panel.classList.remove("open");
       dom.trigger.classList.remove("expanded");
+      dom.trigger.setAttribute("aria-hidden", "false");
+      dom.trigger.setAttribute("aria-expanded", "false");
     };
+    if (activePanelEscapeHandler && typeof document.removeEventListener === "function") {
+      document.removeEventListener("keydown", activePanelEscapeHandler);
+      activePanelEscapeHandler = null;
+    }
+    const handlePanelEscape = (event) => {
+      if (event.key !== "Escape") return;
+      if (!dom.panel.classList.contains("open")) return;
+      if (dom.repoHistoryMenu.style.display !== "none") return;
+      closePanel();
+    };
+    dom.shadowRoot.addEventListener?.("keydown", handlePanelEscape);
+    if (typeof document.addEventListener === "function") {
+      activePanelEscapeHandler = handlePanelEscape;
+      document.addEventListener("keydown", handlePanelEscape);
+    }
     bindHudTriggerDrag({
       trigger: dom.trigger,
       panel: dom.panel,
