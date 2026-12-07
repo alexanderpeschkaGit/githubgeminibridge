@@ -6,6 +6,8 @@ import type {
   WorkerPatchResponse,
   WorkerMergeRequest,
   WorkerMergeResponse,
+  WorkerHistoryRequest,
+  WorkerHistoryResponse,
   CommitRequest,
 } from '../types';
 import { getPlatformMixLimits } from '../types';
@@ -224,6 +226,19 @@ export async function requestBranchMerge(
     ...(req?.deleteBranch !== undefined ? { deleteBranch: req.deleteBranch } : {}),
   };
   return gmRequestJson<WorkerMergeResponse>(url, 'POST', cfg.workerSecret, payload);
+}
+
+export async function requestHistoryStep(
+  cfg: HudConfig,
+  req: WorkerHistoryRequest
+): Promise<WorkerHistoryResponse> {
+  const url = `${cfg.workerUrl}/api/history`;
+  const payload: WorkerHistoryRequest = {
+    ...req,
+    repo: formatFullRepoName(req.repo || cfg.repo, cfg.owner),
+    branch: (req.branch || '').trim(),
+  };
+  return gmRequestJson<WorkerHistoryResponse>(url, 'POST', cfg.workerSecret, payload);
 }
 
 const OID_REGEX = /^[0-9a-f]{40}$/i;
