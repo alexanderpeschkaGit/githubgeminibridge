@@ -8,6 +8,8 @@ import type {
   WorkerMergeResponse,
   WorkerHistoryRequest,
   WorkerHistoryResponse,
+  WorkerReleaseStatusRequest,
+  WorkerReleaseStatusResponse,
   CommitRequest,
 } from '../types';
 import { getPlatformMixLimits } from '../types';
@@ -159,9 +161,11 @@ export async function gmRequestJson<T>(
 }
 
 export async function checkWorkerHealth(
-  cfg: HudConfig
+  cfg: HudConfig,
+  options?: { bustCache?: boolean }
 ): Promise<{ status: string; version?: string; hasBridgeSecret?: boolean; hasGithubToken?: boolean }> {
-  const url = `${cfg.workerUrl}/health`;
+  const suffix = options?.bustCache ? `?t=${Date.now()}` : '';
+  const url = `${cfg.workerUrl}/health${suffix}`;
   return gmRequestJson(url, 'GET', cfg.workerSecret, undefined, { resolveV2Errors: false });
 }
 
@@ -240,6 +244,20 @@ export async function requestHistoryStep(
     branch: (req.branch || '').trim(),
   };
   return gmRequestJson<WorkerHistoryResponse>(url, 'POST', cfg.workerSecret, payload);
+}
+
+export async function requestReleaseStatus(
+  cfg: HudConfig,
+  req?: Partial<WorkerReleaseStatusRequest>
+): Promise<WorkerReleaseStatusResponse> {
+  const url = `${cfg.workerUrl}/api/release-status`;
+  const payload: WorkerReleaseStatusRequest = {
+    repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
+    ...(req?.branch ? { branch: req.branch.trim() } : {}),
+    ...(req?.workflowFile ? { workflowFile: req.workflowFile.trim() } : {}),
+    ...(req?.headSha ? { headSha: req.headSha.trim() } : {}),
+  };
+  return gmRequestJson<WorkerReleaseStatusResponse>(url, 'POST', cfg.workerSecret, payload);
 }
 
 const OID_REGEX = /^[0-9a-f]{40}$/i;

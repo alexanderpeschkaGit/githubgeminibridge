@@ -95,9 +95,13 @@ export function buildHudHostShellSection(config: HudConfig) {
   updateBanner.appendChild(updateBannerBtn);
   body.appendChild(updateBanner);
 
+  const deployMonitorSlot = createHudElement('div', 'hud-deploy-slot');
+  deployMonitorSlot.style.display = 'none';
+  body.appendChild(deployMonitorSlot);
+
   return {
     host, shadowRoot, trigger, triggerDot, triggerUpdateGlyph, triggerBadge, panel, header, title,
-    updateCheckBtn, updateBanner, updateBannerText, updateBannerBtn, closeBtn, body, initialFullRepo,
+    updateCheckBtn, updateBanner, updateBannerText, updateBannerBtn, deployMonitorSlot, closeBtn, body, initialFullRepo,
   };
 }
 
@@ -160,6 +164,11 @@ export function buildHudRepoFormSection(
   const targetBranchInput = createHudElement('input', 'hud-input');
   targetBranchInput.placeholder = 'Same as mix branch (or e.g. preview, feature/...)';
   targetBranchInput.value = config.targetBranch || '';
+  const targetBranchClearBtn = createHudElement('button', 'hud-target-clear-btn', '×');
+  targetBranchClearBtn.type = 'button';
+  targetBranchClearBtn.title = 'Clear Target Branch (reset to base branch)';
+  targetBranchClearBtn.setAttribute('aria-label', 'Clear Target Branch');
+  targetBranchClearBtn.style.display = (config.targetBranch || '').trim() ? 'inline-flex' : 'none';
   const mergeBranchBtn = createHudElement('button', 'hud-btn hud-btn-secondary hud-merge-btn', '🔀 Merge');
   mergeBranchBtn.type = 'button';
   mergeBranchBtn.setAttribute('aria-label', 'Squash and merge target branch into base branch');
@@ -192,6 +201,7 @@ export function buildHudRepoFormSection(
   mergeBumpSelect.disabled = !initialCanMerge;
 
   targetBranchCombo.appendChild(targetBranchInput);
+  targetBranchCombo.appendChild(targetBranchClearBtn);
   targetBranchCombo.appendChild(mergeBranchBtn);
   targetBranchCombo.appendChild(mergeBumpSelect);
   targetBranchRow.appendChild(targetBranchLabel);
@@ -301,7 +311,7 @@ export function buildHudRepoFormSection(
 
   return {
     inputCombo, repoInput, repoHistoryBtn, repoHistoryMenu, ownerInput,
-    branchInput, targetBranchInput, mergeBranchBtn, mergeBumpSelect,
+    branchInput, targetBranchInput, targetBranchClearBtn, mergeBranchBtn, mergeBumpSelect,
     includePathsInput, onlyIncludePathsCheck, onlyIncludePathsLabel,
     includeFilesInput, onlyIncludeFilesCheck, onlyIncludeFilesLabel,
     maxChunkCharsInput, workerUrlInput, secretInput, oidBadge,

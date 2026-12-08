@@ -200,6 +200,10 @@ export function renderHudState({
     if (dom.mergeBumpSelect) {
       dom.mergeBumpSelect.disabled = !canMerge;
     }
+    if (dom.targetBranchClearBtn) {
+      dom.targetBranchClearBtn.style.display = targetLabel ? 'inline-flex' : 'none';
+      dom.targetBranchClearBtn.disabled = isBusy;
+    }
   }
 
   dom.checkAllBtn.disabled = activeCount === 0 || isBusy;

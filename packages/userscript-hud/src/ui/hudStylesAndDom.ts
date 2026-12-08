@@ -184,6 +184,12 @@ export const HUD_STYLES = `
     display: flex; align-items: stretch; gap: 6px; width: 100%; min-width: 0;
   }
   .hud-target-branch-combo .hud-input { flex: 1; min-width: 0; }
+  .hud-target-clear-btn {
+    flex: 0 0 auto; width: 24px; padding: 0; font-size: 13px; line-height: 1;
+    border-radius: 6px; color: #94a3b8; background: #1e293b; border: 1px solid #334155;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .hud-target-clear-btn:hover:not(:disabled) { background: #334155; color: #ffffff; }
   .hud-merge-btn {
     flex: 0 0 auto; padding: 6px 8px; font-size: 11px; white-space: nowrap;
   }
@@ -313,6 +319,39 @@ export const HUD_STYLES = `
   .hud-patch-item-sub {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: #94a3b8;
   }
+  .hud-deploy-slot { display: none; }
+  .hud-deploy-monitor {
+    background: #111c33; border: 1px solid #334155; border-radius: 8px;
+    padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .hud-deploy-monitor.watching { border-color: #0284c7; background: #0c2340; }
+  .hud-deploy-monitor.ready { border-color: #059669; background: #052e25; }
+  .hud-deploy-monitor.failed { border-color: #dc2626; background: #3f1419; }
+  .hud-deploy-monitor.timeout { border-color: #d97706; background: #362009; }
+  .hud-deploy-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .hud-deploy-title {
+    font-size: 11px; font-weight: 700; color: #7dd3fc; letter-spacing: 0.2px;
+  }
+  .hud-deploy-monitor.ready .hud-deploy-title { color: #6ee7b7; }
+  .hud-deploy-monitor.failed .hud-deploy-title { color: #fca5a5; }
+  .hud-deploy-controls { display: inline-flex; align-items: center; gap: 4px; }
+  .hud-deploy-mini-btn {
+    padding: 2px 6px; font-size: 10px; line-height: 1.3; min-height: 20px; border-radius: 5px;
+  }
+  .hud-deploy-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+  .hud-deploy-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums; font-size: 10px; font-weight: 600;
+    padding: 2px 6px; border-radius: 5px; border: 1px solid #334155;
+    background: #1e293b; color: #cbd5e1; white-space: nowrap;
+  }
+  .hud-deploy-pill.info { background: #0c4a6e; border-color: #0284c7; color: #bae6fd; }
+  .hud-deploy-pill.success { background: #064e3b; border-color: #059669; color: #6ee7b7; }
+  .hud-deploy-pill.warn { background: #422006; border-color: #d97706; color: #fcd34d; }
+  .hud-deploy-pill.error { background: #7f1d1d; border-color: #dc2626; color: #fca5a5; }
+  .hud-deploy-msg { font-size: 10.5px; line-height: 1.35; color: #cbd5e1; word-break: break-word; }
 `;
 
 export const HUD_SHADOW_STYLES = HUD_STYLES;
@@ -332,6 +371,7 @@ export interface HudDomElements {
   updateBanner: HTMLDivElement;
   updateBannerText: HTMLSpanElement;
   updateBannerBtn: HTMLButtonElement;
+  deployMonitorSlot?: HTMLDivElement;
   inputCombo: HTMLDivElement;
   repoInput: HTMLInputElement;
   repoHistoryBtn: HTMLButtonElement;
@@ -339,6 +379,7 @@ export interface HudDomElements {
   ownerInput: HTMLInputElement;
   branchInput: HTMLInputElement;
   targetBranchInput: HTMLInputElement;
+  targetBranchClearBtn?: HTMLButtonElement;
   mergeBranchBtn: HTMLButtonElement;
   mergeBumpSelect?: HTMLSelectElement;
   workerUrlInput: HTMLInputElement;

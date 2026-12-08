@@ -187,6 +187,11 @@ const LOCAL_SUITES = [
     script: 'test-apply-undo-redo-and-startup-update.mjs',
     finding: 'Hybrid Git Undo/Redo (/api/history ref rollback + protected-branch commit fallback), persisted per-repo/branch multi-step stack, and startup update lighting on header button and collapsed trigger',
   },
+  {
+    id: 'merge-fallback-and-deploy-monitor',
+    script: 'test-merge-fallback-and-deploy-monitor.mjs',
+    finding: 'Pull request 403 permission hint, safe Contents-only direct squash fallback, POST /api/release-status with public-repo fallback, and self-hosting HUD Deploy Monitor + Target Branch quick-clear',
+  },
 ];
 
 const SMOKE_SUITE = {

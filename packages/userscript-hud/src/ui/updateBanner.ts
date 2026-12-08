@@ -36,6 +36,10 @@ export interface HudUpdateBannerDeps {
   reload?: () => void;
 }
 
+export interface HudUpdateBannerHandle {
+  notifyPublishedVersion: (publishedVersion: string) => void;
+}
+
 function toggleElementClass(
   el: { className?: string; classList?: DOMTokenList } | null | undefined,
   className: string,
@@ -63,7 +67,7 @@ function toggleElementClass(
  * The raw-URL button only opens Tampermonkey's install page — updates are never
  * triggered programmatically.
  */
-export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDeps = {}): void {
+export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDeps = {}): HudUpdateBannerHandle {
   const check = deps.check ?? checkForScriptUpdate;
   const getLastVersion = deps.getLastVersion ?? getLastExecutedVersion;
   const setLastVersion = deps.setLastVersion ?? setLastExecutedVersion;
@@ -314,4 +318,16 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   // Live startup check on every page load (bypasses 6h throttle, stays silent on
   // offline errors and up-to-date responses).
   void runCheck(false, true);
+
+  return {
+    notifyPublishedVersion: (publishedVersion: string) => {
+      const latest = (publishedVersion || '').trim();
+      if (!latest || !runningVersion) return;
+      const evaluated = evaluateUpdateState(runningVersion, latest);
+      if (evaluated.hasUpdate) {
+        setCachedLatest(latest);
+        showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion);
+      }
+    },
+  };
 }

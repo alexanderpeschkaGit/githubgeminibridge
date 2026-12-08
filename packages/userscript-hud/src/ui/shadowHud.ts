@@ -19,7 +19,8 @@ import {
 import { resolveHudMountParent } from '../dom/spaMountGuard';
 import { HUD_HOST_CSS_TEXT, HUD_STYLES, HUD_SHADOW_STYLES, createHudElement, type HudDomElements } from './hudStylesAndDom';
 import { buildHudDomTree } from './hudDomTree';
-import { initHudUpdateBanner } from './updateBanner';
+import { initHudUpdateBanner, type HudUpdateBannerHandle } from './updateBanner';
+import { initHudDeployMonitor, type HudDeployMonitorController } from './hudDeployMonitor';
 import { bindHudConfigInputs, setRepoHistorySelectRefresher } from './hudConfigBindings';
 import { bindRepoHistoryDropdown } from './hudRepoHistoryDropdown';
 import { renderHudState } from './hudRender';
@@ -147,10 +148,24 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   if (runningVersion && dom.title) {
     dom.title.textContent = `⚡ Cloudflare Edge HUD v${runningVersion}`;
   }
+  let updateBannerHandle: HudUpdateBannerHandle | null = null;
   try {
-    initHudUpdateBanner(dom);
+    updateBannerHandle = initHudUpdateBanner(dom);
   } catch (bannerErr) {
     console.warn('[Gemini Edge HUD] Failed to initialize update banner:', bannerErr);
+  }
+
+  let deployMonitor: HudDeployMonitorController | null = null;
+  try {
+    deployMonitor = initHudDeployMonitor({
+      dom,
+      config,
+      onScriptUpdateDetected: (publishedVersion) => {
+        updateBannerHandle?.notifyPublishedVersion(publishedVersion);
+      },
+    });
+  } catch (monitorErr) {
+    console.warn('[Gemini Edge HUD] Failed to initialize deploy monitor:', monitorErr);
   }
 
   function updateState(partial: Partial<HudState>) {
@@ -189,6 +204,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
         supersededPatchIds = new Set(ids);
       },
     });
+    deployMonitor?.syncVisibility();
   }
 
   // Toggle Panel
@@ -263,11 +279,19 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
 
   setRepoHistorySelectRefresher(refreshRepoHistoryDropdown);
 
+  dom.repoInput?.addEventListener?.('input', () => deployMonitor?.syncVisibility());
+  dom.ownerInput?.addEventListener?.('input', () => deployMonitor?.syncVisibility());
+
   bindMixAction({
     dom,
     config,
     state,
     updateState: (partial) => updateState(partial),
+    onMergeSucceeded: ({ baseBranch, mergeCommitOid }) => {
+      if (baseBranch === 'main') {
+        deployMonitor?.startTracking({ mergeCommitOid });
+      }
+    },
   });
 
   const handleApplyPatch = (patch: HarvestedPatch): Promise<boolean> =>
