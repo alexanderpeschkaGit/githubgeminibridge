@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.14
+// @version      3.1.15
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1176,6 +1176,12 @@
     display: flex; align-items: stretch; gap: 6px; width: 100%; min-width: 0;
   }
   .hud-target-branch-combo .hud-input { flex: 1; min-width: 0; }
+  .hud-target-clear-btn {
+    flex: 0 0 auto; width: 24px; padding: 0; font-size: 13px; line-height: 1;
+    border-radius: 6px; color: #94a3b8; background: #1e293b; border: 1px solid #334155;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .hud-target-clear-btn:hover:not(:disabled) { background: #334155; color: #ffffff; }
   .hud-merge-btn {
     flex: 0 0 auto; padding: 6px 8px; font-size: 11px; white-space: nowrap;
   }
@@ -1305,6 +1311,39 @@
   .hud-patch-item-sub {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; color: #94a3b8;
   }
+  .hud-deploy-slot { display: none; }
+  .hud-deploy-monitor {
+    background: #111c33; border: 1px solid #334155; border-radius: 8px;
+    padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .hud-deploy-monitor.watching { border-color: #0284c7; background: #0c2340; }
+  .hud-deploy-monitor.ready { border-color: #059669; background: #052e25; }
+  .hud-deploy-monitor.failed { border-color: #dc2626; background: #3f1419; }
+  .hud-deploy-monitor.timeout { border-color: #d97706; background: #362009; }
+  .hud-deploy-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .hud-deploy-title {
+    font-size: 11px; font-weight: 700; color: #7dd3fc; letter-spacing: 0.2px;
+  }
+  .hud-deploy-monitor.ready .hud-deploy-title { color: #6ee7b7; }
+  .hud-deploy-monitor.failed .hud-deploy-title { color: #fca5a5; }
+  .hud-deploy-controls { display: inline-flex; align-items: center; gap: 4px; }
+  .hud-deploy-mini-btn {
+    padding: 2px 6px; font-size: 10px; line-height: 1.3; min-height: 20px; border-radius: 5px;
+  }
+  .hud-deploy-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+  .hud-deploy-pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: tabular-nums; font-size: 10px; font-weight: 600;
+    padding: 2px 6px; border-radius: 5px; border: 1px solid #334155;
+    background: #1e293b; color: #cbd5e1; white-space: nowrap;
+  }
+  .hud-deploy-pill.info { background: #0c4a6e; border-color: #0284c7; color: #bae6fd; }
+  .hud-deploy-pill.success { background: #064e3b; border-color: #059669; color: #6ee7b7; }
+  .hud-deploy-pill.warn { background: #422006; border-color: #d97706; color: #fcd34d; }
+  .hud-deploy-pill.error { background: #7f1d1d; border-color: #dc2626; color: #fca5a5; }
+  .hud-deploy-msg { font-size: 10.5px; line-height: 1.35; color: #cbd5e1; word-break: break-word; }
 `;
   var HUD_SHADOW_STYLES = HUD_STYLES;
   function createHudElement(tag, className, textContent) {
@@ -1390,6 +1429,9 @@
     updateBanner.appendChild(updateBannerText);
     updateBanner.appendChild(updateBannerBtn);
     body.appendChild(updateBanner);
+    const deployMonitorSlot = createHudElement("div", "hud-deploy-slot");
+    deployMonitorSlot.style.display = "none";
+    body.appendChild(deployMonitorSlot);
     return {
       host,
       shadowRoot,
@@ -1404,6 +1446,7 @@
       updateBanner,
       updateBannerText,
       updateBannerBtn,
+      deployMonitorSlot,
       closeBtn,
       body,
       initialFullRepo
@@ -1453,6 +1496,11 @@
     const targetBranchInput = createHudElement("input", "hud-input");
     targetBranchInput.placeholder = "Same as mix branch (or e.g. preview, feature/...)";
     targetBranchInput.value = config.targetBranch || "";
+    const targetBranchClearBtn = createHudElement("button", "hud-target-clear-btn", "\xD7");
+    targetBranchClearBtn.type = "button";
+    targetBranchClearBtn.title = "Clear Target Branch (reset to base branch)";
+    targetBranchClearBtn.setAttribute("aria-label", "Clear Target Branch");
+    targetBranchClearBtn.style.display = (config.targetBranch || "").trim() ? "inline-flex" : "none";
     const mergeBranchBtn = createHudElement("button", "hud-btn hud-btn-secondary hud-merge-btn", "\u{1F500} Merge");
     mergeBranchBtn.type = "button";
     mergeBranchBtn.setAttribute("aria-label", "Squash and merge target branch into base branch");
@@ -1479,6 +1527,7 @@
     mergeBumpSelect.value = "auto";
     mergeBumpSelect.disabled = !initialCanMerge;
     targetBranchCombo.appendChild(targetBranchInput);
+    targetBranchCombo.appendChild(targetBranchClearBtn);
     targetBranchCombo.appendChild(mergeBranchBtn);
     targetBranchCombo.appendChild(mergeBumpSelect);
     targetBranchRow.appendChild(targetBranchLabel);
@@ -1580,6 +1629,7 @@
       ownerInput,
       branchInput,
       targetBranchInput,
+      targetBranchClearBtn,
       mergeBranchBtn,
       mergeBumpSelect,
       includePathsInput,
@@ -1783,6 +1833,7 @@
       updateBanner: shell.updateBanner,
       updateBannerText: shell.updateBannerText,
       updateBannerBtn: shell.updateBannerBtn,
+      deployMonitorSlot: shell.deployMonitorSlot,
       closeBtn: shell.closeBtn,
       ...form,
       ...controls
@@ -2119,6 +2170,667 @@
       }
     }
     void runCheck(false, true);
+    return {
+      notifyPublishedVersion: (publishedVersion) => {
+        const latest = (publishedVersion || "").trim();
+        if (!latest || !runningVersion) return;
+        const evaluated = evaluateUpdateState(runningVersion, latest);
+        if (evaluated.hasUpdate) {
+          setCachedLatest(latest);
+          showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion);
+        }
+      }
+    };
+  }
+
+  // src/services/workerClient.ts
+  function isV2ErrorPayload(data) {
+    if (!data || typeof data !== "object") {
+      return false;
+    }
+    const payload = data;
+    if (payload.success === false) {
+      return false;
+    }
+    return typeof payload.status === "string" || typeof payload.errorMessage === "string" || Array.isArray(payload.errors);
+  }
+  function shouldResolveV2Error(status, data, resolveV2Errors = true) {
+    return resolveV2Errors && status >= 400 && status < 500 && isV2ErrorPayload(data);
+  }
+  async function gmRequestJson(url, method, secret, body, options) {
+    const resolveV2Errors = options?.resolveV2Errors ?? true;
+    const headers = {
+      "Accept": "application/json",
+      "Authorization": `Bearer ${secret}`,
+      "x-bridge-secret": secret
+    };
+    let payloadString;
+    if (body !== void 0) {
+      headers["Content-Type"] = "application/json";
+      payloadString = typeof body === "string" ? body : JSON.stringify(body);
+    }
+    if (typeof GM_xmlhttpRequest === "function") {
+      return new Promise((resolve, reject) => {
+        GM_xmlhttpRequest({
+          method,
+          url,
+          headers,
+          data: payloadString,
+          onload: (res) => {
+            try {
+              const data = JSON.parse(res.responseText);
+              if (res.status >= 200 && res.status < 300) {
+                resolve(data);
+              } else if (shouldResolveV2Error(res.status, data, resolveV2Errors)) {
+                resolve(data);
+              } else {
+                const errMsg = data?.error || data?.errorMessage || `HTTP ${res.status}: ${res.responseText}`;
+                reject(new Error(errMsg));
+              }
+            } catch (err) {
+              if (res.status >= 200 && res.status < 300) {
+                resolve(res.responseText);
+              } else {
+                reject(new Error(`HTTP ${res.status}: ${res.responseText}`));
+              }
+            }
+          },
+          onerror: (err) => {
+            reject(new Error(`Network error calling Cloudflare Worker: ${err?.statusText || err || "Unknown error"}`));
+          },
+          ontimeout: () => {
+            reject(new Error("Request to Cloudflare Worker timed out"));
+          }
+        });
+      });
+    }
+    if (typeof GM !== "undefined" && typeof GM.xmlHttpRequest === "function") {
+      const res = await GM.xmlHttpRequest({
+        method,
+        url,
+        headers,
+        data: payloadString
+      });
+      try {
+        const data = JSON.parse(res.responseText);
+        if (res.status >= 200 && res.status < 300) {
+          return data;
+        }
+        if (shouldResolveV2Error(res.status, data, resolveV2Errors)) {
+          return data;
+        }
+        throw new Error(data?.error || data?.errorMessage || `HTTP ${res.status}: ${res.responseText}`);
+      } catch (e) {
+        if (res.status >= 200 && res.status < 300) {
+          return res.responseText;
+        }
+        throw e;
+      }
+    }
+    if (typeof fetch === "function") {
+      const res = await fetch(url, {
+        method,
+        headers,
+        body: payloadString
+      });
+      const text = await res.text();
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = text;
+      }
+      if (res.ok) {
+        return data;
+      }
+      if (shouldResolveV2Error(res.status, data, resolveV2Errors)) {
+        return data;
+      }
+      throw new Error(data?.error || data?.errorMessage || `HTTP ${res.status}: ${text}`);
+    }
+    throw new Error("No supported HTTP client found (GM_xmlhttpRequest, GM.xmlHttpRequest, or fetch)");
+  }
+  async function checkWorkerHealth(cfg, options) {
+    const suffix = options?.bustCache ? `?t=${Date.now()}` : "";
+    const url = `${cfg.workerUrl}/health${suffix}`;
+    return gmRequestJson(url, "GET", cfg.workerSecret, void 0, { resolveV2Errors: false });
+  }
+  async function requestRepoMix(cfg, req) {
+    const url = `${cfg.workerUrl}/api/mix`;
+    const clientPlatform = req?.clientPlatform ?? detectClientPlatform();
+    const limits = getPlatformMixLimits(clientPlatform);
+    const effectiveIncludeFiles = req?.includeFiles ?? cfg.includeFiles;
+    const onlyLast = req?.onlyLastCommits ?? cfg.onlyLastCommits;
+    const payload = {
+      repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
+      branch: req?.branch || cfg.branch,
+      includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : void 0),
+      onlyIncludePaths: req?.onlyIncludePaths ?? cfg.onlyIncludePaths ?? true,
+      includeFiles: effectiveIncludeFiles && effectiveIncludeFiles.length > 0 ? effectiveIncludeFiles : void 0,
+      onlyIncludeFiles: req?.onlyIncludeFiles ?? cfg.onlyIncludeFiles ?? false,
+      persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
+      clientPlatform,
+      maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== limits.defaultChars ? cfg.maxChunkChars : void 0),
+      maxChunkBytes: req?.maxChunkBytes,
+      maxChunkTokens: req?.maxChunkTokens,
+      splitOutput: req?.splitOutput,
+      includeRecentCommits: req?.includeRecentCommits ?? cfg.includeRecentCommits,
+      onlyLastCommits: onlyLast,
+      recentCommitsCount: onlyLast ? req?.recentCommitsCount ?? cfg.lastCommitsCount : req?.recentCommitsCount,
+      includeDiffs: onlyLast ? req?.includeDiffs ?? cfg.includeDiffs : req?.includeDiffs,
+      includeRelatedFiles: onlyLast ? req?.includeRelatedFiles ?? cfg.includeRelatedFiles : req?.includeRelatedFiles,
+      enableContinuation: req?.enableContinuation ?? true,
+      disableRepomixIgnore: req?.disableRepomixIgnore ?? cfg.disableRepomixIgnore,
+      disableRepomixIgnoreCf: req?.disableRepomixIgnoreCf ?? cfg.disableRepomixIgnoreCf
+    };
+    return gmRequestJson(url, "POST", cfg.workerSecret, payload);
+  }
+  async function requestWorkerPatch(cfg, req) {
+    const url = `${cfg.workerUrl}/api/patch`;
+    return gmRequestJson(url, "POST", cfg.workerSecret, req);
+  }
+  async function requestBranchMerge(cfg, req) {
+    const url = `${cfg.workerUrl}/api/merge`;
+    const payload = {
+      repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
+      baseBranch: (req?.baseBranch ?? cfg.branch ?? "").trim(),
+      targetBranch: (req?.targetBranch ?? cfg.targetBranch ?? "").trim(),
+      ...req?.title !== void 0 ? { title: req.title } : {},
+      ...req?.bump !== void 0 ? { bump: req.bump } : {},
+      ...req?.dryRun !== void 0 ? { dryRun: req.dryRun } : {},
+      ...req?.deleteBranch !== void 0 ? { deleteBranch: req.deleteBranch } : {}
+    };
+    return gmRequestJson(url, "POST", cfg.workerSecret, payload);
+  }
+  async function requestHistoryStep(cfg, req) {
+    const url = `${cfg.workerUrl}/api/history`;
+    const payload = {
+      ...req,
+      repo: formatFullRepoName(req.repo || cfg.repo, cfg.owner),
+      branch: (req.branch || "").trim()
+    };
+    return gmRequestJson(url, "POST", cfg.workerSecret, payload);
+  }
+  async function requestReleaseStatus(cfg, req) {
+    const url = `${cfg.workerUrl}/api/release-status`;
+    const payload = {
+      repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
+      ...req?.branch ? { branch: req.branch.trim() } : {},
+      ...req?.workflowFile ? { workflowFile: req.workflowFile.trim() } : {},
+      ...req?.headSha ? { headSha: req.headSha.trim() } : {}
+    };
+    return gmRequestJson(url, "POST", cfg.workerSecret, payload);
+  }
+  var OID_REGEX2 = /^[0-9a-f]{40}$/i;
+  function parseRepoSlug(repo) {
+    const cleaned = (repo || "").trim().replace(/^https?:\/\/github\.com\//i, "").replace(/^git@github\.com:/i, "").replace(/\.git$/i, "").replace(/\/+$/, "");
+    const parts = cleaned.split("/").filter(Boolean);
+    if (parts.length !== 2) {
+      throw new Error(`Invalid repository "${repo}": expected "owner/name".`);
+    }
+    return { owner: parts[0], name: parts[1] };
+  }
+  function buildBranchHeadRequestBody(repo, branch) {
+    const { owner, name } = parseRepoSlug(repo);
+    const branchName = (branch || "").trim().replace(/^refs\/heads\//, "");
+    if (!branchName) {
+      throw new Error("Cannot resolve a HEAD OID without a branch name.");
+    }
+    return {
+      query: "query BranchHead($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { ref(qualifiedName: $branch) { target { oid } } } }",
+      variables: { owner, repo: name, branch: `refs/heads/${branchName}` }
+    };
+  }
+  function extractBranchHeadOid(payload) {
+    const oid = payload?.data?.repository?.ref?.target?.oid;
+    return OID_REGEX2.test(String(oid || "")) ? String(oid) : "";
+  }
+  async function requestBranchHead(cfg, repo, branch) {
+    const body = buildBranchHeadRequestBody(formatFullRepoName(repo, cfg.owner), branch);
+    const payload = await gmRequestJson(
+      `${cfg.workerUrl}/graphql`,
+      "POST",
+      cfg.workerSecret,
+      body,
+      { resolveV2Errors: false }
+    );
+    const oid = extractBranchHeadOid(payload);
+    if (!oid) {
+      throw new Error(`Branch "${body.variables.branch}" was not found in ${body.variables.owner}/${body.variables.repo}.`);
+    }
+    return oid;
+  }
+  async function requestLegacyCommit(cfg, req) {
+    const url = `${cfg.workerUrl}/push`;
+    return gmRequestJson(url, "POST", cfg.workerSecret, req, { resolveV2Errors: false });
+  }
+
+  // src/services/deployMonitor.ts
+  var SELF_BRIDGE_REPO_SLUG = "alexanderpeschkaGit/githubgeminibridge";
+  var DEPLOY_POLL_INTERVAL_MS = 8e3;
+  var DEPLOY_INITIAL_DELAY_MS = 2500;
+  var DEPLOY_MAX_POLLS = 30;
+  function isSelfBridgeRepo(repo, owner) {
+    const full = formatFullRepoName(repo || "", owner || "").trim().toLowerCase();
+    return full === SELF_BRIDGE_REPO_SLUG.toLowerCase();
+  }
+  function isSafeGithubRunUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return false;
+    try {
+      const parsed = new URL(rawUrl.trim());
+      return parsed.protocol === "https:" && parsed.hostname === "github.com";
+    } catch {
+      return false;
+    }
+  }
+  function isCiFailure(conclusion) {
+    return conclusion === "failure" || conclusion === "timed_out" || conclusion === "cancelled";
+  }
+  function isVersionHigher(candidate, baseline) {
+    const a = (candidate || "").trim();
+    const b = (baseline || "").trim();
+    if (!a || !b) return false;
+    return compareVersions(a, b) > 0;
+  }
+  function evaluateDeployProgress(input) {
+    const {
+      ciRun,
+      actionsAccess,
+      actionsError,
+      liveWorkerVersion,
+      publishedScriptVersion,
+      runningScriptVersion,
+      baselineWorkerVersion,
+      baselineScriptVersion,
+      mergeCommitOid,
+      watching
+    } = input;
+    const liveVer = (liveWorkerVersion || "").trim();
+    const pubVer = (publishedScriptVersion || "").trim();
+    const runVer = (runningScriptVersion || "").trim();
+    const baseWorkerVer = (baselineWorkerVersion || "").trim();
+    const baseScriptVer = (baselineScriptVersion || runVer).trim();
+    const workerAdvanced = isVersionHigher(liveVer, baseWorkerVer);
+    const scriptAdvanced = isVersionHigher(pubVer, baseScriptVer);
+    const hasNewPublishedScript = isVersionHigher(pubVer, runVer);
+    const runMatchesMerge = Boolean(
+      mergeCommitOid && ciRun?.headSha && ciRun.headSha.toLowerCase().startsWith(mergeCommitOid.slice(0, 7).toLowerCase())
+    );
+    const ciCompleted = ciRun?.status === "completed";
+    const ciSucceeded = ciCompleted && ciRun?.conclusion === "success";
+    const ciFailed = ciCompleted && isCiFailure(ciRun?.conclusion);
+    const ciRunning = Boolean(ciRun && !ciCompleted);
+    let ciBadgeText = "CI: idle";
+    let ciBadgeTone = "idle";
+    if (actionsAccess === "unavailable") {
+      ciBadgeText = "CI: n/a";
+      ciBadgeTone = "warn";
+    } else if (ciFailed) {
+      ciBadgeText = `CI: ${ciRun?.conclusion || "failed"}`;
+      ciBadgeTone = "error";
+    } else if (ciRunning) {
+      ciBadgeText = ciRun?.status === "queued" ? "CI: queued" : "CI: running";
+      ciBadgeTone = "info";
+    } else if (ciSucceeded) {
+      ciBadgeText = "CI: passed";
+      ciBadgeTone = "success";
+    } else if (watching) {
+      ciBadgeText = "CI: waiting";
+      ciBadgeTone = "info";
+    }
+    let workerBadgeText = liveVer ? `Worker: v${liveVer}` : "Worker: ?";
+    let workerBadgeTone = liveVer ? "idle" : "warn";
+    if (workerAdvanced) {
+      workerBadgeText = `Worker: v${liveVer} \u2713`;
+      workerBadgeTone = "success";
+    } else if (watching && liveVer) {
+      workerBadgeTone = "info";
+    } else if (!watching && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+      workerBadgeTone = "success";
+    } else if (!watching && liveVer && pubVer && compareVersions(pubVer, liveVer) > 0) {
+      workerBadgeTone = "warn";
+    }
+    let hudBadgeText = pubVer ? `HUD: v${pubVer}` : "HUD: ?";
+    let hudBadgeTone = pubVer ? "idle" : "warn";
+    if (hasNewPublishedScript) {
+      hudBadgeText = `HUD: \u2B06 v${pubVer}`;
+      hudBadgeTone = "warn";
+    } else if (pubVer && runVer && compareVersions(pubVer, runVer) === 0) {
+      hudBadgeText = `HUD: v${pubVer} \u2713`;
+      hudBadgeTone = "success";
+    }
+    if (ciFailed && (!watching || runMatchesMerge || !mergeCommitOid)) {
+      const stepSuffix = ciRun?.failedStepName ? ` at "${ciRun.failedStepName}"` : "";
+      return {
+        phase: "failed",
+        ciBadgeText,
+        ciBadgeTone,
+        workerBadgeText,
+        workerBadgeTone,
+        hudBadgeText,
+        hudBadgeTone,
+        summaryMessage: `\u274C Release workflow failed${stepSuffix}. Open Actions log to inspect.`,
+        shouldStopPolling: true,
+        hasNewPublishedScript
+      };
+    }
+    if (watching) {
+      if (workerAdvanced && (scriptAdvanced || hasNewPublishedScript)) {
+        return {
+          phase: "ready",
+          ciBadgeText,
+          ciBadgeTone,
+          workerBadgeText,
+          workerBadgeTone,
+          hudBadgeText,
+          hudBadgeTone,
+          summaryMessage: `\u2705 Worker v${liveVer} is live & HUD v${pubVer} is ready to install!`,
+          shouldStopPolling: true,
+          hasNewPublishedScript
+        };
+      }
+      if (workerAdvanced && !scriptAdvanced) {
+        return {
+          phase: "watching",
+          ciBadgeText,
+          ciBadgeTone,
+          workerBadgeText,
+          workerBadgeTone,
+          hudBadgeText,
+          hudBadgeTone,
+          summaryMessage: `\u2705 Worker v${liveVer} live \xB7 \u23F3 waiting for raw.githubusercontent.com userscript CDN\u2026`,
+          shouldStopPolling: false,
+          hasNewPublishedScript
+        };
+      }
+      if (ciSucceeded && runMatchesMerge && liveVer && (!pubVer || compareVersions(pubVer, liveVer) <= 0)) {
+        return {
+          phase: "ready",
+          ciBadgeText,
+          ciBadgeTone,
+          workerBadgeText: `Worker: v${liveVer} \u2713`,
+          workerBadgeTone: "success",
+          hudBadgeText,
+          hudBadgeTone,
+          summaryMessage: `\u2705 CI deploy finished \u2014 Worker v${liveVer} live (no version bump).`,
+          shouldStopPolling: true,
+          hasNewPublishedScript
+        };
+      }
+      const detail = ciRunning ? "\u2699\uFE0F GitHub Actions building bundle & deploying Edge Worker\u2026" : ciSucceeded && pubVer && liveVer && compareVersions(pubVer, liveVer) > 0 ? `\u23F3 Userscript v${pubVer} published \u2014 waiting for Worker v${liveVer} \u2192 v${pubVer}\u2026` : actionsAccess === "unavailable" && actionsError ? `\u23F3 Watching Worker /health & userscript (CI API unavailable)\u2026` : "\u23F3 Waiting for GitHub Actions release-and-deploy\u2026";
+      return {
+        phase: "watching",
+        ciBadgeText,
+        ciBadgeTone,
+        workerBadgeText,
+        workerBadgeTone,
+        hudBadgeText,
+        hudBadgeTone,
+        summaryMessage: detail,
+        shouldStopPolling: false,
+        hasNewPublishedScript
+      };
+    }
+    let idleSummary = "Self-dev monitor active (auto-tracks after Merge into main).";
+    if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+      idleSummary = `\u2705 Worker v${liveVer} is live \u2014 HUD v${pubVer} ready to install.`;
+    } else if (liveVer && pubVer && compareVersions(pubVer, liveVer) > 0) {
+      idleSummary = `\u26A0\uFE0F Userscript v${pubVer} is ahead of live Worker v${liveVer} (deploy still running or skipped).`;
+    } else if (liveVer && runVer && compareVersions(liveVer, runVer) === 0 && ciSucceeded) {
+      idleSummary = `\u2705 Self-deploy in sync (Worker & HUD v${liveVer}).`;
+    } else if (actionsAccess === "unavailable" && actionsError) {
+      idleSummary = actionsError;
+    }
+    return {
+      phase: hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0 ? "ready" : "idle",
+      ciBadgeText,
+      ciBadgeTone,
+      workerBadgeText,
+      workerBadgeTone,
+      hudBadgeText,
+      hudBadgeTone,
+      summaryMessage: idleSummary,
+      shouldStopPolling: true,
+      hasNewPublishedScript
+    };
+  }
+
+  // src/ui/hudDeployMonitor.ts
+  function initHudDeployMonitor(deps) {
+    const { dom, config } = deps;
+    const fetchRelease = deps.fetchReleaseStatus ?? requestReleaseStatus;
+    const fetchHealth = deps.fetchWorkerHealth ?? checkWorkerHealth;
+    const fetchScript = deps.fetchScriptVersion ?? fetchLatestScriptVersion;
+    const getRunning = deps.getRunningVersion ?? getRunningScriptVersion;
+    const pollIntervalMs = deps.pollIntervalMs ?? DEPLOY_POLL_INTERVAL_MS;
+    const initialDelayMs = deps.initialDelayMs ?? DEPLOY_INITIAL_DELAY_MS;
+    const maxPolls = deps.maxPolls ?? DEPLOY_MAX_POLLS;
+    const slot = dom.deployMonitorSlot;
+    if (!slot) {
+      return {
+        syncVisibility: () => false,
+        startTracking: () => {
+        },
+        stopPolling: () => {
+        },
+        checkNow: async () => {
+        },
+        isPolling: () => false
+      };
+    }
+    const card = createHudElement("div", "hud-deploy-monitor idle");
+    const topRow = createHudElement("div", "hud-deploy-header");
+    const titleEl = createHudElement("span", "hud-deploy-title", "\u{1F6F0}\uFE0F Self-Deploy Monitor");
+    const controls = createHudElement("div", "hud-deploy-controls");
+    const openRunBtn = createHudElement("button", "hud-btn hud-btn-secondary hud-deploy-mini-btn", "Logs \u2197");
+    openRunBtn.type = "button";
+    openRunBtn.style.display = "none";
+    openRunBtn.title = "Open GitHub Actions workflow run";
+    const checkBtn = createHudElement("button", "hud-btn hud-btn-secondary hud-deploy-mini-btn", "\u21BB");
+    checkBtn.type = "button";
+    checkBtn.title = "Check GitHub Actions, live Worker /health, and published userscript";
+    checkBtn.setAttribute("aria-label", "Check deploy status now");
+    const stopBtn = createHudElement("button", "hud-btn hud-btn-secondary hud-deploy-mini-btn", "\u25A0");
+    stopBtn.type = "button";
+    stopBtn.style.display = "none";
+    stopBtn.title = "Stop auto-polling deploy status";
+    stopBtn.setAttribute("aria-label", "Stop deploy polling");
+    controls.appendChild(openRunBtn);
+    controls.appendChild(checkBtn);
+    controls.appendChild(stopBtn);
+    topRow.appendChild(titleEl);
+    topRow.appendChild(controls);
+    const pillsRow = createHudElement("div", "hud-deploy-pills");
+    const ciPill = createHudElement("span", "hud-deploy-pill idle", "CI: idle");
+    const workerPill = createHudElement("span", "hud-deploy-pill idle", "Worker: \u2014");
+    const hudPill = createHudElement("span", "hud-deploy-pill idle", "HUD: \u2014");
+    pillsRow.appendChild(ciPill);
+    pillsRow.appendChild(workerPill);
+    pillsRow.appendChild(hudPill);
+    const msgEl = createHudElement(
+      "div",
+      "hud-deploy-msg",
+      "Self-dev monitor active (auto-tracks after Merge into main)."
+    );
+    card.appendChild(topRow);
+    card.appendChild(pillsRow);
+    card.appendChild(msgEl);
+    slot.textContent = "";
+    slot.appendChild(card);
+    let polling = false;
+    let pollTimer = null;
+    let pollCount = 0;
+    let inFlight = false;
+    let activeRunUrl = "";
+    let mergeCommitOid = "";
+    let baselineWorkerVersion = "";
+    let baselineScriptVersion = "";
+    let lastLiveWorkerVersion = "";
+    let lastPhase = "idle";
+    const clearTimer = () => {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    };
+    const applyCardAppearance = (phase) => {
+      lastPhase = phase;
+      card.className = `hud-deploy-monitor ${phase}`;
+      stopBtn.style.display = polling ? "inline-flex" : "none";
+      titleEl.textContent = polling ? `\u{1F6F0}\uFE0F Self-Deploy (${pollCount}/${maxPolls})` : "\u{1F6F0}\uFE0F Self-Deploy Monitor";
+    };
+    const setRunLink = (run) => {
+      const safeUrl = run?.htmlUrl && isSafeGithubRunUrl(run.htmlUrl) ? run.htmlUrl : "";
+      activeRunUrl = safeUrl;
+      openRunBtn.style.display = safeUrl ? "inline-flex" : "none";
+    };
+    openRunBtn.onclick = () => {
+      if (!activeRunUrl || !isSafeGithubRunUrl(activeRunUrl)) return;
+      if (typeof window !== "undefined" && typeof window.open === "function") {
+        window.open(activeRunUrl, "_blank", "noopener,noreferrer");
+      }
+    };
+    const stopPolling = (reason) => {
+      clearTimer();
+      polling = false;
+      if (reason) {
+        msgEl.textContent = reason;
+      }
+      applyCardAppearance(lastPhase === "watching" ? "idle" : lastPhase);
+    };
+    const getActiveFullRepo = () => formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+    const syncVisibility = () => {
+      const visible = isSelfBridgeRepo(
+        dom.repoInput?.value || config.repo,
+        dom.ownerInput?.value || config.owner
+      );
+      slot.style.display = visible ? "block" : "none";
+      if (!visible && polling) {
+        stopPolling();
+      }
+      return visible;
+    };
+    const runCheckCycle = async (fromPoll) => {
+      if (!syncVisibility() || inFlight) return;
+      inFlight = true;
+      checkBtn.disabled = true;
+      try {
+        const fullRepo = getActiveFullRepo();
+        const runningVer = (getRunning() || "").trim();
+        const [releaseRes, healthRes, scriptRes] = await Promise.allSettled([
+          config.workerSecret ? fetchRelease(config, {
+            repo: fullRepo,
+            branch: "main",
+            workflowFile: "release-and-deploy.yml",
+            ...mergeCommitOid ? { headSha: mergeCommitOid } : {}
+          }) : Promise.resolve(null),
+          fetchHealth(config, { bustCache: true }),
+          fetchScript()
+        ]);
+        const releaseData = releaseRes.status === "fulfilled" ? releaseRes.value : null;
+        const healthData = healthRes.status === "fulfilled" ? healthRes.value : null;
+        const publishedScriptVersion = scriptRes.status === "fulfilled" && typeof scriptRes.value === "string" ? scriptRes.value.trim() : "";
+        const liveWorkerVersion = (healthData?.version || releaseData?.workerVersion || "").trim();
+        if (liveWorkerVersion) {
+          lastLiveWorkerVersion = liveWorkerVersion;
+        }
+        const ciRun = releaseData?.status === "OK" ? releaseData.run ?? null : null;
+        setRunLink(ciRun);
+        const evalResult = evaluateDeployProgress({
+          ciRun,
+          actionsAccess: releaseData?.actionsAccess,
+          actionsError: releaseData?.errorMessage,
+          liveWorkerVersion,
+          publishedScriptVersion,
+          runningScriptVersion: runningVer,
+          baselineWorkerVersion,
+          baselineScriptVersion: baselineScriptVersion || runningVer,
+          mergeCommitOid,
+          watching: polling
+        });
+        ciPill.className = `hud-deploy-pill ${evalResult.ciBadgeTone}`;
+        ciPill.textContent = evalResult.ciBadgeText;
+        workerPill.className = `hud-deploy-pill ${evalResult.workerBadgeTone}`;
+        workerPill.textContent = evalResult.workerBadgeText;
+        hudPill.className = `hud-deploy-pill ${evalResult.hudBadgeTone}`;
+        hudPill.textContent = evalResult.hudBadgeText;
+        msgEl.textContent = evalResult.summaryMessage;
+        if (evalResult.hasNewPublishedScript && publishedScriptVersion) {
+          deps.onScriptUpdateDetected?.(publishedScriptVersion);
+        }
+        if (polling) {
+          if (evalResult.shouldStopPolling) {
+            clearTimer();
+            polling = false;
+            applyCardAppearance(evalResult.phase);
+          } else if (fromPoll && pollCount >= maxPolls) {
+            clearTimer();
+            polling = false;
+            applyCardAppearance("timeout");
+            msgEl.textContent = `\u23F1\uFE0F Deploy check timed out after ${maxPolls} polls \u2014 click \u21BB to re-check or open Logs.`;
+          } else {
+            applyCardAppearance("watching");
+            scheduleNextPoll(pollIntervalMs);
+          }
+        } else {
+          applyCardAppearance(evalResult.phase);
+        }
+      } catch (err) {
+        msgEl.textContent = `\u26A0\uFE0F Deploy check error: ${err?.message || String(err)}`;
+        if (polling && pollCount < maxPolls) {
+          scheduleNextPoll(pollIntervalMs);
+        } else {
+          stopPolling();
+        }
+      } finally {
+        inFlight = false;
+        checkBtn.disabled = false;
+      }
+    };
+    const scheduleNextPoll = (delayMs) => {
+      clearTimer();
+      if (!polling) return;
+      pollTimer = setTimeout(() => {
+        if (!polling) return;
+        pollCount += 1;
+        applyCardAppearance("watching");
+        void runCheckCycle(true);
+      }, delayMs);
+    };
+    const startTracking = (options) => {
+      if (!syncVisibility()) return;
+      clearTimer();
+      const runningVer = (getRunning() || "").trim();
+      mergeCommitOid = (options?.mergeCommitOid || "").trim();
+      baselineScriptVersion = runningVer;
+      baselineWorkerVersion = lastLiveWorkerVersion || runningVer;
+      pollCount = 0;
+      polling = true;
+      setRunLink(null);
+      ciPill.className = "hud-deploy-pill info";
+      ciPill.textContent = "CI: waiting";
+      workerPill.className = "hud-deploy-pill info";
+      workerPill.textContent = baselineWorkerVersion ? `Worker: v${baselineWorkerVersion}` : "Worker: checking";
+      hudPill.className = "hud-deploy-pill info";
+      hudPill.textContent = runningVer ? `HUD: v${runningVer}` : "HUD: checking";
+      msgEl.textContent = "\u23F3 Merge landed \u2014 watching GitHub Actions, Worker /health & userscript\u2026";
+      applyCardAppearance("watching");
+      scheduleNextPoll(initialDelayMs);
+    };
+    checkBtn.onclick = () => {
+      void runCheckCycle(false);
+    };
+    stopBtn.onclick = () => {
+      stopPolling("\u23F9\uFE0F Deploy polling paused \u2014 click \u21BB anytime to re-check.");
+    };
+    syncVisibility();
+    return {
+      syncVisibility,
+      startTracking,
+      stopPolling,
+      checkNow: () => runCheckCycle(false),
+      isPolling: () => polling
+    };
   }
 
   // src/ui/hudConfigBindings.ts
@@ -3263,217 +3975,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     ].join("\n");
   }
 
-  // src/services/workerClient.ts
-  function isV2ErrorPayload(data) {
-    if (!data || typeof data !== "object") {
-      return false;
-    }
-    const payload = data;
-    if (payload.success === false) {
-      return false;
-    }
-    return typeof payload.status === "string" || typeof payload.errorMessage === "string" || Array.isArray(payload.errors);
-  }
-  function shouldResolveV2Error(status, data, resolveV2Errors = true) {
-    return resolveV2Errors && status >= 400 && status < 500 && isV2ErrorPayload(data);
-  }
-  async function gmRequestJson(url, method, secret, body, options) {
-    const resolveV2Errors = options?.resolveV2Errors ?? true;
-    const headers = {
-      "Accept": "application/json",
-      "Authorization": `Bearer ${secret}`,
-      "x-bridge-secret": secret
-    };
-    let payloadString;
-    if (body !== void 0) {
-      headers["Content-Type"] = "application/json";
-      payloadString = typeof body === "string" ? body : JSON.stringify(body);
-    }
-    if (typeof GM_xmlhttpRequest === "function") {
-      return new Promise((resolve, reject) => {
-        GM_xmlhttpRequest({
-          method,
-          url,
-          headers,
-          data: payloadString,
-          onload: (res) => {
-            try {
-              const data = JSON.parse(res.responseText);
-              if (res.status >= 200 && res.status < 300) {
-                resolve(data);
-              } else if (shouldResolveV2Error(res.status, data, resolveV2Errors)) {
-                resolve(data);
-              } else {
-                const errMsg = data?.error || data?.errorMessage || `HTTP ${res.status}: ${res.responseText}`;
-                reject(new Error(errMsg));
-              }
-            } catch (err) {
-              if (res.status >= 200 && res.status < 300) {
-                resolve(res.responseText);
-              } else {
-                reject(new Error(`HTTP ${res.status}: ${res.responseText}`));
-              }
-            }
-          },
-          onerror: (err) => {
-            reject(new Error(`Network error calling Cloudflare Worker: ${err?.statusText || err || "Unknown error"}`));
-          },
-          ontimeout: () => {
-            reject(new Error("Request to Cloudflare Worker timed out"));
-          }
-        });
-      });
-    }
-    if (typeof GM !== "undefined" && typeof GM.xmlHttpRequest === "function") {
-      const res = await GM.xmlHttpRequest({
-        method,
-        url,
-        headers,
-        data: payloadString
-      });
-      try {
-        const data = JSON.parse(res.responseText);
-        if (res.status >= 200 && res.status < 300) {
-          return data;
-        }
-        if (shouldResolveV2Error(res.status, data, resolveV2Errors)) {
-          return data;
-        }
-        throw new Error(data?.error || data?.errorMessage || `HTTP ${res.status}: ${res.responseText}`);
-      } catch (e) {
-        if (res.status >= 200 && res.status < 300) {
-          return res.responseText;
-        }
-        throw e;
-      }
-    }
-    if (typeof fetch === "function") {
-      const res = await fetch(url, {
-        method,
-        headers,
-        body: payloadString
-      });
-      const text = await res.text();
-      let data;
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = text;
-      }
-      if (res.ok) {
-        return data;
-      }
-      if (shouldResolveV2Error(res.status, data, resolveV2Errors)) {
-        return data;
-      }
-      throw new Error(data?.error || data?.errorMessage || `HTTP ${res.status}: ${text}`);
-    }
-    throw new Error("No supported HTTP client found (GM_xmlhttpRequest, GM.xmlHttpRequest, or fetch)");
-  }
-  async function checkWorkerHealth(cfg) {
-    const url = `${cfg.workerUrl}/health`;
-    return gmRequestJson(url, "GET", cfg.workerSecret, void 0, { resolveV2Errors: false });
-  }
-  async function requestRepoMix(cfg, req) {
-    const url = `${cfg.workerUrl}/api/mix`;
-    const clientPlatform = req?.clientPlatform ?? detectClientPlatform();
-    const limits = getPlatformMixLimits(clientPlatform);
-    const effectiveIncludeFiles = req?.includeFiles ?? cfg.includeFiles;
-    const onlyLast = req?.onlyLastCommits ?? cfg.onlyLastCommits;
-    const payload = {
-      repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
-      branch: req?.branch || cfg.branch,
-      includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : void 0),
-      onlyIncludePaths: req?.onlyIncludePaths ?? cfg.onlyIncludePaths ?? true,
-      includeFiles: effectiveIncludeFiles && effectiveIncludeFiles.length > 0 ? effectiveIncludeFiles : void 0,
-      onlyIncludeFiles: req?.onlyIncludeFiles ?? cfg.onlyIncludeFiles ?? false,
-      persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
-      clientPlatform,
-      maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== limits.defaultChars ? cfg.maxChunkChars : void 0),
-      maxChunkBytes: req?.maxChunkBytes,
-      maxChunkTokens: req?.maxChunkTokens,
-      splitOutput: req?.splitOutput,
-      includeRecentCommits: req?.includeRecentCommits ?? cfg.includeRecentCommits,
-      onlyLastCommits: onlyLast,
-      recentCommitsCount: onlyLast ? req?.recentCommitsCount ?? cfg.lastCommitsCount : req?.recentCommitsCount,
-      includeDiffs: onlyLast ? req?.includeDiffs ?? cfg.includeDiffs : req?.includeDiffs,
-      includeRelatedFiles: onlyLast ? req?.includeRelatedFiles ?? cfg.includeRelatedFiles : req?.includeRelatedFiles,
-      enableContinuation: req?.enableContinuation ?? true,
-      disableRepomixIgnore: req?.disableRepomixIgnore ?? cfg.disableRepomixIgnore,
-      disableRepomixIgnoreCf: req?.disableRepomixIgnoreCf ?? cfg.disableRepomixIgnoreCf
-    };
-    return gmRequestJson(url, "POST", cfg.workerSecret, payload);
-  }
-  async function requestWorkerPatch(cfg, req) {
-    const url = `${cfg.workerUrl}/api/patch`;
-    return gmRequestJson(url, "POST", cfg.workerSecret, req);
-  }
-  async function requestBranchMerge(cfg, req) {
-    const url = `${cfg.workerUrl}/api/merge`;
-    const payload = {
-      repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
-      baseBranch: (req?.baseBranch ?? cfg.branch ?? "").trim(),
-      targetBranch: (req?.targetBranch ?? cfg.targetBranch ?? "").trim(),
-      ...req?.title !== void 0 ? { title: req.title } : {},
-      ...req?.bump !== void 0 ? { bump: req.bump } : {},
-      ...req?.dryRun !== void 0 ? { dryRun: req.dryRun } : {},
-      ...req?.deleteBranch !== void 0 ? { deleteBranch: req.deleteBranch } : {}
-    };
-    return gmRequestJson(url, "POST", cfg.workerSecret, payload);
-  }
-  async function requestHistoryStep(cfg, req) {
-    const url = `${cfg.workerUrl}/api/history`;
-    const payload = {
-      ...req,
-      repo: formatFullRepoName(req.repo || cfg.repo, cfg.owner),
-      branch: (req.branch || "").trim()
-    };
-    return gmRequestJson(url, "POST", cfg.workerSecret, payload);
-  }
-  var OID_REGEX2 = /^[0-9a-f]{40}$/i;
-  function parseRepoSlug(repo) {
-    const cleaned = (repo || "").trim().replace(/^https?:\/\/github\.com\//i, "").replace(/^git@github\.com:/i, "").replace(/\.git$/i, "").replace(/\/+$/, "");
-    const parts = cleaned.split("/").filter(Boolean);
-    if (parts.length !== 2) {
-      throw new Error(`Invalid repository "${repo}": expected "owner/name".`);
-    }
-    return { owner: parts[0], name: parts[1] };
-  }
-  function buildBranchHeadRequestBody(repo, branch) {
-    const { owner, name } = parseRepoSlug(repo);
-    const branchName = (branch || "").trim().replace(/^refs\/heads\//, "");
-    if (!branchName) {
-      throw new Error("Cannot resolve a HEAD OID without a branch name.");
-    }
-    return {
-      query: "query BranchHead($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { ref(qualifiedName: $branch) { target { oid } } } }",
-      variables: { owner, repo: name, branch: `refs/heads/${branchName}` }
-    };
-  }
-  function extractBranchHeadOid(payload) {
-    const oid = payload?.data?.repository?.ref?.target?.oid;
-    return OID_REGEX2.test(String(oid || "")) ? String(oid) : "";
-  }
-  async function requestBranchHead(cfg, repo, branch) {
-    const body = buildBranchHeadRequestBody(formatFullRepoName(repo, cfg.owner), branch);
-    const payload = await gmRequestJson(
-      `${cfg.workerUrl}/graphql`,
-      "POST",
-      cfg.workerSecret,
-      body,
-      { resolveV2Errors: false }
-    );
-    const oid = extractBranchHeadOid(payload);
-    if (!oid) {
-      throw new Error(`Branch "${body.variables.branch}" was not found in ${body.variables.owner}/${body.variables.repo}.`);
-    }
-    return oid;
-  }
-  async function requestLegacyCommit(cfg, req) {
-    const url = `${cfg.workerUrl}/push`;
-    return gmRequestJson(url, "POST", cfg.workerSecret, req, { resolveV2Errors: false });
-  }
-
   // src/services/applyHistoryStore.ts
   var APPLY_HISTORY_STORAGE_KEY = "apply_history_v1";
   var MAX_HISTORY_DEPTH_PER_SCOPE = 10;
@@ -3694,9 +4195,33 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       if (dom.mergeBumpSelect) {
         dom.mergeBumpSelect.disabled = !enabled;
       }
+      if (dom.targetBranchClearBtn) {
+        dom.targetBranchClearBtn.style.display = target ? "inline-flex" : "none";
+        dom.targetBranchClearBtn.disabled = state.status === "MIXING" || state.status === "PATCHING";
+      }
     };
     dom.branchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
     dom.targetBranchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
+    if (dom.targetBranchClearBtn) {
+      dom.targetBranchClearBtn.onclick = () => {
+        if (state.status === "MIXING" || state.status === "PATCHING") return;
+        config.targetBranch = "";
+        if (dom.targetBranchInput) {
+          dom.targetBranchInput.value = "";
+        }
+        clearTargetOidState(state);
+        try {
+          saveHudConfig({ targetBranch: "" });
+        } catch {
+        }
+        syncMergeBtnFromInputs();
+        updateState({
+          targetHeadOid: "",
+          targetHeadBranch: "",
+          statusMessage: `\u{1F9F9} Target Branch cleared \u2014 commits now target "${normalizeBranchForMergeUi(config.branch) || "main"}".`
+        });
+      };
+    }
     let isMerging = false;
     dom.mergeBranchBtn.onclick = async () => {
       if (isMerging || state.status === "MIXING" || state.status === "PATCHING") return;
@@ -4300,6 +4825,10 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       dom.mergeBranchBtn.title = canMerge ? `Squash & Merge "${targetLabel}" into "${baseLabel}"` : isBusy ? "Busy \u2014 wait for current operation to finish" : "Set a Target Branch different from Branch to Squash & Merge";
       if (dom.mergeBumpSelect) {
         dom.mergeBumpSelect.disabled = !canMerge;
+      }
+      if (dom.targetBranchClearBtn) {
+        dom.targetBranchClearBtn.style.display = targetLabel ? "inline-flex" : "none";
+        dom.targetBranchClearBtn.disabled = isBusy;
       }
     }
     dom.checkAllBtn.disabled = activeCount === 0 || isBusy;
@@ -5403,10 +5932,23 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     if (runningVersion && dom.title) {
       dom.title.textContent = `\u26A1 Cloudflare Edge HUD v${runningVersion}`;
     }
+    let updateBannerHandle = null;
     try {
-      initHudUpdateBanner(dom);
+      updateBannerHandle = initHudUpdateBanner(dom);
     } catch (bannerErr) {
       console.warn("[Gemini Edge HUD] Failed to initialize update banner:", bannerErr);
+    }
+    let deployMonitor = null;
+    try {
+      deployMonitor = initHudDeployMonitor({
+        dom,
+        config,
+        onScriptUpdateDetected: (publishedVersion) => {
+          updateBannerHandle?.notifyPublishedVersion(publishedVersion);
+        }
+      });
+    } catch (monitorErr) {
+      console.warn("[Gemini Edge HUD] Failed to initialize deploy monitor:", monitorErr);
     }
     function updateState(partial) {
       Object.assign(state, partial);
@@ -5443,6 +5985,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
           supersededPatchIds = new Set(ids);
         }
       });
+      deployMonitor?.syncVisibility();
     }
     const openPanel = () => {
       dom.panel.classList.add("open");
@@ -5509,11 +6052,18 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       renderState
     });
     setRepoHistorySelectRefresher(refreshRepoHistoryDropdown);
+    dom.repoInput?.addEventListener?.("input", () => deployMonitor?.syncVisibility());
+    dom.ownerInput?.addEventListener?.("input", () => deployMonitor?.syncVisibility());
     bindMixAction({
       dom,
       config,
       state,
-      updateState: (partial) => updateState(partial)
+      updateState: (partial) => updateState(partial),
+      onMergeSucceeded: ({ baseBranch, mergeCommitOid }) => {
+        if (baseBranch === "main") {
+          deployMonitor?.startTracking({ mergeCommitOid });
+        }
+      }
     });
     const handleApplyPatch = (patch) => applyHudPatch(patch, {
       config,
