@@ -297,8 +297,6 @@ export async function handleMergeRequest(
           writeHeaders,
           compareMeta,
           prErrorMessage: classified.message,
-          encodeBranchPath,
-          extractApiMessage: extractGithubApiMessage,
           deleteBranchRef,
         });
       }
@@ -359,8 +357,6 @@ export async function handleMergeRequest(
             writeHeaders,
             compareMeta,
             prErrorMessage: classified.message,
-            encodeBranchPath,
-            extractApiMessage: extractGithubApiMessage,
             deleteBranchRef,
           });
         }

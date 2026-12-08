@@ -146,7 +146,7 @@ async function main() {
   if (!/CLOUDFLARE_API_TOKEN/.test(secrets)) log('WARN: secret CLOUDFLARE_API_TOKEN not set (deploy would be skipped).');
 
   if (flag('--redeploy')) {
-    gh('workflow', 'run', WORKFLOW, '-f', 'bump=none');
+    gh('workflow', 'run', WORKFLOW, '--ref', base, '-f', 'bump=none');
     await sleep(5000);
     await watchRun(null, 'workflow_dispatch', base);
     run('git', ['fetch', 'origin', base]);
@@ -178,10 +178,10 @@ async function main() {
   const fallbackTitle = `Merge ${branch} into ${base}`;
   const rawTitle = opt('--title', run('git', ['log', '-1', '--format=%s', `origin/${branch}`]).replace(/^batch:\s*/, ''));
   const title = applyBumpTag(rawTitle, bumpOpt, fallbackTitle);
-  let pr = JSON.parse(gh('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url'))[0];
+  let pr = JSON.parse(gh('pr', 'list', '--base', base, '--head', branch, '--state', 'open', '--json', 'number,url'))[0];
   if (!pr) {
     gh('pr', 'create', '--base', base, '--head', branch, '--title', title, '--body', `Squash & merge of \`${branch}\` (v${version}).`);
-    pr = JSON.parse(gh('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url'))[0];
+    pr = JSON.parse(gh('pr', 'list', '--base', base, '--head', branch, '--state', 'open', '--json', 'number,url'))[0];
   }
   log(`PR #${pr.number} ${pr.url}`);
   gh('pr', 'merge', String(pr.number), '--squash', '--delete-branch', '--subject', title);

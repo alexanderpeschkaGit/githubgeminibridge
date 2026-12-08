@@ -16,6 +16,10 @@ import {
   isAuthFailureBody,
   isWorkflowAuthFailure,
 } from '../utils/githubError';
+import {
+  encodeBranchPath,
+  extractGithubApiMessage,
+} from '../utils/githubRest';
 
 const OID_REGEX = /^[0-9a-f]{40}$/i;
 
@@ -40,8 +44,6 @@ export interface DirectSquashParams {
   writeHeaders: Record<string, string>;
   compareMeta: DirectSquashCompareMeta;
   prErrorMessage: string;
-  encodeBranchPath: (branch: string) => string;
-  extractApiMessage: (bodyText: string) => string;
   deleteBranchRef: (
     repoApiBase: string,
     targetBranch: string,
@@ -71,9 +73,7 @@ export function isPullRequestPermissionError(status: number, detail: string): bo
 async function fetchBranchRefOid(
   repoApiBase: string,
   branch: string,
-  headers: Record<string, string>,
-  encodeBranchPath: (branch: string) => string,
-  extractApiMessage: (bodyText: string) => string
+  headers: Record<string, string>
 ): Promise<{ ok: true; oid: string } | { ok: false; status: number; detail: string }> {
   const res = await fetch(`${repoApiBase}/git/ref/heads/${encodeBranchPath(branch)}`, {
     method: 'GET',
@@ -81,7 +81,7 @@ async function fetchBranchRefOid(
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    return { ok: false, status: res.status, detail: extractApiMessage(body) || res.statusText };
+    return { ok: false, status: res.status, detail: extractGithubApiMessage(body) || res.statusText };
   }
   const data = (await res.json().catch(() => null)) as { object?: { sha?: unknown } } | null;
   const oid = typeof data?.object?.sha === 'string' ? data.object.sha.trim().toLowerCase() : '';
@@ -94,8 +94,7 @@ async function fetchBranchRefOid(
 async function fetchCommitTreeSha(
   repoApiBase: string,
   commitOid: string,
-  headers: Record<string, string>,
-  extractApiMessage: (bodyText: string) => string
+  headers: Record<string, string>
 ): Promise<{ ok: true; treeSha: string } | { ok: false; status: number; detail: string }> {
   const res = await fetch(`${repoApiBase}/git/commits/${encodeURIComponent(commitOid)}`, {
     method: 'GET',
@@ -103,7 +102,7 @@ async function fetchCommitTreeSha(
   });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
-    return { ok: false, status: res.status, detail: extractApiMessage(body) || res.statusText };
+    return { ok: false, status: res.status, detail: extractGithubApiMessage(body) || res.statusText };
   }
   const data = (await res.json().catch(() => null)) as { tree?: { sha?: unknown } } | null;
   const treeSha = typeof data?.tree?.sha === 'string' ? data.tree.sha.trim().toLowerCase() : '';
@@ -132,8 +131,6 @@ export async function executeDirectSquashFallback(
     writeHeaders,
     compareMeta,
     prErrorMessage,
-    encodeBranchPath,
-    extractApiMessage,
     deleteBranchRef,
   } = params;
 
@@ -157,13 +154,7 @@ export async function executeDirectSquashFallback(
   }
 
   // 1. Confirm live baseBranch HEAD still matches compare base_commit
-  const liveBase = await fetchBranchRefOid(
-    repoApiBase,
-    baseBranch,
-    readHeaders,
-    encodeBranchPath,
-    extractApiMessage
-  );
+  const liveBase = await fetchBranchRefOid(repoApiBase, baseBranch, readHeaders);
   if (!liveBase.ok) {
     return {
       status: 'ERROR',
@@ -193,13 +184,7 @@ export async function executeDirectSquashFallback(
         ? compareMeta.targetHeadOid.toLowerCase()
         : '';
     if (!targetHeadOid) {
-      const liveTarget = await fetchBranchRefOid(
-        repoApiBase,
-        targetBranch,
-        readHeaders,
-        encodeBranchPath,
-        extractApiMessage
-      );
+      const liveTarget = await fetchBranchRefOid(repoApiBase, targetBranch, readHeaders);
       if (!liveTarget.ok) {
         return {
           status: 'ERROR',
@@ -210,7 +195,7 @@ export async function executeDirectSquashFallback(
       targetHeadOid = liveTarget.oid;
     }
 
-    const commitInfo = await fetchCommitTreeSha(repoApiBase, targetHeadOid, readHeaders, extractApiMessage);
+    const commitInfo = await fetchCommitTreeSha(repoApiBase, targetHeadOid, readHeaders);
     if (!commitInfo.ok) {
       return {
         status: 'ERROR',
@@ -235,7 +220,7 @@ export async function executeDirectSquashFallback(
 
   if (!createCommitRes.ok) {
     const errBody = await createCommitRes.text().catch(() => '');
-    const detail = extractApiMessage(errBody) || createCommitRes.statusText;
+    const detail = extractGithubApiMessage(errBody) || createCommitRes.statusText;
     const classified = classifyGitHubError(
       new Error(`GitHub REST create commit HTTP error ${createCommitRes.status}: ${detail}`),
       { repo: repoSlug, branch: baseBranch }
@@ -270,7 +255,7 @@ export async function executeDirectSquashFallback(
 
   if (!refUpdateRes.ok) {
     const errBody = await refUpdateRes.text().catch(() => '');
-    const detail = extractApiMessage(errBody) || refUpdateRes.statusText;
+    const detail = extractGithubApiMessage(errBody) || refUpdateRes.statusText;
     if (refUpdateRes.status === 422 && /not a fast forward/i.test(detail)) {
       return {
         status: 'GIT_CONFLICT',

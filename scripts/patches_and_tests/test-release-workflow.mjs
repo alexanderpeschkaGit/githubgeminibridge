@@ -279,6 +279,35 @@ try {
     'multi-commit push with GITHUB_EVENT_BEFORE detects earlier package change -> resolves "patch"'
   );
 
+  // Scenario G2: multi-commit push honors bump tags ([minor], [major], [no-bump]) on earlier commits in baseRef..HEAD
+  const multiCommitTagCases = [
+    ['feat: earlier feature [minor]', 'minor'],
+    ['feat!: earlier breaking change [major]', 'major'],
+    ['chore: earlier skip release [no-bump]', 'none'],
+  ];
+  for (let i = 0; i < multiCommitTagCases.length; i += 1) {
+    const [firstMsg, expected] = multiCommitTagCases[i];
+    const rangeBeforeSha = runGit(repoG, ['rev-parse', 'HEAD']);
+    fs.writeFileSync(
+      path.join(repoG, 'packages/edge-worker/src/index.ts'),
+      `export const v = ${100 + i * 2};\n`,
+      'utf8'
+    );
+    runGit(repoG, ['add', '.']);
+    runGit(repoG, ['commit', '-m', firstMsg]);
+    fs.writeFileSync(
+      path.join(repoG, 'packages/edge-worker/src/index.ts'),
+      `export const v = ${101 + i * 2};\n`,
+      'utf8'
+    );
+    runGit(repoG, ['add', '.']);
+    runGit(repoG, ['commit', '-m', 'fix: plain follow-up commit without tag']);
+    check(
+      evalEmbeddedBump(repoG, { GITHUB_EVENT_BEFORE: rangeBeforeSha }) === expected,
+      `multi-commit push with earlier "${firstMsg}" + untagged follow-up -> resolves "${expected}"`
+    );
+  }
+
   // -------------------------------------------------------------------------
   // 3. Isolated sandbox run of build-userscript.mjs + scripts/bump-version.mjs
   // -------------------------------------------------------------------------
@@ -602,6 +631,16 @@ const deployBatSource = fs.readFileSync(path.join(ROOT, 'deploy-worker.bat'), 'u
 check(
   deployBatSource.includes('npx wrangler deploy') && !/account2/i.test(deployBatSource),
   'deploy-worker.bat deploys single Worker and contains no account2 references'
+);
+const mergeReleaseSource = fs.readFileSync(path.join(ROOT, 'scripts/merge-release.mjs'), 'utf8');
+check(
+  /gh\(\s*'workflow'\s*,\s*'run'\s*,\s*WORKFLOW\s*,\s*'--ref'\s*,\s*base\b/.test(mergeReleaseSource),
+  'scripts/merge-release.mjs passes --ref base to gh workflow run (--redeploy)'
+);
+const prListCalls = mergeReleaseSource.match(/gh\(\s*'pr'\s*,\s*'list'[^)]*\)/g) || [];
+check(
+  prListCalls.length >= 2 && prListCalls.every((call) => /'--base'\s*,\s*base\b/.test(call)),
+  `scripts/merge-release.mjs passes --base base to all gh pr list calls (${prListCalls.length} checked)`
 );
 
 console.log(`\nPASS: Release workflow & smoke contract suite (${passCount}/${passCount} checks passed)`);

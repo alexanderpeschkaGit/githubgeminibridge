@@ -20,11 +20,13 @@ import type {
   WorkflowRunSummary,
 } from '../types';
 import { parseRepoOwner } from '../utils/github';
+import { isRateLimitBody } from '../utils/githubError';
 import {
   SAFE_REPO_SEGMENT_PATTERN,
   normalizeBranchName,
   isValidBranchName,
   buildGithubRestHeaders,
+  extractGithubApiMessage,
 } from '../utils/githubRest';
 
 const SAFE_WORKFLOW_FILE_PATTERN = /^[a-zA-Z0-9._-]+\.ya?ml$/;
@@ -207,14 +209,46 @@ export async function handleReleaseStatusRequest(
     let actionsAccess: 'ok' | 'public_fallback' | 'unavailable' = 'ok';
 
     let res = await fetch(runsUrl, { method: 'GET', headers: activeHeaders });
-    if (res.status === 403 && githubToken) {
-      // Fine-grained PAT without Actions: Read — retry unauthenticated for public repos
-      const publicHeaders = buildGithubRestHeaders();
-      const publicRes = await fetch(runsUrl, { method: 'GET', headers: publicHeaders });
-      if (publicRes.ok) {
-        res = publicRes;
-        activeHeaders = publicHeaders;
-        actionsAccess = 'public_fallback';
+    if (res.status === 403) {
+      const rateLimitRemaining = res.headers?.get?.('x-ratelimit-remaining');
+      const errBody = await res.text().catch(() => '');
+      const detail = extractGithubApiMessage(errBody);
+      if (rateLimitRemaining === '0' || isRateLimitBody(detail) || isRateLimitBody(errBody)) {
+        return {
+          status: 'OK',
+          workerVersion,
+          actionsAccess: 'unavailable',
+          run: null,
+          errorMessage: 'GitHub Actions API rate limit reached — wait 30-60 seconds and retry.',
+        };
+      }
+
+      if (githubToken) {
+        // Fine-grained PAT without Actions: Read — retry unauthenticated for public repos
+        const publicHeaders = buildGithubRestHeaders();
+        const publicRes = await fetch(runsUrl, { method: 'GET', headers: publicHeaders });
+        if (publicRes.ok) {
+          res = publicRes;
+          activeHeaders = publicHeaders;
+          actionsAccess = 'public_fallback';
+        } else if (publicRes.status === 403) {
+          const publicRemaining = publicRes.headers?.get?.('x-ratelimit-remaining');
+          const publicErrBody = await publicRes.text().catch(() => '');
+          const publicDetail = extractGithubApiMessage(publicErrBody);
+          if (
+            publicRemaining === '0' ||
+            isRateLimitBody(publicDetail) ||
+            isRateLimitBody(publicErrBody)
+          ) {
+            return {
+              status: 'OK',
+              workerVersion,
+              actionsAccess: 'unavailable',
+              run: null,
+              errorMessage: 'GitHub Actions API rate limit reached — wait 30-60 seconds and retry.',
+            };
+          }
+        }
       }
     }
 

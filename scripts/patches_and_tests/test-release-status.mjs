@@ -30,12 +30,13 @@ async function bundleModule(entryRelativePath) {
   return `data:text/javascript;base64,${Buffer.from(build.outputFiles[0].text).toString('base64')}`;
 }
 
-function makeJsonResponse(status, body) {
+function makeJsonResponse(status, body, headers = {}) {
   const text = typeof body === 'string' ? body : JSON.stringify(body);
   return {
     ok: status >= 200 && status < 300,
     status,
     statusText: status === 200 ? 'OK' : status === 403 ? 'Forbidden' : status === 404 ? 'Not Found' : 'Error',
+    headers: new Headers(headers),
     async json() {
       return JSON.parse(text);
     },
@@ -49,6 +50,9 @@ const SHA_OLDER = '1111111111111111111111111111111111111111';
 const SHA_TARGET = '2222222222222222222222222222222222222222';
 const SHA_PENDING = '3333333333333333333333333333333333333333';
 const WORKER_VER = '9.9.9';
+
+const githubRestUrl = await bundleModule('packages/edge-worker/src/utils/githubRest.ts');
+const { extractGithubApiMessage } = await import(githubRestUrl);
 
 const releaseStatusUrl = await bundleModule('packages/edge-worker/src/modules/releaseStatus.ts');
 const { handleReleaseStatusRequest, selectRelevantRun } = await import(releaseStatusUrl);
@@ -340,6 +344,110 @@ try {
     const badBody = await badRes.json();
     assert.equal(badBody.status, 'ERROR');
     console.log('PASS: POST /api/release-status enforces verifyAuth and maps HTTP 200/400/401 cleanly');
+  }
+
+  // 7. extractGithubApiMessage handles plain-string and mixed errors[] payloads
+  {
+    const stringErrorsMsg = extractGithubApiMessage(
+      JSON.stringify({
+        message: 'Validation Failed',
+        errors: ['Validation failed', 'Branch protected'],
+      })
+    );
+    assert.equal(
+      stringErrorsMsg,
+      'Validation Failed (Validation failed; Branch protected)',
+      'must preserve plain-string entries in errors[] alongside main message'
+    );
+
+    const mixedErrorsMsg = extractGithubApiMessage(
+      JSON.stringify({
+        errors: ['raw error', { message: 'obj error' }, { code: 'missing' }],
+      })
+    );
+    assert.equal(
+      mixedErrorsMsg,
+      'raw error; obj error',
+      'must extract string and { message } entries while ignoring objects without string message'
+    );
+    console.log('PASS: extractGithubApiMessage preserves plain-string and mixed errors[] entries');
+  }
+
+  // 8. Rate-limit 403 returns actionable rate-limit diagnostic without firing unauthenticated fallback
+  {
+    // 8a. Header-based rate-limit (x-ratelimit-remaining: 0)
+    let headerFetchCount = 0;
+    globalThis.fetch = async () => {
+      headerFetchCount += 1;
+      return makeJsonResponse(
+        403,
+        { message: 'Forbidden' },
+        { 'x-ratelimit-remaining': '0' }
+      );
+    };
+
+    const headerRes = await handleReleaseStatusRequest(
+      { repo: 'acme/bridge', headSha: SHA_TARGET },
+      'gh-pat',
+      WORKER_VER
+    );
+    assert.equal(headerFetchCount, 1, 'rate-limit 403 (header) must NOT trigger unauthenticated fallback fetch');
+    assert.equal(headerRes.status, 'OK');
+    assert.equal(headerRes.workerVersion, WORKER_VER);
+    assert.equal(headerRes.actionsAccess, 'unavailable');
+    assert.equal(headerRes.run, null);
+    assert.match(headerRes.errorMessage, /rate limit/i);
+    assert.doesNotMatch(headerRes.errorMessage, /Actions: Read/);
+
+    // 8b. Body-based secondary rate-limit without x-ratelimit-remaining: 0
+    let bodyFetchCount = 0;
+    globalThis.fetch = async () => {
+      bodyFetchCount += 1;
+      return makeJsonResponse(403, {
+        message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.',
+      });
+    };
+
+    const bodyRes = await handleReleaseStatusRequest(
+      { repo: 'acme/bridge', headSha: SHA_TARGET },
+      'gh-pat',
+      WORKER_VER
+    );
+    assert.equal(bodyFetchCount, 1, 'rate-limit 403 (body) must NOT trigger unauthenticated fallback fetch');
+    assert.equal(bodyRes.status, 'OK');
+    assert.equal(bodyRes.actionsAccess, 'unavailable');
+    assert.equal(bodyRes.run, null);
+    assert.match(bodyRes.errorMessage, /rate limit/i);
+    assert.doesNotMatch(bodyRes.errorMessage, /Actions: Read/);
+
+    // 8c. Public fallback itself hits rate limit 403 -> reports rate limit rather than Actions: Read
+    let fallbackFetchCount = 0;
+    globalThis.fetch = async (_url, init) => {
+      fallbackFetchCount += 1;
+      const auth = init?.headers?.Authorization || init?.headers?.authorization || null;
+      if (auth) {
+        return makeJsonResponse(403, { message: 'Resource not accessible by personal access token' });
+      }
+      return makeJsonResponse(
+        403,
+        { message: 'API rate limit exceeded for 203.0.113.1.' },
+        { 'x-ratelimit-remaining': '0' }
+      );
+    };
+
+    const fallbackRes = await handleReleaseStatusRequest(
+      { repo: 'acme/bridge', headSha: SHA_TARGET },
+      'fine-grained-pat',
+      WORKER_VER
+    );
+    assert.equal(fallbackFetchCount, 2);
+    assert.equal(fallbackRes.status, 'OK');
+    assert.equal(fallbackRes.actionsAccess, 'unavailable');
+    assert.equal(fallbackRes.run, null);
+    assert.match(fallbackRes.errorMessage, /rate limit/i);
+    assert.doesNotMatch(fallbackRes.errorMessage, /Actions: Read/);
+
+    console.log('PASS: rate-limit 403 returns rate-limit diagnostic without firing unauthenticated fallback');
   }
 } finally {
   globalThis.fetch = originalFetch;

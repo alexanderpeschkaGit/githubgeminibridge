@@ -52,12 +52,18 @@ export function extractGithubApiMessage(bodyText: string): string {
   try {
     const parsed = JSON.parse(bodyText) as {
       message?: unknown;
-      errors?: Array<{ message?: unknown }>;
+      errors?: Array<string | { message?: unknown }>;
     };
     const main = typeof parsed?.message === 'string' ? parsed.message.trim() : '';
     const extra = Array.isArray(parsed?.errors)
       ? parsed.errors
-          .map((e) => (typeof e?.message === 'string' ? e.message.trim() : ''))
+          .map((e) => {
+            if (typeof e === 'string') return e.trim();
+            if (e && typeof e === 'object' && typeof e.message === 'string') {
+              return e.message.trim();
+            }
+            return '';
+          })
           .filter(Boolean)
           .join('; ')
       : '';
