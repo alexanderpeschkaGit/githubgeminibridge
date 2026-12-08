@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.13
+// @version      3.1.14
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -5210,20 +5210,27 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     let originLeft = 0;
     let originTop = 0;
     let hasDragged = false;
+    let pointerMovedBeyondThreshold = false;
     let lastPos = null;
     let suppressNextClick = false;
     let suppressTimer = null;
-    const scheduleClickSuppression = () => {
-      suppressNextClick = true;
+    const clearClickSuppression = () => {
+      suppressNextClick = false;
       if (suppressTimer !== null) {
         clearTimeout(suppressTimer);
+        suppressTimer = null;
       }
+    };
+    const scheduleClickSuppression = () => {
+      clearClickSuppression();
+      suppressNextClick = true;
       suppressTimer = setTimeout(() => {
         suppressNextClick = false;
         suppressTimer = null;
-      }, 50);
+      }, 300);
     };
     const onPointerDown = (e) => {
+      clearClickSuppression();
       if (e.pointerType === "mouse" && e.button !== 0) return;
       if (isInteractiveHeaderTarget(e.target, header)) return;
       const rect = panel.getBoundingClientRect();
@@ -5233,6 +5240,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       originLeft = rect.left;
       originTop = rect.top;
       hasDragged = false;
+      pointerMovedBeyondThreshold = false;
       lastPos = null;
       try {
         header.setPointerCapture?.(e.pointerId);
@@ -5241,10 +5249,13 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     };
     const onPointerMove = (e) => {
       if (activePointerId === null || e.pointerId !== activePointerId) return;
-      if (e.altKey) return;
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
-      if (!hasDragged && Math.hypot(dx, dy) <= DRAG_THRESHOLD_PX) return;
+      if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+        pointerMovedBeyondThreshold = true;
+      }
+      if (e.altKey) return;
+      if (!hasDragged && !pointerMovedBeyondThreshold) return;
       if (!hasDragged) {
         hasDragged = true;
         panel.classList.add("dragging");
@@ -5254,6 +5265,8 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     const finishPointer = (e, isCancel) => {
       if (activePointerId === null || e.pointerId !== activePointerId) return;
       activePointerId = null;
+      const movedBeyondThreshold = pointerMovedBeyondThreshold || Math.hypot(e.clientX - startX, e.clientY - startY) > DRAG_THRESHOLD_PX;
+      pointerMovedBeyondThreshold = false;
       try {
         header.releasePointerCapture?.(e.pointerId);
       } catch {
@@ -5266,6 +5279,10 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         const dy = e.clientY - startY;
         const finalPos = isCancel && lastPos ? lastPos : applyClamped(originLeft + dx, originTop + dy);
         savePanelPosition(finalPos);
+        return;
+      }
+      if (movedBeyondThreshold) {
+        scheduleClickSuppression();
         return;
       }
       if (!isCancel && !isInteractiveHeaderTarget(e.target, header)) {
@@ -5282,11 +5299,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     const onPointerCancel = (e) => finishPointer(e, true);
     const onClick = (e) => {
       if (suppressNextClick) {
-        suppressNextClick = false;
-        if (suppressTimer !== null) {
-          clearTimeout(suppressTimer);
-          suppressTimer = null;
-        }
+        clearClickSuppression();
         e.preventDefault();
         e.stopPropagation();
         return;
@@ -5316,10 +5329,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       window.addEventListener("resize", onResize);
     }
     return () => {
-      if (suppressTimer !== null) {
-        clearTimeout(suppressTimer);
-        suppressTimer = null;
-      }
+      clearClickSuppression();
       header.removeEventListener("pointerdown", onPointerDown);
       header.removeEventListener("pointermove", onPointerMove);
       header.removeEventListener("pointerup", onPointerUp);

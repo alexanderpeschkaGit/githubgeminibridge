@@ -5706,6 +5706,7 @@ function extractGithubApiMessage(bodyText) {
     const extra = Array.isArray(parsed?.errors) ? parsed.errors.map((e) => typeof e?.message === "string" ? e.message.trim() : "").filter(Boolean).join("; ") : "";
     if (main && extra) return `${main} (${extra})`;
     if (main) return main;
+    if (extra) return extra;
   } catch {
   }
   return bodyText.slice(0, 240).trim();
@@ -7219,7 +7220,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // shared/version.ts
-var BRIDGE_VERSION = "3.1.13";
+var BRIDGE_VERSION = "3.1.14";
 
 // packages/edge-worker/src/index.ts
 var CORS_HEADERS = {
