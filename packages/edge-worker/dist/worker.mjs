@@ -5703,7 +5703,13 @@ function extractGithubApiMessage(bodyText) {
   try {
     const parsed = JSON.parse(bodyText);
     const main = typeof parsed?.message === "string" ? parsed.message.trim() : "";
-    const extra = Array.isArray(parsed?.errors) ? parsed.errors.map((e) => typeof e?.message === "string" ? e.message.trim() : "").filter(Boolean).join("; ") : "";
+    const extra = Array.isArray(parsed?.errors) ? parsed.errors.map((e) => {
+      if (typeof e === "string") return e.trim();
+      if (e && typeof e === "object" && typeof e.message === "string") {
+        return e.message.trim();
+      }
+      return "";
+    }).filter(Boolean).join("; ") : "";
     if (main && extra) return `${main} (${extra})`;
     if (main) return main;
     if (extra) return extra;
@@ -5721,14 +5727,14 @@ function isPullRequestPermissionError(status, detail) {
   if (lower.includes("protected branch") || lower.includes("repository rule")) return false;
   return lower.includes("resource not accessible by personal access token") || lower.includes("resource not accessible by integration") || lower.includes("insufficient_scopes") || lower.includes("must have") || lower.includes("forbidden") || lower.length === 0;
 }
-async function fetchBranchRefOid(repoApiBase, branch, headers, encodeBranchPath2, extractApiMessage) {
-  const res = await fetch(`${repoApiBase}/git/ref/heads/${encodeBranchPath2(branch)}`, {
+async function fetchBranchRefOid(repoApiBase, branch, headers) {
+  const res = await fetch(`${repoApiBase}/git/ref/heads/${encodeBranchPath(branch)}`, {
     method: "GET",
     headers
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    return { ok: false, status: res.status, detail: extractApiMessage(body) || res.statusText };
+    return { ok: false, status: res.status, detail: extractGithubApiMessage(body) || res.statusText };
   }
   const data = await res.json().catch(() => null);
   const oid = typeof data?.object?.sha === "string" ? data.object.sha.trim().toLowerCase() : "";
@@ -5737,14 +5743,14 @@ async function fetchBranchRefOid(repoApiBase, branch, headers, encodeBranchPath2
   }
   return { ok: true, oid };
 }
-async function fetchCommitTreeSha(repoApiBase, commitOid, headers, extractApiMessage) {
+async function fetchCommitTreeSha(repoApiBase, commitOid, headers) {
   const res = await fetch(`${repoApiBase}/git/commits/${encodeURIComponent(commitOid)}`, {
     method: "GET",
     headers
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    return { ok: false, status: res.status, detail: extractApiMessage(body) || res.statusText };
+    return { ok: false, status: res.status, detail: extractGithubApiMessage(body) || res.statusText };
   }
   const data = await res.json().catch(() => null);
   const treeSha = typeof data?.tree?.sha === "string" ? data.tree.sha.trim().toLowerCase() : "";
@@ -5766,8 +5772,6 @@ async function executeDirectSquashFallback(params) {
     writeHeaders,
     compareMeta,
     prErrorMessage,
-    encodeBranchPath: encodeBranchPath2,
-    extractApiMessage,
     deleteBranchRef: deleteBranchRef2
   } = params;
   const isStrictlyAhead = compareMeta.status === "ahead" && typeof compareMeta.behindBy === "number" && compareMeta.behindBy === 0;
@@ -5779,13 +5783,7 @@ async function executeDirectSquashFallback(params) {
       errorMessage: `PR creation was denied by token permissions and Contents-only direct squash cannot fast-forward safely because "${targetBranch}" is not strictly ahead of "${baseBranch}"${behindCount}. Grant "Pull requests: Read and write" on GITHUB_PAT or merge on GitHub.`
     };
   }
-  const liveBase = await fetchBranchRefOid(
-    repoApiBase,
-    baseBranch,
-    readHeaders,
-    encodeBranchPath2,
-    extractApiMessage
-  );
+  const liveBase = await fetchBranchRefOid(repoApiBase, baseBranch, readHeaders);
   if (!liveBase.ok) {
     return {
       status: "ERROR",
@@ -5805,13 +5803,7 @@ async function executeDirectSquashFallback(params) {
   if (!targetTreeSha) {
     let targetHeadOid = compareMeta.targetHeadOid && OID_REGEX.test(compareMeta.targetHeadOid) ? compareMeta.targetHeadOid.toLowerCase() : "";
     if (!targetHeadOid) {
-      const liveTarget = await fetchBranchRefOid(
-        repoApiBase,
-        targetBranch,
-        readHeaders,
-        encodeBranchPath2,
-        extractApiMessage
-      );
+      const liveTarget = await fetchBranchRefOid(repoApiBase, targetBranch, readHeaders);
       if (!liveTarget.ok) {
         return {
           status: "ERROR",
@@ -5821,7 +5813,7 @@ async function executeDirectSquashFallback(params) {
       }
       targetHeadOid = liveTarget.oid;
     }
-    const commitInfo = await fetchCommitTreeSha(repoApiBase, targetHeadOid, readHeaders, extractApiMessage);
+    const commitInfo = await fetchCommitTreeSha(repoApiBase, targetHeadOid, readHeaders);
     if (!commitInfo.ok) {
       return {
         status: "ERROR",
@@ -5845,7 +5837,7 @@ Squashed "${targetBranch}" into "${baseBranch}" via Cloudflare Edge Bridge (Cont
   });
   if (!createCommitRes.ok) {
     const errBody = await createCommitRes.text().catch(() => "");
-    const detail = extractApiMessage(errBody) || createCommitRes.statusText;
+    const detail = extractGithubApiMessage(errBody) || createCommitRes.statusText;
     const classified = classifyGitHubError(
       new Error(`GitHub REST create commit HTTP error ${createCommitRes.status}: ${detail}`),
       { repo: repoSlug, branch: baseBranch }
@@ -5865,7 +5857,7 @@ Squashed "${targetBranch}" into "${baseBranch}" via Cloudflare Edge Bridge (Cont
       errorMessage: "Direct squash commit did not return a valid 40-char commit SHA."
     };
   }
-  const refUpdateRes = await fetch(`${repoApiBase}/git/refs/heads/${encodeBranchPath2(baseBranch)}`, {
+  const refUpdateRes = await fetch(`${repoApiBase}/git/refs/heads/${encodeBranchPath(baseBranch)}`, {
     method: "PATCH",
     headers: writeHeaders,
     body: JSON.stringify({
@@ -5875,7 +5867,7 @@ Squashed "${targetBranch}" into "${baseBranch}" via Cloudflare Edge Bridge (Cont
   });
   if (!refUpdateRes.ok) {
     const errBody = await refUpdateRes.text().catch(() => "");
-    const detail = extractApiMessage(errBody) || refUpdateRes.statusText;
+    const detail = extractGithubApiMessage(errBody) || refUpdateRes.statusText;
     if (refUpdateRes.status === 422 && /not a fast forward/i.test(detail)) {
       return {
         status: "GIT_CONFLICT",
@@ -6169,8 +6161,6 @@ async function handleMergeRequest(req, githubToken) {
           writeHeaders,
           compareMeta,
           prErrorMessage: classified.message,
-          encodeBranchPath,
-          extractApiMessage: extractGithubApiMessage,
           deleteBranchRef
         });
       }
@@ -6225,8 +6215,6 @@ async function handleMergeRequest(req, githubToken) {
             writeHeaders,
             compareMeta,
             prErrorMessage: classified.message,
-            encodeBranchPath,
-            extractApiMessage: extractGithubApiMessage,
             deleteBranchRef
           });
         }
@@ -6722,13 +6710,40 @@ async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
     let activeHeaders = buildGithubRestHeaders(githubToken);
     let actionsAccess = "ok";
     let res = await fetch(runsUrl, { method: "GET", headers: activeHeaders });
-    if (res.status === 403 && githubToken) {
-      const publicHeaders = buildGithubRestHeaders();
-      const publicRes = await fetch(runsUrl, { method: "GET", headers: publicHeaders });
-      if (publicRes.ok) {
-        res = publicRes;
-        activeHeaders = publicHeaders;
-        actionsAccess = "public_fallback";
+    if (res.status === 403) {
+      const rateLimitRemaining = res.headers?.get?.("x-ratelimit-remaining");
+      const errBody = await res.text().catch(() => "");
+      const detail = extractGithubApiMessage(errBody);
+      if (rateLimitRemaining === "0" || isRateLimitBody(detail) || isRateLimitBody(errBody)) {
+        return {
+          status: "OK",
+          workerVersion,
+          actionsAccess: "unavailable",
+          run: null,
+          errorMessage: "GitHub Actions API rate limit reached \u2014 wait 30-60 seconds and retry."
+        };
+      }
+      if (githubToken) {
+        const publicHeaders = buildGithubRestHeaders();
+        const publicRes = await fetch(runsUrl, { method: "GET", headers: publicHeaders });
+        if (publicRes.ok) {
+          res = publicRes;
+          activeHeaders = publicHeaders;
+          actionsAccess = "public_fallback";
+        } else if (publicRes.status === 403) {
+          const publicRemaining = publicRes.headers?.get?.("x-ratelimit-remaining");
+          const publicErrBody = await publicRes.text().catch(() => "");
+          const publicDetail = extractGithubApiMessage(publicErrBody);
+          if (publicRemaining === "0" || isRateLimitBody(publicDetail) || isRateLimitBody(publicErrBody)) {
+            return {
+              status: "OK",
+              workerVersion,
+              actionsAccess: "unavailable",
+              run: null,
+              errorMessage: "GitHub Actions API rate limit reached \u2014 wait 30-60 seconds and retry."
+            };
+          }
+        }
       }
     }
     if (res.status === 401 || res.status === 403) {
@@ -7220,7 +7235,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // shared/version.ts
-var BRIDGE_VERSION = "3.1.15";
+var BRIDGE_VERSION = "3.1.16";
 
 // packages/edge-worker/src/index.ts
 var CORS_HEADERS = {
