@@ -56,7 +56,12 @@ const workerEntryUrl = await bundleModule('packages/edge-worker/src/index.ts');
 const { default: workerEntry } = await import(workerEntryUrl);
 
 const deployMonitorUrl = await bundleModule('packages/userscript-hud/src/services/deployMonitor.ts');
-const { isSelfBridgeRepo, isSafeGithubRunUrl, evaluateDeployProgress } = await import(deployMonitorUrl);
+const {
+  POST_CI_NO_BUMP_GRACE_POLLS,
+  isSelfBridgeRepo,
+  isSafeGithubRunUrl,
+  evaluateDeployProgress,
+} = await import(deployMonitorUrl);
 
 const hudDeployMonitorUrl = await bundleModule('packages/userscript-hud/src/ui/hudDeployMonitor.ts');
 const { initHudDeployMonitor } = await import(hudDeployMonitorUrl);
@@ -327,7 +332,90 @@ try {
     assert.equal(failed.phase, 'failed');
     assert.equal(failed.shouldStopPolling, true);
     assert.match(failed.summaryMessage, /Deploy Cloudflare Edge Worker/);
-    console.log('PASS: Self-Deploy Monitor scoping, safe link validation, and rollout state transitions verified');
+
+    // 6b. Stale running HUD (3.1.13) with baseline 3.1.14 must stay watching while Worker is 3.1.15 and CDN lags at 3.1.14
+    const staleHudLaggingCdn = evaluateDeployProgress({
+      ciRun: { id: 3, status: 'completed', conclusion: 'success', headSha: SQUASH_SHA, htmlUrl: 'https://github.com/a/b/actions/runs/3' },
+      actionsAccess: 'ok',
+      liveWorkerVersion: '3.1.15',
+      publishedScriptVersion: '3.1.14',
+      runningScriptVersion: '3.1.13',
+      baselineWorkerVersion: '3.1.14',
+      baselineScriptVersion: '3.1.14',
+      mergeCommitOid: SQUASH_SHA,
+      watching: true,
+    });
+    assert.equal(staleHudLaggingCdn.phase, 'watching', 'lagging CDN at baseline must not conclude ready on stale local HUD');
+    assert.equal(staleHudLaggingCdn.shouldStopPolling, false);
+    assert.match(staleHudLaggingCdn.summaryMessage, /waiting for raw\.githubusercontent\.com/i);
+
+    const staleHudCaughtUp = evaluateDeployProgress({
+      ciRun: { id: 3, status: 'completed', conclusion: 'success', headSha: SQUASH_SHA, htmlUrl: 'https://github.com/a/b/actions/runs/3' },
+      actionsAccess: 'ok',
+      liveWorkerVersion: '3.1.15',
+      publishedScriptVersion: '3.1.15',
+      runningScriptVersion: '3.1.13',
+      baselineWorkerVersion: '3.1.14',
+      baselineScriptVersion: '3.1.14',
+      mergeCommitOid: SQUASH_SHA,
+      watching: true,
+    });
+    assert.equal(staleHudCaughtUp.phase, 'ready');
+    assert.equal(staleHudCaughtUp.shouldStopPolling, true);
+
+    // 6c. In-progress CI must NOT conclude ready even if versions appear higher
+    const ciStillRunning = evaluateDeployProgress({
+      ciRun: { id: 4, status: 'in_progress', conclusion: null, headSha: SQUASH_SHA, htmlUrl: 'https://github.com/a/b/actions/runs/4' },
+      actionsAccess: 'ok',
+      liveWorkerVersion: '3.1.15',
+      publishedScriptVersion: '3.1.15',
+      runningScriptVersion: '3.1.14',
+      baselineWorkerVersion: '3.1.14',
+      baselineScriptVersion: '3.1.14',
+      mergeCommitOid: SQUASH_SHA,
+      watching: true,
+    });
+    assert.equal(ciStillRunning.phase, 'watching', 'in-progress CI must never prematurely declare ready');
+    assert.equal(ciStillRunning.shouldStopPolling, false);
+
+    // 6d. Post-CI no-bump convergence respects expectedBump & POST_CI_NO_BUMP_GRACE_POLLS
+    assert.equal(POST_CI_NO_BUMP_GRACE_POLLS, 2);
+    const postCiBaseInput = {
+      ciRun: { id: 5, status: 'completed', conclusion: 'success', headSha: SQUASH_SHA, htmlUrl: 'https://github.com/a/b/actions/runs/5' },
+      actionsAccess: 'ok',
+      liveWorkerVersion: '3.1.14',
+      publishedScriptVersion: '3.1.14',
+      runningScriptVersion: '3.1.14',
+      baselineWorkerVersion: '3.1.14',
+      baselineScriptVersion: '3.1.14',
+      mergeCommitOid: SQUASH_SHA,
+      watching: true,
+    };
+
+    const minorWaiting = evaluateDeployProgress({ ...postCiBaseInput, expectedBump: 'minor', postCiStablePolls: 5 });
+    assert.equal(minorWaiting.phase, 'watching', 'explicit minor bump must keep watching when versions have not advanced');
+    assert.equal(minorWaiting.shouldStopPolling, false);
+    assert.match(minorWaiting.summaryMessage, /waiting for Worker v3\.1\.14 & userscript CDN propagation/);
+
+    const autoGraceZero = evaluateDeployProgress({ ...postCiBaseInput, expectedBump: 'auto', postCiStablePolls: 0 });
+    assert.equal(autoGraceZero.phase, 'watching', 'auto bump inside grace window must keep watching');
+    assert.equal(autoGraceZero.shouldStopPolling, false);
+
+    const autoGraceOne = evaluateDeployProgress({ ...postCiBaseInput, expectedBump: 'auto', postCiStablePolls: 1 });
+    assert.equal(autoGraceOne.phase, 'watching', 'auto bump still below grace threshold must keep watching');
+    assert.equal(autoGraceOne.shouldStopPolling, false);
+
+    const autoGraceMet = evaluateDeployProgress({ ...postCiBaseInput, expectedBump: 'auto', postCiStablePolls: POST_CI_NO_BUMP_GRACE_POLLS });
+    assert.equal(autoGraceMet.phase, 'ready', 'auto bump concludes ready once grace polls pass with stable versions');
+    assert.equal(autoGraceMet.shouldStopPolling, true);
+    assert.match(autoGraceMet.summaryMessage, /no version bump/);
+
+    const explicitNoBump = evaluateDeployProgress({ ...postCiBaseInput, expectedBump: 'none', postCiStablePolls: 0 });
+    assert.equal(explicitNoBump.phase, 'ready', 'explicit no-bump concludes ready immediately on CI success');
+    assert.equal(explicitNoBump.shouldStopPolling, true);
+    assert.match(explicitNoBump.summaryMessage, /no version bump/);
+
+    console.log('PASS: Self-Deploy Monitor scoping, safe link validation, stale HUD/CDN gating, and bump grace transitions verified');
   }
 
   // 7. HUD Deploy Monitor DOM visibility gating, polling completion -> update banner handoff, and Target Branch quick-clear
@@ -443,16 +531,132 @@ try {
       assert.equal(monitor.isPolling(), false, 'polling should auto-stop once Worker & userscript are ready');
       assert.deepEqual(detectedUpdates, ['3.1.2']);
 
-      // Target Branch quick-clear button resets config, input, and OID state
+      // 7b. Mid-flight stopPolling() and repo switch during async checkNow() must abort without mutating DOM or notifying
+      let resolvePendingHealth;
+      const raceSlot = makeEl('div');
+      const raceRepoInput = makeEl('input');
+      const raceOwnerInput = makeEl('input');
+      raceRepoInput.value = 'githubgeminibridge';
+      raceOwnerInput.value = 'alexanderpeschkaGit';
+      const raceConfig = { ...config, repo: 'githubgeminibridge' };
+      const raceUpdates = [];
+      const raceMonitor = initHudDeployMonitor({
+        dom: { deployMonitorSlot: raceSlot, repoInput: raceRepoInput, ownerInput: raceOwnerInput },
+        config: raceConfig,
+        onScriptUpdateDetected: (ver) => raceUpdates.push(ver),
+        fetchReleaseStatus: async () => ({
+          status: 'OK',
+          workerVersion: '3.1.16',
+          actionsAccess: 'ok',
+          run: {
+            id: 202,
+            status: 'completed',
+            conclusion: 'success',
+            headSha: SQUASH_SHA,
+            htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/202',
+          },
+        }),
+        fetchWorkerHealth: () =>
+          new Promise((resolve) => {
+            resolvePendingHealth = resolve;
+          }),
+        fetchScriptVersion: async () => '3.1.16',
+        getRunningVersion: () => '3.1.14',
+        initialDelayMs: 5,
+        pollIntervalMs: 5,
+        maxPolls: 5,
+      });
+
+      const pendingCheck = raceMonitor.checkNow();
+      // Cancel via stopPolling while fetchWorkerHealth is still in flight
+      raceMonitor.stopPolling('⏹️ Cancelled by test');
+      const cardEl = raceSlot.children[0];
+      const msgEl = cardEl.children[2];
+      assert.equal(msgEl.textContent, '⏹️ Cancelled by test');
+      resolvePendingHealth({ status: 'ok', version: '3.1.16' });
+      await pendingCheck;
+      assert.equal(msgEl.textContent, '⏹️ Cancelled by test', 'stale in-flight check must not overwrite cancelled message');
+      assert.deepEqual(raceUpdates, [], 'stale in-flight check must not emit onScriptUpdateDetected');
+
+      // Repo switch mid-flight during checkNow() also aborts silently
+      let resolveSwitchHealth;
+      const switchSlot = makeEl('div');
+      const switchRepoInput = makeEl('input');
+      const switchOwnerInput = makeEl('input');
+      switchRepoInput.value = 'githubgeminibridge';
+      switchOwnerInput.value = 'alexanderpeschkaGit';
+      const switchConfig = { ...config, repo: 'githubgeminibridge' };
+      const switchUpdates = [];
+      const switchMonitor = initHudDeployMonitor({
+        dom: { deployMonitorSlot: switchSlot, repoInput: switchRepoInput, ownerInput: switchOwnerInput },
+        config: switchConfig,
+        onScriptUpdateDetected: (ver) => switchUpdates.push(ver),
+        fetchReleaseStatus: async () => ({ status: 'OK', workerVersion: '3.1.17', actionsAccess: 'ok', run: null }),
+        fetchWorkerHealth: () =>
+          new Promise((resolve) => {
+            resolveSwitchHealth = resolve;
+          }),
+        fetchScriptVersion: async () => '3.1.17',
+        getRunningVersion: () => '3.1.14',
+      });
+      const initialSwitchMsg = switchSlot.children[0].children[2].textContent;
+      const switchCheck = switchMonitor.checkNow();
+      switchConfig.repo = 'other-repo';
+      switchRepoInput.value = 'other-repo';
+      assert.equal(switchMonitor.syncVisibility(), false);
+      resolveSwitchHealth({ status: 'ok', version: '3.1.17' });
+      await switchCheck;
+      assert.equal(switchSlot.children[0].children[2].textContent, initialSwitchMsg, 'repo switch mid-flight must not mutate message');
+      assert.deepEqual(switchUpdates, [], 'repo switch mid-flight must not emit update callback');
+
+      // 7c. Baseline script version seeds from lastPublishedScriptVersion across startTracking
+      let seedPollStep = 0;
+      const seedSlot = makeEl('div');
+      const seedMonitor = initHudDeployMonitor({
+        dom: { deployMonitorSlot: seedSlot, repoInput, ownerInput },
+        config,
+        fetchReleaseStatus: async () => ({
+          status: 'OK',
+          workerVersion: seedPollStep === 0 ? '3.1.14' : '3.1.15',
+          actionsAccess: 'ok',
+          run: {
+            id: 303,
+            status: 'completed',
+            conclusion: 'success',
+            headSha: SQUASH_SHA,
+            htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/303',
+          },
+        }),
+        fetchWorkerHealth: async () => ({ status: 'ok', version: seedPollStep === 0 ? '3.1.14' : '3.1.15' }),
+        fetchScriptVersion: async () => (seedPollStep < 2 ? '3.1.14' : '3.1.15'),
+        getRunningVersion: () => '3.1.13',
+        initialDelayMs: 5,
+        pollIntervalMs: 5,
+        maxPolls: 5,
+      });
+      await seedMonitor.checkNow(); // populates lastLiveWorkerVersion=3.1.14, lastPublishedScriptVersion=3.1.14
+      seedPollStep = 1; // Worker advances to 3.1.15 while CDN still serves 3.1.14
+      seedMonitor.startTracking({ mergeCommitOid: SQUASH_SHA, expectedBump: 'patch' });
+      await new Promise((r) => setTimeout(r, 12));
+      assert.equal(seedMonitor.isPolling(), true, 'seeded 3.1.14 script baseline keeps polling while CDN lags at 3.1.14');
+      seedPollStep = 2; // CDN catches up to 3.1.15
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(seedMonitor.isPolling(), false, 'polling stops once CDN catches up to 3.1.15');
+
+      // 7d. Target Branch quick-clear resets ERROR status, lastErrors, uses live branchInput.value, and resets OID state
+      branchInput.value = 'release/v3';
+      config.branch = 'main';
+      config.targetBranch = 'feat/test';
+      targetBranchInput.value = 'feat/test';
       const state = {
         headOid: BASE_SHA,
         targetHeadOid: TARGET_SHA,
         targetHeadBranch: 'feat/test',
         lastMixStats: null,
-        status: 'IDLE',
-        statusMessage: '',
+        status: 'ERROR',
+        statusMessage: '❌ Merge failed',
         retryCount: 0,
-        lastErrors: [],
+        lastErrors: [{ file: 'src/a.ts', line: 1, stage: 'CUSTOM_RULE', message: 'prior error' }],
         harvestedPatches: [],
         continuationQueue: [],
       };
@@ -470,10 +674,13 @@ try {
       assert.equal(config.targetBranch, '');
       assert.equal(targetBranchInput.value, '');
       assert.equal(state.targetHeadOid, '');
+      assert.equal(state.status, 'IDLE', 'clearing Target Branch must reset ERROR status to IDLE');
+      assert.deepEqual(state.lastErrors, [], 'clearing Target Branch must clear stale lastErrors');
+      assert.match(state.statusMessage, /"release\/v3"/, 'clearing Target Branch must use live branchInput.value');
       assert.equal(targetBranchClearBtn.style.display, 'none');
       assert.equal(mergeBranchBtn.disabled, true);
       assert.ok(updates.length > 0);
-      console.log('PASS: HUD Deploy Monitor visibility gating, auto-stop + update banner handoff, and Target Branch quick-clear verified');
+      console.log('PASS: HUD Deploy Monitor visibility gating, async race guard, baseline seeding, and Target Branch clear-reset verified');
     } finally {
       globalThis.document = prevDocument;
     }

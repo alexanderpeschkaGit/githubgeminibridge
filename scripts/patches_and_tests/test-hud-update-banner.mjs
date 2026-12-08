@@ -27,17 +27,33 @@ const { initHudUpdateBanner } = await import(moduleUrl);
 // --- deterministic fake environment (no DOM, no real timers) ---------------
 function makeElement() {
   const handlers = new Map();
+  const attrs = new Map();
+  const children = [];
   return {
     style: {},
     className: '',
     textContent: '',
     title: '',
     disabled: false,
+    children,
+    appendChild(child) {
+      children.push(child);
+      return child;
+    },
+    setAttribute(name, value) {
+      attrs.set(name, String(value));
+    },
+    removeAttribute(name) {
+      attrs.delete(name);
+    },
+    getAttribute(name) {
+      return attrs.get(name) ?? null;
+    },
     addEventListener(type, handler) {
       handlers.set(type, [...(handlers.get(type) || []), handler]);
     },
-    fire(type) {
-      for (const handler of handlers.get(type) || []) handler();
+    fire(type, event = { stopPropagation() {} }) {
+      for (const handler of handlers.get(type) || []) handler(event);
     },
   };
 }
@@ -73,7 +89,7 @@ async function mount(checkResult, extraDeps = {}) {
   };
   const calls = [];
   let reloaded = 0;
-  initHudUpdateBanner(dom, {
+  const handle = initHudUpdateBanner(dom, {
     check: async (options) => {
       calls.push(options);
       return checkResult;
@@ -84,7 +100,7 @@ async function mount(checkResult, extraDeps = {}) {
     ...extraDeps,
   });
   await flush();
-  return { dom, calls, getReloaded: () => reloaded };
+  return { dom, calls, handle, getReloaded: () => reloaded };
 }
 
 // ---------------------------------------------------------------------------
@@ -264,4 +280,107 @@ async function mount(checkResult, extraDeps = {}) {
   assert.equal(legacyMajorUpgrade.dom.updateBanner.style.display, 'none');
 }
 
-console.log('✅ hud-update-banner: pre-reload prompt works, post-update toast never sticks.');
+// ---------------------------------------------------------------------------
+// 7. notifyPublishedVersion dedupes same version (Reload & dismiss) and promotes strictly newer versions
+// ---------------------------------------------------------------------------
+{
+  const prevDocument = globalThis.document;
+  globalThis.document = { createElement: () => makeElement() };
+  try {
+    // 7a. After clicking Install (banner shows persistent Reload), repeated polls for the same version do NOT overwrite Reload
+    let cachedLatest = '';
+    const reloadCase = await mount(
+      { currentVersion: '2.0.14', latestVersion: '2.0.15', hasUpdate: true },
+      {
+        getRunningVersion: () => '2.0.14',
+        getLastVersion: () => '2.0.14',
+        setLastVersion: () => {},
+        getCachedLatest: () => cachedLatest,
+        setCachedLatest: (v) => {
+          cachedLatest = v;
+        },
+      }
+    );
+
+    assert.equal(reloadCase.dom.updateBanner.style.display, 'flex');
+    assert.match(reloadCase.dom.updateBannerBtn.textContent, /Install v2\.0\.15/);
+
+    reloadCase.dom.updateBannerBtn.fire('click');
+    assert.equal(reloadCase.dom.updateBanner.style.display, 'flex');
+    assert.match(reloadCase.dom.updateBanner.className, /\bok\b/);
+    assert.match(reloadCase.dom.updateBannerBtn.textContent, /Reload/);
+    assert.match(reloadCase.dom.updateBannerText.textContent, /Reload this page after installing v2\.0\.15/);
+
+    reloadCase.handle.notifyPublishedVersion('2.0.15');
+    assert.equal(cachedLatest, '2.0.15');
+    assert.equal(reloadCase.dom.updateBanner.style.display, 'flex');
+    assert.match(reloadCase.dom.updateBanner.className, /\bok\b/, 'same-version poll must not overwrite Reload tone');
+    assert.match(reloadCase.dom.updateBannerBtn.textContent, /Reload/, 'same-version poll must not overwrite Reload button');
+    assert.match(reloadCase.dom.updateBannerText.textContent, /Reload this page after installing v2\.0\.15/);
+    assert.match(reloadCase.dom.updateCheckBtn.className, /\bhas-update\b/);
+
+    // 7b. After dismissing the update banner via ×, repeated polls for the same version do NOT re-open it
+    let dismissedCached = '';
+    const dismissCase = await mount(null, {
+      getRunningVersion: () => '2.0.14',
+      getLastVersion: () => '2.0.14',
+      setLastVersion: () => {},
+      getCachedLatest: () => dismissedCached,
+      setCachedLatest: (v) => {
+        dismissedCached = v;
+      },
+    });
+
+    dismissCase.handle.notifyPublishedVersion('2.0.15');
+    assert.equal(dismissCase.dom.updateBanner.style.display, 'flex');
+    assert.match(dismissCase.dom.updateBannerBtn.textContent, /Install v2\.0\.15/);
+
+    const dismissBtn = dismissCase.dom.updateBanner.children.find(
+      (el) => el.className === 'hud-banner-dismiss-btn'
+    );
+    assert.ok(dismissBtn, 'dismiss button must be attached to updateBanner');
+    dismissBtn.fire('click');
+    assert.equal(dismissCase.dom.updateBanner.style.display, 'none', 'dismiss click hides banner');
+
+    dismissCase.handle.notifyPublishedVersion('2.0.15');
+    assert.equal(dismissedCached, '2.0.15');
+    assert.equal(
+      dismissCase.dom.updateBanner.style.display,
+      'none',
+      'same-version notifyPublishedVersion must not re-open a dismissed banner'
+    );
+    assert.match(dismissCase.dom.updateCheckBtn.className, /\bhas-update\b/);
+
+    // 7c. A strictly newer published version DOES promote and surface Install v2.0.16
+    dismissCase.handle.notifyPublishedVersion('2.0.16');
+    assert.equal(dismissedCached, '2.0.16');
+    assert.equal(dismissCase.dom.updateBanner.style.display, 'flex');
+    assert.match(dismissCase.dom.updateBanner.className, /\bupdate\b/);
+    assert.match(dismissCase.dom.updateBannerBtn.textContent, /Install v2\.0\.16/);
+    assert.match(dismissCase.dom.updateBannerText.textContent, /2\.0\.16/);
+
+    // Older version notification after 2.0.16 is also ignored once dismissed
+    dismissBtn.fire('click');
+    assert.equal(dismissCase.dom.updateBanner.style.display, 'none');
+    dismissCase.handle.notifyPublishedVersion('2.0.15');
+    assert.equal(
+      dismissedCached,
+      '2.0.16',
+      'stale CDN version must not downgrade cached latest'
+    );
+    assert.match(
+      dismissCase.dom.updateCheckBtn.title,
+      /v2\.0\.16/,
+      'stale CDN version must not downgrade .has-update tooltip'
+    );
+    assert.equal(dismissCase.dom.updateBanner.style.display, 'none');
+  } finally {
+    if (prevDocument === undefined) {
+      delete globalThis.document;
+    } else {
+      globalThis.document = prevDocument;
+    }
+  }
+}
+
+console.log('✅ hud-update-banner: pre-reload prompt works, post-update toast never sticks, and notifyPublishedVersion dedupes.');

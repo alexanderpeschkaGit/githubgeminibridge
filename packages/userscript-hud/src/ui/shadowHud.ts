@@ -287,9 +287,9 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     config,
     state,
     updateState: (partial) => updateState(partial),
-    onMergeSucceeded: ({ baseBranch, mergeCommitOid }) => {
+    onMergeSucceeded: ({ baseBranch, mergeCommitOid, bump }) => {
       if (baseBranch === 'main') {
-        deployMonitor?.startTracking({ mergeCommitOid });
+        deployMonitor?.startTracking({ mergeCommitOid, expectedBump: bump });
       }
     },
   });

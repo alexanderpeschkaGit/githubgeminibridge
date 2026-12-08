@@ -110,9 +110,14 @@ jobs:
                 commitMsg = execFileSync("git", ["log", "--format=%B", baseRef + "..HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
               } catch {}
               if (!commitMsg.trim()) {
+              try {
+                commitMsg = execFileSync("git", ["log", "--format=%B", baseRef + "..HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+              } catch {}
+              if (!commitMsg.trim()) {
                 try {
                   commitMsg = execFileSync("git", ["log", "-1", "--pretty=%B"], { encoding: "utf8" });
                 } catch {}
+              }
               }
               const hasNoBumpTag = /\[(?:no-bump|bump:none)\]/i.test(commitMsg);
               const sharedVersionChanged = Boolean(sharedVer && prevSharedVer && sharedVer !== prevSharedVer);

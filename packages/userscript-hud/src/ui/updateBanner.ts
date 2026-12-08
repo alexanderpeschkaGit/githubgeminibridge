@@ -94,6 +94,7 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   let currentAction: BannerAction | null = null;
   let installUrl = '';
   let installVersion = '';
+  let lastNotifiedPublishedVersion = '';
 
   const runningVersion = (getRunningVersion() || '').trim();
   const baseHeaderTitle = runningVersion
@@ -197,6 +198,7 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   };
 
   const showAvailableUpdate = (currentVer: string, latestVer: string) => {
+    lastNotifiedPublishedVersion = latestVer;
     setUpdateWaitingIndicator(latestVer);
     show(
       `⬆ HUD v${latestVer} is available (running v${currentVer}).`,
@@ -324,10 +326,15 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
       const latest = (publishedVersion || '').trim();
       if (!latest || !runningVersion) return;
       const evaluated = evaluateUpdateState(runningVersion, latest);
-      if (evaluated.hasUpdate) {
-        setCachedLatest(latest);
-        showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion);
-      }
+      if (!evaluated.hasUpdate) return;
+      const cmp = lastNotifiedPublishedVersion
+        ? compareVersions(evaluated.latestVersion, lastNotifiedPublishedVersion)
+        : 1;
+      if (cmp < 0) return;
+      setCachedLatest(latest);
+      setUpdateWaitingIndicator(evaluated.latestVersion);
+      if (cmp === 0) return;
+      showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion);
     },
   };
 }

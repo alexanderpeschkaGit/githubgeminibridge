@@ -4,7 +4,7 @@
  * so the rollout state machine is deterministically testable in Node.
  */
 
-import type { WorkflowRunSummary } from '../types';
+import type { MergeBumpKind, WorkflowRunSummary } from '../types';
 import { formatFullRepoName } from './storage';
 import { compareVersions } from './updateChecker';
 
@@ -12,6 +12,7 @@ export const SELF_BRIDGE_REPO_SLUG = 'alexanderpeschkaGit/githubgeminibridge';
 export const DEPLOY_POLL_INTERVAL_MS = 8_000;
 export const DEPLOY_INITIAL_DELAY_MS = 2_500;
 export const DEPLOY_MAX_POLLS = 30; // ~4 minutes bounded ceiling
+export const POST_CI_NO_BUMP_GRACE_POLLS = 2;
 
 export type DeployMonitorPhase = 'idle' | 'watching' | 'ready' | 'failed' | 'timeout';
 
@@ -26,6 +27,8 @@ export interface DeployProgressInput {
   baselineScriptVersion: string;
   mergeCommitOid: string;
   watching: boolean;
+  expectedBump?: MergeBumpKind;
+  postCiStablePolls?: number;
 }
 
 export interface DeployProgressEvaluation {
@@ -85,6 +88,8 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
     baselineScriptVersion,
     mergeCommitOid,
     watching,
+    expectedBump,
+    postCiStablePolls,
   } = input;
 
   const liveVer = (liveWorkerVersion || '').trim();
@@ -96,6 +101,9 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
   const workerAdvanced = isVersionHigher(liveVer, baseWorkerVer);
   const scriptAdvanced = isVersionHigher(pubVer, baseScriptVer);
   const hasNewPublishedScript = isVersionHigher(pubVer, runVer);
+  const scriptCaughtUpToWorker = Boolean(
+    pubVer && liveVer && compareVersions(pubVer, liveVer) >= 0
+  );
 
   const runMatchesMerge = Boolean(
     mergeCommitOid &&
@@ -170,7 +178,7 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
   }
 
   if (watching) {
-    if (workerAdvanced && (scriptAdvanced || hasNewPublishedScript)) {
+    if (!ciRunning && workerAdvanced && scriptAdvanced && scriptCaughtUpToWorker) {
       return {
         phase: 'ready',
         ciBadgeText,
@@ -185,7 +193,7 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
       };
     }
 
-    if (workerAdvanced && !scriptAdvanced) {
+    if (workerAdvanced && (!scriptAdvanced || !scriptCaughtUpToWorker)) {
       return {
         phase: 'watching',
         ciBadgeText,
@@ -201,16 +209,34 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
     }
 
     if (ciSucceeded && runMatchesMerge && liveVer && (!pubVer || compareVersions(pubVer, liveVer) <= 0)) {
+      const canConcludeNoBump =
+        expectedBump === 'none' ||
+        ((!expectedBump || expectedBump === 'auto') &&
+          (postCiStablePolls ?? 0) >= POST_CI_NO_BUMP_GRACE_POLLS);
+      if (canConcludeNoBump) {
+        return {
+          phase: 'ready',
+          ciBadgeText,
+          ciBadgeTone,
+          workerBadgeText: `Worker: v${liveVer} ✓`,
+          workerBadgeTone: 'success',
+          hudBadgeText,
+          hudBadgeTone,
+          summaryMessage: `✅ CI deploy finished — Worker v${liveVer} live (no version bump).`,
+          shouldStopPolling: true,
+          hasNewPublishedScript,
+        };
+      }
       return {
-        phase: 'ready',
+        phase: 'watching',
         ciBadgeText,
         ciBadgeTone,
-        workerBadgeText: `Worker: v${liveVer} ✓`,
-        workerBadgeTone: 'success',
+        workerBadgeText,
+        workerBadgeTone,
         hudBadgeText,
         hudBadgeTone,
-        summaryMessage: `✅ CI deploy finished — Worker v${liveVer} live (no version bump).`,
-        shouldStopPolling: true,
+        summaryMessage: `⚙️ CI finished — waiting for Worker v${liveVer} & userscript CDN propagation…`,
+        shouldStopPolling: false,
         hasNewPublishedScript,
       };
     }

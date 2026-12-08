@@ -5,11 +5,11 @@
  * (zero innerHTML) for Gemini/AI Studio Trusted-Types compliance.
  */
 
-import type { HudConfig, WorkflowRunSummary } from '../types';
+import type { HudConfig, MergeBumpKind, WorkflowRunSummary } from '../types';
 import { getRunningScriptVersion } from '../services/runtimeInfo';
 import { formatFullRepoName } from '../services/storage';
 import { checkWorkerHealth, requestReleaseStatus } from '../services/workerClient';
-import { fetchLatestScriptVersion } from '../services/updateChecker';
+import { compareVersions, fetchLatestScriptVersion } from '../services/updateChecker';
 import {
   DEPLOY_INITIAL_DELAY_MS,
   DEPLOY_MAX_POLLS,
@@ -37,7 +37,7 @@ export interface HudDeployMonitorDeps {
 
 export interface HudDeployMonitorController {
   syncVisibility: () => boolean;
-  startTracking: (options?: { mergeCommitOid?: string }) => void;
+  startTracking: (options?: { mergeCommitOid?: string; expectedBump?: MergeBumpKind }) => void;
   stopPolling: (reason?: string) => void;
   checkNow: () => Promise<void>;
   isPolling: () => boolean;
@@ -115,11 +115,15 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let pollCount = 0;
   let inFlight = false;
+  let cycleToken = 0;
   let activeRunUrl = '';
   let mergeCommitOid = '';
+  let expectedBump: MergeBumpKind | undefined;
+  let postCiStablePolls = 0;
   let baselineWorkerVersion = '';
   let baselineScriptVersion = '';
   let lastLiveWorkerVersion = '';
+  let lastPublishedScriptVersion = '';
   let lastPhase: DeployMonitorPhase = 'idle';
 
   const clearTimer = () => {
@@ -153,7 +157,10 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
 
   const stopPolling = (reason?: string) => {
     clearTimer();
+    cycleToken += 1;
     polling = false;
+    inFlight = false;
+    checkBtn.disabled = false;
     if (reason) {
       msgEl.textContent = reason;
     }
@@ -169,14 +176,21 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
       dom.ownerInput?.value || config.owner
     );
     slot.style.display = visible ? 'block' : 'none';
-    if (!visible && polling) {
-      stopPolling();
+    if (!visible) {
+      if (polling) {
+        stopPolling();
+      } else if (inFlight) {
+        cycleToken += 1;
+        inFlight = false;
+        checkBtn.disabled = false;
+      }
     }
     return visible;
   };
 
   const runCheckCycle = async (fromPoll: boolean): Promise<void> => {
     if (!syncVisibility() || inFlight) return;
+    const token = cycleToken;
     inFlight = true;
     checkBtn.disabled = true;
 
@@ -197,6 +211,8 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
         fetchScript(),
       ]);
 
+      if (token !== cycleToken || !syncVisibility()) return;
+
       const releaseData = releaseRes.status === 'fulfilled' ? releaseRes.value : null;
       const healthData = healthRes.status === 'fulfilled' ? healthRes.value : null;
       const publishedScriptVersion =
@@ -213,9 +229,43 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
       if (liveWorkerVersion) {
         lastLiveWorkerVersion = liveWorkerVersion;
       }
+      if (publishedScriptVersion) {
+        lastPublishedScriptVersion = publishedScriptVersion;
+      }
 
       const ciRun = releaseData?.status === 'OK' ? (releaseData.run ?? null) : null;
       setRunLink(ciRun);
+
+      const effectiveBaseScript = baselineScriptVersion || runningVer;
+      const liveAdvanced = Boolean(
+        liveWorkerVersion &&
+          baselineWorkerVersion &&
+          compareVersions(liveWorkerVersion, baselineWorkerVersion) > 0
+      );
+      const scriptAdvanced = Boolean(
+        publishedScriptVersion &&
+          effectiveBaseScript &&
+          compareVersions(publishedScriptVersion, effectiveBaseScript) > 0
+      );
+      const ciSucceededForMerge = Boolean(
+        polling &&
+          ciRun?.status === 'completed' &&
+          ciRun?.conclusion === 'success' &&
+          mergeCommitOid &&
+          ciRun.headSha &&
+          ciRun.headSha.toLowerCase().startsWith(mergeCommitOid.slice(0, 7).toLowerCase()) &&
+          !liveAdvanced &&
+          !scriptAdvanced
+      );
+
+      const currentPostCiStablePolls = ciSucceededForMerge ? postCiStablePolls : 0;
+      if (ciSucceededForMerge) {
+        if (fromPoll) {
+          postCiStablePolls += 1;
+        }
+      } else {
+        postCiStablePolls = 0;
+      }
 
       const evalResult = evaluateDeployProgress({
         ciRun,
@@ -225,9 +275,11 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
         publishedScriptVersion,
         runningScriptVersion: runningVer,
         baselineWorkerVersion,
-        baselineScriptVersion: baselineScriptVersion || runningVer,
+        baselineScriptVersion: effectiveBaseScript,
         mergeCommitOid,
         watching: polling,
+        expectedBump,
+        postCiStablePolls: currentPostCiStablePolls,
       });
 
       ciPill.className = `hud-deploy-pill ${evalResult.ciBadgeTone}`;
@@ -260,6 +312,7 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
         applyCardAppearance(evalResult.phase);
       }
     } catch (err: any) {
+      if (token !== cycleToken || !syncVisibility()) return;
       msgEl.textContent = `⚠️ Deploy check error: ${err?.message || String(err)}`;
       if (polling && pollCount < maxPolls) {
         scheduleNextPoll(pollIntervalMs);
@@ -267,8 +320,10 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
         stopPolling();
       }
     } finally {
-      inFlight = false;
-      checkBtn.disabled = false;
+      if (token === cycleToken) {
+        inFlight = false;
+        checkBtn.disabled = false;
+      }
     }
   };
 
@@ -283,12 +338,17 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
     }, delayMs);
   };
 
-  const startTracking = (options?: { mergeCommitOid?: string }) => {
+  const startTracking = (options?: { mergeCommitOid?: string; expectedBump?: MergeBumpKind }) => {
     if (!syncVisibility()) return;
     clearTimer();
+    cycleToken += 1;
+    inFlight = false;
+    checkBtn.disabled = false;
     const runningVer = (getRunning() || '').trim();
     mergeCommitOid = (options?.mergeCommitOid || '').trim();
-    baselineScriptVersion = runningVer;
+    expectedBump = options?.expectedBump;
+    postCiStablePolls = 0;
+    baselineScriptVersion = lastPublishedScriptVersion || runningVer;
     baselineWorkerVersion = lastLiveWorkerVersion || runningVer;
     pollCount = 0;
     polling = true;
@@ -299,7 +359,7 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
     workerPill.className = 'hud-deploy-pill info';
     workerPill.textContent = baselineWorkerVersion ? `Worker: v${baselineWorkerVersion}` : 'Worker: checking';
     hudPill.className = 'hud-deploy-pill info';
-    hudPill.textContent = runningVer ? `HUD: v${runningVer}` : 'HUD: checking';
+    hudPill.textContent = baselineScriptVersion ? `HUD: v${baselineScriptVersion}` : 'HUD: checking';
     msgEl.textContent = '⏳ Merge landed — watching GitHub Actions, Worker /health & userscript…';
     applyCardAppearance('watching');
 

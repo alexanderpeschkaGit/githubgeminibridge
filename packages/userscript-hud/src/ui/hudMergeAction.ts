@@ -13,6 +13,7 @@ export interface HudMergeSuccessInfo {
   targetBranch: string;
   mergeCommitOid?: string;
   mergeMethod?: 'pr_squash' | 'direct_squash';
+  bump?: MergeBumpKind;
 }
 
 export interface HudMergeActionDeps {
@@ -93,10 +94,13 @@ export function bindMergeAction({
         // Non-fatal storage error
       }
       syncMergeBtnFromInputs();
+      const activeBase = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch) || 'main';
       updateState({
+        status: 'IDLE',
+        lastErrors: [],
         targetHeadOid: '',
         targetHeadBranch: '',
-        statusMessage: `🧹 Target Branch cleared — commits now target "${normalizeBranchForMergeUi(config.branch) || 'main'}".`,
+        statusMessage: `🧹 Target Branch cleared — commits now target "${activeBase}".`,
       });
     };
   }
@@ -196,6 +200,7 @@ export function bindMergeAction({
           targetBranch,
           mergeCommitOid: res.mergeCommitOid,
           mergeMethod: res.mergeMethod,
+          bump: selectedBump,
         });
         return;
       }

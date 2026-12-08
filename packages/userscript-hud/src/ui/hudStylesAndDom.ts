@@ -190,6 +190,7 @@ export const HUD_STYLES = `
     cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
   }
   .hud-target-clear-btn:hover:not(:disabled) { background: #334155; color: #ffffff; }
+  .hud-target-clear-btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .hud-merge-btn {
     flex: 0 0 auto; padding: 6px 8px; font-size: 11px; white-space: nowrap;
   }
