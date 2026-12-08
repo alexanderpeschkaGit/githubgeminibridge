@@ -238,6 +238,10 @@ try {
     // CLI parity: applyBumpTag, FORBIDDEN (all 7 patterns), and --flag value / --flag=value parsing
     assert.equal(mergeReleaseCli.applyBumpTag('feat: x [major]', 'patch'), 'feat: x [patch]');
     assert.equal(mergeReleaseCli.applyBumpTag('feat: x [no-bump] [bump:minor]', 'patch'), 'feat: x [patch]');
+    assert.equal(
+      mergeReleaseCli.applyBumpTag('[major]', 'patch', 'Merge feat/x into main'),
+      'Merge feat/x into main [patch]'
+    );
     assert.equal(mergeReleaseCli.applyBumpTag('feat: x [major]', 'auto'), 'feat: x [major]');
     assert.equal(mergeReleaseCli.FORBIDDEN.length, FORBIDDEN_MERGE_PATTERNS.length);
     for (const sample of [
@@ -281,6 +285,10 @@ try {
     assert.equal(parsedSpace.opt('--bump', ''), 'minor');
     assert.equal(parsedSpace.opt('--base', 'dev'), 'main');
     assert.equal(parsedSpace.opt('--title', ''), 'feat: y');
+
+    const parsedEmptyBump = mergeReleaseCli.parseCliArgs(['feat/parity-3', '--bump']);
+    assert.equal(parsedEmptyBump.hasOpt('--bump'), true);
+    assert.equal(parsedEmptyBump.opt('--bump', ''), '');
     console.log('PASS: handleMergeRequest, mergerTitle, and merge-release CLI enforce bump-tag override and CLI parity');
     console.log('PASS: input validation rejects identical branches, missing fields, and unsafe branch names');
   }

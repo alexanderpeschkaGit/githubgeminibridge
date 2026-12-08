@@ -173,22 +173,30 @@ export function bindHudPanelDrag({
   let originLeft = 0;
   let originTop = 0;
   let hasDragged = false;
+  let pointerMovedBeyondThreshold = false;
   let lastPos: TriggerPosition | null = null;
   let suppressNextClick = false;
   let suppressTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const scheduleClickSuppression = () => {
-    suppressNextClick = true;
+  const clearClickSuppression = () => {
+    suppressNextClick = false;
     if (suppressTimer !== null) {
       clearTimeout(suppressTimer);
+      suppressTimer = null;
     }
+  };
+
+  const scheduleClickSuppression = () => {
+    clearClickSuppression();
+    suppressNextClick = true;
     suppressTimer = setTimeout(() => {
       suppressNextClick = false;
       suppressTimer = null;
-    }, 50);
+    }, 300);
   };
 
   const onPointerDown = (e: PointerEvent) => {
+    clearClickSuppression();
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (isInteractiveHeaderTarget(e.target, header)) return;
     const rect = panel.getBoundingClientRect();
@@ -198,6 +206,7 @@ export function bindHudPanelDrag({
     originLeft = rect.left;
     originTop = rect.top;
     hasDragged = false;
+    pointerMovedBeyondThreshold = false;
     lastPos = null;
     try {
       header.setPointerCapture?.(e.pointerId);
@@ -208,10 +217,13 @@ export function bindHudPanelDrag({
 
   const onPointerMove = (e: PointerEvent) => {
     if (activePointerId === null || e.pointerId !== activePointerId) return;
-    if (e.altKey) return;
     const dx = e.clientX - startX;
     const dy = e.clientY - startY;
-    if (!hasDragged && Math.hypot(dx, dy) <= DRAG_THRESHOLD_PX) return;
+    if (Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+      pointerMovedBeyondThreshold = true;
+    }
+    if (e.altKey) return;
+    if (!hasDragged && !pointerMovedBeyondThreshold) return;
     if (!hasDragged) {
       hasDragged = true;
       panel.classList.add('dragging');
@@ -222,6 +234,9 @@ export function bindHudPanelDrag({
   const finishPointer = (e: PointerEvent, isCancel: boolean) => {
     if (activePointerId === null || e.pointerId !== activePointerId) return;
     activePointerId = null;
+    const movedBeyondThreshold =
+      pointerMovedBeyondThreshold || Math.hypot(e.clientX - startX, e.clientY - startY) > DRAG_THRESHOLD_PX;
+    pointerMovedBeyondThreshold = false;
     try {
       header.releasePointerCapture?.(e.pointerId);
     } catch {
@@ -236,6 +251,11 @@ export function bindHudPanelDrag({
       const dy = e.clientY - startY;
       const finalPos = isCancel && lastPos ? lastPos : applyClamped(originLeft + dx, originTop + dy);
       savePanelPosition(finalPos);
+      return;
+    }
+
+    if (movedBeyondThreshold) {
+      scheduleClickSuppression();
       return;
     }
 
@@ -255,11 +275,7 @@ export function bindHudPanelDrag({
 
   const onClick = (e: MouseEvent) => {
     if (suppressNextClick) {
-      suppressNextClick = false;
-      if (suppressTimer !== null) {
-        clearTimeout(suppressTimer);
-        suppressTimer = null;
-      }
+      clearClickSuppression();
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -292,10 +308,7 @@ export function bindHudPanelDrag({
   }
 
   return () => {
-    if (suppressTimer !== null) {
-      clearTimeout(suppressTimer);
-      suppressTimer = null;
-    }
+    clearClickSuppression();
     header.removeEventListener('pointerdown', onPointerDown);
     header.removeEventListener('pointermove', onPointerMove);
     header.removeEventListener('pointerup', onPointerUp);

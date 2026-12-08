@@ -216,7 +216,47 @@ try {
     assert.equal(res.run?.conclusion, 'failure');
     assert.equal(res.run?.failedStepName, 'Run Regression Suite');
     assert.equal(res.run?.htmlUrl, '', 'non-github.com html_url must be sanitized to empty string');
-    console.log('PASS: failed step extraction and github.com htmlUrl sanitization work cleanly');
+
+    // Job-level fallback when no individual step reports a failure conclusion
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/actions/workflows/')) {
+        return makeJsonResponse(200, {
+          workflow_runs: [
+            {
+              id: 310,
+              status: 'completed',
+              conclusion: 'failure',
+              head_sha: SHA_TARGET,
+              html_url: 'https://github.com/acme/bridge/actions/runs/310',
+            },
+          ],
+        });
+      }
+      if (u.endsWith('/actions/runs/310/jobs?per_page=10')) {
+        return makeJsonResponse(200, {
+          jobs: [
+            {
+              name: 'Deploy Worker Job',
+              conclusion: 'failure',
+              steps: [{ name: 'Checkout repository', conclusion: 'success' }],
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected fetch: ${u}`);
+    };
+
+    const jobFallbackRes = await handleReleaseStatusRequest(
+      { repo: 'acme/bridge', headSha: SHA_TARGET },
+      'gh-pat',
+      WORKER_VER
+    );
+    assert.equal(jobFallbackRes.status, 'OK');
+    assert.equal(jobFallbackRes.run?.id, 310);
+    assert.equal(jobFallbackRes.run?.failedStepName, 'Deploy Worker Job');
+    assert.equal(jobFallbackRes.run?.htmlUrl, 'https://github.com/acme/bridge/actions/runs/310');
+    console.log('PASS: failed step/job fallback extraction and github.com htmlUrl sanitization work cleanly');
   }
 
   // 5. Input validation rejects malformed fields with zero outbound fetches

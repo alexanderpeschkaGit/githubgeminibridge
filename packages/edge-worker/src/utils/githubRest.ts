@@ -63,6 +63,7 @@ export function extractGithubApiMessage(bodyText: string): string {
       : '';
     if (main && extra) return `${main} (${extra})`;
     if (main) return main;
+    if (extra) return extra;
   } catch {
     // Plain-text fallback
   }

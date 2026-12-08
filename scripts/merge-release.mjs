@@ -60,13 +60,10 @@ export function parseCliArgs(argv = process.argv.slice(2)) {
   return {
     branch: positionalBranch,
     flag: (n) => flags.has(n),
+    hasOpt: (n) => opts.has(n),
     opt: (n, d) => (opts.has(n) && opts.get(n) !== '' ? opts.get(n) : d),
   };
 }
-
-const { branch, flag, opt } = parseCliArgs(process.argv.slice(2));
-const base = opt('--base', 'main');
-const bumpOpt = (opt('--bump', '') || '').trim().toLowerCase();
 
 const run = (cmd, a, { allowFail = false } = {}) => {
   const r = spawnSync(cmd, a, { encoding: 'utf8' });
@@ -92,7 +89,7 @@ async function verifyLive(expected) {
   return false;
 }
 
-async function watchRun(sha, event) {
+async function watchRun(sha, event, base = 'main') {
   let id;
   for (let i = 0; i < 12 && !id; i++) {
     const runs = JSON.parse(gh('run', 'list', '--workflow', WORKFLOW, '--branch', base, '--limit', '8', '--json', 'databaseId,headSha,event'));
@@ -124,7 +121,7 @@ function readRefVersion(ref) {
   return JSON.parse(run('git', ['show', `${ref}:packages/userscript-hud/package.json`])).version;
 }
 
-export function applyBumpTag(rawTitle, bump) {
+export function applyBumpTag(rawTitle, bump, fallbackTitle = '') {
   const normalized = typeof bump === 'string' ? bump.trim().toLowerCase() : '';
   if (!normalized || normalized === 'auto') return rawTitle;
   const tag = BUMP_TAGS[normalized];
@@ -135,10 +132,15 @@ export function applyBumpTag(rawTitle, bump) {
     .replace(ANY_BUMP_TAG_PATTERN, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
-  return cleaned ? `${cleaned} ${tag}` : tag;
+  const effectiveBase = cleaned || String(fallbackTitle || '').trim();
+  return effectiveBase ? `${effectiveBase} ${tag}` : tag;
 }
 
 async function main() {
+  const { branch, flag, hasOpt, opt } = parseCliArgs(process.argv.slice(2));
+  const base = opt('--base', 'main');
+  const bumpOpt = (opt('--bump', '') || '').trim().toLowerCase();
+
   gh('auth', 'status');
   const secrets = gh('secret', 'list');
   if (!/CLOUDFLARE_API_TOKEN/.test(secrets)) log('WARN: secret CLOUDFLARE_API_TOKEN not set (deploy would be skipped).');
@@ -146,19 +148,19 @@ async function main() {
   if (flag('--redeploy')) {
     gh('workflow', 'run', WORKFLOW, '-f', 'bump=none');
     await sleep(5000);
-    await watchRun(null, 'workflow_dispatch');
+    await watchRun(null, 'workflow_dispatch', base);
     run('git', ['fetch', 'origin', base]);
     const v = readRefVersion(`origin/${base}`);
     process.exit((await verifyLive(v)) ? 0 : 3);
   }
 
   if (!branch) { console.error('Usage: node scripts/merge-release.mjs <branch> [--title ".."] [--bump auto|patch|minor|major|none] [--dry-run|--redeploy]'); process.exit(1); }
-  if (bumpOpt && bumpOpt !== 'auto' && !BUMP_TAGS[bumpOpt]) {
+  if ((hasOpt('--bump') && !bumpOpt) || (bumpOpt && bumpOpt !== 'auto' && !BUMP_TAGS[bumpOpt])) {
     console.error(`Invalid --bump "${bumpOpt}". Expected one of: auto, patch, minor, major, none.`);
     process.exit(1);
   }
   run('git', ['fetch', 'origin', '--prune']);
-  const files = run('git', ['diff', '--name-only', `origin/${base}...origin/${branch}`]).split(/\r?\n/).filter(Boolean);
+  const files = run('git', ['diff', '--name-only', '--no-renames', `origin/${base}...origin/${branch}`]).split(/\r?\n/).filter(Boolean);
   if (!files.length) { console.error('Branch has no diff vs ' + base); process.exit(1); }
   // dist/ + bundle are rebuilt by CI; AI Studio scaffolding must not land on main
   const bad = files.filter((f) => FORBIDDEN.some((re) => re.test(f)));
@@ -173,8 +175,9 @@ async function main() {
   log(`${files.length} files OK, version ${mainVersion} -> ${version}${bumpNote}`);
   if (flag('--dry-run')) return log('dry-run done');
 
+  const fallbackTitle = `Merge ${branch} into ${base}`;
   const rawTitle = opt('--title', run('git', ['log', '-1', '--format=%s', `origin/${branch}`]).replace(/^batch:\s*/, ''));
-  const title = applyBumpTag(rawTitle, bumpOpt);
+  const title = applyBumpTag(rawTitle, bumpOpt, fallbackTitle);
   let pr = JSON.parse(gh('pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,url'))[0];
   if (!pr) {
     gh('pr', 'create', '--base', base, '--head', branch, '--title', title, '--body', `Squash & merge of \`${branch}\` (v${version}).`);
@@ -185,7 +188,7 @@ async function main() {
   const sha = JSON.parse(gh('pr', 'view', String(pr.number), '--json', 'mergeCommit')).mergeCommit.oid;
   log(`merged as ${sha}`);
 
-  await watchRun(sha);
+  await watchRun(sha, undefined, base);
   run('git', ['fetch', 'origin', base]);
   const finalV = readRefVersion(`origin/${base}`);
   if (!(await verifyLive(finalV))) { console.error('Live version mismatch (deploy skipped/failed?).'); process.exit(3); }

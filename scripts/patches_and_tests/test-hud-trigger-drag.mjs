@@ -843,6 +843,38 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   assert.equal(loadPanelPosition(), null, 'direct Alt+Click clears hud_panel_pos');
   assert.equal(minimizeCalls, 2, 'Alt+Click on header re-docks without minimizing');
 
+  // Alt+move > 5px then releasing Alt before pointerup must neither minimize nor persist drag
+  const altMoveDown = new FakeEvent('pointerdown', { pointerId: 23, clientX: 900, clientY: 130, altKey: true });
+  altMoveDown.target = titleMin;
+  headerMin.dispatchEvent(altMoveDown);
+  headerMin.dispatchEvent(new FakeEvent('pointermove', { pointerId: 23, clientX: 840, clientY: 160, altKey: true }));
+  const altMoveUp = new FakeEvent('pointerup', { pointerId: 23, clientX: 840, clientY: 160, altKey: false });
+  altMoveUp.target = titleMin;
+  headerMin.dispatchEvent(altMoveUp);
+  const altMoveClick = new FakeEvent('click', { altKey: false });
+  altMoveClick.target = titleMin;
+  headerMin.dispatchEvent(altMoveClick);
+  assert.equal(minimizeCalls, 2, 'releasing Alt after >5px pointer move must not trigger onMinimize');
+  assert.equal(loadPanelPosition(), null, 'Alt+move must not persist custom hud_panel_pos');
+
+  // Rapid next pointerdown clears stale drag click-suppression timer immediately
+  const quickDragDown = new FakeEvent('pointerdown', { pointerId: 24, clientX: 900, clientY: 130 });
+  quickDragDown.target = headerMin;
+  headerMin.dispatchEvent(quickDragDown);
+  headerMin.dispatchEvent(new FakeEvent('pointermove', { pointerId: 24, clientX: 850, clientY: 140 }));
+  headerMin.dispatchEvent(new FakeEvent('pointerup', { pointerId: 24, clientX: 850, clientY: 140 }));
+  const quickClickDown = new FakeEvent('pointerdown', { pointerId: 25, clientX: 850, clientY: 140 });
+  quickClickDown.target = headerMin;
+  headerMin.dispatchEvent(quickClickDown);
+  const quickClickUp = new FakeEvent('pointerup', { pointerId: 25, clientX: 850, clientY: 140 });
+  quickClickUp.target = headerMin;
+  headerMin.dispatchEvent(quickClickUp);
+  const quickClick = new FakeEvent('click');
+  quickClick.target = headerMin;
+  headerMin.dispatchEvent(quickClick);
+  assert.equal(minimizeCalls, 3, 'rapid pointer click immediately after drag still invokes onMinimize once');
+  savePanelPosition(null);
+
   unbindMin();
   console.log('PASS: bindHudPanelDrag supports header dragging, click-to-minimize, button-click protection, persistence, resize clamp, and re-dock reset');
 }

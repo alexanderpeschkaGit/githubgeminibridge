@@ -223,6 +223,36 @@ function makeJsonResponse(status, body) {
     assert.equal(rateLimited.status, 'ERROR');
     assert.equal(commitCreatedOnRateLimit, false);
 
+    // 1e-ii. Integration 403 on primary PATCH must NOT trigger fallback commit creation
+    let commitCreatedOnIntegration403 = false;
+    globalThis.fetch = async (url, init = {}) => {
+      const method = init.method || 'GET';
+      if (method === 'GET') return makeJsonResponse(200, { object: { sha: OID_B } });
+      if (method === 'PATCH') {
+        return makeJsonResponse(403, { message: 'Resource not accessible by integration' });
+      }
+      commitCreatedOnIntegration403 = true;
+      return makeJsonResponse(201, {});
+    };
+    const primaryIntegration = await handleHistoryRequest(
+      { repo: 'octo/repo', branch: 'main', direction: 'undo', expectedHeadOid: OID_B, targetOid: OID_A },
+      'tok'
+    );
+    assert.equal(primaryIntegration.status, 'ERROR');
+    assert.equal(primaryIntegration.errorCode, 'AUTH_FORBIDDEN');
+    assert.equal(commitCreatedOnIntegration403, false);
+
+    // 1e-iii. Shared githubRest.extractGithubApiMessage handles errors-only JSON bodies
+    const { extractGithubApiMessage } = await loadTsModule('packages/edge-worker/src/utils/githubRest.ts');
+    assert.equal(
+      extractGithubApiMessage(JSON.stringify({ errors: [{ message: 'Branch locked' }, { message: 'Retry later' }] })),
+      'Branch locked; Retry later'
+    );
+    assert.equal(
+      extractGithubApiMessage(JSON.stringify({ message: 'Validation Failed', errors: [{ message: 'Invalid SHA' }] })),
+      'Validation Failed (Invalid SHA)'
+    );
+
     // 1f. Fallback fast-forward PATCH 403 rate-limit / workflow-scope must NOT report BRANCH_PROTECTED
     const mockFallbackFastForward403 = (ffBody) => {
       globalThis.fetch = async (url, init = {}) => {
