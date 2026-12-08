@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.1.16
+// @version      3.2.0
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1182,6 +1182,7 @@
     cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
   }
   .hud-target-clear-btn:hover:not(:disabled) { background: #334155; color: #ffffff; }
+  .hud-target-clear-btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .hud-merge-btn {
     flex: 0 0 auto; padding: 6px 8px; font-size: 11px; white-space: nowrap;
   }
@@ -1996,6 +1997,7 @@
     let currentAction = null;
     let installUrl = "";
     let installVersion = "";
+    let lastNotifiedPublishedVersion = "";
     const runningVersion = (getRunningVersion() || "").trim();
     const baseHeaderTitle = runningVersion ? `Check published userscript version (running v${runningVersion})` : "Check published userscript version";
     dom.updateCheckBtn.title = baseHeaderTitle;
@@ -2073,6 +2075,7 @@
       }
     };
     const showAvailableUpdate = (currentVer, latestVer) => {
+      lastNotifiedPublishedVersion = latestVer;
       setUpdateWaitingIndicator(latestVer);
       show(
         `\u2B06 HUD v${latestVer} is available (running v${currentVer}).`,
@@ -2175,10 +2178,13 @@
         const latest = (publishedVersion || "").trim();
         if (!latest || !runningVersion) return;
         const evaluated = evaluateUpdateState(runningVersion, latest);
-        if (evaluated.hasUpdate) {
-          setCachedLatest(latest);
-          showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion);
-        }
+        if (!evaluated.hasUpdate) return;
+        const cmp = lastNotifiedPublishedVersion ? compareVersions(evaluated.latestVersion, lastNotifiedPublishedVersion) : 1;
+        if (cmp < 0) return;
+        setCachedLatest(latest);
+        setUpdateWaitingIndicator(evaluated.latestVersion);
+        if (cmp === 0) return;
+        showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion);
       }
     };
   }
@@ -2410,6 +2416,7 @@
   var DEPLOY_POLL_INTERVAL_MS = 8e3;
   var DEPLOY_INITIAL_DELAY_MS = 2500;
   var DEPLOY_MAX_POLLS = 30;
+  var POST_CI_NO_BUMP_GRACE_POLLS = 2;
   function isSelfBridgeRepo(repo, owner) {
     const full = formatFullRepoName(repo || "", owner || "").trim().toLowerCase();
     return full === SELF_BRIDGE_REPO_SLUG.toLowerCase();
@@ -2443,7 +2450,9 @@
       baselineWorkerVersion,
       baselineScriptVersion,
       mergeCommitOid,
-      watching
+      watching,
+      expectedBump,
+      postCiStablePolls
     } = input;
     const liveVer = (liveWorkerVersion || "").trim();
     const pubVer = (publishedScriptVersion || "").trim();
@@ -2453,6 +2462,9 @@
     const workerAdvanced = isVersionHigher(liveVer, baseWorkerVer);
     const scriptAdvanced = isVersionHigher(pubVer, baseScriptVer);
     const hasNewPublishedScript = isVersionHigher(pubVer, runVer);
+    const scriptCaughtUpToWorker = Boolean(
+      pubVer && liveVer && compareVersions(pubVer, liveVer) >= 0
+    );
     const runMatchesMerge = Boolean(
       mergeCommitOid && ciRun?.headSha && ciRun.headSha.toLowerCase().startsWith(mergeCommitOid.slice(0, 7).toLowerCase())
     );
@@ -2515,7 +2527,7 @@
       };
     }
     if (watching) {
-      if (workerAdvanced && (scriptAdvanced || hasNewPublishedScript)) {
+      if (!ciRunning && workerAdvanced && scriptAdvanced && scriptCaughtUpToWorker) {
         return {
           phase: "ready",
           ciBadgeText,
@@ -2529,7 +2541,7 @@
           hasNewPublishedScript
         };
       }
-      if (workerAdvanced && !scriptAdvanced) {
+      if (workerAdvanced && (!scriptAdvanced || !scriptCaughtUpToWorker)) {
         return {
           phase: "watching",
           ciBadgeText,
@@ -2544,16 +2556,31 @@
         };
       }
       if (ciSucceeded && runMatchesMerge && liveVer && (!pubVer || compareVersions(pubVer, liveVer) <= 0)) {
+        const canConcludeNoBump = expectedBump === "none" || (!expectedBump || expectedBump === "auto") && (postCiStablePolls ?? 0) >= POST_CI_NO_BUMP_GRACE_POLLS;
+        if (canConcludeNoBump) {
+          return {
+            phase: "ready",
+            ciBadgeText,
+            ciBadgeTone,
+            workerBadgeText: `Worker: v${liveVer} \u2713`,
+            workerBadgeTone: "success",
+            hudBadgeText,
+            hudBadgeTone,
+            summaryMessage: `\u2705 CI deploy finished \u2014 Worker v${liveVer} live (no version bump).`,
+            shouldStopPolling: true,
+            hasNewPublishedScript
+          };
+        }
         return {
-          phase: "ready",
+          phase: "watching",
           ciBadgeText,
           ciBadgeTone,
-          workerBadgeText: `Worker: v${liveVer} \u2713`,
-          workerBadgeTone: "success",
+          workerBadgeText,
+          workerBadgeTone,
           hudBadgeText,
           hudBadgeTone,
-          summaryMessage: `\u2705 CI deploy finished \u2014 Worker v${liveVer} live (no version bump).`,
-          shouldStopPolling: true,
+          summaryMessage: `\u2699\uFE0F CI finished \u2014 waiting for Worker v${liveVer} & userscript CDN propagation\u2026`,
+          shouldStopPolling: false,
           hasNewPublishedScript
         };
       }
@@ -2661,11 +2688,15 @@
     let pollTimer = null;
     let pollCount = 0;
     let inFlight = false;
+    let cycleToken = 0;
     let activeRunUrl = "";
     let mergeCommitOid = "";
+    let expectedBump;
+    let postCiStablePolls = 0;
     let baselineWorkerVersion = "";
     let baselineScriptVersion = "";
     let lastLiveWorkerVersion = "";
+    let lastPublishedScriptVersion = "";
     let lastPhase = "idle";
     const clearTimer = () => {
       if (pollTimer !== null) {
@@ -2692,7 +2723,10 @@
     };
     const stopPolling = (reason) => {
       clearTimer();
+      cycleToken += 1;
       polling = false;
+      inFlight = false;
+      checkBtn.disabled = false;
       if (reason) {
         msgEl.textContent = reason;
       }
@@ -2705,13 +2739,20 @@
         dom.ownerInput?.value || config.owner
       );
       slot.style.display = visible ? "block" : "none";
-      if (!visible && polling) {
-        stopPolling();
+      if (!visible) {
+        if (polling) {
+          stopPolling();
+        } else if (inFlight) {
+          cycleToken += 1;
+          inFlight = false;
+          checkBtn.disabled = false;
+        }
       }
       return visible;
     };
     const runCheckCycle = async (fromPoll) => {
       if (!syncVisibility() || inFlight) return;
+      const token = cycleToken;
       inFlight = true;
       checkBtn.disabled = true;
       try {
@@ -2727,6 +2768,7 @@
           fetchHealth(config, { bustCache: true }),
           fetchScript()
         ]);
+        if (token !== cycleToken || !syncVisibility()) return;
         const releaseData = releaseRes.status === "fulfilled" ? releaseRes.value : null;
         const healthData = healthRes.status === "fulfilled" ? healthRes.value : null;
         const publishedScriptVersion = scriptRes.status === "fulfilled" && typeof scriptRes.value === "string" ? scriptRes.value.trim() : "";
@@ -2734,8 +2776,29 @@
         if (liveWorkerVersion) {
           lastLiveWorkerVersion = liveWorkerVersion;
         }
+        if (publishedScriptVersion) {
+          lastPublishedScriptVersion = publishedScriptVersion;
+        }
         const ciRun = releaseData?.status === "OK" ? releaseData.run ?? null : null;
         setRunLink(ciRun);
+        const effectiveBaseScript = baselineScriptVersion || runningVer;
+        const liveAdvanced = Boolean(
+          liveWorkerVersion && baselineWorkerVersion && compareVersions(liveWorkerVersion, baselineWorkerVersion) > 0
+        );
+        const scriptAdvanced = Boolean(
+          publishedScriptVersion && effectiveBaseScript && compareVersions(publishedScriptVersion, effectiveBaseScript) > 0
+        );
+        const ciSucceededForMerge = Boolean(
+          polling && ciRun?.status === "completed" && ciRun?.conclusion === "success" && mergeCommitOid && ciRun.headSha && ciRun.headSha.toLowerCase().startsWith(mergeCommitOid.slice(0, 7).toLowerCase()) && !liveAdvanced && !scriptAdvanced
+        );
+        const currentPostCiStablePolls = ciSucceededForMerge ? postCiStablePolls : 0;
+        if (ciSucceededForMerge) {
+          if (fromPoll) {
+            postCiStablePolls += 1;
+          }
+        } else {
+          postCiStablePolls = 0;
+        }
         const evalResult = evaluateDeployProgress({
           ciRun,
           actionsAccess: releaseData?.actionsAccess,
@@ -2744,9 +2807,11 @@
           publishedScriptVersion,
           runningScriptVersion: runningVer,
           baselineWorkerVersion,
-          baselineScriptVersion: baselineScriptVersion || runningVer,
+          baselineScriptVersion: effectiveBaseScript,
           mergeCommitOid,
-          watching: polling
+          watching: polling,
+          expectedBump,
+          postCiStablePolls: currentPostCiStablePolls
         });
         ciPill.className = `hud-deploy-pill ${evalResult.ciBadgeTone}`;
         ciPill.textContent = evalResult.ciBadgeText;
@@ -2776,6 +2841,7 @@
           applyCardAppearance(evalResult.phase);
         }
       } catch (err) {
+        if (token !== cycleToken || !syncVisibility()) return;
         msgEl.textContent = `\u26A0\uFE0F Deploy check error: ${err?.message || String(err)}`;
         if (polling && pollCount < maxPolls) {
           scheduleNextPoll(pollIntervalMs);
@@ -2783,8 +2849,10 @@
           stopPolling();
         }
       } finally {
-        inFlight = false;
-        checkBtn.disabled = false;
+        if (token === cycleToken) {
+          inFlight = false;
+          checkBtn.disabled = false;
+        }
       }
     };
     const scheduleNextPoll = (delayMs) => {
@@ -2800,9 +2868,14 @@
     const startTracking = (options) => {
       if (!syncVisibility()) return;
       clearTimer();
+      cycleToken += 1;
+      inFlight = false;
+      checkBtn.disabled = false;
       const runningVer = (getRunning() || "").trim();
       mergeCommitOid = (options?.mergeCommitOid || "").trim();
-      baselineScriptVersion = runningVer;
+      expectedBump = options?.expectedBump;
+      postCiStablePolls = 0;
+      baselineScriptVersion = lastPublishedScriptVersion || runningVer;
       baselineWorkerVersion = lastLiveWorkerVersion || runningVer;
       pollCount = 0;
       polling = true;
@@ -2812,7 +2885,7 @@
       workerPill.className = "hud-deploy-pill info";
       workerPill.textContent = baselineWorkerVersion ? `Worker: v${baselineWorkerVersion}` : "Worker: checking";
       hudPill.className = "hud-deploy-pill info";
-      hudPill.textContent = runningVer ? `HUD: v${runningVer}` : "HUD: checking";
+      hudPill.textContent = baselineScriptVersion ? `HUD: v${baselineScriptVersion}` : "HUD: checking";
       msgEl.textContent = "\u23F3 Merge landed \u2014 watching GitHub Actions, Worker /health & userscript\u2026";
       applyCardAppearance("watching");
       scheduleNextPoll(initialDelayMs);
@@ -4215,10 +4288,13 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         } catch {
         }
         syncMergeBtnFromInputs();
+        const activeBase = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch) || "main";
         updateState({
+          status: "IDLE",
+          lastErrors: [],
           targetHeadOid: "",
           targetHeadBranch: "",
-          statusMessage: `\u{1F9F9} Target Branch cleared \u2014 commits now target "${normalizeBranchForMergeUi(config.branch) || "main"}".`
+          statusMessage: `\u{1F9F9} Target Branch cleared \u2014 commits now target "${activeBase}".`
         });
       };
     }
@@ -4300,7 +4376,8 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
             baseBranch,
             targetBranch,
             mergeCommitOid: res.mergeCommitOid,
-            mergeMethod: res.mergeMethod
+            mergeMethod: res.mergeMethod,
+            bump: selectedBump
           });
           return;
         }
@@ -6059,9 +6136,9 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       config,
       state,
       updateState: (partial) => updateState(partial),
-      onMergeSucceeded: ({ baseBranch, mergeCommitOid }) => {
+      onMergeSucceeded: ({ baseBranch, mergeCommitOid, bump }) => {
         if (baseBranch === "main") {
-          deployMonitor?.startTracking({ mergeCommitOid });
+          deployMonitor?.startTracking({ mergeCommitOid, expectedBump: bump });
         }
       }
     });
