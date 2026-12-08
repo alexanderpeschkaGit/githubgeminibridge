@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.2.0
+// @version      3.3.0
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1842,12 +1842,15 @@
   }
 
   // src/services/updateChecker.ts
-  var SCRIPT_SOURCE_URL = "https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js";
+  var SCRIPT_RAW_BASE_URL = "https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge";
+  var SCRIPT_SOURCE_URL = `${SCRIPT_RAW_BASE_URL}/main/gemini-bridge.user.js`;
   var LAST_EXECUTED_VERSION_KEY = "last_executed_version";
   var LAST_KNOWN_LATEST_VERSION_KEY = "script_update_latest_version";
+  var LAST_KNOWN_LATEST_SHA_KEY = "script_update_latest_sha";
   var LAST_CHECK_KEY = "script_update_last_check";
   var CHECK_INTERVAL_MS = 6 * 60 * 60 * 1e3;
   var CHECK_TIMEOUT_MS = 15e3;
+  var FULL_SHA_RX = /^[0-9a-f]{40}$/i;
   function getLastExecutedVersion() {
     return getStoredValue(LAST_EXECUTED_VERSION_KEY, "");
   }
@@ -1859,6 +1862,14 @@
   }
   function setCachedLatestVersion(version) {
     setStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, (version || "").trim());
+  }
+  function getCachedLatestCommitSha() {
+    const sha = getStoredValue(LAST_KNOWN_LATEST_SHA_KEY, "").trim();
+    return FULL_SHA_RX.test(sha) ? sha : "";
+  }
+  function setCachedLatestCommitSha(commitSha) {
+    const trimmed = (commitSha || "").trim();
+    setStoredValue(LAST_KNOWN_LATEST_SHA_KEY, FULL_SHA_RX.test(trimmed) ? trimmed : "");
   }
   function parseUserscriptVersion(source) {
     const block = (source || "").match(/\/\/\s*==UserScript==\r?\n([\s\S]*?)\/\/\s*==\/UserScript==/);
@@ -1880,9 +1891,11 @@
     }
     return 0;
   }
-  function buildUpdateUrl(version) {
+  function buildUpdateUrl(version, commitSha) {
+    const ref = (commitSha || "").trim();
+    const base = FULL_SHA_RX.test(ref) ? `${SCRIPT_RAW_BASE_URL}/${ref}/gemini-bridge.user.js` : SCRIPT_SOURCE_URL;
     const suffix = version ? `?v=${encodeURIComponent(version)}` : "";
-    return `${SCRIPT_SOURCE_URL}${suffix}`;
+    return `${base}${suffix}`;
   }
   function isUpdateCheckDue(nowMs = Date.now()) {
     const last = parseInt(getStoredValue(LAST_CHECK_KEY, "0"), 10);
@@ -1980,6 +1993,8 @@
     const setLastVersion = deps.setLastVersion ?? setLastExecutedVersion;
     const getCachedLatest = deps.getCachedLatest ?? getCachedLatestVersion;
     const setCachedLatest = deps.setCachedLatest ?? setCachedLatestVersion;
+    const getCachedLatestSha = deps.getCachedLatestSha ?? getCachedLatestCommitSha;
+    const setCachedLatestSha = deps.setCachedLatestSha ?? setCachedLatestCommitSha;
     const getRunningVersion = deps.getRunningVersion ?? getRunningScriptVersion;
     const reload = deps.reload ?? (() => {
       try {
@@ -1997,6 +2012,7 @@
     let currentAction = null;
     let installUrl = "";
     let installVersion = "";
+    let installCommitSha = "";
     let lastNotifiedPublishedVersion = "";
     const runningVersion = (getRunningVersion() || "").trim();
     const baseHeaderTitle = runningVersion ? `Check published userscript version (running v${runningVersion})` : "Check published userscript version";
@@ -2047,6 +2063,7 @@
       }
       installUrl = "";
       installVersion = "";
+      installCommitSha = "";
       currentAction = null;
       if (dismissBtn) {
         dismissBtn.style.display = "none";
@@ -2061,6 +2078,7 @@
       currentAction = action ?? null;
       installUrl = action?.url || "";
       installVersion = action?.version || "";
+      installCommitSha = action?.commitSha || "";
       dom.updateBanner.className = `hud-update-banner ${tone}`;
       dom.updateBannerText.textContent = message;
       dom.updateBannerBtn.textContent = action ? action.label : "\xD7";
@@ -2074,7 +2092,8 @@
         hideTimer = setTimeout(hide, TRANSIENT_MESSAGE_MS);
       }
     };
-    const showAvailableUpdate = (currentVer, latestVer) => {
+    const showAvailableUpdate = (currentVer, latestVer, commitSha) => {
+      const cleanSha = (commitSha || "").trim();
       lastNotifiedPublishedVersion = latestVer;
       setUpdateWaitingIndicator(latestVer);
       show(
@@ -2082,8 +2101,9 @@
         "update",
         {
           label: `\u2B06 Install v${latestVer}`,
-          url: buildUpdateUrl(latestVer),
-          version: latestVer
+          url: buildUpdateUrl(latestVer, cleanSha || void 0),
+          version: latestVer,
+          commitSha: cleanSha || void 0
         },
         true
       );
@@ -2132,8 +2152,12 @@
           return;
         }
         if (info.hasUpdate) {
-          showAvailableUpdate(info.currentVersion, info.latestVersion);
+          if (info.commitSha) {
+            setCachedLatestSha(info.commitSha);
+          }
+          showAvailableUpdate(info.currentVersion, info.latestVersion, info.commitSha);
         } else {
+          setCachedLatestSha("");
           setUpdateWaitingIndicator(null);
           if (force) {
             show(`\u2705 HUD is up to date (v${info.currentVersion}).`, "ok");
@@ -2165,26 +2189,46 @@
       if (cachedLatest) {
         const cachedState = evaluateUpdateState(runningVersion, cachedLatest);
         if (cachedState.hasUpdate) {
-          showAvailableUpdate(cachedState.currentVersion, cachedState.latestVersion);
+          const cachedSha = (getCachedLatestSha() || "").trim();
+          showAvailableUpdate(
+            cachedState.currentVersion,
+            cachedState.latestVersion,
+            cachedSha || void 0
+          );
         } else {
           setCachedLatest("");
+          setCachedLatestSha("");
           setUpdateWaitingIndicator(null);
         }
       }
     }
     void runCheck(false, true);
     return {
-      notifyPublishedVersion: (publishedVersion) => {
+      notifyPublishedVersion: (publishedVersion, commitSha) => {
         const latest = (publishedVersion || "").trim();
+        const sha = (commitSha || "").trim();
         if (!latest || !runningVersion) return;
         const evaluated = evaluateUpdateState(runningVersion, latest);
         if (!evaluated.hasUpdate) return;
         const cmp = lastNotifiedPublishedVersion ? compareVersions(evaluated.latestVersion, lastNotifiedPublishedVersion) : 1;
         if (cmp < 0) return;
         setCachedLatest(latest);
+        if (sha) {
+          setCachedLatestSha(sha);
+        } else if (cmp > 0) {
+          setCachedLatestSha("");
+        }
         setUpdateWaitingIndicator(evaluated.latestVersion);
-        if (cmp === 0) return;
-        showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion);
+        if (cmp === 0) {
+          if (sha && currentAction && !currentAction.onClick && installUrl && sha !== installCommitSha) {
+            const nextUrl = buildUpdateUrl(evaluated.latestVersion, sha);
+            installCommitSha = sha;
+            installUrl = nextUrl;
+            currentAction.url = nextUrl;
+          }
+          return;
+        }
+        showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion, sha || void 0);
       }
     };
   }
@@ -2363,7 +2407,8 @@
       repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
       ...req?.branch ? { branch: req.branch.trim() } : {},
       ...req?.workflowFile ? { workflowFile: req.workflowFile.trim() } : {},
-      ...req?.headSha ? { headSha: req.headSha.trim() } : {}
+      ...req?.headSha ? { headSha: req.headSha.trim() } : {},
+      ...req?.includePublishedScript !== void 0 ? { includePublishedScript: req.includePublishedScript } : {}
     };
     return gmRequestJson(url, "POST", cfg.workerSecret, payload);
   }
@@ -2415,7 +2460,7 @@
   var SELF_BRIDGE_REPO_SLUG = "alexanderpeschkaGit/githubgeminibridge";
   var DEPLOY_POLL_INTERVAL_MS = 8e3;
   var DEPLOY_INITIAL_DELAY_MS = 2500;
-  var DEPLOY_MAX_POLLS = 30;
+  var DEPLOY_MAX_POLLS = 45;
   var POST_CI_NO_BUMP_GRACE_POLLS = 2;
   function isSelfBridgeRepo(repo, owner) {
     const full = formatFullRepoName(repo || "", owner || "").trim().toLowerCase();
@@ -2490,6 +2535,9 @@
       ciBadgeText = "CI: waiting";
       ciBadgeTone = "info";
     }
+    const workerAheadOfPublished = Boolean(
+      liveVer && pubVer && compareVersions(liveVer, pubVer) > 0
+    );
     let workerBadgeText = liveVer ? `Worker: v${liveVer}` : "Worker: ?";
     let workerBadgeTone = liveVer ? "idle" : "warn";
     if (workerAdvanced) {
@@ -2499,6 +2547,9 @@
       workerBadgeTone = "info";
     } else if (!watching && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
       workerBadgeTone = "success";
+    } else if (!watching && workerAheadOfPublished) {
+      workerBadgeText = `Worker: v${liveVer} \u2713`;
+      workerBadgeTone = "success";
     } else if (!watching && liveVer && pubVer && compareVersions(pubVer, liveVer) > 0) {
       workerBadgeTone = "warn";
     }
@@ -2507,6 +2558,9 @@
     if (hasNewPublishedScript) {
       hudBadgeText = `HUD: \u2B06 v${pubVer}`;
       hudBadgeTone = "warn";
+    } else if (workerAheadOfPublished) {
+      hudBadgeText = watching ? `HUD: v${pubVer} \u23F3` : `HUD: v${pubVer} (behind)`;
+      hudBadgeTone = watching ? "info" : "warn";
     } else if (pubVer && runVer && compareVersions(pubVer, runVer) === 0) {
       hudBadgeText = `HUD: v${pubVer} \u2713`;
       hudBadgeTone = "success";
@@ -2599,11 +2653,17 @@
       };
     }
     let idleSummary = "Self-dev monitor active (auto-tracks after Merge into main).";
-    if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+    if (ciRunning) {
+      idleSummary = workerAheadOfPublished ? `\u2699\uFE0F Worker v${liveVer} is live while CI finishes building/publishing HUD (currently v${pubVer})\u2026` : "\u2699\uFE0F GitHub Actions release-and-deploy is currently running\u2026";
+    } else if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
       idleSummary = `\u2705 Worker v${liveVer} is live \u2014 HUD v${pubVer} ready to install.`;
+    } else if (hasNewPublishedScript && pubVer) {
+      idleSummary = `\u2B06 HUD v${pubVer} is ready to install${liveVer ? ` (Worker: v${liveVer})` : ""}.`;
+    } else if (workerAheadOfPublished) {
+      idleSummary = `\u23F3 Worker v${liveVer} is live, but published HUD is still v${pubVer} (CDN cache lag or release bundle missing \u2014 click \u21BB).`;
     } else if (liveVer && pubVer && compareVersions(pubVer, liveVer) > 0) {
       idleSummary = `\u26A0\uFE0F Userscript v${pubVer} is ahead of live Worker v${liveVer} (deploy still running or skipped).`;
-    } else if (liveVer && runVer && compareVersions(liveVer, runVer) === 0 && ciSucceeded) {
+    } else if (liveVer && runVer && compareVersions(liveVer, runVer) === 0 && (!pubVer || compareVersions(pubVer, liveVer) === 0)) {
       idleSummary = `\u2705 Self-deploy in sync (Worker & HUD v${liveVer}).`;
     } else if (actionsAccess === "unavailable" && actionsError) {
       idleSummary = actionsError;
@@ -2763,6 +2823,7 @@
             repo: fullRepo,
             branch: "main",
             workflowFile: "release-and-deploy.yml",
+            includePublishedScript: true,
             ...mergeCommitOid ? { headSha: mergeCommitOid } : {}
           }) : Promise.resolve(null),
           fetchHealth(config, { bustCache: true }),
@@ -2771,7 +2832,14 @@
         if (token !== cycleToken || !syncVisibility()) return;
         const releaseData = releaseRes.status === "fulfilled" ? releaseRes.value : null;
         const healthData = healthRes.status === "fulfilled" ? healthRes.value : null;
-        const publishedScriptVersion = scriptRes.status === "fulfilled" && typeof scriptRes.value === "string" ? scriptRes.value.trim() : "";
+        const cdnScriptVersion = scriptRes.status === "fulfilled" && typeof scriptRes.value === "string" ? scriptRes.value.trim() : "";
+        const apiScriptVersion = (releaseData?.publishedScriptVersion || "").trim();
+        const apiScriptCommitSha = (releaseData?.publishedScriptCommitSha || "").trim();
+        const useApiScript = Boolean(
+          apiScriptVersion && (!cdnScriptVersion || compareVersions(apiScriptVersion, cdnScriptVersion) > 0)
+        );
+        const publishedScriptVersion = useApiScript ? apiScriptVersion : cdnScriptVersion;
+        const publishedScriptCommitSha = apiScriptVersion && apiScriptCommitSha && (!publishedScriptVersion || compareVersions(apiScriptVersion, publishedScriptVersion) >= 0) ? apiScriptCommitSha : "";
         const liveWorkerVersion = (healthData?.version || releaseData?.workerVersion || "").trim();
         if (liveWorkerVersion) {
           lastLiveWorkerVersion = liveWorkerVersion;
@@ -2821,7 +2889,10 @@
         hudPill.textContent = evalResult.hudBadgeText;
         msgEl.textContent = evalResult.summaryMessage;
         if (evalResult.hasNewPublishedScript && publishedScriptVersion) {
-          deps.onScriptUpdateDetected?.(publishedScriptVersion);
+          deps.onScriptUpdateDetected?.(
+            publishedScriptVersion,
+            publishedScriptCommitSha || void 0
+          );
         }
         if (polling) {
           if (evalResult.shouldStopPolling) {
@@ -6011,7 +6082,31 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     }
     let updateBannerHandle = null;
     try {
-      updateBannerHandle = initHudUpdateBanner(dom);
+      updateBannerHandle = initHudUpdateBanner(dom, {
+        check: async (opts) => {
+          const info = await checkForScriptUpdate(opts);
+          if (opts?.force && config.workerSecret && (!info || !info.hasUpdate)) {
+            try {
+              const rel = await requestReleaseStatus(config, {
+                repo: SELF_BRIDGE_REPO_SLUG,
+                branch: "main",
+                includePublishedScript: true
+              });
+              const apiVer = (rel.publishedScriptVersion || "").trim();
+              if (apiVer && runningVersion) {
+                const evalApi = evaluateUpdateState(runningVersion, apiVer);
+                if (evalApi.hasUpdate && (!info?.latestVersion || compareVersions(apiVer, info.latestVersion) > 0)) {
+                  setCachedLatestVersion(apiVer);
+                  if (rel.publishedScriptCommitSha) setCachedLatestCommitSha(rel.publishedScriptCommitSha);
+                  return { ...evalApi, commitSha: rel.publishedScriptCommitSha };
+                }
+              }
+            } catch {
+            }
+          }
+          return info;
+        }
+      });
     } catch (bannerErr) {
       console.warn("[Gemini Edge HUD] Failed to initialize update banner:", bannerErr);
     }
@@ -6020,8 +6115,8 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       deployMonitor = initHudDeployMonitor({
         dom,
         config,
-        onScriptUpdateDetected: (publishedVersion) => {
-          updateBannerHandle?.notifyPublishedVersion(publishedVersion);
+        onScriptUpdateDetected: (publishedVersion, commitSha) => {
+          updateBannerHandle?.notifyPublishedVersion(publishedVersion, commitSha);
         }
       });
     } catch (monitorErr) {
@@ -6064,12 +6159,17 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       });
       deployMonitor?.syncVisibility();
     }
+    let hasInitialDeployCheckRun = false;
     const openPanel = () => {
       dom.panel.classList.add("open");
       dom.trigger.classList.add("expanded");
       dom.trigger.setAttribute("aria-hidden", "true");
       dom.trigger.setAttribute("aria-expanded", "true");
       syncPanelPosition(dom.trigger, dom.panel);
+      if (!hasInitialDeployCheckRun && config.workerSecret && deployMonitor?.syncVisibility() && !deployMonitor.isPolling()) {
+        hasInitialDeployCheckRun = true;
+        void deployMonitor.checkNow();
+      }
     };
     const closePanel = () => {
       dom.panel.classList.remove("open");

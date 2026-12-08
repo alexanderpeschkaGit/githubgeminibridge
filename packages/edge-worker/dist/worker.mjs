@@ -6597,8 +6597,10 @@ async function handleHistoryRequest(req, githubToken) {
 // packages/edge-worker/src/modules/releaseStatus.ts
 var SAFE_WORKFLOW_FILE_PATTERN = /^[a-zA-Z0-9._-]+\.ya?ml$/;
 var SAFE_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
+var FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 var DEFAULT_BRANCH = "main";
 var DEFAULT_WORKFLOW_FILE = "release-and-deploy.yml";
+var PUBLISHED_USERSCRIPT_PATH = "gemini-bridge.user.js";
 function sanitizeGithubHtmlUrl(rawUrl) {
   if (typeof rawUrl !== "string") return "";
   const trimmed = rawUrl.trim();
@@ -6670,6 +6672,64 @@ function toWorkflowRunSummary(raw, failedStepName) {
     ...failedStepName ? { failedStepName } : {}
   };
 }
+function parseUserscriptHeaderVersion(source) {
+  const head = (source || "").slice(0, 8192);
+  const block = head.match(/\/\/\s*==UserScript==\r?\n([\s\S]*?)\/\/\s*==\/UserScript==/);
+  if (!block) return "";
+  const version = block[1].match(/^\/\/\s*@version\s+(\S+)\s*$/m);
+  return version ? version[1].trim() : "";
+}
+async function fetchPublishedScriptInfo(owner, repo, branch, githubToken) {
+  const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const refUrl = `${repoApiBase}/git/ref/heads/${encodeBranchPath(branch)}`;
+  try {
+    let refRes = await fetch(refUrl, {
+      method: "GET",
+      headers: buildGithubRestHeaders(githubToken)
+    });
+    if (refRes.status === 403 && githubToken) {
+      const rateRemaining = refRes.headers?.get?.("x-ratelimit-remaining");
+      const body = await refRes.text().catch(() => "");
+      const detail = extractGithubApiMessage(body);
+      if (rateRemaining !== "0" && !isRateLimitBody(detail) && !isRateLimitBody(body)) {
+        const publicRefRes = await fetch(refUrl, {
+          method: "GET",
+          headers: buildGithubRestHeaders()
+        });
+        if (publicRefRes.ok) {
+          refRes = publicRefRes;
+        }
+      }
+    }
+    if (!refRes.ok) return {};
+    const refData = await refRes.json().catch(() => null);
+    const sha = typeof refData?.object?.sha === "string" ? refData.object.sha.trim() : "";
+    if (!FULL_SHA_PATTERN.test(sha)) return {};
+    const rawShaUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${sha}/${PUBLISHED_USERSCRIPT_PATH}`;
+    let scriptRes = await fetch(rawShaUrl, { method: "GET" });
+    if (!scriptRes.ok && githubToken) {
+      const contentsUrl = `${repoApiBase}/contents/${PUBLISHED_USERSCRIPT_PATH}?ref=${encodeURIComponent(sha)}`;
+      scriptRes = await fetch(contentsUrl, {
+        method: "GET",
+        headers: {
+          ...buildGithubRestHeaders(githubToken),
+          Accept: "application/vnd.github.v3.raw"
+        }
+      });
+    }
+    if (!scriptRes.ok) {
+      return { publishedScriptCommitSha: sha };
+    }
+    const source = await scriptRes.text().catch(() => "");
+    const version = parseUserscriptHeaderVersion(source);
+    return {
+      publishedScriptCommitSha: sha,
+      ...version ? { publishedScriptVersion: version } : {}
+    };
+  } catch {
+    return {};
+  }
+}
 async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
   if (!req || typeof req !== "object") {
     return { status: "ERROR", workerVersion, errorMessage: "Missing release-status request body." };
@@ -6706,6 +6766,8 @@ async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
   }
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const runsUrl = `${repoApiBase}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?branch=${encodeURIComponent(branch)}&per_page=8`;
+  const includePublishedScript = req.includePublishedScript === true;
+  const publishedScriptPromise = includePublishedScript ? fetchPublishedScriptInfo(owner, repo, branch, githubToken) : Promise.resolve({});
   try {
     let activeHeaders = buildGithubRestHeaders(githubToken);
     let actionsAccess = "ok";
@@ -6715,11 +6777,13 @@ async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
       const errBody = await res.text().catch(() => "");
       const detail = extractGithubApiMessage(errBody);
       if (rateLimitRemaining === "0" || isRateLimitBody(detail) || isRateLimitBody(errBody)) {
+        const scriptInfo2 = await publishedScriptPromise;
         return {
           status: "OK",
           workerVersion,
           actionsAccess: "unavailable",
           run: null,
+          ...scriptInfo2,
           errorMessage: "GitHub Actions API rate limit reached \u2014 wait 30-60 seconds and retry."
         };
       }
@@ -6735,11 +6799,13 @@ async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
           const publicErrBody = await publicRes.text().catch(() => "");
           const publicDetail = extractGithubApiMessage(publicErrBody);
           if (publicRemaining === "0" || isRateLimitBody(publicDetail) || isRateLimitBody(publicErrBody)) {
+            const scriptInfo2 = await publishedScriptPromise;
             return {
               status: "OK",
               workerVersion,
               actionsAccess: "unavailable",
               run: null,
+              ...scriptInfo2,
               errorMessage: "GitHub Actions API rate limit reached \u2014 wait 30-60 seconds and retry."
             };
           }
@@ -6747,29 +6813,35 @@ async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
       }
     }
     if (res.status === 401 || res.status === 403) {
+      const scriptInfo2 = await publishedScriptPromise;
       return {
         status: "OK",
         workerVersion,
         actionsAccess: "unavailable",
         run: null,
+        ...scriptInfo2,
         errorMessage: 'GitHub Actions status unavailable (grant "Actions: Read" on GITHUB_PAT to track workflow steps).'
       };
     }
     if (res.status === 404) {
+      const scriptInfo2 = await publishedScriptPromise;
       return {
         status: "OK",
         workerVersion,
         actionsAccess: "unavailable",
         run: null,
+        ...scriptInfo2,
         errorMessage: `Workflow "${workflowFile}" not found in ${owner}/${repo}.`
       };
     }
     if (!res.ok) {
+      const scriptInfo2 = await publishedScriptPromise;
       return {
         status: "OK",
         workerVersion,
         actionsAccess: "unavailable",
         run: null,
+        ...scriptInfo2,
         errorMessage: `GitHub Actions API returned HTTP ${res.status}.`
       };
     }
@@ -6777,25 +6849,29 @@ async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
     const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
     const selected = selectRelevantRun(runs, headSha);
     if (!selected) {
-      return { status: "OK", workerVersion, actionsAccess, run: null };
+      const scriptInfo2 = await publishedScriptPromise;
+      return { status: "OK", workerVersion, actionsAccess, run: null, ...scriptInfo2 };
     }
     const conclusion = typeof selected.conclusion === "string" && selected.conclusion.trim() ? selected.conclusion.trim() : null;
-    let failedStepName;
-    if (selected.status === "completed" && isFailureConclusion(conclusion) && typeof selected.id === "number" && selected.id > 0) {
-      failedStepName = await fetchFailedStepName(repoApiBase, selected.id, activeHeaders);
-    }
+    const [failedStepName, scriptInfo] = await Promise.all([
+      selected.status === "completed" && isFailureConclusion(conclusion) && typeof selected.id === "number" && selected.id > 0 ? fetchFailedStepName(repoApiBase, selected.id, activeHeaders) : Promise.resolve(void 0),
+      publishedScriptPromise
+    ]);
     return {
       status: "OK",
       workerVersion,
       actionsAccess,
-      run: toWorkflowRunSummary(selected, failedStepName)
+      run: toWorkflowRunSummary(selected, failedStepName),
+      ...scriptInfo
     };
   } catch (err) {
+    const scriptInfo = await publishedScriptPromise.catch(() => ({}));
     return {
       status: "OK",
       workerVersion,
       actionsAccess: "unavailable",
       run: null,
+      ...scriptInfo,
       errorMessage: `Failed to query GitHub Actions: ${err?.message || "Network error"}`
     };
   }
@@ -7235,7 +7311,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // shared/version.ts
-var BRIDGE_VERSION = "3.2.0";
+var BRIDGE_VERSION = "3.3.0";
 
 // packages/edge-worker/src/index.ts
 var CORS_HEADERS = {
