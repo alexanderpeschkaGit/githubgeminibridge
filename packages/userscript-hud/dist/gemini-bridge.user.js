@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.3.0
+// @version      3.3.1
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -542,185 +542,6 @@
     }
   }
 
-  // src/services/patchIdentity.ts
-  function canonicalize(value) {
-    if (Array.isArray(value)) {
-      return value.map((entry) => canonicalize(entry));
-    }
-    if (value && typeof value === "object") {
-      const record = value;
-      const sorted = {};
-      for (const key of Object.keys(record).sort()) {
-        const entry = record[key];
-        if (entry === void 0) continue;
-        sorted[key] = canonicalize(entry);
-      }
-      return sorted;
-    }
-    return value;
-  }
-  function computePatchSignature(mode, payload) {
-    return JSON.stringify([mode, payload.commitMessage, canonicalize(payload.patches)]);
-  }
-  function djb2Hash(input) {
-    let hash = 5381;
-    for (let index = 0; index < input.length; index++) {
-      hash = hash * 33 ^ input.charCodeAt(index);
-    }
-    return hash >>> 0;
-  }
-  function createStablePatchId(mode, payload) {
-    return "patch-" + djb2Hash(computePatchSignature(mode, payload)).toString(36);
-  }
-
-  // src/services/patchQueue.ts
-  var MAX_QUEUED_PATCHES = 20;
-  function findDuplicatePatchId(queue, candidate) {
-    const signature = computePatchSignature(candidate.mode, candidate.payload);
-    const found = queue.find(
-      (existing) => existing.id === candidate.id || computePatchSignature(existing.mode, existing.payload) === signature
-    );
-    return found ? found.id : null;
-  }
-  function isDuplicatePatch(queue, candidate) {
-    return findDuplicatePatchId(queue, candidate) !== null;
-  }
-  function enqueueHarvestedPatch(queue, patch) {
-    if (isDuplicatePatch(queue, patch)) return queue;
-    return [patch, ...queue].slice(0, MAX_QUEUED_PATCHES);
-  }
-  function removeHarvestedPatch(queue, patchId) {
-    return queue.filter((entry) => entry.id !== patchId);
-  }
-  function fifoQueue(queue) {
-    return [...queue].reverse();
-  }
-  function activeQueue(queue) {
-    return queue.filter((entry) => entry.reviewStatus !== "revision-pending");
-  }
-  async function runPatchQueue(queue, apply, onProgress) {
-    const ordered = fifoQueue(activeQueue(queue));
-    const total = ordered.length;
-    let applied = 0;
-    for (let index = 0; index < total; index++) {
-      const patch = ordered[index];
-      onProgress(patch, index, total);
-      if (!await apply(patch)) return { applied, total };
-      applied++;
-    }
-    return { applied, total };
-  }
-  function partitionQueueForHolisticCheck(queue, options) {
-    const sourceQueue = options?.includeRevisionPending ? queue : activeQueue(queue);
-    const ordered = fifoQueue(sourceQueue);
-    const totalSnippets = ordered.length;
-    const localErrors = [];
-    const targetFiles = [];
-    const validOperations = [];
-    const forbidPatterns = [];
-    const requireExports = {};
-    const commitMessages = [];
-    const patchIdsByPath = {};
-    const localErrorPatchIdsSet = /* @__PURE__ */ new Set();
-    const attribution = {};
-    for (let snippetIndex = 0; snippetIndex < ordered.length; snippetIndex++) {
-      const entry = ordered[snippetIndex];
-      const operations = entry.payload?.patches ?? [];
-      if (operations.length === 0) {
-        localErrors.push({
-          file: `(empty snippet #${snippetIndex + 1})`,
-          stage: "SEARCH_REPLACE",
-          message: "Code snippet contains no valid patch operations."
-        });
-        localErrorPatchIdsSet.add(entry.id);
-        attribution[localErrors.length - 1] = "exact";
-      }
-      for (const op of operations) {
-        const issue = findRepoPathIssue(op.path);
-        if (issue !== null) {
-          const preview = (op.blocks?.[0]?.search || op.fullContent || entry.commitMessage || "").slice(0, 120);
-          localErrors.push({
-            file: op.path?.trim() || `(missing path in snippet #${snippetIndex + 1})`,
-            stage: "SEARCH_REPLACE",
-            message: `${issue} Provide a repo-relative path (e.g. "src/App.tsx") in the consolidated patch.`,
-            codeSnippet: preview || void 0
-          });
-          localErrorPatchIdsSet.add(entry.id);
-          attribution[localErrors.length - 1] = "exact";
-          continue;
-        }
-        const normPath = normalizeRepoPath(op.path);
-        if (!targetFiles.includes(normPath)) {
-          targetFiles.push(normPath);
-        }
-        if (!patchIdsByPath[normPath]) patchIdsByPath[normPath] = [];
-        if (!patchIdsByPath[normPath].includes(entry.id)) {
-          patchIdsByPath[normPath].push(entry.id);
-        }
-        const clonedOp = {
-          ...op,
-          path: normPath,
-          ...op.blocks ? { blocks: op.blocks.map((b) => ({ ...b })) } : {}
-        };
-        let lastIdx = -1;
-        for (let i = validOperations.length - 1; i >= 0; i--) {
-          if (validOperations[i].path === normPath) {
-            lastIdx = i;
-            break;
-          }
-        }
-        const existingOp = lastIdx >= 0 ? validOperations[lastIdx] : void 0;
-        if (existingOp && existingOp.action === "modify" && clonedOp.action === "modify" && existingOp.blocks && clonedOp.blocks && typeof existingOp.fullContent !== "string" && typeof clonedOp.fullContent !== "string") {
-          existingOp.blocks.push(...clonedOp.blocks);
-        } else {
-          validOperations.push(clonedOp);
-        }
-      }
-      for (const pattern of entry.payload?.preflight?.forbidPatterns ?? []) {
-        if (!forbidPatterns.includes(pattern)) forbidPatterns.push(pattern);
-      }
-      for (const [filePath, symbols] of Object.entries(entry.payload?.preflight?.requireExports ?? {})) {
-        const normExportPath = normalizeRepoPath(filePath) || filePath;
-        const merged = requireExports[normExportPath] ?? [];
-        for (const symbol of symbols) {
-          if (!merged.includes(symbol)) merged.push(symbol);
-        }
-        requireExports[normExportPath] = merged;
-      }
-      if (entry.commitMessage) {
-        commitMessages.push(entry.commitMessage);
-      }
-    }
-    let validBatch = null;
-    if (validOperations.length > 0) {
-      const payload = {
-        commitMessage: `batch: ${commitMessages.join(" | ") || `${ordered.length} harvested patches`}`,
-        patches: validOperations
-      };
-      if (forbidPatterns.length > 0 || Object.keys(requireExports).length > 0) {
-        payload.preflight = {};
-        if (forbidPatterns.length > 0) payload.preflight.forbidPatterns = forbidPatterns;
-        if (Object.keys(requireExports).length > 0) payload.preflight.requireExports = requireExports;
-      }
-      validBatch = {
-        id: createStablePatchId("v2_json", payload),
-        mode: "v2_json",
-        commitMessage: payload.commitMessage,
-        payload,
-        timestamp: (/* @__PURE__ */ new Date()).toISOString()
-      };
-    }
-    return {
-      validBatch,
-      localErrors,
-      targetFiles,
-      totalSnippets,
-      patchIdsByPath,
-      localErrorPatchIds: Array.from(localErrorPatchIdsSet),
-      attribution
-    };
-  }
-
   // src/dom/spaMountGuard.ts
   function resolveHudMountParent() {
     if (typeof document === "undefined") return null;
@@ -988,6 +809,43 @@
       if (doc && typeof doc.removeEventListener === "function") {
         doc.removeEventListener("visibilitychange", onVisibilityChange);
       }
+    };
+  }
+  function createHudHostMountEnsurer(options) {
+    const { host, hostCssText, hostId = "gemini-edge-hud-root", onAfterEnsure } = options;
+    let expectedHostCssText = host.style.cssText;
+    let expectedHostStyleAttr = typeof host.getAttribute === "function" ? host.getAttribute("style") : null;
+    return function ensureMounted() {
+      const mountParent = resolveHudMountParent();
+      if (!mountParent) return false;
+      const existing = typeof document !== "undefined" && typeof document.getElementById === "function" ? document.getElementById(hostId) : null;
+      if (existing && existing !== host && typeof existing.remove === "function") {
+        existing.remove();
+      }
+      if (typeof host.hasAttribute === "function" ? host.hasAttribute("hidden") : host.getAttribute?.("hidden") !== null) {
+        host.removeAttribute?.("hidden");
+      }
+      const currentStyleAttr = typeof host.getAttribute === "function" ? host.getAttribute("style") : null;
+      const styleTampered = host.style.cssText !== expectedHostCssText || currentStyleAttr !== expectedHostStyleAttr || host.style.display === "none" || host.style.visibility === "hidden" || host.style.opacity === "0";
+      if (styleTampered) {
+        host.style.cssText = hostCssText;
+        if (host.style.display === "none") host.style.display = "block";
+        if (host.style.visibility === "hidden") host.style.visibility = "visible";
+        if (host.style.opacity === "0") host.style.opacity = "1";
+        const postStyleAttr = typeof host.getAttribute === "function" ? host.getAttribute("style") : null;
+        if (postStyleAttr !== expectedHostStyleAttr && typeof host.setAttribute === "function") {
+          if (expectedHostStyleAttr === null) host.removeAttribute?.("style");
+          else host.setAttribute("style", expectedHostStyleAttr);
+        }
+        expectedHostCssText = host.style.cssText;
+        expectedHostStyleAttr = typeof host.getAttribute === "function" ? host.getAttribute("style") : null;
+      }
+      const connected = typeof host.isConnected === "boolean" ? host.isConnected : host.parentNode !== null;
+      if (!connected || host.parentNode !== mountParent) {
+        mountParent.appendChild(host);
+      }
+      onAfterEnsure?.();
+      return true;
     };
   }
 
@@ -1274,6 +1132,15 @@
   .hud-status-box.success { background: #064e3b; color: #6ee7b7; border-color: #059669; }
   .hud-status-box.error { background: #7f1d1d; color: #fca5a5; border-color: #dc2626; }
   .hud-status-box.idle { background: #1e293b; color: #94a3b8; border-color: #334155; }
+  .hud-next-batch-btn {
+    margin-top: 8px; padding: 5px 10px; font-size: 11px; border-color: #10b981; color: #a7f3d0; background: rgba(6, 78, 59, 0.65);
+  }
+  .hud-next-batch-btn:hover:not(:disabled) { background: #047857; color: #ffffff; }
+  .hud-wrong-repo-warning {
+    margin-top: 8px; padding: 6px 8px; border-radius: 6px; font-size: 11px; line-height: 1.35;
+    background: #78350f; color: #fde68a; border: 1px solid #d97706;
+  }
+  .hud-repair-btn-caution { border-color: #d97706; color: #fde68a; }
   .hud-toggle-label {
     display: flex; align-items: center; gap: 8px; cursor: pointer;
     font-size: 12px; font-weight: 600; color: #cbd5e1;
@@ -3608,7 +3475,26 @@
   async function injectRepoMixFile(xmlContent, fileName = "repo-mix.txt") {
     return injectRepoMixParts([{ fileName, xmlContent }]);
   }
-  function injectPromptText(promptText, autoSubmit = false) {
+  function replaceOrAppendPromptText(existingText, promptText, replacePrefix) {
+    if (replacePrefix && existingText.includes(replacePrefix)) {
+      const markerIndex = existingText.indexOf(replacePrefix);
+      const before = existingText.slice(0, markerIndex).trimEnd();
+      return {
+        nextText: before ? `${before}
+
+${promptText}` : promptText,
+        replaced: true
+      };
+    }
+    const needsLeadingNewline = existingText.length > 0 && !/\r?\n$/.test(existingText);
+    return {
+      nextText: needsLeadingNewline ? `
+
+${promptText}` : promptText,
+      replaced: false
+    };
+  }
+  function injectPromptText(promptText, autoSubmit = false, options) {
     if (typeof document === "undefined") return false;
     const inputEl = findPromptInputElement();
     if (!inputEl) {
@@ -3616,28 +3502,72 @@
       return false;
     }
     inputEl.focus();
-    const existingText = inputEl instanceof HTMLTextAreaElement || "value" in inputEl ? inputEl.value : inputEl.textContent || "";
-    const needsLeadingNewline = existingText.length > 0 && !/\r?\n$/.test(existingText);
-    const cleanPromptText = (needsLeadingNewline ? `
-
-${promptText}` : promptText).replace(/\u200B/g, "");
-    let inserted = false;
-    try {
-      inserted = document.execCommand("insertText", false, cleanPromptText);
-    } catch (e) {
-      inserted = false;
-    }
-    if (!inserted) {
-      if (inputEl instanceof HTMLTextAreaElement || "value" in inputEl) {
+    const isTextArea = typeof HTMLTextAreaElement !== "undefined" && inputEl instanceof HTMLTextAreaElement || "value" in inputEl;
+    const existingText = isTextArea ? inputEl.value : inputEl.textContent || "";
+    const { nextText, replaced } = replaceOrAppendPromptText(
+      existingText,
+      promptText,
+      options?.replacePrefix
+    );
+    const cleanPromptText = nextText.replace(/\u200B/g, "");
+    if (replaced) {
+      if (isTextArea) {
         const textarea = inputEl;
-        const start = textarea.selectionStart ?? textarea.value.length;
-        const end = textarea.selectionEnd ?? textarea.value.length;
-        textarea.value = textarea.value.slice(0, start) + cleanPromptText + textarea.value.slice(end);
+        textarea.value = cleanPromptText;
+        if (typeof textarea.setSelectionRange === "function") {
+          try {
+            textarea.setSelectionRange(cleanPromptText.length, cleanPromptText.length);
+          } catch {
+          }
+        } else {
+          textarea.selectionStart = cleanPromptText.length;
+          textarea.selectionEnd = cleanPromptText.length;
+        }
         textarea.dispatchEvent(new Event("input", { bubbles: true }));
         textarea.dispatchEvent(new Event("change", { bubbles: true }));
       } else {
-        inputEl.textContent = (inputEl.textContent || "") + cleanPromptText;
-        inputEl.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: cleanPromptText }));
+        let replacedViaExec = false;
+        try {
+          if (typeof document.execCommand === "function") {
+            const selected = document.execCommand("selectAll", false);
+            if (selected) {
+              replacedViaExec = document.execCommand("insertText", false, cleanPromptText);
+            }
+          }
+        } catch {
+          replacedViaExec = false;
+        }
+        if (!replacedViaExec) {
+          inputEl.textContent = cleanPromptText;
+          const inputEvent = typeof InputEvent !== "undefined" ? new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertReplacementText",
+            data: cleanPromptText
+          }) : new Event("input", { bubbles: true });
+          inputEl.dispatchEvent(inputEvent);
+        }
+      }
+    } else {
+      let inserted = false;
+      try {
+        inserted = document.execCommand("insertText", false, cleanPromptText);
+      } catch (e) {
+        inserted = false;
+      }
+      if (!inserted) {
+        if (isTextArea) {
+          const textarea = inputEl;
+          const start = textarea.selectionStart ?? textarea.value.length;
+          const end = textarea.selectionEnd ?? textarea.value.length;
+          textarea.value = textarea.value.slice(0, start) + cleanPromptText + textarea.value.slice(end);
+          textarea.dispatchEvent(new Event("input", { bubbles: true }));
+          textarea.dispatchEvent(new Event("change", { bubbles: true }));
+        } else {
+          inputEl.textContent = (inputEl.textContent || "") + cleanPromptText;
+          inputEl.dispatchEvent(
+            new InputEvent("input", { bubbles: true, inputType: "insertText", data: cleanPromptText })
+          );
+        }
       }
     }
     if (autoSubmit) {
@@ -3687,24 +3617,6 @@ ${promptText}` : promptText).replace(/\u200B/g, "");
       }
     ]
   };
-  function formatCanonicalV2PatchExampleJson(options) {
-    const payload = {
-      commitMessage: options?.commitMessage ?? CANONICAL_V2_PATCH_EXAMPLE.commitMessage,
-      patches: CANONICAL_V2_PATCH_EXAMPLE.patches
-    };
-    if (options?.compact) {
-      const patchLines = payload.patches.map((patch) => `    ${JSON.stringify(patch)}`);
-      return [
-        "{",
-        `  "commitMessage": ${JSON.stringify(payload.commitMessage)},`,
-        '  "patches": [',
-        patchLines.join(",\n"),
-        "  ]",
-        "}"
-      ].join("\n");
-    }
-    return JSON.stringify(payload, null, options?.indent ?? 2);
-  }
   var PLACEHOLDER_BAN_EXAMPLES = '"// ... existing code ...", "/* rest unchanged */"';
   var PLACEHOLDER_BAN_EXAMPLES_EXTENDED = '"// ... existing code ...", "/* remaining code */", or "# ... existing code ..."';
   var PLACEHOLDER_BAN_RULE_SHORT = `Never use placeholders (e.g. ${PLACEHOLDER_BAN_EXAMPLES}).`;
@@ -3718,8 +3630,96 @@ ${promptText}` : promptText).replace(/\u200B/g, "");
     '   - Deleted files: { "path": "repo/relative/old.ts", "action": "delete" }'
   ];
 
+  // src/services/batchFormula.ts
+  var NEXT_BATCH_PROMPT_PREFIX = "Next batch \u2014 targeting ";
+  function normalizeBranch2(branch) {
+    return (branch || "").trim().replace(/^refs\/heads\//i, "");
+  }
+  function resolveBatchTargetMeta(config, state) {
+    const branchLabel = normalizeBranch2(config.targetBranch) || normalizeBranch2(config.branch) || "main";
+    const targetHeadOid = (state.targetHeadOid || "").trim();
+    const targetHeadBranch = normalizeBranch2(state.targetHeadBranch);
+    const activeHeadOid = targetHeadOid && targetHeadBranch === branchLabel ? targetHeadOid : (state.headOid || "").trim();
+    const repoLabel = formatFullRepoName(config.repo, config.owner || "") || config.repo;
+    return { repoLabel, branchLabel, activeHeadOid };
+  }
+  function buildBatchFormulaPrompt(config, state) {
+    const { repoLabel, branchLabel, activeHeadOid } = resolveBatchTargetMeta(config, state);
+    const headLabel = activeHeadOid ? ` (base headOid: ${activeHeadOid.slice(0, 7)})` : "";
+    const scopeLabel = config.includePaths?.length ? `
+- Active path scope: ${config.includePaths.join(", ")}` : "";
+    const includeFilesLabel = config.includeFiles?.length ? `
+- Additional files (always include): ${config.includeFiles.join(", ")}` : "";
+    return [
+      `Output all code changes for this batch as a SINGLE atomic V2 GeminiPatchPayload JSON code block targeting ${repoLabel}@${branchLabel}${headLabel}.${scopeLabel}${includeFilesLabel}`,
+      "Batch Integration Rules:",
+      '1. Emit exactly ONE ```json block with top-level keys "commitMessage" and "patches" (do NOT include worker request fields like branch or expectedHeadOid).',
+      '2. Consolidate edits so each file path appears at most ONCE in "patches":',
+      ...V2_ACTION_SHAPE_LINES,
+      `3. ${VERBATIM_ANCHOR_RULE}`,
+      `4. ${PLACEHOLDER_BAN_RULE_STRICT}`,
+      `5. ${PRESERVE_API_NO_UNION_REORDER_RULE}`
+    ].join("\n");
+  }
+  function buildNextBatchPrompt(config, state) {
+    const { repoLabel, branchLabel, activeHeadOid } = resolveBatchTargetMeta(config, state);
+    const headLabel = activeHeadOid ? ` (base headOid: ${activeHeadOid.slice(0, 7)})` : "";
+    return `${NEXT_BATCH_PROMPT_PREFIX}${repoLabel}@${branchLabel}${headLabel}`;
+  }
+
+  // src/services/preflightDiagnostics.ts
+  var MISSING_TARGET_FILE_PATTERN = /target file does not exist/i;
+  function normalizePathKey(filePath) {
+    return normalizeRepoPath(filePath || "") || (filePath || "").trim();
+  }
+  function isMissingTargetFileError(err) {
+    return err.stage === "SEARCH_REPLACE" && MISSING_TARGET_FILE_PATTERN.test(err.message || "");
+  }
+  function analyzeWrongRepoOrBranchFailure(errors, operations) {
+    const missingFiles = /* @__PURE__ */ new Set();
+    for (const err of errors) {
+      if (isMissingTargetFileError(err)) {
+        const key = normalizePathKey(err.file);
+        if (key) missingFiles.add(key);
+      }
+    }
+    if (operations && operations.length > 0) {
+      const modifyFiles = /* @__PURE__ */ new Set();
+      for (const op of operations) {
+        if (op.action === "modify") {
+          const key = normalizePathKey(op.path);
+          if (key) modifyFiles.add(key);
+        }
+      }
+      const allModifyMissing = Array.from(modifyFiles).every((pathKey) => missingFiles.has(pathKey));
+      const hasNonMissingModifyError = errors.some((err) => {
+        const key = normalizePathKey(err.file);
+        return Boolean(key && modifyFiles.has(key) && !isMissingTargetFileError(err));
+      });
+      const isLikelyWrongRepo2 = modifyFiles.size >= 2 && missingFiles.size === modifyFiles.size && allModifyMissing && !hasNonMissingModifyError;
+      return {
+        isLikelyWrongRepo: isLikelyWrongRepo2,
+        missingFileCount: missingFiles.size,
+        totalModifyFileCount: modifyFiles.size
+      };
+    }
+    const isLikelyWrongRepo = errors.length >= 2 && missingFiles.size >= 2 && errors.every(isMissingTargetFileError);
+    return {
+      isLikelyWrongRepo,
+      missingFileCount: missingFiles.size,
+      totalModifyFileCount: missingFiles.size
+    };
+  }
+  function formatWrongRepoWarning(config, meta, missingCount) {
+    const repoLabel = formatFullRepoName(config.repo, config.owner) || config.repo || "(unknown repo)";
+    const branchLabel = meta?.evaluatedBranch?.trim() || config.targetBranch?.trim() || config.branch || "main";
+    const oidSuffix = meta?.evaluatedHeadOid?.trim() ? ` @ ${meta.evaluatedHeadOid.trim().slice(0, 7)}` : "";
+    return `\u26A0\uFE0F Wrong repo/branch selected in HUD? All ${missingCount} modified file(s) do not exist on ${repoLabel}@${branchLabel}${oidSuffix} \u2014 verify Repository & Branch in the HUD before asking the LLM to repair.`;
+  }
+
   // src/services/selfHealing.ts
   var MAX_SELF_HEALING_PROMPT_CHARS = 24e3;
+  var REPAIR_PROMPT_HEADER_PREFIX = "#solve Linter & Preflight Repair Prompt";
   function stripTargetSnippetTail(message) {
     return message.replace(/\s*Target snippet:(?:\r?\n| )[\s\S]*?(?=\s*\(Note: target branch\b|$)/i, "").trim();
   }
@@ -3910,7 +3910,7 @@ Whole-Batch Status Breakdown:
 ${fullContentEligible.length > 0 ? "6" : "5"}. Syntax & Ground-Truth Rule: Nothing was committed; "search" anchors for existing files MUST come verbatim from LIVE FILE GROUND TRUTH (never from REJECTED POST-PATCH RESULT). For any "(Opened at line X, col Y)" bracket mismatch, inspect the full opening-to-closing span.` : "";
     const commitMessage = options?.originalCommitMessage?.trim() || `fix: resolve preflight linter errors (repair #${retryAttempt})`;
     const maxChars = options?.maxPromptChars && options.maxPromptChars > 0 ? options.maxPromptChars : MAX_SELF_HEALING_PROMPT_CHARS;
-    const renderPromptHeader = (scopeStr, breakdownSection) => `#solve Linter & Preflight Repair Prompt (Repair #${retryAttempt})
+    const renderPromptHeader = (scopeStr, breakdownSection) => `${REPAIR_PROMPT_HEADER_PREFIX} (Repair #${retryAttempt})
 
 The previous patch for repository "${repo}" on branch "${effectiveBranch}" was rejected during preflight validation.
 Evaluated HEAD commit: "${effectiveHeadOid}".
@@ -3924,10 +3924,9 @@ Fix Instructions:
 1. Fix ALL listed syntax, missing-path, and rule errors across all affected files in a single cohesive response, keeping any already-valid files intact in the consolidated batch.
 2. Hard Guardrail: NEVER use placeholder comments like ${PLACEHOLDER_BAN_EXAMPLES_EXTENDED}. Always provide complete search/replace blocks or full file content.
 3. ${ANCHOR_CONTEXT_RULE_SELF_HEALING}
-4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object. Every patch in "patches" MUST include an exact repo-relative "path" (e.g. "src/App.tsx") and at most one entry per file ("modify" requires "blocks", "create" requires "fullContent" \u2014 never "content", "delete" takes no content fields):
-\`\`\`json
-${formatCanonicalV2PatchExampleJson({ commitMessage })}
-\`\`\`${escalationInstruction}${syntaxInstruction}
+4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object (payload only \u2014 do NOT include worker fields like "branch" or "expectedHeadOid"). Every patch in "patches" MUST include an exact repo-relative "path" (e.g. "src/App.tsx") and at most one entry per file ("modify" requires "blocks", "create" requires "fullContent" \u2014 never "content", "delete" takes no content fields):
+   - Top-level keys: "commitMessage" (use ${JSON.stringify(commitMessage)}) and "patches" (array of file operations).
+   - Operations: "action": "modify" with "blocks" of { "search": "...", "replace": "..." }; "action": "create" with "fullContent" (never "content"); "action": "delete" with no content fields.${escalationInstruction}${syntaxInstruction}
 `;
     const headerBudget = maxChars - MIN_ERROR_BUDGET;
     const minimalScope = targetFiles.length > 0 ? `${targetFiles.length} files (first: ${targetFiles[0]}, last: ${targetFiles[targetFiles.length - 1]})` : "(resolve all affected files from errors below)";
@@ -3968,7 +3967,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       fileContexts: options?.fileContexts ?? state.lastFileContexts,
       maxPromptChars: options?.maxPromptChars
     });
-    if (injectPromptText(prompt, false) === false) {
+    if (injectPromptText(prompt, false, { replacePrefix: REPAIR_PROMPT_HEADER_PREFIX }) === false) {
       return { injected: false, nextRepairCount: state.retryCount || 0, prompt, reason: "PROMPT_INPUT_NOT_FOUND" };
     }
     return { injected: true, nextRepairCount, prompt, reason: "MANUAL_REPAIR_INJECTED" };
@@ -4099,24 +4098,194 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     return false;
   }
 
-  // src/services/batchFormula.ts
-  function buildBatchFormulaPrompt(config, state) {
-    const branchLabel = config.targetBranch?.trim() || config.branch || "main";
-    const headLabel = state.headOid ? ` (base headOid: ${state.headOid.slice(0, 7)})` : "";
-    const scopeLabel = config.includePaths?.length ? `
-- Active path scope: ${config.includePaths.join(", ")}` : "";
-    const includeFilesLabel = config.includeFiles?.length ? `
-- Additional files (always include): ${config.includeFiles.join(", ")}` : "";
-    return [
-      `Output all code changes for this batch as a SINGLE atomic V2 GeminiPatchPayload JSON code block targeting ${config.repo}@${branchLabel}${headLabel}.${scopeLabel}${includeFilesLabel}`,
-      "Batch Integration Rules:",
-      '1. Emit exactly ONE ```json block with top-level keys "commitMessage" and "patches" (do NOT include worker request fields like branch or expectedHeadOid).',
-      '2. Consolidate edits so each file path appears at most ONCE in "patches":',
-      ...V2_ACTION_SHAPE_LINES,
-      `3. ${VERBATIM_ANCHOR_RULE}`,
-      `4. ${PLACEHOLDER_BAN_RULE_STRICT}`,
-      `5. ${PRESERVE_API_NO_UNION_REORDER_RULE}`
-    ].join("\n");
+  // src/services/patchIdentity.ts
+  function canonicalize(value) {
+    if (Array.isArray(value)) {
+      return value.map((entry) => canonicalize(entry));
+    }
+    if (value && typeof value === "object") {
+      const record = value;
+      const sorted = {};
+      for (const key of Object.keys(record).sort()) {
+        const entry = record[key];
+        if (entry === void 0) continue;
+        sorted[key] = canonicalize(entry);
+      }
+      return sorted;
+    }
+    return value;
+  }
+  function computePatchSignature(mode, payload) {
+    return JSON.stringify([mode, payload.commitMessage, canonicalize(payload.patches)]);
+  }
+  function djb2Hash(input) {
+    let hash = 5381;
+    for (let index = 0; index < input.length; index++) {
+      hash = hash * 33 ^ input.charCodeAt(index);
+    }
+    return hash >>> 0;
+  }
+  function createStablePatchId(mode, payload) {
+    return "patch-" + djb2Hash(computePatchSignature(mode, payload)).toString(36);
+  }
+
+  // src/services/patchQueue.ts
+  var MAX_QUEUED_PATCHES = 20;
+  function findDuplicatePatchId(queue, candidate) {
+    const signature = computePatchSignature(candidate.mode, candidate.payload);
+    const found = queue.find(
+      (existing) => existing.id === candidate.id || computePatchSignature(existing.mode, existing.payload) === signature
+    );
+    return found ? found.id : null;
+  }
+  function isDuplicatePatch(queue, candidate) {
+    return findDuplicatePatchId(queue, candidate) !== null;
+  }
+  function enqueueHarvestedPatch(queue, patch) {
+    if (isDuplicatePatch(queue, patch)) return queue;
+    return [patch, ...queue].slice(0, MAX_QUEUED_PATCHES);
+  }
+  function removeHarvestedPatch(queue, patchId) {
+    return queue.filter((entry) => entry.id !== patchId);
+  }
+  function fifoQueue(queue) {
+    return [...queue].reverse();
+  }
+  function activeQueue(queue) {
+    return queue.filter((entry) => entry.reviewStatus !== "revision-pending");
+  }
+  function formatBatchCommitMessage(commitMessages, fallbackCount) {
+    const seen = /* @__PURE__ */ new Set();
+    const cleaned = [];
+    for (const raw of commitMessages) {
+      const normalized = (raw || "").trim().replace(/^(?:batch:\s*)+/i, "").trim();
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      cleaned.push(normalized);
+    }
+    return `batch: ${cleaned.join(" | ") || `${fallbackCount} harvested patches`}`;
+  }
+  async function runPatchQueue(queue, apply, onProgress) {
+    const ordered = fifoQueue(activeQueue(queue));
+    const total = ordered.length;
+    let applied = 0;
+    for (let index = 0; index < total; index++) {
+      const patch = ordered[index];
+      onProgress(patch, index, total);
+      if (!await apply(patch)) return { applied, total };
+      applied++;
+    }
+    return { applied, total };
+  }
+  function partitionQueueForHolisticCheck(queue, options) {
+    const sourceQueue = options?.includeRevisionPending ? queue : activeQueue(queue);
+    const ordered = fifoQueue(sourceQueue);
+    const totalSnippets = ordered.length;
+    const localErrors = [];
+    const targetFiles = [];
+    const validOperations = [];
+    const forbidPatterns = [];
+    const requireExports = {};
+    const commitMessages = [];
+    const patchIdsByPath = {};
+    const localErrorPatchIdsSet = /* @__PURE__ */ new Set();
+    const attribution = {};
+    for (let snippetIndex = 0; snippetIndex < ordered.length; snippetIndex++) {
+      const entry = ordered[snippetIndex];
+      const operations = entry.payload?.patches ?? [];
+      if (operations.length === 0) {
+        localErrors.push({
+          file: `(empty snippet #${snippetIndex + 1})`,
+          stage: "SEARCH_REPLACE",
+          message: "Code snippet contains no valid patch operations."
+        });
+        localErrorPatchIdsSet.add(entry.id);
+        attribution[localErrors.length - 1] = "exact";
+      }
+      for (const op of operations) {
+        const issue = findRepoPathIssue(op.path);
+        if (issue !== null) {
+          const preview = (op.blocks?.[0]?.search || op.fullContent || entry.commitMessage || "").slice(0, 120);
+          localErrors.push({
+            file: op.path?.trim() || `(missing path in snippet #${snippetIndex + 1})`,
+            stage: "SEARCH_REPLACE",
+            message: `${issue} Provide a repo-relative path (e.g. "src/App.tsx") in the consolidated patch.`,
+            codeSnippet: preview || void 0
+          });
+          localErrorPatchIdsSet.add(entry.id);
+          attribution[localErrors.length - 1] = "exact";
+          continue;
+        }
+        const normPath = normalizeRepoPath(op.path);
+        if (!targetFiles.includes(normPath)) {
+          targetFiles.push(normPath);
+        }
+        if (!patchIdsByPath[normPath]) patchIdsByPath[normPath] = [];
+        if (!patchIdsByPath[normPath].includes(entry.id)) {
+          patchIdsByPath[normPath].push(entry.id);
+        }
+        const clonedOp = {
+          ...op,
+          path: normPath,
+          ...op.blocks ? { blocks: op.blocks.map((b) => ({ ...b })) } : {}
+        };
+        let lastIdx = -1;
+        for (let i = validOperations.length - 1; i >= 0; i--) {
+          if (validOperations[i].path === normPath) {
+            lastIdx = i;
+            break;
+          }
+        }
+        const existingOp = lastIdx >= 0 ? validOperations[lastIdx] : void 0;
+        if (existingOp && existingOp.action === "modify" && clonedOp.action === "modify" && existingOp.blocks && clonedOp.blocks && typeof existingOp.fullContent !== "string" && typeof clonedOp.fullContent !== "string") {
+          existingOp.blocks.push(...clonedOp.blocks);
+        } else {
+          validOperations.push(clonedOp);
+        }
+      }
+      for (const pattern of entry.payload?.preflight?.forbidPatterns ?? []) {
+        if (!forbidPatterns.includes(pattern)) forbidPatterns.push(pattern);
+      }
+      for (const [filePath, symbols] of Object.entries(entry.payload?.preflight?.requireExports ?? {})) {
+        const normExportPath = normalizeRepoPath(filePath) || filePath;
+        const merged = requireExports[normExportPath] ?? [];
+        for (const symbol of symbols) {
+          if (!merged.includes(symbol)) merged.push(symbol);
+        }
+        requireExports[normExportPath] = merged;
+      }
+      if (entry.commitMessage) {
+        commitMessages.push(entry.commitMessage);
+      }
+    }
+    let validBatch = null;
+    if (validOperations.length > 0) {
+      const payload = {
+        commitMessage: formatBatchCommitMessage(commitMessages, ordered.length),
+        patches: validOperations
+      };
+      if (forbidPatterns.length > 0 || Object.keys(requireExports).length > 0) {
+        payload.preflight = {};
+        if (forbidPatterns.length > 0) payload.preflight.forbidPatterns = forbidPatterns;
+        if (Object.keys(requireExports).length > 0) payload.preflight.requireExports = requireExports;
+      }
+      validBatch = {
+        id: createStablePatchId("v2_json", payload),
+        mode: "v2_json",
+        commitMessage: payload.commitMessage,
+        payload,
+        timestamp: (/* @__PURE__ */ new Date()).toISOString()
+      };
+    }
+    return {
+      validBatch,
+      localErrors,
+      targetFiles,
+      totalSnippets,
+      patchIdsByPath,
+      localErrorPatchIds: Array.from(localErrorPatchIdsSet),
+      attribution
+    };
   }
 
   // src/services/applyHistoryStore.ts
@@ -4895,6 +5064,29 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     const mainMsg = createHudElement("div", void 0, state.statusMessage);
     dom.statusBox.appendChild(mainMsg);
     const isBusy = state.status === "PATCHING" || state.status === "MIXING";
+    if (state.status === "COMMITTED") {
+      const nextBatchPrompt = buildNextBatchPrompt(config, state);
+      const nextBatchBtn = createHudElement(
+        "button",
+        "hud-btn hud-btn-secondary hud-next-batch-btn",
+        state.nextBatchPromptInserted ? "\u2705 Next Batch Inserted" : "\u25B6 Next Batch"
+      );
+      nextBatchBtn.title = `Insert "${nextBatchPrompt}" into chat composer`;
+      nextBatchBtn.disabled = isBusy;
+      nextBatchBtn.onclick = () => {
+        if (isBusy) return;
+        const prompt = buildNextBatchPrompt(config, state);
+        const ok = injectPromptText(prompt, false, { replacePrefix: NEXT_BATCH_PROMPT_PREFIX });
+        if (ok === false) {
+          updateState({
+            statusMessage: `${state.statusMessage} (\u26A0\uFE0F Could not insert Next Batch prompt \u2014 focus chat input and try again.)`
+          });
+          return;
+        }
+        updateState({ nextBatchPromptInserted: true });
+      };
+      dom.statusBox.appendChild(nextBatchBtn);
+    }
     if (state.lastErrors && state.lastErrors.length > 0) {
       const errList = createHudElement("ul");
       errList.style.cssText = "margin: 6px 0 0 16px; padding: 0; font-size: 11px;";
@@ -4903,12 +5095,26 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         errList.appendChild(li);
       });
       dom.statusBox.appendChild(errList);
-      const healBtn = createHudElement("button", "hud-btn hud-btn-secondary", "\u{1F527} Send Repair Prompt to Chat");
+      const fallbackAnalysis = state.lastRepairMeta ? void 0 : analyzeWrongRepoOrBranchFailure(state.lastErrors);
+      const isWrongRepo = Boolean(state.lastRepairMeta?.likelyWrongRepoOrBranch) || Boolean(fallbackAnalysis?.isLikelyWrongRepo);
+      if (isWrongRepo) {
+        const missingCount = state.lastRepairMeta?.missingModifyCount || fallbackAnalysis?.missingFileCount || state.lastErrors.length;
+        const warnBox = createHudElement(
+          "div",
+          "hud-wrong-repo-warning",
+          formatWrongRepoWarning(config, state.lastRepairMeta, missingCount)
+        );
+        dom.statusBox.appendChild(warnBox);
+      }
+      const alreadyInserted = Boolean(state.repairPromptInserted);
+      const healLabel = alreadyInserted ? "\u2705 Inserted" : isWrongRepo ? "\u{1F527} Send Repair Prompt Anyway" : "\u{1F527} Send Repair Prompt to Chat";
+      const healClass = isWrongRepo ? "hud-btn hud-btn-secondary hud-repair-btn-caution" : "hud-btn hud-btn-secondary";
+      const healBtn = createHudElement("button", healClass, healLabel);
       healBtn.title = "Insert ground-truth repair prompt into chat composer (manual review & Send required)";
-      healBtn.style.cssText = "margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;";
-      healBtn.disabled = isBusy;
+      healBtn.style.cssText = isWrongRepo ? "margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #d97706; color: #fde68a;" : "margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;";
+      healBtn.disabled = isBusy || alreadyInserted;
       healBtn.onclick = () => {
-        if (isBusy) return;
+        if (isBusy || alreadyInserted) return;
         const queueTargetFiles = [];
         for (const p of state.harvestedPatches) {
           for (const op of p.payload?.patches || []) {
@@ -4931,6 +5137,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         }
         updateState({
           retryCount: result.nextRepairCount,
+          repairPromptInserted: true,
           statusMessage: `\u{1F527} Repair prompt #${result.nextRepairCount} inserted into chat \u2014 review & press Send to confirm.`
         });
       };
@@ -5098,11 +5305,8 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     const resetScope = resolveConflictOidReset(res, config);
     const prevShort = state.headOid ? state.headOid.slice(0, 7) : "";
     const liveShort = res.newHeadOid ? res.newHeadOid.slice(0, 7) : "";
-    if (resetScope === "source") {
-      clearPatchOidState(state);
-    } else if (resetScope === "target") {
-      clearTargetOidState(state);
-    }
+    if (resetScope === "source") clearPatchOidState(state);
+    else if (resetScope === "target") clearTargetOidState(state);
     const sourceMoveHint = prevShort && liveShort ? ` (${prevShort} \u2192 ${liveShort})` : "";
     const targetHeadHint = resetScope === "target" && liveShort ? ` (latest HEAD ${liveShort})` : "";
     const recoveryHint = resetScope === "source" ? ` Stale snapshot OID${sourceMoveHint} discarded \u2014 click Apply/Check again to use the current HEAD automatically (reload "Load Repo Mix" only if the same files changed).` : resetScope === "target" ? ` Target OID${targetHeadHint} discarded \u2014 retry to commit on the current "${res.targetBranch || config.targetBranch}" HEAD.` : "";
@@ -5112,20 +5316,24 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     updateState({
       status: res.status === "GIT_CONFLICT" ? "GIT_CONFLICT" : "ERROR",
       statusMessage: `\u274C ${res.status}${codeBadge}: ${res.errorMessage || fallbackMsg}${mismatchHint}${scopeHint}${recoveryHint}`,
-      lastErrors: res.errors || []
+      lastErrors: res.errors || [],
+      repairPromptInserted: false,
+      nextBatchPromptInserted: false
     });
     return false;
   }
-  function buildRepairMeta(res, config, state, targetFiles, commitMessage) {
+  function buildRepairMeta(res, config, state, targetFiles, commitMessage, errors, operations) {
     const evaluatedBranch = res?.evaluatedBranch?.trim() || res?.targetBranch?.trim() || config.targetBranch?.trim() || config.branch;
     const fallbackOid = state.targetHeadOid && state.targetHeadBranch === evaluatedBranch ? state.targetHeadOid : evaluatedBranch === config.branch ? state.headOid : void 0;
     const evaluatedHeadOid = res?.evaluatedHeadOid?.trim() || fallbackOid || void 0;
     const cleanFiles = targetFiles?.filter(Boolean);
+    const analysis = analyzeWrongRepoOrBranchFailure(errors ?? res?.errors ?? [], operations);
     return {
       commitMessage: commitMessage?.trim() || void 0,
       targetFiles: cleanFiles && cleanFiles.length > 0 ? cleanFiles : void 0,
       evaluatedBranch,
-      evaluatedHeadOid
+      evaluatedHeadOid,
+      ...analysis.isLikelyWrongRepo ? { likelyWrongRepoOrBranch: true, missingModifyCount: analysis.missingFileCount } : {}
     };
   }
   function formatPreflightScopeHint(res, config, state) {
@@ -5136,15 +5344,18 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     const oidSuffix = meta?.evaluatedHeadOid ? ` @ ${meta.evaluatedHeadOid.slice(0, 7)}` : "";
     return ` [${fullRepo}@${branch}${oidSuffix}]`;
   }
-  function handlePreflightFailure(res, config, state, updateState, prefixLabel, targetFiles, commitMessage) {
+  function handlePreflightFailure(res, config, state, updateState, prefixLabel, targetFiles, commitMessage, operations) {
     const scopeHint = formatPreflightScopeHint(res, config, state);
+    const meta = buildRepairMeta(res, config, state, targetFiles, commitMessage, res.errors, operations);
     updateState({
       status: "PREFLIGHT_FAILED",
-      statusMessage: `\u26A0\uFE0F ${prefixLabel}${scopeHint} Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+      statusMessage: meta?.likelyWrongRepoOrBranch ? formatWrongRepoWarning(config, meta, meta.missingModifyCount || 0) : `\u26A0\uFE0F ${prefixLabel}${scopeHint} Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
       retryCount: state.retryCount,
       lastErrors: res.errors || [],
       lastFileContexts: res.fileContexts || [],
-      lastRepairMeta: buildRepairMeta(res, config, state, targetFiles, commitMessage)
+      lastRepairMeta: meta,
+      repairPromptInserted: false,
+      nextBatchPromptInserted: false
     });
     return false;
   }
@@ -5191,34 +5402,21 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     }
   }
   async function applyHudPatch(patch, { config, state, openPanel, updateState, onApplyPatchCustom }) {
-    if (onApplyPatchCustom) {
-      return onApplyPatchCustom(patch);
-    }
+    if (onApplyPatchCustom) return onApplyPatchCustom(patch);
     openPanel();
     const resolvedPaths = resolvePatchPaths(patch.payload, (index, total) => {
-      if (typeof window === "undefined" || typeof window.prompt !== "function") {
-        return null;
-      }
-      return window.prompt(
-        `File path for patch ${index}/${total} (repo-relative, e.g. src/App.tsx):`,
-        ""
-      );
+      if (typeof window === "undefined" || typeof window.prompt !== "function") return null;
+      return window.prompt(`File path for patch ${index}/${total} (repo-relative, e.g. src/App.tsx):`, "");
     });
     if (resolvedPaths.cancelled) {
-      updateState({
-        status: "ERROR",
-        statusMessage: `\u274C ${resolvedPaths.reason}`
-      });
+      updateState({ status: "ERROR", statusMessage: `\u274C ${resolvedPaths.reason}` });
       return false;
     }
     const effectivePayload = resolvedPaths.payload;
     state.harvestedPatches = state.harvestedPatches.map(
       (entry) => entry.id === patch.id ? { ...entry, payload: effectivePayload } : entry
     );
-    updateState({
-      status: "PATCHING",
-      statusMessage: `\u23F3 Applying patch: "${patch.commitMessage}"...`
-    });
+    updateState({ status: "PATCHING", statusMessage: `\u23F3 Applying patch: "${patch.commitMessage}"...` });
     try {
       await ensureSourceHeadOid(config, state, updateState, patch.commitMessage);
       if (state.headOid) {
@@ -5248,14 +5446,14 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
             retryCount: 0,
             lastErrors: [],
             lastFileContexts: [],
-            lastRepairMeta: void 0
+            lastRepairMeta: void 0,
+            repairPromptInserted: false,
+            nextBatchPromptInserted: false
           });
           return true;
         }
         if (res.status === "PREFLIGHT_FAILED") {
-          const patchTargetFiles = Array.from(
-            new Set(effectivePayload.patches.map((p) => p.path).filter(Boolean))
-          );
+          const patchTargetFiles = Array.from(new Set(effectivePayload.patches.map((p) => p.path).filter(Boolean)));
           return handlePreflightFailure(
             res,
             config,
@@ -5263,7 +5461,8 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
             updateState,
             "Preflight failed.",
             patchTargetFiles,
-            effectivePayload.commitMessage || patch.commitMessage
+            effectivePayload.commitMessage || patch.commitMessage,
+            effectivePayload.patches
           );
         }
         if (res.status === "GIT_CONFLICT" || res.status === "ERROR" || res.status === "LOCAL_HEAD_MISMATCH") {
@@ -5277,7 +5476,9 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
             lastErrors: [],
             lastFileContexts: [],
             lastRepairMeta: void 0,
-            retryCount: 0
+            retryCount: 0,
+            repairPromptInserted: false,
+            nextBatchPromptInserted: false
           });
           return true;
         }
@@ -5294,7 +5495,9 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
             statusMessage: `\u2139\uFE0F No changes needed (idempotent patch).`,
             lastErrors: [],
             lastFileContexts: [],
-            lastRepairMeta: void 0
+            lastRepairMeta: void 0,
+            repairPromptInserted: false,
+            nextBatchPromptInserted: false
           });
           return true;
         }
@@ -5302,10 +5505,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       }
       throw new Error(patchSnapshotRequiredMessage(config, patch.commitMessage));
     } catch (err) {
-      updateState({
-        status: "ERROR",
-        statusMessage: `\u274C Patch error: ${err.message || String(err)}`
-      });
+      updateState({ status: "ERROR", statusMessage: `\u274C Patch error: ${err.message || String(err)}` });
       return false;
     }
   }
@@ -5313,9 +5513,7 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     deps.openPanel();
     const focusedPatch = deps.focusedPatch ?? (deps.isFocused && deps.focusedPatchId ? deps.state.harvestedPatches.find((entry) => entry.id === deps.focusedPatchId) ?? null : null);
     const queue = focusedPatch ? [focusedPatch] : deps.state.harvestedPatches;
-    if (queue.length === 0) {
-      return false;
-    }
+    if (queue.length === 0) return false;
     const partition = partitionQueueForHolisticCheck(queue, deps.isFocused ? { includeRevisionPending: true } : void 0);
     const totalSnippets = partition.totalSnippets;
     const targetFiles = partition.targetFiles;
@@ -5354,12 +5552,10 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
           return handleConflictOrError(workerRes, deps.config, deps.state, deps.updateState);
         }
       }
-      const allErrors = [
-        ...partition.localErrors,
-        ...workerRes?.errors || []
-      ];
+      const allErrors = [...partition.localErrors, ...workerRes?.errors || []];
       if (allErrors.length > 0) {
         const batchCommitMessage = partition.validBatch?.commitMessage || queue[0]?.commitMessage;
+        const batchOps = partition.validBatch?.payload.patches;
         if (deps.dryRun) {
           if (focusedPatch) {
             focusedPatch.reviewStatus = "revision-pending";
@@ -5371,13 +5567,17 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
           }
           const moveHint2 = formatLiveHeadMoveHint(workerRes, deps.config, true);
           const scopeHint = formatPreflightScopeHint(workerRes, deps.config, deps.state);
+          const repairMeta = buildRepairMeta(workerRes, deps.config, deps.state, targetFiles, batchCommitMessage, allErrors, batchOps);
+          const defaultMsg = focusedPatch ? `\u26A0\uFE0F Check failed for this patch (${allErrors.length} error(s))${moveHint2}.${scopeHint} No commit was made; review errors below or click "\u{1F527} Send Repair Prompt to Chat".` : `\u26A0\uFE0F Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint2}.${scopeHint} Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`;
           deps.updateState({
             status: "PREFLIGHT_FAILED",
-            statusMessage: focusedPatch ? `\u26A0\uFE0F Check failed for this patch (${allErrors.length} error(s))${moveHint2}.${scopeHint} No commit was made; review errors below or click "\u{1F527} Send Repair Prompt to Chat".` : `\u26A0\uFE0F Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint2}.${scopeHint} Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+            statusMessage: repairMeta?.likelyWrongRepoOrBranch ? formatWrongRepoWarning(deps.config, repairMeta, repairMeta.missingModifyCount || 0) : defaultMsg,
             retryCount: deps.state.retryCount,
             lastErrors: allErrors,
             lastFileContexts: workerRes?.fileContexts || [],
-            lastRepairMeta: buildRepairMeta(workerRes, deps.config, deps.state, targetFiles, batchCommitMessage)
+            lastRepairMeta: repairMeta,
+            repairPromptInserted: false,
+            nextBatchPromptInserted: false
           });
           return false;
         }
@@ -5400,7 +5600,8 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
           deps.updateState,
           `Holistic validation failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint}.`,
           targetFiles,
-          batchCommitMessage
+          batchCommitMessage,
+          batchOps
         );
       }
       if (deps.dryRun) {
@@ -5416,7 +5617,9 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
             lastErrors: [],
             lastFileContexts: [],
             lastRepairMeta: void 0,
-            retryCount: 0
+            retryCount: 0,
+            repairPromptInserted: false,
+            nextBatchPromptInserted: false
           });
           return true;
         }
@@ -5452,7 +5655,9 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
           lastErrors: [],
           lastFileContexts: [],
           lastRepairMeta: void 0,
-          retryCount: 0
+          retryCount: 0,
+          repairPromptInserted: false,
+          nextBatchPromptInserted: false
         });
         return true;
       }
@@ -5468,6 +5673,142 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       });
       return false;
     }
+  }
+
+  // src/ui/hudQueueActions.ts
+  function bindHudQueueActions(deps) {
+    const { dom, config, state, openPanel, updateState, renderState, onApplyPatchCustom } = deps;
+    let supersededPatchIds = /* @__PURE__ */ new Set();
+    const handleApplyPatch = (patch) => applyHudPatch(patch, {
+      config,
+      state,
+      openPanel,
+      updateState: (partial) => updateState(partial),
+      onApplyPatchCustom
+    });
+    const handleCheckPatch = async (patch) => {
+      openPanel();
+      return runHolisticQueuePatch({
+        config,
+        state,
+        openPanel,
+        updateState: (partial) => updateState(partial),
+        dryRun: true,
+        isFocused: true,
+        focusedPatchId: patch.id,
+        focusedPatch: patch
+      });
+    };
+    dom.clearQueueBtn.onclick = () => {
+      state.harvestedPatches = [];
+      supersededPatchIds.clear();
+      renderState();
+    };
+    dom.checkAllBtn.onclick = async () => {
+      if (state.harvestedPatches.length === 0 || state.status === "PATCHING" || state.status === "MIXING") return;
+      await runHolisticQueuePatch({
+        config,
+        state,
+        openPanel,
+        updateState: (partial) => updateState(partial),
+        dryRun: true,
+        isFocused: false
+      });
+    };
+    dom.applyAllBtn.onclick = async () => {
+      if (state.harvestedPatches.length === 0 || state.status === "PATCHING" || state.status === "MIXING") return;
+      if (onApplyPatchCustom) {
+        const { applied, total } = await runPatchQueue(
+          state.harvestedPatches,
+          handleApplyPatch,
+          (patch, index, totalCount) => {
+            updateState({
+              status: "PATCHING",
+              statusMessage: `\u23F3 [${index + 1}/${totalCount}] Applying patch: "${patch.commitMessage}"...`
+            });
+          }
+        );
+        if (applied === total) {
+          updateState({
+            status: "COMMITTED",
+            statusMessage: `\u{1F389} All ${applied} patches successfully applied and committed!`
+          });
+        }
+        return;
+      }
+      await runHolisticQueuePatch({
+        config,
+        state,
+        openPanel,
+        updateState: (partial) => updateState(partial),
+        dryRun: false,
+        isFocused: false
+      });
+    };
+    dom.undoApplyBtn.onclick = async () => {
+      await executeHudHistoryStep("undo", {
+        config,
+        state,
+        openPanel,
+        updateState: (partial) => updateState(partial)
+      });
+    };
+    dom.redoApplyBtn.onclick = async () => {
+      await executeHudHistoryStep("redo", {
+        config,
+        state,
+        openPanel,
+        updateState: (partial) => updateState(partial)
+      });
+    };
+    const addHarvestedPatch = (patch) => {
+      const duplicateId = findDuplicatePatchId(state.harvestedPatches, patch);
+      if (duplicateId !== null) {
+        supersededPatchIds.delete(duplicateId);
+        return;
+      }
+      const scope = buildHudReviewScope(config);
+      if (isRevisionPending(patch.id, scope)) {
+        const parkedPatch = { ...patch, reviewStatus: "revision-pending" };
+        const nextParked = enqueueHarvestedPatch(state.harvestedPatches, parkedPatch);
+        if (nextParked === state.harvestedPatches) return;
+        state.harvestedPatches = nextParked;
+        renderState();
+        return;
+      }
+      if (supersededPatchIds.size > 0) {
+        state.harvestedPatches = state.harvestedPatches.filter((p) => !supersededPatchIds.has(p.id));
+        supersededPatchIds.clear();
+      }
+      try {
+        const pendingList = getPendingForScope(buildReviewScopeKey(scope));
+        const thisPaths = (patch.payload?.patches || []).map((op) => op.path).filter((path) => Boolean(path));
+        for (const pending of pendingList) {
+          if (!pathsOverlap(thisPaths, pending.paths)) continue;
+          if (pending.patchId === patch.id) continue;
+          if (pending.patchId) {
+            state.harvestedPatches = state.harvestedPatches.filter((p) => p.id !== pending.patchId);
+          }
+          restoreRevisionPending(pending.patchId, scope);
+        }
+      } catch {
+      }
+      const next = enqueueHarvestedPatch(state.harvestedPatches, patch);
+      if (next === state.harvestedPatches) return;
+      state.harvestedPatches = next;
+      renderState();
+    };
+    return {
+      handleApplyPatch,
+      handleCheckPatch,
+      addHarvestedPatch,
+      markQueueSuperseded: (ids) => {
+        supersededPatchIds = new Set(ids);
+      },
+      clearSupersededPatches: () => {
+        supersededPatchIds.clear();
+      }
+    };
   }
 
   // src/ui/hudTriggerDrag.ts
@@ -6037,45 +6378,15 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       continuationQueue: []
     };
     const dom = buildHudDomTree(config, state);
-    let expectedHostCssText = dom.host.style.cssText;
-    let expectedHostStyleAttr = typeof dom.host.getAttribute === "function" ? dom.host.getAttribute("style") : null;
-    function ensureMounted() {
-      const mountParent = resolveHudMountParent();
-      if (!mountParent) return false;
-      const existing = typeof document.getElementById === "function" ? document.getElementById("gemini-edge-hud-root") : null;
-      if (existing && existing !== dom.host && typeof existing.remove === "function") {
-        existing.remove();
-      }
-      if (typeof dom.host.hasAttribute === "function" ? dom.host.hasAttribute("hidden") : dom.host.getAttribute?.("hidden") !== null) {
-        dom.host.removeAttribute?.("hidden");
-      }
-      const currentStyleAttr = typeof dom.host.getAttribute === "function" ? dom.host.getAttribute("style") : null;
-      const styleTampered = dom.host.style.cssText !== expectedHostCssText || currentStyleAttr !== expectedHostStyleAttr || dom.host.style.display === "none" || dom.host.style.visibility === "hidden" || dom.host.style.opacity === "0";
-      if (styleTampered) {
-        dom.host.style.cssText = HUD_HOST_CSS_TEXT;
-        if (dom.host.style.display === "none") dom.host.style.display = "block";
-        if (dom.host.style.visibility === "hidden") dom.host.style.visibility = "visible";
-        if (dom.host.style.opacity === "0") dom.host.style.opacity = "1";
-        const postStyleAttr = typeof dom.host.getAttribute === "function" ? dom.host.getAttribute("style") : null;
-        if (postStyleAttr !== expectedHostStyleAttr && typeof dom.host.setAttribute === "function") {
-          if (expectedHostStyleAttr === null) {
-            dom.host.removeAttribute?.("style");
-          } else {
-            dom.host.setAttribute("style", expectedHostStyleAttr);
-          }
+    const ensureMounted = createHudHostMountEnsurer({
+      host: dom.host,
+      hostCssText: HUD_HOST_CSS_TEXT,
+      onAfterEnsure: () => {
+        if (dom.panel.classList?.contains("open")) {
+          syncPanelPosition(dom.trigger, dom.panel);
         }
-        expectedHostCssText = dom.host.style.cssText;
-        expectedHostStyleAttr = typeof dom.host.getAttribute === "function" ? dom.host.getAttribute("style") : null;
       }
-      const connected = typeof dom.host.isConnected === "boolean" ? dom.host.isConnected : dom.host.parentNode !== null;
-      if (!connected || dom.host.parentNode !== mountParent) {
-        mountParent.appendChild(dom.host);
-      }
-      if (dom.panel.classList?.contains("open")) {
-        syncPanelPosition(dom.trigger, dom.panel);
-      }
-      return true;
-    }
+    });
     const runningVersion = getRunningScriptVersion();
     if (runningVersion && dom.title) {
       dom.title.textContent = `\u26A1 Cloudflare Edge HUD v${runningVersion}`;
@@ -6126,10 +6437,9 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       Object.assign(state, partial);
       renderState();
     }
-    let supersededPatchIds = /* @__PURE__ */ new Set();
     function resetPatchOidState(reason) {
       clearPatchOidState(state);
-      supersededPatchIds.clear();
+      queueActions.clearSupersededPatches();
       state.continuationQueue = [];
       updateState({
         status: "IDLE",
@@ -6138,6 +6448,8 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         lastErrors: [],
         lastFileContexts: [],
         lastRepairMeta: void 0,
+        repairPromptInserted: false,
+        nextBatchPromptInserted: false,
         continuationQueue: []
       });
     }
@@ -6148,13 +6460,13 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         config,
         updateState: (partial) => updateState(partial),
         onApplyPatch: (patch) => {
-          void handleApplyPatch(patch);
+          void queueActions.handleApplyPatch(patch);
         },
         onCheckPatch: (patch) => {
-          void handleCheckPatch(patch);
+          void queueActions.handleCheckPatch(patch);
         },
         onMarkQueueSuperseded: (ids) => {
-          supersededPatchIds = new Set(ids);
+          queueActions.markQueueSuperseded(ids);
         }
       });
       deployMonitor?.syncVisibility();
@@ -6242,88 +6554,15 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         }
       }
     });
-    const handleApplyPatch = (patch) => applyHudPatch(patch, {
+    const queueActions = bindHudQueueActions({
+      dom,
       config,
       state,
       openPanel,
       updateState: (partial) => updateState(partial),
+      renderState,
       onApplyPatchCustom
     });
-    const handleCheckPatch = async (patch) => {
-      openPanel();
-      return runHolisticQueuePatch({
-        config,
-        state,
-        openPanel,
-        updateState: (partial) => updateState(partial),
-        dryRun: true,
-        isFocused: true,
-        focusedPatchId: patch.id,
-        focusedPatch: patch
-      });
-    };
-    dom.clearQueueBtn.onclick = () => {
-      state.harvestedPatches = [];
-      supersededPatchIds.clear();
-      renderState();
-    };
-    dom.checkAllBtn.onclick = async () => {
-      if (state.harvestedPatches.length === 0 || state.status === "PATCHING" || state.status === "MIXING") return;
-      await runHolisticQueuePatch({
-        config,
-        state,
-        openPanel,
-        updateState: (partial) => updateState(partial),
-        dryRun: true,
-        isFocused: false
-      });
-    };
-    dom.applyAllBtn.onclick = async () => {
-      if (state.harvestedPatches.length === 0 || state.status === "PATCHING" || state.status === "MIXING") return;
-      if (onApplyPatchCustom) {
-        const { applied, total } = await runPatchQueue(
-          state.harvestedPatches,
-          handleApplyPatch,
-          (patch, index, totalCount) => {
-            updateState({
-              status: "PATCHING",
-              statusMessage: `\u23F3 [${index + 1}/${totalCount}] Applying patch: "${patch.commitMessage}"...`
-            });
-          }
-        );
-        if (applied === total) {
-          updateState({
-            status: "COMMITTED",
-            statusMessage: `\u{1F389} All ${applied} patches successfully applied and committed!`
-          });
-        }
-        return;
-      }
-      await runHolisticQueuePatch({
-        config,
-        state,
-        openPanel,
-        updateState: (partial) => updateState(partial),
-        dryRun: false,
-        isFocused: false
-      });
-    };
-    dom.undoApplyBtn.onclick = async () => {
-      await executeHudHistoryStep("undo", {
-        config,
-        state,
-        openPanel,
-        updateState: (partial) => updateState(partial)
-      });
-    };
-    dom.redoApplyBtn.onclick = async () => {
-      await executeHudHistoryStep("redo", {
-        config,
-        state,
-        openPanel,
-        updateState: (partial) => updateState(partial)
-      });
-    };
     const controller = {
       getState: () => ({ ...state }),
       updateState: (partial) => {
@@ -6331,47 +6570,11 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       },
       openPanel,
       closePanel,
-      handleApplyPatch,
-      handleCheckPatch,
+      handleApplyPatch: queueActions.handleApplyPatch,
+      handleCheckPatch: queueActions.handleCheckPatch,
       ensureMounted,
       getHostElement: () => dom.host,
-      addHarvestedPatch: (patch) => {
-        const duplicateId = findDuplicatePatchId(state.harvestedPatches, patch);
-        if (duplicateId !== null) {
-          supersededPatchIds.delete(duplicateId);
-          return;
-        }
-        const scope = buildHudReviewScope(config);
-        if (isRevisionPending(patch.id, scope)) {
-          const parkedPatch = { ...patch, reviewStatus: "revision-pending" };
-          const nextParked = enqueueHarvestedPatch(state.harvestedPatches, parkedPatch);
-          if (nextParked === state.harvestedPatches) return;
-          state.harvestedPatches = nextParked;
-          renderState();
-          return;
-        }
-        if (supersededPatchIds.size > 0) {
-          state.harvestedPatches = state.harvestedPatches.filter((p) => !supersededPatchIds.has(p.id));
-          supersededPatchIds.clear();
-        }
-        try {
-          const pendingList = getPendingForScope(buildReviewScopeKey(scope));
-          const thisPaths = (patch.payload?.patches || []).map((op) => op.path).filter((path) => Boolean(path));
-          for (const pending of pendingList) {
-            if (!pathsOverlap(thisPaths, pending.paths)) continue;
-            if (pending.patchId === patch.id) continue;
-            if (pending.patchId) {
-              state.harvestedPatches = state.harvestedPatches.filter((p) => p.id !== pending.patchId);
-            }
-            restoreRevisionPending(pending.patchId, scope);
-          }
-        } catch {
-        }
-        const next = enqueueHarvestedPatch(state.harvestedPatches, patch);
-        if (next === state.harvestedPatches) return;
-        state.harvestedPatches = next;
-        renderState();
-      }
+      addHarvestedPatch: queueActions.addHarvestedPatch
     };
     renderState();
     return controller;
@@ -6810,10 +7013,88 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     }
   }
 
-  // src/dom/harvesterDomHelpers.ts
-  function hasInlineBtn(root) {
-    if (!root || typeof root.querySelector !== "function") return false;
-    return Boolean(root.querySelector(".ggb-inline-btn"));
+  // src/dom/harvesterGuards.ts
+  var REPAIR_PROMPT_HEADER_MARKER = "#solve Linter & Preflight Repair Prompt";
+  var USER_AUTHORED_SELECTOR = [
+    "user-query",
+    "user-query-content",
+    '[data-message-author-role="user"]',
+    ".user-query-bubble-with-background",
+    ".query-text",
+    ".user-prompt-container",
+    '[data-turn-role="user"]',
+    '[data-turn-role="User"]',
+    ".chat-turn-container.user",
+    'ms-prompt-chunk[data-role="user"]'
+  ].join(", ");
+  var TURN_CONTAINER_SELECTOR = [
+    "user-query",
+    "ms-chat-turn",
+    "model-response",
+    "message-content",
+    ".chat-turn-container",
+    ".user-prompt-container",
+    "[data-message-author-role]",
+    "[data-turn-role]",
+    "article"
+  ].join(", ");
+  function isUserAuthoredElement(el) {
+    if (typeof el.closest === "function" && el.closest(USER_AUTHORED_SELECTOR)) {
+      return true;
+    }
+    let current = el;
+    for (let depth = 0; depth < 8 && current; depth += 1) {
+      if (typeof current.getAttribute === "function") {
+        const turnRole = current.getAttribute("data-turn-role")?.toLowerCase();
+        const authorRole = current.getAttribute("data-message-author-role")?.toLowerCase();
+        if (turnRole === "user" || authorRole === "user") {
+          return true;
+        }
+      }
+      current = current.parentElement;
+    }
+    return false;
+  }
+  function isInsideRepairPromptContainer(el) {
+    let current = el;
+    while (current) {
+      const tag = (current.tagName || "").toUpperCase();
+      if (tag === "BODY" || tag === "HTML") break;
+      if (typeof current.matches === "function" && current.matches(TURN_CONTAINER_SELECTOR)) {
+        if ((current.textContent || "").includes(REPAIR_PROMPT_HEADER_MARKER)) {
+          return true;
+        }
+      }
+      current = current.parentElement;
+    }
+    return false;
+  }
+  function matchesCanonicalExampleEntry(op) {
+    const canonical = CANONICAL_V2_PATCH_EXAMPLE.patches.find(
+      (entry) => entry.path === op.path && entry.action === op.action
+    );
+    if (!canonical) return false;
+    if (op.action === "modify") {
+      const canonicalSearch = canonical.blocks?.[0]?.search;
+      return Boolean(
+        canonicalSearch && Array.isArray(op.blocks) && op.blocks.length > 0 && op.blocks.every((block) => block.search === canonicalSearch)
+      );
+    }
+    if (op.action === "create") {
+      return op.fullContent === canonical.fullContent;
+    }
+    return op.action === "delete";
+  }
+  function isCanonicalExamplePatchPayload(payload) {
+    if (!payload || !Array.isArray(payload.patches) || payload.patches.length === 0) {
+      return false;
+    }
+    const canonicalPaths = CANONICAL_V2_PATCH_EXAMPLE.patches.map((entry) => entry.path);
+    const payloadPaths = new Set(payload.patches.map((entry) => (entry.path || "").trim()));
+    if (canonicalPaths.every((canonicalPath) => payloadPaths.has(canonicalPath))) {
+      return true;
+    }
+    return payload.patches.every(matchesCanonicalExampleEntry);
   }
   function resolveCodeBlockScope(pre) {
     const closestBlock = pre.closest("code-block, ms-code-block");
@@ -6826,6 +7107,41 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
       }
     }
     return pre;
+  }
+  function queryInlineButtons(roots) {
+    let hasApplyBtn = false;
+    let hasCheckBtn = false;
+    for (const root of roots) {
+      if (!root || typeof root.querySelector !== "function") continue;
+      if (!hasApplyBtn && root.querySelector(".ggb-inline-btn:not(.ggb-inline-check-btn)")) {
+        hasApplyBtn = true;
+      }
+      if (!hasCheckBtn && root.querySelector(".ggb-inline-check-btn")) {
+        hasCheckBtn = true;
+      }
+      if (hasApplyBtn && hasCheckBtn) break;
+    }
+    return { hasApplyBtn, hasCheckBtn };
+  }
+  function removeInlineButtonsFromRoots(roots) {
+    const seen = /* @__PURE__ */ new Set();
+    for (const root of roots) {
+      if (!root || typeof root.querySelectorAll !== "function") continue;
+      const buttons = Array.from(root.querySelectorAll(".ggb-inline-btn"));
+      for (const btn of buttons) {
+        if (seen.has(btn)) continue;
+        seen.add(btn);
+        if (typeof btn.remove === "function") {
+          btn.remove();
+        } else if (btn.parentElement && typeof btn.parentElement.removeChild === "function") {
+          btn.parentElement.removeChild(btn);
+        } else if (btn.parentElement && Array.isArray(btn.parentElement.children)) {
+          const list = btn.parentElement.children;
+          const idx = list.indexOf(btn);
+          if (idx !== -1) list.splice(idx, 1);
+        }
+      }
+    }
   }
   function findCopyButton(roots) {
     for (const root of roots) {
@@ -6866,35 +7182,6 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
     }
     return null;
   }
-  function readCodeBlock(pre) {
-    const codeEl = (pre.shadowRoot || pre).querySelector("code") || pre.querySelector("code") || pre;
-    const codeText = (codeEl.textContent || "").trim();
-    return { codeEl, codeText };
-  }
-  function buildPatchFromCode(pre, codeText) {
-    const v2Payload = parseV2PatchPayloadFromCode(codeText);
-    if (v2Payload) {
-      return {
-        id: createStablePatchId("v2_json", v2Payload),
-        mode: "v2_json",
-        commitMessage: v2Payload.commitMessage,
-        payload: v2Payload,
-        timestamp: (/* @__PURE__ */ new Date()).toLocaleTimeString()
-      };
-    }
-    if (!isSearchReplace(codeText)) return null;
-    const detectedPath = extractPathFromCode(codeText, pre);
-    const converted = convertLegacyBlocksToV2Payload(codeText, detectedPath || void 0);
-    if (!converted) return null;
-    return {
-      id: createStablePatchId("v1_search_replace", converted.payload),
-      mode: "v1_search_replace",
-      commitMessage: converted.payload.commitMessage,
-      payload: converted.payload,
-      legacyPayload: converted.legacyPayload,
-      timestamp: (/* @__PURE__ */ new Date()).toLocaleTimeString()
-    };
-  }
   function createInlineCheckButton() {
     const checkBtn = document.createElement("button");
     checkBtn.className = "ggb-inline-btn ggb-inline-check-btn";
@@ -6924,60 +7211,139 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
   function createInlineApplyButton(mode) {
     const btn = document.createElement("button");
     btn.className = "ggb-inline-btn";
-    const isV2 = mode === "v2_json";
     btn.style.cssText = `
     display: inline-flex !important;
     align-items: center !important;
     gap: 6px !important;
-    padding: 5px 10px !important;
-    background: ${isV2 ? "linear-gradient(135deg, #10b981, #059669)" : "linear-gradient(135deg, #6366f1, #4f46e5)"} !important;
+    padding: 5px 12px !important;
+    background: linear-gradient(135deg, #0284c7, #0369a1) !important;
     color: #ffffff !important;
-    border: 1px solid ${isV2 ? "#34d399" : "#818cf8"} !important;
+    border: 1px solid #38bdf8 !important;
     border-radius: 8px !important;
     font-family: ui-sans-serif, system-ui, sans-serif !important;
     font-size: 12px !important;
     font-weight: 600 !important;
     cursor: pointer !important;
     box-shadow: 0 2px 8px rgba(0,0,0,0.35) !important;
-    margin: 6px 0 6px 6px !important;
+    margin: 6px !important;
     z-index: 2147483647 !important;
     user-select: none !important;
     transition: all 0.2s ease !important;
   `;
-    btn.textContent = isV2 ? "\u26A1 Apply V2 Patch" : "\u26A1 Apply Patch";
-    btn.title = isV2 ? "Apply this V2 structured JSON patch directly via the Edge Worker bridge" : "Apply this Search/Replace patch directly via the Edge Worker bridge";
+    btn.textContent = mode === "v2_json" ? "\u26A1 Push Patch (/api/patch)" : "\u{1F680} Push via Bridge";
     return btn;
   }
-  function attachInlineButtons(searchRoots, pre, codeEl, btn, checkBtn) {
-    const scope = resolveCodeBlockScope(pre);
-    const copyBtn = findCopyButton([scope, ...searchRoots]);
-    const codeHeader = findCodeHeader([scope, ...searchRoots], pre, codeEl);
+  function attachInlineButtonsToBlock(options) {
+    const { pre, codeEl, searchRoots, applyBtn, checkBtn, allowAbsoluteFallback = true } = options;
+    if (!applyBtn && !checkBtn) return false;
+    const copyBtn = findCopyButton(searchRoots);
+    if (copyBtn && copyBtn.parentElement) {
+      const parent = copyBtn.parentElement;
+      if (applyBtn && !parent.querySelector(".ggb-inline-btn:not(.ggb-inline-check-btn)")) {
+        parent.insertBefore(applyBtn, copyBtn);
+      }
+      if (checkBtn && !parent.querySelector(".ggb-inline-check-btn")) {
+        const refNode = parent.querySelector(".ggb-inline-btn:not(.ggb-inline-check-btn)") || copyBtn;
+        parent.insertBefore(checkBtn, refNode);
+      }
+      return true;
+    }
+    const codeHeader = findCodeHeader(searchRoots, pre, codeEl);
     if (codeHeader) {
-      if (checkBtn) codeHeader.appendChild(checkBtn);
-      codeHeader.appendChild(btn);
-      return;
+      if (applyBtn && !codeHeader.querySelector(".ggb-inline-btn:not(.ggb-inline-check-btn)")) {
+        codeHeader.appendChild(applyBtn);
+      }
+      if (checkBtn && !codeHeader.querySelector(".ggb-inline-check-btn")) {
+        codeHeader.appendChild(checkBtn);
+      }
+      return true;
     }
-    if (copyBtn && copyBtn.parentNode) {
-      if (checkBtn) copyBtn.parentNode.insertBefore(checkBtn, copyBtn);
-      copyBtn.parentNode.insertBefore(btn, copyBtn);
-      return;
+    if (!allowAbsoluteFallback) return false;
+    pre.style.position = "relative";
+    if (applyBtn) {
+      applyBtn.style.position = "absolute";
+      applyBtn.style.top = "8px";
+      applyBtn.style.right = "190px";
+      pre.appendChild(applyBtn);
     }
-    const parent = pre.parentElement;
-    if (parent) {
-      if (checkBtn) parent.insertBefore(checkBtn, pre);
-      parent.insertBefore(btn, pre);
-      return;
+    if (checkBtn) {
+      checkBtn.style.position = "absolute";
+      checkBtn.style.top = "8px";
+      checkBtn.style.right = "8px";
+      pre.appendChild(checkBtn);
     }
-    if (codeEl.parentNode) {
-      if (checkBtn) codeEl.parentNode.insertBefore(checkBtn, codeEl);
-      codeEl.parentNode.insertBefore(btn, codeEl);
-    }
+    return true;
   }
 
   // src/dom/harvester.ts
+  function readCodeBlock(pre) {
+    const codeEl = (pre.shadowRoot || pre).querySelector("code") || pre.querySelector("code") || pre;
+    const codeText = (codeEl.textContent || "").trim();
+    return { codeEl, codeText };
+  }
+  function getSearchRoots(pre, scope) {
+    return [pre.shadowRoot, scope.shadowRoot, scope, pre];
+  }
+  function buildPatchFromCode(pre, codeText) {
+    const v2Payload = parseV2PatchPayloadFromCode(codeText);
+    if (v2Payload) {
+      if (isCanonicalExamplePatchPayload(v2Payload)) return null;
+      return {
+        id: createStablePatchId("v2_json", v2Payload),
+        mode: "v2_json",
+        commitMessage: v2Payload.commitMessage,
+        payload: v2Payload,
+        timestamp: (/* @__PURE__ */ new Date()).toLocaleTimeString()
+      };
+    }
+    if (!isSearchReplace(codeText)) return null;
+    const detectedPath = extractPathFromCode(codeText, pre);
+    const converted = convertLegacyBlocksToV2Payload(codeText, detectedPath || void 0);
+    if (!converted) return null;
+    return {
+      id: createStablePatchId("v1_search_replace", converted.payload),
+      mode: "v1_search_replace",
+      commitMessage: converted.payload.commitMessage,
+      payload: converted.payload,
+      legacyPayload: converted.legacyPayload,
+      timestamp: (/* @__PURE__ */ new Date()).toLocaleTimeString()
+    };
+  }
   function startDomHarvester(onPatchHarvested, onInlineApply, onInlineCheck) {
     const processedSet = /* @__PURE__ */ new WeakSet();
+    const harvestedBlocks = /* @__PURE__ */ new WeakMap();
     const pendingPathFills = [];
+    function markProcessed(pre) {
+      processedSet.add(pre);
+      pre.setAttribute("data-ggh-processed", "true");
+      const innerPre = (pre.shadowRoot || pre).querySelector("pre");
+      if (innerPre) {
+        processedSet.add(innerPre);
+        innerPre.setAttribute("data-ggh-processed", "true");
+      }
+    }
+    function buildBoundApplyButton(pre, patch, codeText) {
+      const btn = createInlineApplyButton(patch.mode);
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        refreshPatchPathFromDom(patch, codeText, pre);
+        onInlineApply(patch);
+      };
+      return btn;
+    }
+    function buildBoundCheckButton(pre, patch, codeText) {
+      const checkBtn = createInlineCheckButton();
+      checkBtn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        refreshPatchPathFromDom(patch, codeText, pre);
+        if (typeof onInlineCheck === "function") {
+          onInlineCheck(patch);
+        }
+      };
+      return checkBtn;
+    }
     function refreshPendingPathFills() {
       for (let index = pendingPathFills.length - 1; index >= 0; index -= 1) {
         const pending = pendingPathFills[index];
@@ -6990,166 +7356,123 @@ ${formatCanonicalV2PatchExampleJson({ commitMessage })}
         }
       }
     }
+    function reattachMissingInlineButtons() {
+      const processed = document.querySelectorAll(
+        'code-block[data-ggh-processed="true"], ms-code-block[data-ggh-processed="true"], pre[data-ggh-processed="true"]'
+      );
+      processed.forEach((el) => {
+        if (el.tagName.toLowerCase() === "pre" && el.closest("code-block, ms-code-block")) {
+          return;
+        }
+        if (isUserAuthoredElement(el) || isInsideRepairPromptContainer(el)) {
+          return;
+        }
+        const scope = resolveCodeBlockScope(el);
+        const searchRoots = getSearchRoots(el, scope);
+        const { codeEl, codeText } = readCodeBlock(el);
+        const cached = harvestedBlocks.get(el);
+        if (cached && cached.codeText !== codeText) {
+          removeInlineButtonsFromRoots(searchRoots);
+          if (codeText.length < 15) {
+            harvestedBlocks.delete(el);
+            return;
+          }
+          const nextPatch = buildPatchFromCode(el, codeText);
+          if (!nextPatch) {
+            harvestedBlocks.delete(el);
+            return;
+          }
+          harvestedBlocks.set(el, { patch: nextPatch, codeText });
+          attachInlineButtonsToBlock({
+            pre: el,
+            codeEl,
+            searchRoots,
+            applyBtn: buildBoundApplyButton(el, nextPatch, codeText),
+            checkBtn: buildBoundCheckButton(el, nextPatch, codeText)
+          });
+          if (canInheritPathFromHeading(nextPatch)) {
+            pendingPathFills.push({ element: el, codeText, patch: nextPatch });
+          }
+          onPatchHarvested(nextPatch);
+          return;
+        }
+        const { hasApplyBtn, hasCheckBtn } = queryInlineButtons(searchRoots);
+        if (hasApplyBtn && hasCheckBtn) return;
+        if (codeText.length < 15) return;
+        const patch = cached?.patch ?? buildPatchFromCode(el, codeText);
+        if (!patch) return;
+        if (!cached) {
+          harvestedBlocks.set(el, { patch, codeText });
+        }
+        attachInlineButtonsToBlock({
+          pre: el,
+          codeEl,
+          searchRoots,
+          applyBtn: hasApplyBtn ? null : buildBoundApplyButton(el, patch, codeText),
+          checkBtn: hasCheckBtn ? null : buildBoundCheckButton(el, patch, codeText)
+        });
+      });
+    }
     function processCodeBlock(pre) {
       if (processedSet.has(pre) || pre.getAttribute("data-ggh-processed") === "true") {
         return;
       }
+      if (isUserAuthoredElement(pre) || isInsideRepairPromptContainer(pre)) {
+        markProcessed(pre);
+        return;
+      }
       const scope = resolveCodeBlockScope(pre);
-      const searchRootsEarly = [
-        pre.shadowRoot,
-        scope.shadowRoot,
-        scope,
-        pre
-      ];
-      const hasApplyBtn = searchRootsEarly.some(
-        (root) => root && typeof root.querySelector === "function" && root.querySelector(".ggb-inline-btn:not(.ggb-inline-check-btn)")
-      );
-      const hasCheckBtn = searchRootsEarly.some(
-        (root) => root && typeof root.querySelector === "function" && root.querySelector(".ggb-inline-check-btn")
-      );
+      const searchRoots = getSearchRoots(pre, scope);
+      const { hasApplyBtn, hasCheckBtn } = queryInlineButtons(searchRoots);
       if (hasApplyBtn && hasCheckBtn) {
-        processedSet.add(pre);
-        pre.setAttribute("data-ggh-processed", "true");
+        const { codeText: existingCodeText } = readCodeBlock(pre);
+        if (existingCodeText.length >= 15) {
+          const existingPatch = buildPatchFromCode(pre, existingCodeText);
+          if (existingPatch) {
+            harvestedBlocks.set(pre, { patch: existingPatch, codeText: existingCodeText });
+          }
+        }
+        markProcessed(pre);
         return;
       }
       if (hasApplyBtn && !hasCheckBtn) {
         const { codeEl: retrofitCodeEl, codeText: retrofitCodeText } = readCodeBlock(pre);
         const retrofitPatch = buildPatchFromCode(pre, retrofitCodeText);
-        const bindRetrofitCheck = (checkBtn2) => {
-          checkBtn2.onclick = (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (!retrofitPatch) return;
-            refreshPatchPathFromDom(retrofitPatch, retrofitCodeText, pre);
-            if (typeof onInlineCheck === "function") {
-              onInlineCheck(retrofitPatch);
-            }
-          };
-        };
-        const copyBtn2 = findCopyButton(searchRootsEarly);
-        if (copyBtn2 && copyBtn2.parentElement && !copyBtn2.parentElement.querySelector(".ggb-inline-check-btn")) {
-          const checkBtn2 = createInlineCheckButton();
-          bindRetrofitCheck(checkBtn2);
-          copyBtn2.parentElement.insertBefore(checkBtn2, copyBtn2);
-          processedSet.add(pre);
-          pre.setAttribute("data-ggh-processed", "true");
-          return;
+        if (retrofitPatch) {
+          harvestedBlocks.set(pre, { patch: retrofitPatch, codeText: retrofitCodeText });
+          attachInlineButtonsToBlock({
+            pre,
+            codeEl: retrofitCodeEl,
+            searchRoots,
+            applyBtn: null,
+            checkBtn: buildBoundCheckButton(pre, retrofitPatch, retrofitCodeText),
+            allowAbsoluteFallback: false
+          });
         }
-        const codeHeader = findCodeHeader(searchRootsEarly, pre, retrofitCodeEl);
-        if (codeHeader && !codeHeader.querySelector(".ggb-inline-check-btn")) {
-          const checkBtn2 = createInlineCheckButton();
-          bindRetrofitCheck(checkBtn2);
-          codeHeader.appendChild(checkBtn2);
-          processedSet.add(pre);
-          pre.setAttribute("data-ggh-processed", "true");
-          return;
-        }
-        processedSet.add(pre);
-        pre.setAttribute("data-ggh-processed", "true");
+        markProcessed(pre);
         return;
       }
       const { codeEl, codeText } = readCodeBlock(pre);
       if (codeText.length < 15) return;
       const harvested = buildPatchFromCode(pre, codeText);
       if (!harvested) return;
-      processedSet.add(pre);
-      pre.setAttribute("data-ggh-processed", "true");
-      const innerPre = (pre.shadowRoot || pre).querySelector("pre");
-      if (innerPre) {
-        processedSet.add(innerPre);
-        innerPre.setAttribute("data-ggh-processed", "true");
+      markProcessed(pre);
+      harvestedBlocks.set(pre, { patch: harvested, codeText });
+      attachInlineButtonsToBlock({
+        pre,
+        codeEl,
+        searchRoots,
+        applyBtn: buildBoundApplyButton(pre, harvested, codeText),
+        checkBtn: buildBoundCheckButton(pre, harvested, codeText)
+      });
+      if (canInheritPathFromHeading(harvested)) {
+        pendingPathFills.push({ element: pre, codeText, patch: harvested });
       }
-      const currentPatch = harvested;
-      const btn = document.createElement("button");
-      btn.className = "ggb-inline-btn";
-      btn.style.cssText = `
-      display: inline-flex !important;
-      align-items: center !important;
-      gap: 6px !important;
-      padding: 5px 12px !important;
-      background: linear-gradient(135deg, #0284c7, #0369a1) !important;
-      color: #ffffff !important;
-      border: 1px solid #38bdf8 !important;
-      border-radius: 8px !important;
-      font-family: ui-sans-serif, system-ui, sans-serif !important;
-      font-size: 12px !important;
-      font-weight: 600 !important;
-      cursor: pointer !important;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.35) !important;
-      margin: 6px !important;
-      z-index: 2147483647 !important;
-      user-select: none !important;
-      transition: all 0.2s ease !important;
-    `;
-      btn.textContent = harvested.mode === "v2_json" ? "\u26A1 Push Patch (/api/patch)" : "\u{1F680} Push via Bridge";
-      btn.onclick = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        refreshPatchPathFromDom(currentPatch, codeText, pre);
-        onInlineApply(currentPatch);
-      };
-      const checkBtn = createInlineCheckButton();
-      checkBtn.onclick = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        refreshPatchPathFromDom(currentPatch, codeText, pre);
-        if (typeof onInlineCheck === "function") {
-          onInlineCheck(currentPatch);
-        }
-      };
-      const searchRoots = [
-        pre.shadowRoot,
-        scope.shadowRoot,
-        scope,
-        pre
-      ];
-      const copyBtn = findCopyButton(searchRoots);
-      let attached = false;
-      if (copyBtn && copyBtn.parentElement) {
-        const parent = copyBtn.parentElement;
-        if (!hasInlineBtn(parent)) {
-          parent.insertBefore(btn, copyBtn);
-          parent.insertBefore(checkBtn, btn);
-          attached = true;
-        } else {
-          if (!parent.querySelector(".ggb-inline-check-btn")) {
-            parent.appendChild(checkBtn);
-          }
-          attached = true;
-        }
-      }
-      if (!attached) {
-        const codeHeader = findCodeHeader(searchRoots, pre, codeEl);
-        if (codeHeader) {
-          if (!hasInlineBtn(codeHeader)) {
-            codeHeader.appendChild(btn);
-            if (!codeHeader.querySelector(".ggb-inline-check-btn")) {
-              codeHeader.appendChild(checkBtn);
-            }
-            attached = true;
-          } else {
-            attached = true;
-          }
-        }
-      }
-      if (!attached) {
-        pre.style.position = "relative";
-        btn.style.position = "absolute";
-        btn.style.top = "8px";
-        btn.style.right = "190px";
-        checkBtn.style.position = "absolute";
-        checkBtn.style.top = "8px";
-        checkBtn.style.right = "8px";
-        pre.appendChild(btn);
-        pre.appendChild(checkBtn);
-      }
-      if (canInheritPathFromHeading(currentPatch)) {
-        pendingPathFills.push({ element: pre, codeText, patch: currentPatch });
-      }
-      onPatchHarvested(currentPatch);
+      onPatchHarvested(harvested);
     }
     function scanDOM() {
       refreshPendingPathFills();
+      reattachMissingInlineButtons();
       const blocks = document.querySelectorAll(
         "code-block:not([data-ggh-processed]), ms-code-block:not([data-ggh-processed]), pre:not([data-ggh-processed])"
       );

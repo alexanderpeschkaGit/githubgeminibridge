@@ -7311,7 +7311,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // shared/version.ts
-var BRIDGE_VERSION = "3.3.0";
+var BRIDGE_VERSION = "3.3.1";
 
 // packages/edge-worker/src/index.ts
 var CORS_HEADERS = {
