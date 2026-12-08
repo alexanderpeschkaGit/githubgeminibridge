@@ -13,16 +13,16 @@ import {
 } from './patchParser';
 import { processCanvasCards } from './harvesterCanvas';
 import {
-  hasInlineBtn,
-  resolveCodeBlockScope,
-  findCopyButton,
-  findCodeHeader,
-  readCodeBlock,
-  buildPatchFromCode,
-  createInlineCheckButton,
+  attachInlineButtonsToBlock,
   createInlineApplyButton,
-  attachInlineButtons,
-} from './harvesterDomHelpers';
+  createInlineCheckButton,
+  isCanonicalExamplePatchPayload,
+  isInsideRepairPromptContainer,
+  isUserAuthoredElement,
+  queryInlineButtons,
+  removeInlineButtonsFromRoots,
+  resolveCodeBlockScope,
+} from './harvesterGuards';
 
 export { extractPathFromCode } from './pathHints';
 export {
@@ -32,22 +32,61 @@ export {
 } from './patchParser';
 export { processCanvasCards } from './harvesterCanvas';
 export {
-  hasInlineBtn,
-  resolveCodeBlockScope,
-  findCopyButton,
-  findCodeHeader,
-  readCodeBlock,
-  buildPatchFromCode,
-  createInlineCheckButton,
-  createInlineApplyButton,
-  attachInlineButtons,
-};
+  isCanonicalExamplePatchPayload,
+  isInsideRepairPromptContainer,
+  isUserAuthoredElement,
+} from './harvesterGuards';
 
+function readCodeBlock(pre: HTMLElement): { codeEl: HTMLElement; codeText: string } {
+  const codeEl =
+    (pre.shadowRoot || pre).querySelector('code') ||
+    pre.querySelector('code') ||
+    pre;
+  const codeText = (codeEl.textContent || '').trim();
+  return { codeEl, codeText };
+}
 
-  /**
-   * Starts the DOM Harvester MutationObserver.
-   * Watches for code blocks and Gemini Canvas cards, attaching Trusted-Types-safe buttons.
-   */
+function getSearchRoots(
+  pre: HTMLElement,
+  scope: HTMLElement
+): Array<Element | DocumentFragment | null | undefined> {
+  return [pre.shadowRoot, scope.shadowRoot, scope, pre];
+}
+
+/** Parses a code block into a harvested patch without touching the DOM or queue. */
+function buildPatchFromCode(pre: HTMLElement, codeText: string): HarvestedPatch | null {
+  const v2Payload = parseV2PatchPayloadFromCode(codeText);
+  if (v2Payload) {
+    if (isCanonicalExamplePatchPayload(v2Payload)) return null;
+    return {
+      id: createStablePatchId('v2_json', v2Payload),
+      mode: 'v2_json',
+      commitMessage: v2Payload.commitMessage,
+      payload: v2Payload,
+      timestamp: new Date().toLocaleTimeString(),
+    };
+  }
+
+  if (!isSearchReplace(codeText)) return null;
+
+  const detectedPath = extractPathFromCode(codeText, pre);
+  const converted = convertLegacyBlocksToV2Payload(codeText, detectedPath || undefined);
+  if (!converted) return null;
+
+  return {
+    id: createStablePatchId('v1_search_replace', converted.payload),
+    mode: 'v1_search_replace',
+    commitMessage: converted.payload.commitMessage,
+    payload: converted.payload,
+    legacyPayload: converted.legacyPayload,
+    timestamp: new Date().toLocaleTimeString(),
+  };
+}
+
+/**
+ * Starts the DOM Harvester MutationObserver.
+ * Watches for code blocks and Gemini Canvas cards, attaching Trusted-Types-safe buttons.
+ */
 export type DomHarvesterObserver = MutationObserver & { rescan?: () => void };
 
 export function startDomHarvester(
@@ -56,11 +95,56 @@ export function startDomHarvester(
   onInlineCheck?: (patch: HarvestedPatch) => void
 ): DomHarvesterObserver {
   const processedSet = new WeakSet<Element>();
+  const harvestedBlocks = new WeakMap<HTMLElement, { patch: HarvestedPatch; codeText: string }>();
   const pendingPathFills: Array<{
     element: HTMLElement;
     codeText: string;
     patch: HarvestedPatch;
   }> = [];
+
+  function markProcessed(pre: HTMLElement): void {
+    processedSet.add(pre);
+    pre.setAttribute('data-ggh-processed', 'true');
+    const innerPre = (pre.shadowRoot || pre).querySelector('pre');
+    if (innerPre) {
+      processedSet.add(innerPre);
+      innerPre.setAttribute('data-ggh-processed', 'true');
+    }
+  }
+
+  function buildBoundApplyButton(
+    pre: HTMLElement,
+    patch: HarvestedPatch,
+    codeText: string
+  ): HTMLButtonElement {
+    const btn = createInlineApplyButton(patch.mode);
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      // The full answer (and with it the filename heading) is guaranteed to be
+      // rendered by the time the user clicks, so resolve a missing path now.
+      refreshPatchPathFromDom(patch, codeText, pre);
+      onInlineApply(patch);
+    };
+    return btn;
+  }
+
+  function buildBoundCheckButton(
+    pre: HTMLElement,
+    patch: HarvestedPatch,
+    codeText: string
+  ): HTMLButtonElement {
+    const checkBtn = createInlineCheckButton();
+    checkBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      refreshPatchPathFromDom(patch, codeText, pre);
+      if (typeof onInlineCheck === 'function') {
+        onInlineCheck(patch);
+      }
+    };
+    return checkBtn;
+  }
 
   /** Streaming can render the heading after the block; retry pending paths on every scan. */
   function refreshPendingPathFills(): void {
@@ -76,65 +160,112 @@ export function startDomHarvester(
     }
   }
 
+  /** Re-attaches inline buttons stripped by SPA header re-renders and handles virtualized element reuse. */
+  function reattachMissingInlineButtons(): void {
+    const processed = document.querySelectorAll<HTMLElement>(
+      'code-block[data-ggh-processed="true"], ms-code-block[data-ggh-processed="true"], pre[data-ggh-processed="true"]'
+    );
+    processed.forEach((el) => {
+      if (el.tagName.toLowerCase() === 'pre' && el.closest('code-block, ms-code-block')) {
+        return;
+      }
+      if (isUserAuthoredElement(el) || isInsideRepairPromptContainer(el)) {
+        return;
+      }
+
+      const scope = resolveCodeBlockScope(el);
+      const searchRoots = getSearchRoots(el, scope);
+      const { codeEl, codeText } = readCodeBlock(el);
+      const cached = harvestedBlocks.get(el);
+
+      // Case B: virtualized DOM recycled this processed wrapper for different code text
+      if (cached && cached.codeText !== codeText) {
+        removeInlineButtonsFromRoots(searchRoots);
+        if (codeText.length < 15) {
+          harvestedBlocks.delete(el);
+          return;
+        }
+        const nextPatch = buildPatchFromCode(el, codeText);
+        if (!nextPatch) {
+          harvestedBlocks.delete(el);
+          return;
+        }
+        harvestedBlocks.set(el, { patch: nextPatch, codeText });
+        attachInlineButtonsToBlock({
+          pre: el,
+          codeEl,
+          searchRoots,
+          applyBtn: buildBoundApplyButton(el, nextPatch, codeText),
+          checkBtn: buildBoundCheckButton(el, nextPatch, codeText),
+        });
+        if (canInheritPathFromHeading(nextPatch)) {
+          pendingPathFills.push({ element: el, codeText, patch: nextPatch });
+        }
+        onPatchHarvested(nextPatch);
+        return;
+      }
+
+      // Case A: header re-rendered on the same code text, dropping apply and/or check button
+      const { hasApplyBtn, hasCheckBtn } = queryInlineButtons(searchRoots);
+      if (hasApplyBtn && hasCheckBtn) return;
+      if (codeText.length < 15) return;
+
+      const patch = cached?.patch ?? buildPatchFromCode(el, codeText);
+      if (!patch) return;
+      if (!cached) {
+        harvestedBlocks.set(el, { patch, codeText });
+      }
+      attachInlineButtonsToBlock({
+        pre: el,
+        codeEl,
+        searchRoots,
+        applyBtn: hasApplyBtn ? null : buildBoundApplyButton(el, patch, codeText),
+        checkBtn: hasCheckBtn ? null : buildBoundCheckButton(el, patch, codeText),
+      });
+    });
+  }
+
   function processCodeBlock(pre: HTMLElement) {
     if (processedSet.has(pre) || pre.getAttribute('data-ggh-processed') === 'true') {
       return;
     }
 
+    if (isUserAuthoredElement(pre) || isInsideRepairPromptContainer(pre)) {
+      markProcessed(pre);
+      return;
+    }
+
     // Button/header lookups stay inside this code block so a sibling header is never claimed.
     const scope = resolveCodeBlockScope(pre);
-    const searchRootsEarly: Array<Element | DocumentFragment | null | undefined> = [
-      pre.shadowRoot,
-      scope.shadowRoot,
-      scope,
-      pre,
-    ];
-    const hasApplyBtn = searchRootsEarly.some(
-      (root) => root && typeof root.querySelector === 'function' && root.querySelector('.ggb-inline-btn:not(.ggb-inline-check-btn)')
-    );
-    const hasCheckBtn = searchRootsEarly.some(
-      (root) => root && typeof root.querySelector === 'function' && root.querySelector('.ggb-inline-check-btn')
-    );
+    const searchRoots = getSearchRoots(pre, scope);
+    const { hasApplyBtn, hasCheckBtn } = queryInlineButtons(searchRoots);
     if (hasApplyBtn && hasCheckBtn) {
-      processedSet.add(pre);
-      pre.setAttribute('data-ggh-processed', 'true');
+      const { codeText: existingCodeText } = readCodeBlock(pre);
+      if (existingCodeText.length >= 15) {
+        const existingPatch = buildPatchFromCode(pre, existingCodeText);
+        if (existingPatch) {
+          harvestedBlocks.set(pre, { patch: existingPatch, codeText: existingCodeText });
+        }
+      }
+      markProcessed(pre);
       return;
     }
     if (hasApplyBtn && !hasCheckBtn) {
-      // Try to add missing check button without reprocessing full harvest
+      // Retrofit missing check button without reprocessing full harvest
       const { codeEl: retrofitCodeEl, codeText: retrofitCodeText } = readCodeBlock(pre);
       const retrofitPatch = buildPatchFromCode(pre, retrofitCodeText);
-      const bindRetrofitCheck = (checkBtn: HTMLButtonElement) => {
-        checkBtn.onclick = (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (!retrofitPatch) return;
-          refreshPatchPathFromDom(retrofitPatch, retrofitCodeText, pre);
-          if (typeof onInlineCheck === 'function') {
-            onInlineCheck(retrofitPatch);
-          }
-        };
-      };
-      const copyBtn = findCopyButton(searchRootsEarly);
-      if (copyBtn && copyBtn.parentElement && !copyBtn.parentElement.querySelector('.ggb-inline-check-btn')) {
-        const checkBtn = createInlineCheckButton();
-        bindRetrofitCheck(checkBtn);
-        copyBtn.parentElement.insertBefore(checkBtn, copyBtn);
-        processedSet.add(pre);
-        pre.setAttribute('data-ggh-processed', 'true');
-        return;
+      if (retrofitPatch) {
+        harvestedBlocks.set(pre, { patch: retrofitPatch, codeText: retrofitCodeText });
+        attachInlineButtonsToBlock({
+          pre,
+          codeEl: retrofitCodeEl,
+          searchRoots,
+          applyBtn: null,
+          checkBtn: buildBoundCheckButton(pre, retrofitPatch, retrofitCodeText),
+          allowAbsoluteFallback: false,
+        });
       }
-      const codeHeader = findCodeHeader(searchRootsEarly, pre, retrofitCodeEl);
-      if (codeHeader && !codeHeader.querySelector('.ggb-inline-check-btn')) {
-        const checkBtn = createInlineCheckButton();
-        bindRetrofitCheck(checkBtn);
-        codeHeader.appendChild(checkBtn);
-        processedSet.add(pre);
-        pre.setAttribute('data-ggh-processed', 'true');
-        return;
-      }
-      processedSet.add(pre);
-      pre.setAttribute('data-ggh-processed', 'true');
+      markProcessed(pre);
       return;
     }
 
@@ -142,126 +273,31 @@ export function startDomHarvester(
     if (codeText.length < 15) return;
 
     const harvested = buildPatchFromCode(pre, codeText);
-
     if (!harvested) return;
 
     // Only mark as processed AFTER a successful harvest.
     // If the JSON is incomplete or streaming, leave the element unflagged so subsequent observer ticks re-try automatically as tokens arrive.
-    processedSet.add(pre);
-    pre.setAttribute('data-ggh-processed', 'true');
-    const innerPre = (pre.shadowRoot || pre).querySelector('pre');
-    if (innerPre) {
-      processedSet.add(innerPre);
-      innerPre.setAttribute('data-ggh-processed', 'true');
-    }
+    markProcessed(pre);
+    harvestedBlocks.set(pre, { patch: harvested, codeText });
 
-    const currentPatch = harvested;
-
-    // Create Trusted-Types-safe inline action button
-    const btn = document.createElement('button');
-    btn.className = 'ggb-inline-btn';
-    btn.style.cssText = `
-      display: inline-flex !important;
-      align-items: center !important;
-      gap: 6px !important;
-      padding: 5px 12px !important;
-      background: linear-gradient(135deg, #0284c7, #0369a1) !important;
-      color: #ffffff !important;
-      border: 1px solid #38bdf8 !important;
-      border-radius: 8px !important;
-      font-family: ui-sans-serif, system-ui, sans-serif !important;
-      font-size: 12px !important;
-      font-weight: 600 !important;
-      cursor: pointer !important;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.35) !important;
-      margin: 6px !important;
-      z-index: 2147483647 !important;
-      user-select: none !important;
-      transition: all 0.2s ease !important;
-    `;
-    btn.textContent =
-      harvested.mode === 'v2_json' ? '⚡ Push Patch (/api/patch)' : '🚀 Push via Bridge';
-
-    btn.onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      // The full answer (and with it the filename heading) is guaranteed to be
-      // rendered by the time the user clicks, so resolve a missing path now.
-      refreshPatchPathFromDom(currentPatch, codeText, pre);
-      onInlineApply(currentPatch);
-    };
-
-    const checkBtn = createInlineCheckButton();
-    checkBtn.onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      refreshPatchPathFromDom(currentPatch, codeText, pre);
-      if (typeof onInlineCheck === 'function') {
-        onInlineCheck(currentPatch);
-      }
-    };
-
-    const searchRoots: Array<Element | DocumentFragment | null | undefined> = [
-      pre.shadowRoot,
-      scope.shadowRoot,
-      scope,
+    attachInlineButtonsToBlock({
       pre,
-    ];
+      codeEl,
+      searchRoots,
+      applyBtn: buildBoundApplyButton(pre, harvested, codeText),
+      checkBtn: buildBoundCheckButton(pre, harvested, codeText),
+    });
 
-    const copyBtn = findCopyButton(searchRoots);
-    let attached = false;
-
-    if (copyBtn && copyBtn.parentElement) {
-      const parent = copyBtn.parentElement;
-      if (!hasInlineBtn(parent)) {
-        parent.insertBefore(btn, copyBtn);
-        parent.insertBefore(checkBtn, btn);
-        attached = true;
-      } else {
-        // If buttons exist, try to append check if missing
-        if (!parent.querySelector('.ggb-inline-check-btn')) {
-          parent.appendChild(checkBtn);
-        }
-        attached = true;
-      }
+    if (canInheritPathFromHeading(harvested)) {
+      pendingPathFills.push({ element: pre, codeText, patch: harvested });
     }
 
-    if (!attached) {
-      const codeHeader = findCodeHeader(searchRoots, pre, codeEl);
-      if (codeHeader) {
-        if (!hasInlineBtn(codeHeader)) {
-          codeHeader.appendChild(btn);
-          if (!codeHeader.querySelector('.ggb-inline-check-btn')) {
-            codeHeader.appendChild(checkBtn);
-          }
-          attached = true;
-        } else {
-          attached = true;
-        }
-      }
-    }
-
-    if (!attached) {
-      pre.style.position = 'relative';
-      btn.style.position = 'absolute';
-      btn.style.top = '8px';
-      btn.style.right = '190px';
-      checkBtn.style.position = 'absolute';
-      checkBtn.style.top = '8px';
-      checkBtn.style.right = '8px';
-      pre.appendChild(btn);
-      pre.appendChild(checkBtn);
-    }
-
-    if (canInheritPathFromHeading(currentPatch)) {
-      pendingPathFills.push({ element: pre, codeText, patch: currentPatch });
-    }
-
-    onPatchHarvested(currentPatch);
+    onPatchHarvested(harvested);
   }
 
   function scanDOM() {
     refreshPendingPathFills();
+    reattachMissingInlineButtons();
     const blocks = document.querySelectorAll<HTMLElement>(
       'code-block:not([data-ggh-processed]), ms-code-block:not([data-ggh-processed]), pre:not([data-ggh-processed])'
     );

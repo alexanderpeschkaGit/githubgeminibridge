@@ -349,3 +349,69 @@ export function startHudMountGuard(options: HudMountGuardOptions): () => void {
     }
   };
 }
+
+export interface HudHostMountEnsurerOptions {
+  host: HTMLElement;
+  hostCssText: string;
+  hostId?: string;
+  onAfterEnsure?: () => void;
+}
+
+/**
+ * Creates an idempotent `ensureMounted()` callback that evicts duplicate HUD
+ * root containers, strips tampered `hidden`/`style` attributes, re-attaches the
+ * host onto `resolveHudMountParent()`, and invokes an optional post-mount hook.
+ */
+export function createHudHostMountEnsurer(options: HudHostMountEnsurerOptions): () => boolean {
+  const { host, hostCssText, hostId = 'gemini-edge-hud-root', onAfterEnsure } = options;
+  let expectedHostCssText = host.style.cssText;
+  let expectedHostStyleAttr = typeof host.getAttribute === 'function' ? host.getAttribute('style') : null;
+
+  return function ensureMounted(): boolean {
+    const mountParent = resolveHudMountParent();
+    if (!mountParent) return false;
+
+    const existing =
+      typeof document !== 'undefined' && typeof document.getElementById === 'function'
+        ? document.getElementById(hostId)
+        : null;
+    if (existing && existing !== host && typeof existing.remove === 'function') {
+      existing.remove();
+    }
+
+    if (typeof host.hasAttribute === 'function' ? host.hasAttribute('hidden') : host.getAttribute?.('hidden') !== null) {
+      host.removeAttribute?.('hidden');
+    }
+
+    const currentStyleAttr = typeof host.getAttribute === 'function' ? host.getAttribute('style') : null;
+    const styleTampered =
+      host.style.cssText !== expectedHostCssText ||
+      currentStyleAttr !== expectedHostStyleAttr ||
+      host.style.display === 'none' ||
+      host.style.visibility === 'hidden' ||
+      host.style.opacity === '0';
+
+    if (styleTampered) {
+      host.style.cssText = hostCssText;
+      if (host.style.display === 'none') host.style.display = 'block';
+      if (host.style.visibility === 'hidden') host.style.visibility = 'visible';
+      if (host.style.opacity === '0') host.style.opacity = '1';
+      const postStyleAttr = typeof host.getAttribute === 'function' ? host.getAttribute('style') : null;
+      if (postStyleAttr !== expectedHostStyleAttr && typeof host.setAttribute === 'function') {
+        if (expectedHostStyleAttr === null) host.removeAttribute?.('style');
+        else host.setAttribute('style', expectedHostStyleAttr);
+      }
+      expectedHostCssText = host.style.cssText;
+      expectedHostStyleAttr = typeof host.getAttribute === 'function' ? host.getAttribute('style') : null;
+    }
+
+    const connected = typeof host.isConnected === 'boolean' ? host.isConnected : host.parentNode !== null;
+    if (!connected || host.parentNode !== mountParent) {
+      mountParent.appendChild(host);
+    }
+
+    onAfterEnsure?.();
+    return true;
+  };
+}
+

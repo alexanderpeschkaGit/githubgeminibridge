@@ -1,20 +1,15 @@
 import type { HarvestedPatch, HudConfig, HudState, LinterError, WorkerPatchResponse } from '../types';
-import {
-  requestBranchHead,
-  requestWorkerPatch,
-} from '../services/workerClient';
+import { requestBranchHead, requestWorkerPatch } from '../services/workerClient';
 import {
   buildWorkerPatchRequest,
   isPatchSnapshotReady,
   patchSnapshotRequiredMessage,
   resolveConflictOidReset,
 } from '../services/patchOidState';
-import {
-  applyPatchResponseOids,
-  setSourceHeadOid,
-} from '../services/patchOidStore';
+import { applyPatchResponseOids, setSourceHeadOid } from '../services/patchOidStore';
 import { removeHarvestedPatch, partitionQueueForHolisticCheck } from '../services/patchQueue';
 import { resolvePatchPaths } from '../services/patchPaths';
+import { formatWrongRepoWarning } from '../services/preflightDiagnostics';
 import { recordFromConfig } from '../services/repoHistory';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
 import { buildHudReviewScope, markRevisionPending } from '../services/patchReviewStore';
@@ -26,10 +21,7 @@ import {
   handleConflictOrError,
   handlePreflightFailure,
 } from './hudPatchStatus';
-import {
-  capturePreApplyBranchOid,
-  recordCommittedApplyInHistory,
-} from './hudHistoryAction';
+import { capturePreApplyBranchOid, recordCommittedApplyInHistory } from './hudHistoryAction';
 
 export interface HudApplyPatchDeps {
   config: HudConfig;
@@ -70,28 +62,18 @@ export async function applyHudPatch(
   patch: HarvestedPatch,
   { config, state, openPanel, updateState, onApplyPatchCustom }: HudApplyPatchDeps
 ): Promise<boolean> {
-  if (onApplyPatchCustom) {
-    return onApplyPatchCustom(patch);
-  }
+  if (onApplyPatchCustom) return onApplyPatchCustom(patch);
 
   openPanel();
 
   // A patch without a detected path can never succeed. Ask once, keep the answer in
   // the queue entry so a retry/self-healing round does not prompt again.
   const resolvedPaths = resolvePatchPaths(patch.payload, (index, total) => {
-    if (typeof window === 'undefined' || typeof window.prompt !== 'function') {
-      return null;
-    }
-    return window.prompt(
-      `File path for patch ${index}/${total} (repo-relative, e.g. src/App.tsx):`,
-      ''
-    );
+    if (typeof window === 'undefined' || typeof window.prompt !== 'function') return null;
+    return window.prompt(`File path for patch ${index}/${total} (repo-relative, e.g. src/App.tsx):`, '');
   });
   if (resolvedPaths.cancelled) {
-    updateState({
-      status: 'ERROR',
-      statusMessage: `❌ ${resolvedPaths.reason}`,
-    });
+    updateState({ status: 'ERROR', statusMessage: `❌ ${resolvedPaths.reason}` });
     return false;
   }
   const effectivePayload = resolvedPaths.payload;
@@ -99,10 +81,7 @@ export async function applyHudPatch(
     entry.id === patch.id ? { ...entry, payload: effectivePayload } : entry
   );
 
-  updateState({
-    status: 'PATCHING',
-    statusMessage: `⏳ Applying patch: "${patch.commitMessage}"...`,
-  });
+  updateState({ status: 'PATCHING', statusMessage: `⏳ Applying patch: "${patch.commitMessage}"...` });
 
   try {
     await ensureSourceHeadOid(config, state, updateState, patch.commitMessage);
@@ -135,14 +114,14 @@ export async function applyHudPatch(
           lastErrors: [],
           lastFileContexts: [],
           lastRepairMeta: undefined,
+          repairPromptInserted: false,
+          nextBatchPromptInserted: false,
         });
         return true;
       }
 
       if (res.status === 'PREFLIGHT_FAILED') {
-        const patchTargetFiles = Array.from(
-          new Set(effectivePayload.patches.map((p) => p.path).filter(Boolean))
-        );
+        const patchTargetFiles = Array.from(new Set(effectivePayload.patches.map((p) => p.path).filter(Boolean)));
         return handlePreflightFailure(
           res,
           config,
@@ -150,15 +129,12 @@ export async function applyHudPatch(
           updateState,
           'Preflight failed.',
           patchTargetFiles,
-          effectivePayload.commitMessage || patch.commitMessage
+          effectivePayload.commitMessage || patch.commitMessage,
+          effectivePayload.patches
         );
       }
 
-      if (
-        res.status === 'GIT_CONFLICT' ||
-        res.status === 'ERROR' ||
-        res.status === 'LOCAL_HEAD_MISMATCH'
-      ) {
+      if (res.status === 'GIT_CONFLICT' || res.status === 'ERROR' || res.status === 'LOCAL_HEAD_MISMATCH') {
         return handleConflictOrError(res, config, state, updateState);
       }
 
@@ -171,6 +147,8 @@ export async function applyHudPatch(
           lastFileContexts: [],
           lastRepairMeta: undefined,
           retryCount: 0,
+          repairPromptInserted: false,
+          nextBatchPromptInserted: false,
         });
         return true;
       }
@@ -188,6 +166,8 @@ export async function applyHudPatch(
           lastErrors: [],
           lastFileContexts: [],
           lastRepairMeta: undefined,
+          repairPromptInserted: false,
+          nextBatchPromptInserted: false,
         });
         return true;
       }
@@ -199,14 +179,10 @@ export async function applyHudPatch(
     // A silent V1 /push fallback would commit against an unknown revision.
     throw new Error(patchSnapshotRequiredMessage(config, patch.commitMessage));
   } catch (err: any) {
-    updateState({
-      status: 'ERROR',
-      statusMessage: `❌ Patch error: ${err.message || String(err)}`,
-    });
+    updateState({ status: 'ERROR', statusMessage: `❌ Patch error: ${err.message || String(err)}` });
     return false;
   }
 }
-
 
 export interface HolisticQueuePatchDeps extends HudApplyPatchDeps {
   dryRun: boolean;
@@ -215,10 +191,10 @@ export interface HolisticQueuePatchDeps extends HudApplyPatchDeps {
   focusedPatch?: HarvestedPatch;
 }
 
-  /**
-   * Runs a holistic validation across all snippets in the queue:
-   * combines missing-path and syntax/linter errors non-fail-fast without prompt popups.
-   */
+/**
+ * Runs a holistic validation across all snippets in the queue:
+ * combines missing-path and syntax/linter errors non-fail-fast without prompt popups.
+ */
 export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promise<boolean> {
   deps.openPanel();
 
@@ -228,10 +204,7 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
       ? deps.state.harvestedPatches.find((entry) => entry.id === deps.focusedPatchId) ?? null
       : null);
   const queue = focusedPatch ? [focusedPatch] : deps.state.harvestedPatches;
-
-  if (queue.length === 0) {
-    return false;
-  }
+  if (queue.length === 0) return false;
 
   const partition = partitionQueueForHolisticCheck(queue, deps.isFocused ? { includeRevisionPending: true } : undefined);
   const totalSnippets = partition.totalSnippets;
@@ -283,13 +256,11 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
       }
     }
 
-    const allErrors: LinterError[] = [
-      ...partition.localErrors,
-      ...(workerRes?.errors || [])
-    ];
+    const allErrors: LinterError[] = [...partition.localErrors, ...(workerRes?.errors || [])];
 
     if (allErrors.length > 0) {
       const batchCommitMessage = partition.validBatch?.commitMessage || queue[0]?.commitMessage;
+      const batchOps = partition.validBatch?.payload.patches;
 
       if (deps.dryRun) {
         if (focusedPatch) {
@@ -301,15 +272,21 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         }
         const moveHint = formatLiveHeadMoveHint(workerRes, deps.config, true);
         const scopeHint = formatPreflightScopeHint(workerRes, deps.config, deps.state);
+        const repairMeta = buildRepairMeta(workerRes, deps.config, deps.state, targetFiles, batchCommitMessage, allErrors, batchOps);
+        const defaultMsg = focusedPatch
+          ? `⚠️ Check failed for this patch (${allErrors.length} error(s))${moveHint}.${scopeHint} No commit was made; review errors below or click "🔧 Send Repair Prompt to Chat".`
+          : `⚠️ Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint}.${scopeHint} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`;
         deps.updateState({
           status: 'PREFLIGHT_FAILED',
-          statusMessage: focusedPatch
-            ? `⚠️ Check failed for this patch (${allErrors.length} error(s))${moveHint}.${scopeHint} No commit was made; review errors below or click "🔧 Send Repair Prompt to Chat".`
-            : `⚠️ Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint}.${scopeHint} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+          statusMessage: repairMeta?.likelyWrongRepoOrBranch
+            ? formatWrongRepoWarning(deps.config, repairMeta, repairMeta.missingModifyCount || 0)
+            : defaultMsg,
           retryCount: deps.state.retryCount,
           lastErrors: allErrors,
           lastFileContexts: workerRes?.fileContexts || [],
-          lastRepairMeta: buildRepairMeta(workerRes, deps.config, deps.state, targetFiles, batchCommitMessage),
+          lastRepairMeta: repairMeta,
+          repairPromptInserted: false,
+          nextBatchPromptInserted: false,
         });
         return false;
       }
@@ -333,7 +310,8 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         deps.updateState,
         `Holistic validation failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint}.`,
         targetFiles,
-        batchCommitMessage
+        batchCommitMessage,
+        batchOps
       );
     }
 
@@ -351,6 +329,8 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
           lastFileContexts: [],
           lastRepairMeta: undefined,
           retryCount: 0,
+          repairPromptInserted: false,
+          nextBatchPromptInserted: false,
         });
         return true;
       }
@@ -393,6 +373,8 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         lastFileContexts: [],
         lastRepairMeta: undefined,
         retryCount: 0,
+        repairPromptInserted: false,
+        nextBatchPromptInserted: false,
       });
       return true;
     }

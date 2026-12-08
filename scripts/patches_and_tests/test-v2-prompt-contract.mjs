@@ -131,7 +131,7 @@ assertStrictXmlSafeBody(continuationBody, 'CONTINUATION_MIX_INSTRUCTIONS(2, 5)')
   );
 }
 
-// 3. Self-healing prompt parity
+// 3. Self-healing prompt parity (anti-self-scraping inline schema)
 {
   const selfHealingPrompt = buildSelfHealingPrompt(
     [{ file: 'src/example.ts', stage: 'SEARCH_REPLACE', message: 'Search snippet not found' }],
@@ -142,12 +142,11 @@ assertStrictXmlSafeBody(continuationBody, 'CONTINUATION_MIX_INSTRUCTIONS(2, 5)')
     { targetFiles: ['src/example.ts'] }
   );
   const examples = extractJsonExamples(selfHealingPrompt);
-  assert.equal(examples.length, 1, 'selfHealing: expected 1 V2 JSON example');
-  const parsed = validateCanonicalPayload(examples[0], parseV2PatchPayloadFromCode, 'selfHealing');
-  assert.deepEqual(
-    parsed.patches,
-    CANONICAL_V2_PATCH_EXAMPLE.patches,
-    'selfHealing: emitted V2 JSON example matches CANONICAL_V2_PATCH_EXAMPLE patches'
+  assert.equal(examples.length, 0, 'selfHealing: must emit zero harvestable ```json example blocks');
+  assert.equal(
+    parseV2PatchPayloadFromCode(selfHealingPrompt),
+    null,
+    'selfHealing: harvester must not be able to scrape the repair prompt'
   );
   assert.ok(
     selfHealingPrompt.includes(ANCHOR_CONTEXT_RULE_SELF_HEALING),
@@ -157,6 +156,16 @@ assertStrictXmlSafeBody(continuationBody, 'CONTINUATION_MIX_INSTRUCTIONS(2, 5)')
     selfHealingPrompt.includes(PLACEHOLDER_BAN_EXAMPLES_EXTENDED),
     'selfHealing: includes shared placeholder ban examples'
   );
+  assert.ok(selfHealingPrompt.includes('"action": "modify"'), 'selfHealing: documents modify action inline');
+  assert.ok(selfHealingPrompt.includes('"action": "create"'), 'selfHealing: documents create action inline');
+  assert.ok(selfHealingPrompt.includes('"fullContent"'), 'selfHealing: documents fullContent field inline');
+  assert.ok(selfHealingPrompt.includes('"action": "delete"'), 'selfHealing: documents delete action inline');
+  for (const canonicalFakePath of CANONICAL_V2_PATCH_EXAMPLE.patches.slice(1).map((p) => p.path)) {
+    assert.ok(
+      !selfHealingPrompt.includes(canonicalFakePath),
+      `selfHealing: must not leak canonical fake example path ${canonicalFakePath}`
+    );
+  }
 }
 
 // 4. Embedded, standalone (DE + EN), and REPOMIX_INSTRUCTIONS.md parity

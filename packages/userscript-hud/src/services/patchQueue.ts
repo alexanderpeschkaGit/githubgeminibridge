@@ -51,6 +51,21 @@ export function activeQueue(queue: HarvestedPatch[]): HarvestedPatch[] {
 }
 
 /**
+ * Normalizes and deduplicates batch commit messages so retried batches never stack `batch: batch: `.
+ */
+export function formatBatchCommitMessage(commitMessages: string[], fallbackCount: number): string {
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const raw of commitMessages) {
+    const normalized = (raw || '').trim().replace(/^(?:batch:\s*)+/i, '').trim();
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    cleaned.push(normalized);
+  }
+  return `batch: ${cleaned.join(' | ') || `${fallbackCount} harvested patches`}`;
+}
+
+/**
  * @deprecated Production `⚡ Apply All` runs via `partitionQueueForHolisticCheck`
  * (which also merges same-file `modify` block arrays and aggregates missing paths
  * non-fail-fast). Export preserved for unit-test compatibility.
@@ -99,7 +114,7 @@ export function coalescePatchesIntoBatch(queue: HarvestedPatch[]): HarvestedPatc
   if (patches.length === 0) return null;
 
   const payload: GeminiPatchPayload = {
-    commitMessage: `batch: ${commitMessages.join(' | ') || `${ordered.length} harvested patches`}`,
+    commitMessage: formatBatchCommitMessage(commitMessages, ordered.length),
     patches,
   };
 
@@ -262,7 +277,7 @@ export function partitionQueueForHolisticCheck(
   let validBatch: HarvestedPatch | null = null;
   if (validOperations.length > 0) {
     const payload: GeminiPatchPayload = {
-      commitMessage: `batch: ${commitMessages.join(' | ') || `${ordered.length} harvested patches`}`,
+      commitMessage: formatBatchCommitMessage(commitMessages, ordered.length),
       patches: validOperations
     };
 

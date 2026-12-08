@@ -1,6 +1,7 @@
-import type { HudConfig, HudState, WorkerPatchResponse } from '../types';
+import type { FilePatchOperation, HudConfig, HudState, LinterError, WorkerPatchResponse } from '../types';
 import { resolveConflictOidReset } from '../services/patchOidState';
 import { clearPatchOidState, clearTargetOidState } from '../services/patchOidStore';
+import { analyzeWrongRepoOrBranchFailure, formatWrongRepoWarning } from '../services/preflightDiagnostics';
 import { formatFullRepoName } from '../services/storage';
 
 export function handleConflictOrError(
@@ -13,33 +14,24 @@ export function handleConflictOrError(
   const resetScope = resolveConflictOidReset(res, config);
   const prevShort = state.headOid ? state.headOid.slice(0, 7) : '';
   const liveShort = res.newHeadOid ? res.newHeadOid.slice(0, 7) : '';
-  if (resetScope === 'source') {
-    clearPatchOidState(state);
-  } else if (resetScope === 'target') {
-    clearTargetOidState(state);
-  }
+  if (resetScope === 'source') clearPatchOidState(state);
+  else if (resetScope === 'target') clearTargetOidState(state);
   const sourceMoveHint = prevShort && liveShort ? ` (${prevShort} → ${liveShort})` : '';
-  const targetHeadHint =
-    resetScope === 'target' && liveShort ? ` (latest HEAD ${liveShort})` : '';
-  const recoveryHint =
-    resetScope === 'source'
-      ? ` Stale snapshot OID${sourceMoveHint} discarded — click Apply/Check again to use the current HEAD automatically (reload "Load Repo Mix" only if the same files changed).`
-      : resetScope === 'target'
-        ? ` Target OID${targetHeadHint} discarded — retry to commit on the current "${res.targetBranch || config.targetBranch}" HEAD.`
-        : '';
-  const mismatchHint =
-    res.status === 'LOCAL_HEAD_MISMATCH' && (res.localHeadOid || res.expectedHeadOid)
-      ? ` [local=${(res.localHeadOid || '?').slice(0, 7)}, expected=${(res.expectedHeadOid || '?').slice(0, 7)}]`
-      : '';
+  const targetHeadHint = resetScope === 'target' && liveShort ? ` (latest HEAD ${liveShort})` : '';
+  const recoveryHint = resetScope === 'source'
+    ? ` Stale snapshot OID${sourceMoveHint} discarded — click Apply/Check again to use the current HEAD automatically (reload "Load Repo Mix" only if the same files changed).`
+    : resetScope === 'target' ? ` Target OID${targetHeadHint} discarded — retry to commit on the current "${res.targetBranch || config.targetBranch}" HEAD.` : '';
+  const mismatchHint = res.status === 'LOCAL_HEAD_MISMATCH' && (res.localHeadOid || res.expectedHeadOid)
+    ? ` [local=${(res.localHeadOid || '?').slice(0, 7)}, expected=${(res.expectedHeadOid || '?').slice(0, 7)}]` : '';
   const codeBadge = res.errorCode && res.errorCode !== res.status ? ` [${res.errorCode}]` : '';
-  const fallbackMsg =
-    res.status === 'LOCAL_HEAD_MISMATCH'
-      ? 'Local HEAD does not match expected snapshot HEAD'
-      : 'Preflight / Concurrency check failed';
+  const fallbackMsg = res.status === 'LOCAL_HEAD_MISMATCH'
+    ? 'Local HEAD does not match expected snapshot HEAD' : 'Preflight / Concurrency check failed';
   updateState({
     status: res.status === 'GIT_CONFLICT' ? 'GIT_CONFLICT' : 'ERROR',
     statusMessage: `❌ ${res.status}${codeBadge}: ${res.errorMessage || fallbackMsg}${mismatchHint}${scopeHint}${recoveryHint}`,
     lastErrors: res.errors || [],
+    repairPromptInserted: false,
+    nextBatchPromptInserted: false,
   });
   return false;
 }
@@ -49,26 +41,27 @@ export function buildRepairMeta(
   config: HudConfig,
   state: HudState,
   targetFiles?: string[],
-  commitMessage?: string
+  commitMessage?: string,
+  errors?: LinterError[],
+  operations?: Pick<FilePatchOperation, 'path' | 'action'>[]
 ): HudState['lastRepairMeta'] {
   const evaluatedBranch =
-    res?.evaluatedBranch?.trim() ||
-    res?.targetBranch?.trim() ||
-    config.targetBranch?.trim() ||
-    config.branch;
+    res?.evaluatedBranch?.trim() || res?.targetBranch?.trim() || config.targetBranch?.trim() || config.branch;
   const fallbackOid =
     state.targetHeadOid && state.targetHeadBranch === evaluatedBranch
       ? state.targetHeadOid
-      : evaluatedBranch === config.branch
-        ? state.headOid
-        : undefined;
+      : evaluatedBranch === config.branch ? state.headOid : undefined;
   const evaluatedHeadOid = res?.evaluatedHeadOid?.trim() || fallbackOid || undefined;
   const cleanFiles = targetFiles?.filter(Boolean);
+  const analysis = analyzeWrongRepoOrBranchFailure(errors ?? res?.errors ?? [], operations);
   return {
     commitMessage: commitMessage?.trim() || undefined,
     targetFiles: cleanFiles && cleanFiles.length > 0 ? cleanFiles : undefined,
     evaluatedBranch,
     evaluatedHeadOid,
+    ...(analysis.isLikelyWrongRepo
+      ? { likelyWrongRepoOrBranch: true, missingModifyCount: analysis.missingFileCount }
+      : {}),
   };
 }
 
@@ -92,16 +85,22 @@ export function handlePreflightFailure(
   updateState: (partial: Partial<HudState>) => void,
   prefixLabel: string,
   targetFiles?: string[],
-  commitMessage?: string
+  commitMessage?: string,
+  operations?: Pick<FilePatchOperation, 'path' | 'action'>[]
 ): false {
   const scopeHint = formatPreflightScopeHint(res, config, state);
+  const meta = buildRepairMeta(res, config, state, targetFiles, commitMessage, res.errors, operations);
   updateState({
     status: 'PREFLIGHT_FAILED',
-    statusMessage: `⚠️ ${prefixLabel}${scopeHint} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+    statusMessage: meta?.likelyWrongRepoOrBranch
+      ? formatWrongRepoWarning(config, meta, meta.missingModifyCount || 0)
+      : `⚠️ ${prefixLabel}${scopeHint} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
     retryCount: state.retryCount,
     lastErrors: res.errors || [],
     lastFileContexts: res.fileContexts || [],
-    lastRepairMeta: buildRepairMeta(res, config, state, targetFiles, commitMessage),
+    lastRepairMeta: meta,
+    repairPromptInserted: false,
+    nextBatchPromptInserted: false,
   });
   return false;
 }
@@ -141,7 +140,5 @@ export function formatDryRunPassedMessage(
     : `✅ All ${opts.totalSnippets} snippet(s) across ${opts.fileCount} file(s) passed preflight & syntax validation`;
   return moveHint
     ? `${base}${moveHint} Click "${opts.focused ? 'Apply' : '⚡ Apply All'}" to commit.`
-    : opts.focused
-      ? `${base}.`
-      : `${base}! Click "⚡ Apply All" to commit.`;
+    : opts.focused ? `${base}.` : `${base}! Click "⚡ Apply All" to commit.`;
 }

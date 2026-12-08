@@ -1,5 +1,8 @@
 import type { HarvestedPatch, HudConfig, HudState, LinterError } from '../types';
+import { injectPromptText } from '../dom/injector';
+import { buildNextBatchPrompt, NEXT_BATCH_PROMPT_PREFIX } from '../services/batchFormula';
 import { getActivePlatformLimits } from '../services/platform';
+import { analyzeWrongRepoOrBranchFailure, formatWrongRepoWarning } from '../services/preflightDiagnostics';
 import { formatFullRepoName } from '../services/storage';
 import { injectManualRepairPrompt } from '../services/selfHealing';
 import { createHudElement, type HudDomElements } from './hudStylesAndDom';
@@ -103,6 +106,30 @@ export function renderHudState({
 
   const isBusy = state.status === 'PATCHING' || state.status === 'MIXING';
 
+  if (state.status === 'COMMITTED') {
+    const nextBatchPrompt = buildNextBatchPrompt(config, state);
+    const nextBatchBtn = createHudElement(
+      'button',
+      'hud-btn hud-btn-secondary hud-next-batch-btn',
+      state.nextBatchPromptInserted ? '✅ Next Batch Inserted' : '▶ Next Batch'
+    );
+    nextBatchBtn.title = `Insert "${nextBatchPrompt}" into chat composer`;
+    nextBatchBtn.disabled = isBusy;
+    nextBatchBtn.onclick = () => {
+      if (isBusy) return;
+      const prompt = buildNextBatchPrompt(config, state);
+      const ok = injectPromptText(prompt, false, { replacePrefix: NEXT_BATCH_PROMPT_PREFIX });
+      if (ok === false) {
+        updateState({
+          statusMessage: `${state.statusMessage} (⚠️ Could not insert Next Batch prompt — focus chat input and try again.)`,
+        });
+        return;
+      }
+      updateState({ nextBatchPromptInserted: true });
+    };
+    dom.statusBox.appendChild(nextBatchBtn);
+  }
+
   if (state.lastErrors && state.lastErrors.length > 0) {
     const errList = createHudElement('ul');
     errList.style.cssText = 'margin: 6px 0 0 16px; padding: 0; font-size: 11px;';
@@ -112,13 +139,43 @@ export function renderHudState({
     });
     dom.statusBox.appendChild(errList);
 
-    const healBtn = createHudElement('button', 'hud-btn hud-btn-secondary', '🔧 Send Repair Prompt to Chat');
+    const fallbackAnalysis = state.lastRepairMeta
+      ? undefined
+      : analyzeWrongRepoOrBranchFailure(state.lastErrors);
+    const isWrongRepo =
+      Boolean(state.lastRepairMeta?.likelyWrongRepoOrBranch) ||
+      Boolean(fallbackAnalysis?.isLikelyWrongRepo);
+
+    if (isWrongRepo) {
+      const missingCount =
+        state.lastRepairMeta?.missingModifyCount ||
+        fallbackAnalysis?.missingFileCount ||
+        state.lastErrors.length;
+      const warnBox = createHudElement(
+        'div',
+        'hud-wrong-repo-warning',
+        formatWrongRepoWarning(config, state.lastRepairMeta, missingCount)
+      );
+      dom.statusBox.appendChild(warnBox);
+    }
+
+    const alreadyInserted = Boolean(state.repairPromptInserted);
+    const healLabel = alreadyInserted
+      ? '✅ Inserted'
+      : isWrongRepo
+        ? '🔧 Send Repair Prompt Anyway'
+        : '🔧 Send Repair Prompt to Chat';
+    const healClass = isWrongRepo
+      ? 'hud-btn hud-btn-secondary hud-repair-btn-caution'
+      : 'hud-btn hud-btn-secondary';
+    const healBtn = createHudElement('button', healClass, healLabel);
     healBtn.title = 'Insert ground-truth repair prompt into chat composer (manual review & Send required)';
-    healBtn.style.cssText =
-      'margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;';
-    healBtn.disabled = isBusy;
+    healBtn.style.cssText = isWrongRepo
+      ? 'margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #d97706; color: #fde68a;'
+      : 'margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;';
+    healBtn.disabled = isBusy || alreadyInserted;
     healBtn.onclick = () => {
-      if (isBusy) return;
+      if (isBusy || alreadyInserted) return;
       const queueTargetFiles: string[] = [];
       for (const p of state.harvestedPatches) {
         for (const op of p.payload?.patches || []) {
@@ -146,6 +203,7 @@ export function renderHudState({
       }
       updateState({
         retryCount: result.nextRepairCount,
+        repairPromptInserted: true,
         statusMessage: `🔧 Repair prompt #${result.nextRepairCount} inserted into chat — review & press Send to confirm.`,
       });
     };

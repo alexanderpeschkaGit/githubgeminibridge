@@ -69,7 +69,11 @@ export interface HudState {
     targetFiles?: string[];
     evaluatedBranch?: string;
     evaluatedHeadOid?: string;
+    likelyWrongRepoOrBranch?: boolean;
+    missingModifyCount?: number;
   };
+  repairPromptInserted?: boolean;
+  nextBatchPromptInserted?: boolean;
   harvestedPatches: HarvestedPatch[];
   continuationQueue: MixPart[];
 }

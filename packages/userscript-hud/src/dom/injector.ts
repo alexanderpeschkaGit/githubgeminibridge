@@ -186,10 +186,43 @@ export async function injectRepoMixFile(xmlContent: string, fileName = 'repo-mix
   return injectRepoMixParts([{ fileName, xmlContent }]);
 }
 
+export interface InjectPromptOptions {
+  replacePrefix?: string;
+}
+
 /**
- * Focuses the prompt input, types promptText and optionally clicks the send/run button.
+ * Pure helper that replaces an existing prefixed prompt in-place (preserving any user
+ * preface above the marker) or computes the standard appended text when absent.
  */
-export function injectPromptText(promptText: string, autoSubmit = false): boolean {
+export function replaceOrAppendPromptText(
+  existingText: string,
+  promptText: string,
+  replacePrefix?: string
+): { nextText: string; replaced: boolean } {
+  if (replacePrefix && existingText.includes(replacePrefix)) {
+    const markerIndex = existingText.indexOf(replacePrefix);
+    const before = existingText.slice(0, markerIndex).trimEnd();
+    return {
+      nextText: before ? `${before}\n\n${promptText}` : promptText,
+      replaced: true,
+    };
+  }
+  const needsLeadingNewline = existingText.length > 0 && !/\r?\n$/.test(existingText);
+  return {
+    nextText: needsLeadingNewline ? `\n\n${promptText}` : promptText,
+    replaced: false,
+  };
+}
+
+/**
+ * Focuses the prompt input, types promptText (or replaces an existing prefixed block)
+ * and optionally clicks the send/run button.
+ */
+export function injectPromptText(
+  promptText: string,
+  autoSubmit = false,
+  options?: InjectPromptOptions
+): boolean {
   if (typeof document === 'undefined') return false;
 
   const inputEl = findPromptInputElement();
@@ -200,31 +233,83 @@ export function injectPromptText(promptText: string, autoSubmit = false): boolea
 
   inputEl.focus();
 
-  const existingText =
-    inputEl instanceof HTMLTextAreaElement || 'value' in inputEl
-      ? (inputEl as HTMLTextAreaElement).value
-      : inputEl.textContent || '';
-  const needsLeadingNewline = existingText.length > 0 && !/\r?\n$/.test(existingText);
-  const cleanPromptText = (needsLeadingNewline ? `\n\n${promptText}` : promptText).replace(/\u200B/g, '');
+  const isTextArea =
+    (typeof HTMLTextAreaElement !== 'undefined' && inputEl instanceof HTMLTextAreaElement) ||
+    'value' in inputEl;
+  const existingText = isTextArea
+    ? (inputEl as HTMLTextAreaElement).value
+    : inputEl.textContent || '';
 
-  let inserted = false;
-  try {
-    inserted = document.execCommand('insertText', false, cleanPromptText);
-  } catch (e) {
-    inserted = false;
-  }
+  const { nextText, replaced } = replaceOrAppendPromptText(
+    existingText,
+    promptText,
+    options?.replacePrefix
+  );
+  const cleanPromptText = nextText.replace(/\u200B/g, '');
 
-  if (!inserted) {
-    if (inputEl instanceof HTMLTextAreaElement || 'value' in inputEl) {
+  if (replaced) {
+    if (isTextArea) {
       const textarea = inputEl as HTMLTextAreaElement;
-      const start = textarea.selectionStart ?? textarea.value.length;
-      const end = textarea.selectionEnd ?? textarea.value.length;
-      textarea.value = textarea.value.slice(0, start) + cleanPromptText + textarea.value.slice(end);
+      textarea.value = cleanPromptText;
+      if (typeof textarea.setSelectionRange === 'function') {
+        try {
+          textarea.setSelectionRange(cleanPromptText.length, cleanPromptText.length);
+        } catch {
+          // Ignore selection errors in minimal DOM shims
+        }
+      } else {
+        textarea.selectionStart = cleanPromptText.length;
+        textarea.selectionEnd = cleanPromptText.length;
+      }
       textarea.dispatchEvent(new Event('input', { bubbles: true }));
       textarea.dispatchEvent(new Event('change', { bubbles: true }));
     } else {
-      inputEl.textContent = (inputEl.textContent || '') + cleanPromptText;
-      inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: cleanPromptText }));
+      let replacedViaExec = false;
+      try {
+        if (typeof document.execCommand === 'function') {
+          const selected = document.execCommand('selectAll', false);
+          if (selected) {
+            replacedViaExec = document.execCommand('insertText', false, cleanPromptText);
+          }
+        }
+      } catch {
+        replacedViaExec = false;
+      }
+      if (!replacedViaExec) {
+        inputEl.textContent = cleanPromptText;
+        const inputEvent =
+          typeof InputEvent !== 'undefined'
+            ? new InputEvent('input', {
+                bubbles: true,
+                inputType: 'insertReplacementText',
+                data: cleanPromptText,
+              })
+            : new Event('input', { bubbles: true });
+        inputEl.dispatchEvent(inputEvent);
+      }
+    }
+  } else {
+    let inserted = false;
+    try {
+      inserted = document.execCommand('insertText', false, cleanPromptText);
+    } catch (e) {
+      inserted = false;
+    }
+
+    if (!inserted) {
+      if (isTextArea) {
+        const textarea = inputEl as HTMLTextAreaElement;
+        const start = textarea.selectionStart ?? textarea.value.length;
+        const end = textarea.selectionEnd ?? textarea.value.length;
+        textarea.value = textarea.value.slice(0, start) + cleanPromptText + textarea.value.slice(end);
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        textarea.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        inputEl.textContent = (inputEl.textContent || '') + cleanPromptText;
+        inputEl.dispatchEvent(
+          new InputEvent('input', { bubbles: true, inputType: 'insertText', data: cleanPromptText })
+        );
+      }
     }
   }
 

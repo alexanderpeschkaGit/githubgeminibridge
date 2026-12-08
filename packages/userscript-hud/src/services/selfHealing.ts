@@ -7,12 +7,14 @@ import type {
 import { injectPromptText } from '../dom/injector';
 import {
   ANCHOR_CONTEXT_RULE_SELF_HEALING,
-  formatCanonicalV2PatchExampleJson,
   PLACEHOLDER_BAN_EXAMPLES_EXTENDED,
 } from '../../../../shared/promptContracts';
 
 /** Hard upper character budget for manual repair prompts. */
 export const MAX_SELF_HEALING_PROMPT_CHARS = 24_000;
+
+/** Canonical marker prefix for manual repair prompts (shared with composer replace-mode & harvester guards). */
+export const REPAIR_PROMPT_HEADER_PREFIX = '#solve Linter & Preflight Repair Prompt';
 
 export interface SelfHealingPromptOptions {
   targetFiles?: string[];
@@ -259,7 +261,7 @@ export function buildSelfHealingPrompt(
   const maxChars =
     options?.maxPromptChars && options.maxPromptChars > 0 ? options.maxPromptChars : MAX_SELF_HEALING_PROMPT_CHARS;
 
-  const renderPromptHeader = (scopeStr: string, breakdownSection: string): string => `#solve Linter & Preflight Repair Prompt (Repair #${retryAttempt})
+  const renderPromptHeader = (scopeStr: string, breakdownSection: string): string => `${REPAIR_PROMPT_HEADER_PREFIX} (Repair #${retryAttempt})
 
 The previous patch for repository "${repo}" on branch "${effectiveBranch}" was rejected during preflight validation.
 Evaluated HEAD commit: "${effectiveHeadOid}".
@@ -273,10 +275,9 @@ Fix Instructions:
 1. Fix ALL listed syntax, missing-path, and rule errors across all affected files in a single cohesive response, keeping any already-valid files intact in the consolidated batch.
 2. Hard Guardrail: NEVER use placeholder comments like ${PLACEHOLDER_BAN_EXAMPLES_EXTENDED}. Always provide complete search/replace blocks or full file content.
 3. ${ANCHOR_CONTEXT_RULE_SELF_HEALING}
-4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object. Every patch in "patches" MUST include an exact repo-relative "path" (e.g. "src/App.tsx") and at most one entry per file ("modify" requires "blocks", "create" requires "fullContent" — never "content", "delete" takes no content fields):
-\`\`\`json
-${formatCanonicalV2PatchExampleJson({ commitMessage })}
-\`\`\`${escalationInstruction}${syntaxInstruction}
+4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object (payload only — do NOT include worker fields like "branch" or "expectedHeadOid"). Every patch in "patches" MUST include an exact repo-relative "path" (e.g. "src/App.tsx") and at most one entry per file ("modify" requires "blocks", "create" requires "fullContent" — never "content", "delete" takes no content fields):
+   - Top-level keys: "commitMessage" (use ${JSON.stringify(commitMessage)}) and "patches" (array of file operations).
+   - Operations: "action": "modify" with "blocks" of { "search": "...", "replace": "..." }; "action": "create" with "fullContent" (never "content"); "action": "delete" with no content fields.${escalationInstruction}${syntaxInstruction}
 `;
 
   const headerBudget = maxChars - MIN_ERROR_BUDGET;
@@ -333,7 +334,7 @@ export function injectManualRepairPrompt(
   });
 
   // Explicit === false check supports void test stubs while failing cleanly when prompt input is missing.
-  if (injectPromptText(prompt, false) === false) {
+  if (injectPromptText(prompt, false, { replacePrefix: REPAIR_PROMPT_HEADER_PREFIX }) === false) {
     return { injected: false, nextRepairCount: state.retryCount || 0, prompt, reason: 'PROMPT_INPUT_NOT_FOUND' };
   }
   return { injected: true, nextRepairCount, prompt, reason: 'MANUAL_REPAIR_INJECTED' };

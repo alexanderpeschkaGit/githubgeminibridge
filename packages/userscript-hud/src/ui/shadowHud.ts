@@ -11,12 +11,7 @@ import {
   clearTargetOidState,
   loadPatchOidState,
 } from '../services/patchOidStore';
-import {
-  enqueueHarvestedPatch,
-  findDuplicatePatchId,
-  runPatchQueue,
-} from '../services/patchQueue';
-import { resolveHudMountParent } from '../dom/spaMountGuard';
+import { createHudHostMountEnsurer } from '../dom/spaMountGuard';
 import { HUD_HOST_CSS_TEXT, HUD_STYLES, HUD_SHADOW_STYLES, createHudElement, type HudDomElements } from './hudStylesAndDom';
 import { buildHudDomTree } from './hudDomTree';
 import { initHudUpdateBanner, type HudUpdateBannerHandle } from './updateBanner';
@@ -34,18 +29,9 @@ import { bindHudConfigInputs, setRepoHistorySelectRefresher } from './hudConfigB
 import { bindRepoHistoryDropdown } from './hudRepoHistoryDropdown';
 import { renderHudState } from './hudRender';
 import { bindMixAction } from './hudMixAction';
-import { applyHudPatch, runHolisticQueuePatch } from './hudApplyPatch';
-import { executeHudHistoryStep } from './hudHistoryAction';
+import { bindHudQueueActions } from './hudQueueActions';
 import { bindHudTriggerDrag } from './hudTriggerDrag';
 import { bindHudPanelDrag, savePanelPosition, syncPanelPosition } from './hudPanelDrag';
-import {
-  buildHudReviewScope,
-  buildReviewScopeKey,
-  getPendingForScope,
-  isRevisionPending,
-  pathsOverlap,
-  restoreRevisionPending,
-} from '../services/patchReviewStore';
 
 export {
   HUD_STYLES,
@@ -90,66 +76,15 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   };
 
   const dom = buildHudDomTree(config, state);
-  let expectedHostCssText = dom.host.style.cssText;
-  let expectedHostStyleAttr =
-    typeof dom.host.getAttribute === 'function' ? dom.host.getAttribute('style') : null;
-
-  function ensureMounted(): boolean {
-    const mountParent = resolveHudMountParent();
-    if (!mountParent) return false;
-
-    const existing =
-      typeof document.getElementById === 'function'
-        ? document.getElementById('gemini-edge-hud-root')
-        : null;
-    if (existing && existing !== dom.host && typeof existing.remove === 'function') {
-      existing.remove();
-    }
-
-    if (typeof dom.host.hasAttribute === 'function' ? dom.host.hasAttribute('hidden') : dom.host.getAttribute?.('hidden') !== null) {
-      dom.host.removeAttribute?.('hidden');
-    }
-
-    const currentStyleAttr =
-      typeof dom.host.getAttribute === 'function' ? dom.host.getAttribute('style') : null;
-    const styleTampered =
-      dom.host.style.cssText !== expectedHostCssText ||
-      currentStyleAttr !== expectedHostStyleAttr ||
-      dom.host.style.display === 'none' ||
-      dom.host.style.visibility === 'hidden' ||
-      dom.host.style.opacity === '0';
-
-    if (styleTampered) {
-      dom.host.style.cssText = HUD_HOST_CSS_TEXT;
-      if (dom.host.style.display === 'none') dom.host.style.display = 'block';
-      if (dom.host.style.visibility === 'hidden') dom.host.style.visibility = 'visible';
-      if (dom.host.style.opacity === '0') dom.host.style.opacity = '1';
-      const postStyleAttr =
-        typeof dom.host.getAttribute === 'function' ? dom.host.getAttribute('style') : null;
-      if (postStyleAttr !== expectedHostStyleAttr && typeof dom.host.setAttribute === 'function') {
-        if (expectedHostStyleAttr === null) {
-          dom.host.removeAttribute?.('style');
-        } else {
-          dom.host.setAttribute('style', expectedHostStyleAttr);
-        }
+  const ensureMounted = createHudHostMountEnsurer({
+    host: dom.host,
+    hostCssText: HUD_HOST_CSS_TEXT,
+    onAfterEnsure: () => {
+      if (dom.panel.classList?.contains('open')) {
+        syncPanelPosition(dom.trigger, dom.panel);
       }
-      expectedHostCssText = dom.host.style.cssText;
-      expectedHostStyleAttr =
-        typeof dom.host.getAttribute === 'function' ? dom.host.getAttribute('style') : null;
-    }
-
-    const connected =
-      typeof dom.host.isConnected === 'boolean' ? dom.host.isConnected : dom.host.parentNode !== null;
-    if (!connected || dom.host.parentNode !== mountParent) {
-      mountParent.appendChild(dom.host);
-    }
-
-    if (dom.panel.classList?.contains('open')) {
-      syncPanelPosition(dom.trigger, dom.panel);
-    }
-
-    return true;
-  }
+    },
+  });
 
   // Surfaces the actually executing script version: a stale Tampermonkey install is
   // otherwise indistinguishable from a logic bug when diagnosing HUD behaviour.
@@ -207,12 +142,10 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     renderState();
   }
 
-  let supersededPatchIds = new Set<string>();
-
   /** Config changes invalidate every snapshot OID: they are repo+branch bound. */
   function resetPatchOidState(reason: string) {
     clearPatchOidState(state);
-    supersededPatchIds.clear();
+    queueActions.clearSupersededPatches();
     state.continuationQueue = [];
     updateState({
       status: 'IDLE',
@@ -221,6 +154,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
       lastErrors: [],
       lastFileContexts: [],
       lastRepairMeta: undefined,
+      repairPromptInserted: false, nextBatchPromptInserted: false,
       continuationQueue: [],
     });
   }
@@ -232,10 +166,10 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
       state,
       config,
       updateState: (partial) => updateState(partial),
-      onApplyPatch: (patch) => { void handleApplyPatch(patch); },
-      onCheckPatch: (patch) => { void handleCheckPatch(patch); },
+      onApplyPatch: (patch) => { void queueActions.handleApplyPatch(patch); },
+      onCheckPatch: (patch) => { void queueActions.handleCheckPatch(patch); },
       onMarkQueueSuperseded: (ids) => {
-        supersededPatchIds = new Set(ids);
+        queueActions.markQueueSuperseded(ids);
       },
     });
     deployMonitor?.syncVisibility();
@@ -338,99 +272,15 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     },
   });
 
-  const handleApplyPatch = (patch: HarvestedPatch): Promise<boolean> =>
-    applyHudPatch(patch, {
-      config,
-      state,
-      openPanel,
-      updateState: (partial) => updateState(partial),
-      onApplyPatchCustom,
-    });
-
-  const handleCheckPatch = async (patch: HarvestedPatch): Promise<boolean> => {
-    openPanel();
-    // Focused dry-run: the real state is passed so a failed check can park the
-    // actual queued patch as revision-pending without touching batch supersede state.
-    return runHolisticQueuePatch({
-      config,
-      state,
-      openPanel,
-      updateState: (partial: Partial<HudState>) => updateState(partial),
-      dryRun: true,
-      isFocused: true,
-      focusedPatchId: patch.id,
-      focusedPatch: patch,
-    });
-  };
-
-  dom.clearQueueBtn.onclick = () => {
-    state.harvestedPatches = [];
-    supersededPatchIds.clear();
-    renderState();
-  };
-
-  dom.checkAllBtn.onclick = async () => {
-    if (state.harvestedPatches.length === 0 || state.status === 'PATCHING' || state.status === 'MIXING') return;
-    await runHolisticQueuePatch({
-      config,
-      state,
-      openPanel,
-      updateState: (partial) => updateState(partial),
-      dryRun: true,
-      isFocused: false,
-    });
-  };
-
-  dom.applyAllBtn.onclick = async () => {
-    if (state.harvestedPatches.length === 0 || state.status === 'PATCHING' || state.status === 'MIXING') return;
-
-    if (onApplyPatchCustom) {
-      const { applied, total } = await runPatchQueue(
-        state.harvestedPatches,
-        handleApplyPatch,
-        (patch, index, totalCount) => {
-          updateState({
-            status: 'PATCHING',
-            statusMessage: `⏳ [${index + 1}/${totalCount}] Applying patch: "${patch.commitMessage}"...`,
-          });
-        }
-      );
-      if (applied === total) {
-        updateState({
-          status: 'COMMITTED',
-          statusMessage: `🎉 All ${applied} patches successfully applied and committed!`,
-        });
-      }
-      return;
-    }
-
-    await runHolisticQueuePatch({
-      config,
-      state,
-      openPanel,
-      updateState: (partial) => updateState(partial),
-      dryRun: false,
-      isFocused: false,
-    });
-  };
-
-  dom.undoApplyBtn.onclick = async () => {
-    await executeHudHistoryStep('undo', {
-      config,
-      state,
-      openPanel,
-      updateState: (partial) => updateState(partial),
-    });
-  };
-
-  dom.redoApplyBtn.onclick = async () => {
-    await executeHudHistoryStep('redo', {
-      config,
-      state,
-      openPanel,
-      updateState: (partial) => updateState(partial),
-    });
-  };
+  const queueActions = bindHudQueueActions({
+    dom,
+    config,
+    state,
+    openPanel,
+    updateState: (partial) => updateState(partial),
+    renderState,
+    onApplyPatchCustom,
+  });
 
   const controller: ShadowHudController = {
     getState: () => ({ ...state }),
@@ -439,52 +289,11 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     },
     openPanel,
     closePanel,
-    handleApplyPatch,
-    handleCheckPatch,
+    handleApplyPatch: queueActions.handleApplyPatch,
+    handleCheckPatch: queueActions.handleCheckPatch,
     ensureMounted,
     getHostElement: () => dom.host,
-    addHarvestedPatch: (patch: HarvestedPatch) => {
-      const duplicateId = findDuplicatePatchId(state.harvestedPatches, patch);
-      if (duplicateId !== null) {
-        supersededPatchIds.delete(duplicateId);
-        return;
-      }
-      const scope = buildHudReviewScope(config);
-      // Reload-safe parked patches: keep them visible and restorable in the queue
-      // while activeQueue excludes reviewStatus === 'revision-pending' from checks/commits.
-      if (isRevisionPending(patch.id, scope)) {
-        const parkedPatch: HarvestedPatch = { ...patch, reviewStatus: 'revision-pending' };
-        const nextParked = enqueueHarvestedPatch(state.harvestedPatches, parkedPatch);
-        if (nextParked === state.harvestedPatches) return;
-        state.harvestedPatches = nextParked;
-        renderState();
-        return;
-      }
-      if (supersededPatchIds.size > 0) {
-        state.harvestedPatches = state.harvestedPatches.filter((p) => !supersededPatchIds.has(p.id));
-        supersededPatchIds.clear();
-      }
-      // Check for overlap replacement across other pending entries for this scope.
-      try {
-        const pendingList = getPendingForScope(buildReviewScopeKey(scope));
-        const thisPaths = (patch.payload?.patches || [])
-          .map((op) => op.path)
-          .filter((path): path is string => Boolean(path));
-        for (const pending of pendingList) {
-          if (!pathsOverlap(thisPaths, pending.paths)) continue;
-          if (pending.patchId === patch.id) continue;
-          // remove predecessor if present
-          if (pending.patchId) {
-            state.harvestedPatches = state.harvestedPatches.filter((p) => p.id !== pending.patchId);
-          }
-          restoreRevisionPending(pending.patchId, scope);
-        }
-      } catch {}
-      const next = enqueueHarvestedPatch(state.harvestedPatches, patch);
-      if (next === state.harvestedPatches) return;
-      state.harvestedPatches = next;
-      renderState();
-    },
+    addHarvestedPatch: queueActions.addHarvestedPatch,
   };
 
   renderState();

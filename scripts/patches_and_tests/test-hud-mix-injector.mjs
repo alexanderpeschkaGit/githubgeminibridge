@@ -579,4 +579,105 @@ function makeParts(count) {
   console.log('PASS: Case 9 — missing prompt input returns false without falling back to document.body');
 }
 
+// ============================================================================
+// Case 10: injectPromptText(..., false, { replacePrefix }) replaces in-place without concatenation
+// ============================================================================
+{
+  const REPAIR_PREFIX = '#solve Linter & Preflight Repair Prompt';
+  const repair1 = `${REPAIR_PREFIX} (Repair #1)\nFix src/a.ts`;
+  const repair2 = `${REPAIR_PREFIX} (Repair #2)\nFix src/a.ts and src/b.ts`;
+
+  // 10a: HTMLTextAreaElement replace-in-place + user preface preservation + append without replacePrefix
+  {
+    const { textarea } = setupFakeEnvironment();
+    textarea.value = 'User notes before repair:';
+    textarea.selectionStart = textarea.value.length;
+    textarea.selectionEnd = textarea.value.length;
+
+    assert.equal(injectPromptText(repair1, false, { replacePrefix: REPAIR_PREFIX }), true);
+    assert.equal(
+      textarea.value,
+      `User notes before repair:\n\n${repair1}`,
+      'First repair injection appends below user preface'
+    );
+
+    assert.equal(injectPromptText(repair2, false, { replacePrefix: REPAIR_PREFIX }), true);
+    assert.equal(
+      textarea.value,
+      `User notes before repair:\n\n${repair2}`,
+      'Second repair injection with replacePrefix replaces Repair #1 in-place while preserving user preface'
+    );
+    assert.equal(
+      textarea.value.includes('Repair #1'),
+      false,
+      'Replaced textarea content must not retain Repair #1'
+    );
+
+    // Without replacePrefix: preserves existing append behavior
+    assert.equal(injectPromptText('Extra trailing note', false), true);
+    assert.equal(
+      textarea.value,
+      `User notes before repair:\n\n${repair2}\n\nExtra trailing note`,
+      'Calling injectPromptText without replacePrefix preserves standard append behavior'
+    );
+  }
+
+  // 10b: AI Studio contenteditable="plaintext-only" replace-in-place with InputEvent dispatch
+  {
+    const appsTextbox = {
+      tagName: 'DIV',
+      textContent: 'Initial note',
+      offsetParent: {},
+      isConnected: true,
+      isContentEditable: true,
+      focused: false,
+      dispatched: [],
+      getAttribute(name) {
+        if (name === 'contenteditable') return 'plaintext-only';
+        if (name === 'role') return 'textbox';
+        return null;
+      },
+      focus() {
+        this.focused = true;
+      },
+      dispatchEvent(ev) {
+        this.dispatched.push(ev);
+        return true;
+      },
+    };
+
+    globalThis.window = { location: { hostname: 'aistudio.google.com' } };
+    globalThis.location = globalThis.window.location;
+    globalThis.document = {
+      hidden: false,
+      activeElement: appsTextbox,
+      body: {},
+      documentElement: {},
+      querySelector(sel) {
+        return sel === 'ms-autocomplete-textarea div[role="textbox"]' ? appsTextbox : null;
+      },
+      execCommand() {
+        return false;
+      },
+    };
+
+    assert.equal(injectPromptText(repair1, false, { replacePrefix: REPAIR_PREFIX }), true);
+    assert.equal(appsTextbox.textContent, `Initial note\n\n${repair1}`);
+
+    appsTextbox.dispatched = [];
+    assert.equal(injectPromptText(repair2, false, { replacePrefix: REPAIR_PREFIX }), true);
+    assert.equal(
+      appsTextbox.textContent,
+      `Initial note\n\n${repair2}`,
+      'Contenteditable replacePrefix replaces Repair #1 in-place while preserving preface'
+    );
+    assert.equal(appsTextbox.textContent.includes('Repair #1'), false);
+    const inputEvents = appsTextbox.dispatched.filter((ev) => ev.type === 'input');
+    assert.equal(inputEvents.length, 1, 'Contenteditable fallback must dispatch an InputEvent on replacement');
+    assert.equal(inputEvents[0].inputType, 'insertReplacementText');
+  }
+
+  console.log('PASS: Case 10 — injectPromptText replacePrefix replaces existing prompt in-place on textarea & contenteditable');
+}
+
 console.log('\nAll HUD mix-injector regression assertions passed.');

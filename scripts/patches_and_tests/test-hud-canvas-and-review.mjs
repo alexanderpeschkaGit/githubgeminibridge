@@ -65,13 +65,15 @@ function readIdentifier(text, startIndex) {
 }
 
 function matchesAttribute(element, inner) {
-  const match = inner.match(/^([A-Za-z0-9_-]+)(?:(\*=|=)"?([^"]*)"?)?$/);
+  const match = inner.match(/^([A-Za-z0-9_-]+)(?:(\*=|=)"?([^"]*)"?)?(?:\s+([iI]))?$/);
   if (!match) throw new Error(`unsupported attribute selector: [${inner}]`);
-  const [, name, operator, expected] = match;
+  const [, name, operator, expected, caseFlag] = match;
   const actual = name === 'class' ? element.className || element.getAttribute(name) : element.getAttribute(name);
   if (!operator) return actual !== null && actual !== '';
   if (actual === null) return false;
-  return operator === '*=' ? actual.includes(expected) : actual === expected;
+  const a = caseFlag ? String(actual).toLowerCase() : String(actual);
+  const b = caseFlag ? String(expected).toLowerCase() : String(expected);
+  return operator === '*=' ? a.includes(b) : a === b;
 }
 
 function matchesCompound(element, compound) {
@@ -1161,6 +1163,26 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   };
   markRevisionPending(parkedPatch.id, scope, ['src/parked.ts']);
 
+  const origGmXhr = globalThis.GM_xmlhttpRequest;
+  let queuedMixResponse = null;
+  globalThis.GM_xmlhttpRequest = (opts) => {
+    if (String(opts.url || '').includes('raw.githubusercontent.com')) {
+      opts.onload({
+        status: 200,
+        statusText: 'OK',
+        responseText: '// ==UserScript==\n// @version 0.0.0\n// ==/UserScript==\n',
+        responseHeaders: '',
+      });
+      return;
+    }
+    opts.onload({
+      status: 200,
+      statusText: 'OK',
+      responseText: JSON.stringify(queuedMixResponse),
+      responseHeaders: '',
+    });
+  };
+
   const hud = mountShadowHud();
   hud.addHarvestedPatch(activePatch);
   hud.addHarvestedPatch(parkedPatch);
@@ -1201,7 +1223,6 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   promptEl.dispatchEvent = () => true;
   doc.body.appendChild(promptEl);
 
-  const origGmXhr = globalThis.GM_xmlhttpRequest;
   const origDataTransfer = globalThis.DataTransfer;
   const origClipboardEvent = globalThis.ClipboardEvent;
   const origFile = globalThis.File;
@@ -1229,16 +1250,6 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
 
   const normalHeadOid = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   const onlyModeHeadOid = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
-  let queuedMixResponse = null;
-
-  globalThis.GM_xmlhttpRequest = (opts) => {
-    opts.onload({
-      status: 200,
-      statusText: 'OK',
-      responseText: JSON.stringify(queuedMixResponse),
-      responseHeaders: '',
-    });
-  };
 
   try {
     const mixBtn = shadowRoot.querySelectorAll('button').find((b) => b.textContent.includes('Load Repo Mix'));
@@ -1508,6 +1519,261 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   }
 
   console.log('PASS: Case 7 — healBtn isBusy lock & save-before-assign rollback across all text inputs verified');
+}
+
+/* ========================================================================== */
+/* Case 8: Next Batch Button, Repair Double-Click Lock & Wrong-Repo Warning   */
+/* ========================================================================== */
+{
+  const { doc } = setupEnv({ pathname: '/app/next-batch-and-wrong-repo' });
+  globalThis.GM_setValue('worker_url', 'https://edge.example.com');
+  globalThis.GM_setValue('worker_secret', 'sec');
+  globalThis.GM_setValue('owner', 'alexanderpeschkaGit');
+  globalThis.GM_setValue('owner_repo', 'alexanderpeschkaGit/DemoRepo');
+  globalThis.GM_setValue('branch', 'main');
+  globalThis.GM_setValue('target_branch', '8_12');
+  globalThis.GM_setValue('head_oid', '1111111111111111111111111111111111111111');
+  globalThis.GM_setValue('head_oid_scope', 'alexanderpeschkagit/demorepo#main');
+
+  const composerEl = doc.createElement('textarea');
+  composerEl.setAttribute('aria-label', 'Enter a prompt');
+  composerEl.value = '';
+  composerEl.focus = () => {};
+  composerEl.dispatchEvent = () => true;
+  doc.body.appendChild(composerEl);
+
+  const shadowHudUrl = await bundleModule('packages/userscript-hud/src/ui/shadowHud.ts');
+  const { mountShadowHud } = await import(shadowHudUrl);
+
+  const origGmXhr = globalThis.GM_xmlhttpRequest;
+  let queuedPatchRes = null;
+  globalThis.GM_xmlhttpRequest = (opts) => {
+    if (String(opts.url || '').includes('raw.githubusercontent.com')) {
+      opts.onload({
+        status: 200,
+        statusText: 'OK',
+        responseText: '// ==UserScript==\n// @version 0.0.0\n// ==/UserScript==\n',
+        responseHeaders: '',
+      });
+      return;
+    }
+    opts.onload({
+      status: 200,
+      statusText: 'OK',
+      responseText: JSON.stringify(queuedPatchRes),
+      responseHeaders: '',
+    });
+  };
+
+  try {
+    const hud = mountShadowHud();
+    const shadowRoot = hud.getHostElement().shadowRoot;
+    const statusBox = shadowRoot.querySelector('.hud-status-box');
+    const applyAllBtn = shadowRoot.querySelectorAll('button').find((b) => b.textContent.includes('Apply All'));
+    const checkAllBtn = shadowRoot.querySelectorAll('button').find((b) => b.textContent.includes('Check All'));
+
+    // 8a. COMMITTED on distinct targetBranch -> ▶ Next Batch button injects live targetHeadOid
+    const batch1Patch = {
+      id: 'patch-batch1-commit',
+      mode: 'v2_json',
+      commitMessage: 'feat: batch 1',
+      payload: {
+        commitMessage: 'feat: batch 1',
+        patches: [{ path: 'src/batch1.ts', action: 'modify', blocks: [{ search: 'a', replace: 'b' }] }],
+      },
+      timestamp: '11:00:00',
+    };
+    hud.addHarvestedPatch(batch1Patch);
+
+    const committedTargetOid = '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b';
+    queuedPatchRes = {
+      status: 'COMMITTED',
+      newHeadOid: committedTargetOid,
+      targetBranch: '8_12',
+      pullRequestUrl: 'https://github.com/alexanderpeschkaGit/DemoRepo/compare/main...8_12?expand=1',
+    };
+
+    await applyAllBtn.onclick();
+    assert.equal(hud.getState().status, 'COMMITTED', 'Apply All transitions to COMMITTED');
+    assert.equal(hud.getState().targetHeadOid, committedTargetOid, 'targetHeadOid updated to newHeadOid');
+
+    const findNextBatchBtn = () =>
+      statusBox.querySelectorAll('button').find((b) => b.className.includes('hud-next-batch-btn'));
+    const nextBatchBtn1 = findNextBatchBtn();
+    assert.ok(nextBatchBtn1, '▶ Next Batch button renders in statusBox after COMMITTED');
+    assert.equal(nextBatchBtn1.textContent, '▶ Next Batch');
+
+    nextBatchBtn1.onclick();
+    assert.equal(
+      composerEl.value,
+      'Next batch — targeting alexanderpeschkaGit/DemoRepo@8_12 (base headOid: 9a8b7c6)',
+      'composer receives exact Next batch prompt with live targetBranch and 7-char targetHeadOid'
+    );
+    assert.equal(hud.getState().status, 'COMMITTED', 'clicking ▶ Next Batch preserves COMMITTED status');
+    assert.match(hud.getState().statusMessage, /🔗 PR:/, 'clicking ▶ Next Batch preserves PR link in statusMessage');
+
+    const nextBatchBtn2 = findNextBatchBtn();
+    assert.equal(nextBatchBtn2.textContent, '✅ Next Batch Inserted', 'button transitions to ✅ Next Batch Inserted');
+    nextBatchBtn2.onclick();
+    assert.equal(
+      composerEl.value,
+      'Next batch — targeting alexanderpeschkaGit/DemoRepo@8_12 (base headOid: 9a8b7c6)',
+      'clicking Next Batch a second time replaces in-place rather than concatenating'
+    );
+
+    // 8b. Double-click guard on 🔧 Send Repair Prompt to Chat
+    composerEl.value = '';
+    const failingPatch = {
+      id: 'patch-fail-double-click',
+      mode: 'v2_json',
+      commitMessage: 'fix: failing syntax',
+      payload: {
+        commitMessage: 'fix: failing syntax',
+        patches: [{ path: 'src/fail.ts', action: 'modify', blocks: [{ search: 'const x = 1;', replace: 'const x = ;' }] }],
+      },
+      timestamp: '11:01:00',
+    };
+    hud.addHarvestedPatch(failingPatch);
+
+    queuedPatchRes = {
+      status: 'PREFLIGHT_FAILED',
+      evaluatedBranch: '8_12',
+      evaluatedHeadOid: committedTargetOid,
+      errors: [{ file: 'src/fail.ts', line: 1, column: 11, stage: 'OXC_SYNTAX', message: 'Unexpected token' }],
+      fileContexts: [{ path: 'src/fail.ts', source: 'post_patch', startLine: 1, endLine: 1, content: 'const x = ;' }],
+    };
+
+    await checkAllBtn.onclick();
+    assert.equal(hud.getState().status, 'PREFLIGHT_FAILED');
+    assert.equal(hud.getState().repairPromptInserted, false);
+
+    const findRepairBtn = () =>
+      statusBox.querySelectorAll('button').find((b) =>
+        b.textContent.includes('Send Repair Prompt') || b.textContent === '✅ Inserted'
+      );
+    const repairBtn1 = findRepairBtn();
+    assert.ok(repairBtn1, 'Send Repair Prompt button renders on PREFLIGHT_FAILED');
+    assert.equal(repairBtn1.textContent, '🔧 Send Repair Prompt to Chat');
+    assert.equal(repairBtn1.disabled, false);
+
+    repairBtn1.onclick();
+    assert.match(composerEl.value, /#solve Linter & Preflight Repair Prompt \(Repair #1\)/);
+    assert.equal(hud.getState().retryCount, 1);
+    assert.equal(hud.getState().repairPromptInserted, true);
+
+    const repairBtnAfterClick = findRepairBtn();
+    assert.equal(repairBtnAfterClick.textContent, '✅ Inserted', 'repair button transitions to ✅ Inserted');
+    assert.equal(repairBtnAfterClick.disabled, true, 'repair button is disabled after insertion');
+
+    const promptSnapshotAfterFirstClick = composerEl.value;
+    repairBtnAfterClick.onclick();
+    assert.equal(composerEl.value, promptSnapshotAfterFirstClick, 'second click on repair button is a strict no-op');
+    assert.equal(hud.getState().retryCount, 1, 'retryCount does not increment on second click');
+
+    // Fresh Check All resets repairPromptInserted and re-enables button
+    await checkAllBtn.onclick();
+    assert.equal(hud.getState().repairPromptInserted, false, 'fresh Check All resets repairPromptInserted');
+    const repairBtnReenabled = findRepairBtn();
+    assert.equal(repairBtnReenabled.disabled, false, 'repair button re-enables after fresh Check All');
+    assert.equal(repairBtnReenabled.textContent, '🔧 Send Repair Prompt to Chat');
+
+    // 8c. Wrong-repo / 100%-missing-file guard (>= 2 modify files all missing)
+    hud.getState().harvestedPatches.length = 0;
+    const wrongRepoPatch = {
+      id: 'patch-wrong-repo-3-files',
+      mode: 'v2_json',
+      commitMessage: 'feat: wrong repo',
+      payload: {
+        commitMessage: 'feat: wrong repo',
+        patches: [
+          { path: 'src/one.ts', action: 'modify', blocks: [{ search: '1', replace: '2' }] },
+          { path: 'src/two.ts', action: 'modify', blocks: [{ search: '1', replace: '2' }] },
+          { path: 'src/three.ts', action: 'modify', blocks: [{ search: '1', replace: '2' }] },
+        ],
+      },
+      timestamp: '11:02:00',
+    };
+    hud.addHarvestedPatch(wrongRepoPatch);
+
+    queuedPatchRes = {
+      status: 'PREFLIGHT_FAILED',
+      evaluatedBranch: '8_12',
+      evaluatedHeadOid: committedTargetOid,
+      errors: [
+        { file: 'src/one.ts', stage: 'SEARCH_REPLACE', message: 'Target file does not exist in branch (cannot apply modify action)' },
+        { file: 'src/two.ts', stage: 'SEARCH_REPLACE', message: 'Target file does not exist in branch (cannot apply modify action)' },
+        { file: 'src/three.ts', stage: 'SEARCH_REPLACE', message: 'Target file does not exist in branch (cannot apply modify action)' },
+      ],
+    };
+
+    await checkAllBtn.onclick();
+    assert.equal(hud.getState().lastRepairMeta?.likelyWrongRepoOrBranch, true, '3/3 missing modify files sets likelyWrongRepoOrBranch');
+    const wrongRepoWarnEl = statusBox.querySelector('.hud-wrong-repo-warning');
+    assert.ok(wrongRepoWarnEl, '.hud-wrong-repo-warning renders when all modify files are missing');
+    assert.match(wrongRepoWarnEl.textContent, /Wrong repo\/branch selected in HUD\?/);
+    assert.match(wrongRepoWarnEl.textContent, /All 3 modified file\(s\) do not exist/);
+    const cautiousRepairBtn = findRepairBtn();
+    assert.equal(cautiousRepairBtn.textContent, '🔧 Send Repair Prompt Anyway', 'button label switches to cautious variant');
+
+    // Single missing file does NOT trigger wrong-repo warning
+    const clearQueueBtn = shadowRoot.querySelectorAll('button').find((b) => b.textContent.includes('Clear'));
+    clearQueueBtn.onclick();
+    hud.addHarvestedPatch({
+      id: 'patch-single-missing',
+      mode: 'v2_json',
+      commitMessage: 'feat: single missing',
+      payload: {
+        commitMessage: 'feat: single missing',
+        patches: [{ path: 'src/only-one.ts', action: 'modify', blocks: [{ search: '1', replace: '2' }] }],
+      },
+      timestamp: '11:03:00',
+    });
+    queuedPatchRes = {
+      status: 'PREFLIGHT_FAILED',
+      evaluatedBranch: '8_12',
+      evaluatedHeadOid: committedTargetOid,
+      errors: [
+        { file: 'src/only-one.ts', stage: 'SEARCH_REPLACE', message: 'Target file does not exist in branch (cannot apply modify action)' },
+      ],
+    };
+    await checkAllBtn.onclick();
+    assert.equal(Boolean(hud.getState().lastRepairMeta?.likelyWrongRepoOrBranch), false, 'single missing file does NOT trigger wrong-repo warning');
+    assert.equal(statusBox.querySelector('.hud-wrong-repo-warning'), null, 'no .hud-wrong-repo-warning for 1 missing file');
+    assert.equal(findRepairBtn().textContent, '🔧 Send Repair Prompt to Chat');
+
+    // 1 missing + 1 search-mismatch does NOT trigger wrong-repo warning
+    clearQueueBtn.onclick();
+    hud.addHarvestedPatch({
+      id: 'patch-mixed-errors',
+      mode: 'v2_json',
+      commitMessage: 'feat: mixed errors',
+      payload: {
+        commitMessage: 'feat: mixed errors',
+        patches: [
+          { path: 'src/missing.ts', action: 'modify', blocks: [{ search: '1', replace: '2' }] },
+          { path: 'src/existing.ts', action: 'modify', blocks: [{ search: 'old', replace: 'new' }] },
+        ],
+      },
+      timestamp: '11:04:00',
+    });
+    queuedPatchRes = {
+      status: 'PREFLIGHT_FAILED',
+      evaluatedBranch: '8_12',
+      evaluatedHeadOid: committedTargetOid,
+      errors: [
+        { file: 'src/missing.ts', stage: 'SEARCH_REPLACE', message: 'Target file does not exist in branch (cannot apply modify action)' },
+        { file: 'src/existing.ts', stage: 'SEARCH_REPLACE', message: 'Search block not found in file' },
+      ],
+    };
+    await checkAllBtn.onclick();
+    assert.equal(Boolean(hud.getState().lastRepairMeta?.likelyWrongRepoOrBranch), false, '1 missing + 1 search mismatch does NOT trigger wrong-repo warning');
+    assert.equal(statusBox.querySelector('.hud-wrong-repo-warning'), null, 'no .hud-wrong-repo-warning for mixed errors');
+    assert.equal(findRepairBtn().textContent, '🔧 Send Repair Prompt to Chat');
+  } finally {
+    globalThis.GM_xmlhttpRequest = origGmXhr;
+  }
+
+  console.log('PASS: Case 8 — COMMITTED ▶ Next Batch button, repair double-click lock, and wrong-repo 100%-missing-file warning verified');
 }
 
 console.log('HUD Canvas, Review Scope & Apply-All regression suite: PASS');

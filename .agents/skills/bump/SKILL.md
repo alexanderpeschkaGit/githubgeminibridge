@@ -26,6 +26,7 @@ Best when pinning a specific version directly in `shared/version.ts`:
    *(Or `minor`, `major`, or `x.y.z` — or via `npm --prefix packages/userscript-hud run release:minor`.)*
    This updates **only** `shared/version.ts` (zero `package.json` or `index.ts` mutations).
 2. Emit V2 patch batch(es) including `shared/version.ts` plus all source/test/doc edits — still **excluding** `gemini-bridge.user.js`, `packages/*/dist/*`, gitignored `plans/*.md` logs, and host-preview scaffolding (`server.mjs`, `scripts/dev-server*`, `scripts/hud-preview-entry.mjs`, `public/assets/aistudio/`).
+   - **Multi-Batch Target-Branch Note:** When updating `shared/version.ts` in a later batch on a target branch, ALWAYS verify `shared/version.ts` against the live target branch HEAD (e.g. avoiding `3.1.16` vs `3.1.15` anchor drift) rather than relying on an older `main` snapshot.
 3. Because `shared/version.ts` is already edited in the merged commit, CI resolves `bump_arg=none` (zero double-bump), rebuilds all 3 bundles, runs regressions, commits `[skip ci]`, and deploys `gemini-git-bridge`.
 
 ## Post-Merge Verification Checklist (Always Include in Reply)

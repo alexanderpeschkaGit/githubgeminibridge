@@ -471,7 +471,7 @@ const manyTargetFiles = Array.from(
   { length: 700 },
   (_, idx) => `src/targets/FeatureModule${String(idx).padStart(3, '0')}.ts`
 );
-const closedJsonFence = /```json[\s\S]*?```/;
+const closedJsonFence = /```json\r?\n[\s\S]*?```/;
 
 const largeBatchPrompt = buildSelfHealingPrompt(overflowErrors, 'owner/repo', 'main', OID_MAIN, 7, {
   targetFiles: manyTargetFiles,
@@ -482,7 +482,16 @@ assert.ok(
   largeBatchPrompt.includes('directly importable Markdown/JSON patch block'),
   'large-batch prompt keeps the importable contract'
 );
-assert.match(largeBatchPrompt, closedJsonFence, 'large-batch prompt keeps a closed json fence');
+assert.ok(!closedJsonFence.test(largeBatchPrompt), 'large-batch prompt emits zero harvestable ```json example fences');
+assert.ok(
+  largeBatchPrompt.includes('"commitMessage"') &&
+    largeBatchPrompt.includes('"patches"') &&
+    largeBatchPrompt.includes('"action": "modify"') &&
+    largeBatchPrompt.includes('"action": "create"') &&
+    largeBatchPrompt.includes('"create" requires "fullContent" — never "content"') &&
+    largeBatchPrompt.includes('"action": "delete"'),
+  'large-batch prompt keeps complete inline V2 schema rules'
+);
 assert.match(
   largeBatchPrompt,
   /more error\(s\) omitted to preserve prompt budget/,
@@ -500,7 +509,16 @@ assert.ok(
   narrowBatchPrompt.includes('directly importable Markdown/JSON patch block'),
   'narrow large-batch prompt keeps the importable contract'
 );
-assert.match(narrowBatchPrompt, closedJsonFence, 'narrow large-batch prompt keeps a closed json fence');
+assert.ok(!closedJsonFence.test(narrowBatchPrompt), 'narrow large-batch prompt emits zero harvestable ```json example fences');
+assert.ok(
+  narrowBatchPrompt.includes('"commitMessage"') &&
+    narrowBatchPrompt.includes('"patches"') &&
+    narrowBatchPrompt.includes('"action": "modify"') &&
+    narrowBatchPrompt.includes('"action": "create"') &&
+    narrowBatchPrompt.includes('"create" requires "fullContent" — never "content"') &&
+    narrowBatchPrompt.includes('"action": "delete"'),
+  'narrow large-batch prompt keeps complete inline V2 schema rules under 3200-char budget'
+);
 assert.match(
   narrowBatchPrompt,
   /more error\(s\) omitted to preserve prompt budget/,
@@ -978,19 +996,26 @@ assert.ok(
   missingFileRepairPrompt.includes('"create" requires "fullContent" — never "content"'),
   'repair prompt explicitly requires fullContent instead of content for create'
 );
-assert.ok(missingFileRepairPrompt.includes('"action": "create"'), 'repair prompt example includes create');
-assert.ok(missingFileRepairPrompt.includes('"action": "delete"'), 'repair prompt example includes delete');
+assert.ok(missingFileRepairPrompt.includes('"commitMessage"'), 'repair prompt documents commitMessage inline');
+assert.ok(missingFileRepairPrompt.includes('"patches"'), 'repair prompt documents patches inline');
+assert.ok(missingFileRepairPrompt.includes('"action": "modify"'), 'repair prompt documents modify inline');
+assert.ok(missingFileRepairPrompt.includes('"action": "create"'), 'repair prompt documents create inline');
+assert.ok(missingFileRepairPrompt.includes('"action": "delete"'), 'repair prompt documents delete inline');
 
-const schemaFenceMatch = missingFileRepairPrompt.match(/```json\r?\n([\s\S]*?)```/);
-assert.ok(schemaFenceMatch, 'repair prompt contains a json schema example block');
-const parsedExample = parseV2PatchPayloadFromCode(schemaFenceMatch[0]);
-assert.ok(parsedExample, 'repair prompt json schema example is directly parseable by harvester');
-assert.deepEqual(
-  parsedExample.patches.map((p) => p.action).sort(),
-  ['create', 'delete', 'modify'],
-  'repair prompt json example covers modify, create, and delete'
+assert.ok(
+  !closedJsonFence.test(missingFileRepairPrompt),
+  'repair prompt must not emit a harvestable ```json example fence'
 );
-assert.equal(typeof parsedExample.patches.find((p) => p.action === 'create')?.fullContent, 'string');
+assert.equal(
+  parseV2PatchPayloadFromCode(missingFileRepairPrompt),
+  null,
+  'repair prompt itself must not parse as a harvestable V2 patch payload'
+);
+assert.equal(
+  parseV2PatchPayloadFromCode(narrowBatchPrompt),
+  null,
+  'narrow-budget repair prompt must not parse as a harvestable V2 patch payload'
+);
 
 // 10. Actionable .github/workflows/ PAT error diagnostics (message-based and path-based 403/404)
 const githubErrorBuild = await esbuild.build({

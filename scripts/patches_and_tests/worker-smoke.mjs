@@ -485,8 +485,8 @@ async function main() {
     const hasBuildPrompt = selfHealingContent.includes('export function buildSelfHealingPrompt');
     const hasInjectManual = selfHealingContent.includes('export function injectManualRepairPrompt');
     const enforcesManualOnly =
-      selfHealingContent.includes('injectPromptText(prompt, false)') &&
-      !selfHealingContent.includes('injectPromptText(prompt, true)');
+      /\binjectPromptText\s*\(\s*prompt\s*,\s*false\s*(?:,|\))/.test(selfHealingContent) &&
+      !/\binjectPromptText\s*\([^)]*,\s*true\b/.test(selfHealingContent);
 
     // 4. Verify HUD apply/render/DOM enforce manual-only (zero autoSubmit=true, zero Auto-Pilot toggle)
     const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
@@ -496,7 +496,7 @@ async function main() {
     const renderUsesManualRepair =
       hudRenderContent.includes('injectManualRepairPrompt') &&
       !stripComments(hudRenderContent).includes('autoSubmit = true') &&
-      !stripComments(hudRenderContent).includes('injectPromptText(');
+      !/\binjectPromptText\s*\([^)]*,\s*true\b/.test(stripComments(hudRenderContent));
     const domNoAutoPilotToggle = !stripComments(hudDomTreeContent).includes('autoPilotCheck');
 
     // 5. Verify root userscript bundle parity for manual repair contracts

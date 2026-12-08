@@ -297,7 +297,9 @@ const {
   fifoQueue,
   runPatchQueue,
   coalescePatchesIntoBatch,
+  formatBatchCommitMessage,
   buildBatchFormulaPrompt,
+  buildNextBatchPrompt,
   MAX_QUEUED_PATCHES,
   partitionQueueForHolisticCheck,
   parseV2PatchPayloadFromCode,
@@ -655,9 +657,78 @@ const {
   assert.ok(formula.includes('exactly ONE ```json block'), 'the formula caps output to one JSON block');
   assert.ok(formula.includes('at most ONCE'), 'the formula forbids duplicate file entries');
   assert.ok(formula.includes('NEVER use placeholders'), 'the formula repeats the placeholder ban');
-  assert.ok(
+  assert.equal(
     formula.includes('without reordering union types'),
+    true,
     'the formula protects unchanged function and union type signatures'
+  );
+
+  // Batch commit message deduplication of repeated leading "batch: " prefixes
+  if (typeof formatBatchCommitMessage === 'function') {
+    assert.equal(
+      formatBatchCommitMessage(['batch: feat: a', 'batch: batch: feat: b', 'BATCH: feat: a'], 2),
+      'batch: feat: a | feat: b',
+      'formatBatchCommitMessage strips repeated batch: prefixes and deduplicates FIFO messages'
+    );
+  }
+  const prefixedA = makeBatchPatch('pref-a', 'src/a.ts', 'batch: feat: a');
+  const prefixedB = makeBatchPatch('pref-b', 'src/b.ts', 'batch: batch: feat: b');
+  const coalescedPrefixed = coalescePatchesIntoBatch([prefixedB, prefixedA]);
+  assert.equal(
+    coalescedPrefixed.commitMessage,
+    'batch: feat: a | feat: b',
+    'coalescePatchesIntoBatch never produces "batch: batch: ..."'
+  );
+  const partitionedPrefixed = partitionQueueForHolisticCheck([prefixedB, prefixedA]);
+  assert.equal(
+    partitionedPrefixed.validBatch.commitMessage,
+    'batch: feat: a | feat: b',
+    'partitionQueueForHolisticCheck never produces "batch: batch: ..."'
+  );
+
+  // Live targetHeadOid preference in buildBatchFormulaPrompt & buildNextBatchPrompt
+  const targetFormula = buildBatchFormulaPrompt(
+    {
+      owner: 'owner',
+      repo: 'repo',
+      branch: 'main',
+      targetBranch: '8_12',
+      includePaths: ['src/'],
+    },
+    {
+      headOid: '1111111890abcdef1234567890abcdef12345678',
+      targetHeadOid: '9999999890abcdef1234567890abcdef12345678',
+      targetHeadBranch: '8_12',
+    }
+  );
+  assert.ok(
+    targetFormula.includes('owner/repo@8_12 (base headOid: 9999999)'),
+    'buildBatchFormulaPrompt prefers live state.targetHeadOid when targetHeadBranch matches targetBranch'
+  );
+
+  assert.equal(
+    buildNextBatchPrompt(
+      { owner: 'owner', repo: 'repo', branch: 'main', targetBranch: '8_12' },
+      {
+        headOid: '1111111890abcdef1234567890abcdef12345678',
+        targetHeadOid: '9999999890abcdef1234567890abcdef12345678',
+        targetHeadBranch: '8_12',
+      }
+    ),
+    'Next batch — targeting owner/repo@8_12 (base headOid: 9999999)',
+    'buildNextBatchPrompt uses live targetHeadOid on matching targetBranch'
+  );
+  assert.equal(
+    buildNextBatchPrompt(
+      { repo: 'owner/repo', branch: 'main', targetBranch: '' },
+      {
+        headOid: '1111111890abcdef1234567890abcdef12345678',
+        targetHeadOid: '9999999890abcdef1234567890abcdef12345678',
+        targetHeadBranch: '8_12',
+      }
+    ),
+    'Next batch — targeting owner/repo@main (base headOid: 1111111)',
+    'buildNextBatchPrompt falls back cleanly to source headOid when targeting base branch'
   );
 
 
@@ -861,6 +932,158 @@ const {
     2,
     'renders inline check buttons for both valid create repair patches'
   );
+
+  // 12. User-authored turns (Gemini user-query + AI Studio ms-chat-turn[data-turn-role="User"] / .user-prompt-container) are NEVER harvested
+  const userTurnEnv = mountHarvester(startDomHarvester);
+  const appendBlockInto = (parent, tagName, codeText) => {
+    const block = userTurnEnv.document.createElement(tagName);
+    const header = userTurnEnv.document.createElement('div');
+    header.className = 'code-header';
+    const pre = userTurnEnv.document.createElement('pre');
+    const code = userTurnEnv.document.createElement('code');
+    code.textContent = codeText;
+    pre.appendChild(code);
+    block.appendChild(header);
+    block.appendChild(pre);
+    parent.appendChild(block);
+    return { block, header, pre, code };
+  };
+
+  const geminiUserQuery = userTurnEnv.document.createElement('user-query');
+  userTurnEnv.document.body.appendChild(geminiUserQuery);
+  appendBlockInto(geminiUserQuery, 'code-block', payloadJson({ commitMessage: 'user: gemini', pathName: 'src/userGemini.ts' }));
+
+  const aiStudioUserTurn = userTurnEnv.document.createElement('ms-chat-turn');
+  aiStudioUserTurn.setAttribute('data-turn-role', 'User');
+  userTurnEnv.document.body.appendChild(aiStudioUserTurn);
+  appendBlockInto(aiStudioUserTurn, 'ms-code-block', payloadJson({ commitMessage: 'user: aistudio turn', pathName: 'src/userAiStudio.ts' }));
+
+  const aiStudioPromptBox = userTurnEnv.document.createElement('div');
+  aiStudioPromptBox.className = 'user-prompt-container';
+  userTurnEnv.document.body.appendChild(aiStudioPromptBox);
+  appendBlockInto(aiStudioPromptBox, 'ms-code-block', payloadJson({ commitMessage: 'user: prompt container', pathName: 'src/userPromptBox.ts' }));
+
+  userTurnEnv.observer.callback();
+  assert.equal(userTurnEnv.harvested.length, 0, 'code blocks inside Gemini/AI Studio user turns must never be harvested');
+  assert.equal(userTurnEnv.document.querySelectorAll('.ggb-inline-btn').length, 0, 'user-authored code blocks receive zero inline buttons');
+
+  // 13. #solve repair prompt turn container is NEVER harvested, while a sibling assistant turn IS harvested
+  const repairTurnEnv = mountHarvester(startDomHarvester);
+  const repairTurn = repairTurnEnv.document.createElement('ms-chat-turn');
+  const repairHeader = repairTurnEnv.document.createElement('p');
+  repairHeader.textContent = '#solve Linter & Preflight Repair Prompt (Repair #1)';
+  repairTurn.appendChild(repairHeader);
+  const repairBlock = repairTurnEnv.document.createElement('ms-code-block');
+  const repairBlockHeader = repairTurnEnv.document.createElement('div');
+  repairBlockHeader.className = 'code-header';
+  const repairPre = repairTurnEnv.document.createElement('pre');
+  const repairCode = repairTurnEnv.document.createElement('code');
+  repairCode.textContent = payloadJson({ commitMessage: 'repair: embedded snippet', pathName: 'src/fromRepair.ts' });
+  repairPre.appendChild(repairCode);
+  repairBlock.appendChild(repairBlockHeader);
+  repairBlock.appendChild(repairPre);
+  repairTurn.appendChild(repairBlock);
+  repairTurnEnv.document.body.appendChild(repairTurn);
+
+  const assistantTurn = repairTurnEnv.document.createElement('ms-chat-turn');
+  assistantTurn.setAttribute('data-turn-role', 'Model');
+  const assistantBlock = repairTurnEnv.document.createElement('ms-code-block');
+  const assistantHeader = repairTurnEnv.document.createElement('div');
+  assistantHeader.className = 'code-header';
+  const assistantPre = repairTurnEnv.document.createElement('pre');
+  const assistantCode = repairTurnEnv.document.createElement('code');
+  assistantCode.textContent = payloadJson({ commitMessage: 'fix: real assistant patch', pathName: 'src/realAssistant.ts' });
+  assistantPre.appendChild(assistantCode);
+  assistantBlock.appendChild(assistantHeader);
+  assistantBlock.appendChild(assistantPre);
+  assistantTurn.appendChild(assistantBlock);
+  repairTurnEnv.document.body.appendChild(assistantTurn);
+
+  repairTurnEnv.observer.callback();
+  assert.equal(repairTurnEnv.harvested.length, 1, 'harvests only the assistant turn and skips the #solve repair prompt turn');
+  assert.equal(repairTurnEnv.harvested[0].payload.patches[0].path, 'src/realAssistant.ts');
+  assert.equal(repairTurn.querySelectorAll('.ggb-inline-btn').length, 0, 'repair turn receives zero inline buttons');
+  assert.equal(assistantTurn.querySelectorAll('.ggb-inline-btn').length, 2, 'assistant turn receives both apply and check buttons');
+
+  // 14. Canonical V2 example payload is rejected while a legitimate real edit to src/example.ts IS harvested
+  const canonicalEnv = mountHarvester(startDomHarvester);
+  addCodeBlock(
+    canonicalEnv.document,
+    JSON.stringify({
+      commitMessage: 'feat: describe the change',
+      patches: [
+        { path: 'src/example.ts', action: 'modify', blocks: [{ search: 'export const oldValue = 1;', replace: 'export const newValue = 2;' }] },
+        { path: 'src/new-file.ts', action: 'create', fullContent: 'export const helper = () => true;\n' },
+        { path: 'src/obsolete.ts', action: 'delete' },
+      ],
+    })
+  );
+  addCodeBlock(
+    canonicalEnv.document,
+    JSON.stringify({
+      commitMessage: 'fix: update real src/example.ts logic',
+      patches: [
+        { path: 'src/example.ts', action: 'modify', blocks: [{ search: 'export function realHandler() { return 1; }', replace: 'export function realHandler() { return 2; }' }] },
+      ],
+    })
+  );
+  canonicalEnv.observer.callback();
+  assert.equal(canonicalEnv.harvested.length, 1, 'rejects canonical V2 example payload while harvesting real edit to src/example.ts');
+  assert.equal(canonicalEnv.harvested[0].commitMessage, 'fix: update real src/example.ts logic');
+
+  // 15. SPA header re-render recovery: stripping .code-header buttons on a processed ms-code-block re-attaches both buttons with zero duplicate queue entries
+  const reattachEnv = mountHarvester(startDomHarvester);
+  const spaBlock = reattachEnv.document.createElement('ms-code-block');
+  const spaHeader = reattachEnv.document.createElement('div');
+  spaHeader.className = 'code-header';
+  const spaPre = reattachEnv.document.createElement('pre');
+  const spaCode = reattachEnv.document.createElement('code');
+  spaCode.textContent = payloadJson({ commitMessage: 'feat: spa recovery', pathName: 'src/spaRecovery.ts' });
+  spaPre.appendChild(spaCode);
+  spaBlock.appendChild(spaHeader);
+  spaBlock.appendChild(spaPre);
+  reattachEnv.document.body.appendChild(spaBlock);
+
+  reattachEnv.observer.callback();
+  assert.equal(reattachEnv.harvested.length, 1, 'initial SPA block harvests once');
+  assert.equal(spaBlock.getAttribute('data-ggh-processed'), 'true');
+  assert.equal(spaBlock.querySelectorAll('.ggb-inline-btn').length, 2, 'initial SPA block has apply + check buttons');
+
+  // Simulate Angular/Material header re-render stripping inline buttons while keeping processed wrapper
+  spaHeader.children = [];
+  assert.equal(spaBlock.querySelectorAll('.ggb-inline-btn').length, 0, 'simulated SPA re-render stripped buttons');
+
+  reattachEnv.observer.rescan();
+  assert.equal(
+    spaBlock.querySelectorAll('.ggb-inline-btn:not(.ggb-inline-check-btn)').length,
+    1,
+    'rescan re-attaches apply button after SPA header re-render'
+  );
+  assert.equal(
+    spaBlock.querySelectorAll('.ggb-inline-check-btn').length,
+    1,
+    'rescan re-attaches check button after SPA header re-render'
+  );
+  assert.equal(reattachEnv.harvested.length, 1, 're-attaching stripped buttons must NOT duplicate queue entries');
+
+  // 16. Virtualized DOM recycle: replacing code.textContent inside a processed ms-code-block re-attaches buttons and harvests the new patch once
+  spaHeader.children = [];
+  spaCode.textContent = payloadJson({ commitMessage: 'feat: recycled virtualized patch', pathName: 'src/recycled.ts' });
+  reattachEnv.observer.rescan();
+  assert.equal(reattachEnv.harvested.length, 2, 'recycled processed ms-code-block harvests new patch once');
+  assert.equal(reattachEnv.harvested[1].payload.patches[0].path, 'src/recycled.ts');
+  assert.equal(
+    spaBlock.querySelectorAll('.ggb-inline-btn:not(.ggb-inline-check-btn)').length,
+    1,
+    'recycled block has exactly one apply button'
+  );
+  assert.equal(
+    spaBlock.querySelectorAll('.ggb-inline-check-btn').length,
+    1,
+    'recycled block has exactly one check button'
+  );
+  reattachEnv.observer.rescan();
+  assert.equal(reattachEnv.harvested.length, 2, 'repeated rescan after virtualized recycle does not duplicate harvest');
 }
 
 console.log(

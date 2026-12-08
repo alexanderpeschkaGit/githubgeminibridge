@@ -282,6 +282,15 @@ export const HUD_STYLES = `
   .hud-status-box.success { background: #064e3b; color: #6ee7b7; border-color: #059669; }
   .hud-status-box.error { background: #7f1d1d; color: #fca5a5; border-color: #dc2626; }
   .hud-status-box.idle { background: #1e293b; color: #94a3b8; border-color: #334155; }
+  .hud-next-batch-btn {
+    margin-top: 8px; padding: 5px 10px; font-size: 11px; border-color: #10b981; color: #a7f3d0; background: rgba(6, 78, 59, 0.65);
+  }
+  .hud-next-batch-btn:hover:not(:disabled) { background: #047857; color: #ffffff; }
+  .hud-wrong-repo-warning {
+    margin-top: 8px; padding: 6px 8px; border-radius: 6px; font-size: 11px; line-height: 1.35;
+    background: #78350f; color: #fde68a; border: 1px solid #d97706;
+  }
+  .hud-repair-btn-caution { border-color: #d97706; color: #fde68a; }
   .hud-toggle-label {
     display: flex; align-items: center; gap: 8px; cursor: pointer;
     font-size: 12px; font-weight: 600; color: #cbd5e1;
