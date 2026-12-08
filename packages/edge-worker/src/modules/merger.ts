@@ -10,6 +10,14 @@
 import type { WorkerMergeRequest, WorkerMergeResponse } from '../types';
 import { parseRepoOwner, classifyGitHubError } from '../utils/github';
 import {
+  SAFE_REPO_SEGMENT_PATTERN,
+  normalizeBranchName,
+  isValidBranchName,
+  encodeBranchPath,
+  buildGithubRestHeaders,
+  extractGithubApiMessage,
+} from '../utils/githubRest';
+import {
   executeDirectSquashFallback,
   isPullRequestPermissionError,
   type DirectSquashCompareMeta,
@@ -36,29 +44,7 @@ interface GitHubPullSummary {
   html_url?: unknown;
 }
 
-const INVALID_BRANCH_PATTERN = /(?:^\/|\/$|\/\/|\.\.|[\s~^:?*[\]\\]|\u0000)/;
-const SAFE_REPO_SEGMENT_PATTERN = /^[a-zA-Z0-9._-]+$/;
-
-export function normalizeMergeBranch(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  return raw.trim().replace(/^refs\/heads\//, '').trim();
-}
-
-function isValidBranchName(branch: string): boolean {
-  if (!branch || branch.length > 255) return false;
-  if (INVALID_BRANCH_PATTERN.test(branch)) return false;
-  for (let i = 0; i < branch.length; i++) {
-    if (branch.charCodeAt(i) < 32 || branch.charCodeAt(i) === 127) return false;
-  }
-  return true;
-}
-
-function encodeBranchPath(branch: string): string {
-  return branch
-    .split('/')
-    .map((segment) => encodeURIComponent(segment))
-    .join('/');
-}
+export const normalizeMergeBranch = normalizeBranchName;
 
 function normalizeAuditPath(rawPath: string): string {
   return rawPath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
@@ -89,38 +75,6 @@ export function findForbiddenMergeFiles(
   }
 
   return forbidden;
-}
-
-function buildGithubHeaders(githubToken: string, includeJsonBody = false): Record<string, string> {
-  const headers: Record<string, string> = {
-    'User-Agent': 'Cloudflare-Worker-gemini-git-bridge',
-    'Authorization': `Bearer ${githubToken}`,
-    'Accept': 'application/vnd.github+json',
-    'X-GitHub-Api-Version': '2022-11-28',
-  };
-  if (includeJsonBody) {
-    headers['Content-Type'] = 'application/json';
-  }
-  return headers;
-}
-
-function extractApiMessage(bodyText: string): string {
-  if (!bodyText) return '';
-  try {
-    const parsed = JSON.parse(bodyText) as { message?: unknown; errors?: Array<{ message?: unknown }> };
-    const main = typeof parsed?.message === 'string' ? parsed.message.trim() : '';
-    const extra = Array.isArray(parsed?.errors)
-      ? parsed.errors
-          .map((e) => (typeof e?.message === 'string' ? e.message.trim() : ''))
-          .filter(Boolean)
-          .join('; ')
-      : '';
-    if (main && extra) return `${main} (${extra})`;
-    if (main) return main;
-  } catch {
-    // Plain text body fallback
-  }
-  return bodyText.slice(0, 240).trim();
 }
 
 async function deleteBranchRef(
@@ -164,7 +118,7 @@ async function findOpenPullRequest(
   const res = await fetch(listUrl, { method: 'GET', headers });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new PullRequestApiError(res.status, extractApiMessage(text) || res.statusText, 'list pulls');
+    throw new PullRequestApiError(res.status, extractGithubApiMessage(text) || res.statusText, 'list pulls');
   }
   const data = (await res.json().catch(() => null)) as unknown;
   if (!Array.isArray(data)) return null;
@@ -233,8 +187,8 @@ export async function handleMergeRequest(
 
   const repoSlug = `${owner}/${repo}`;
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  const readHeaders = buildGithubHeaders(githubToken, false);
-  const writeHeaders = buildGithubHeaders(githubToken, true);
+  const readHeaders = buildGithubRestHeaders(githubToken, false);
+  const writeHeaders = buildGithubRestHeaders(githubToken, true);
 
   try {
     // 1. Compare baseBranch...targetBranch
@@ -249,7 +203,7 @@ export async function handleMergeRequest(
           errorMessage: `Could not compare "${baseBranch}...${targetBranch}" in ${repoSlug} (branch or repository not found).`,
         };
       }
-      const detail = extractApiMessage(errBody) || compareRes.statusText;
+      const detail = extractGithubApiMessage(errBody) || compareRes.statusText;
       const classified = classifyGitHubError(
         new Error(`GitHub REST compare HTTP error ${compareRes.status}: ${detail}`),
         { repo: repoSlug, branch: targetBranch }
@@ -344,7 +298,7 @@ export async function handleMergeRequest(
           compareMeta,
           prErrorMessage: classified.message,
           encodeBranchPath,
-          extractApiMessage,
+          extractApiMessage: extractGithubApiMessage,
           deleteBranchRef,
         });
       }
@@ -382,12 +336,12 @@ export async function handleMergeRequest(
           return {
             status: 'ERROR',
             changedFileCount,
-            errorMessage: `Failed to create Pull Request for "${targetBranch}" -> "${baseBranch}": ${extractApiMessage(errBody) || createRes.statusText}`,
+            errorMessage: `Failed to create Pull Request for "${targetBranch}" -> "${baseBranch}": ${extractGithubApiMessage(errBody) || createRes.statusText}`,
           };
         }
       } else {
         const errBody = await createRes.text().catch(() => '');
-        const detail = extractApiMessage(errBody) || createRes.statusText;
+        const detail = extractGithubApiMessage(errBody) || createRes.statusText;
         const classified = classifyGitHubError(
           new Error(`GitHub REST create PR HTTP error ${createRes.status}: ${detail}`),
           { repo: repoSlug, branch: baseBranch, operation: 'pull_request' }
@@ -406,7 +360,7 @@ export async function handleMergeRequest(
             compareMeta,
             prErrorMessage: classified.message,
             encodeBranchPath,
-            extractApiMessage,
+            extractApiMessage: extractGithubApiMessage,
             deleteBranchRef,
           });
         }
@@ -442,7 +396,7 @@ export async function handleMergeRequest(
 
     if (mergeRes.status === 405 || mergeRes.status === 409) {
       const errBody = await mergeRes.text().catch(() => '');
-      const detail = extractApiMessage(errBody) || 'Pull Request is not mergeable or has conflicts.';
+      const detail = extractGithubApiMessage(errBody) || 'Pull Request is not mergeable or has conflicts.';
       return {
         status: 'GIT_CONFLICT',
         pullRequestNumber: pr.number,
@@ -454,7 +408,7 @@ export async function handleMergeRequest(
 
     if (!mergeRes.ok) {
       const errBody = await mergeRes.text().catch(() => '');
-      const detail = extractApiMessage(errBody) || mergeRes.statusText;
+      const detail = extractGithubApiMessage(errBody) || mergeRes.statusText;
       const classified = classifyGitHubError(
         new Error(`GitHub REST merge PR HTTP error ${mergeRes.status}: ${detail}`),
         { repo: repoSlug, branch: baseBranch, operation: 'pull_request' }

@@ -21,77 +21,22 @@ import {
   isAuthFailureBody,
   isWorkflowAuthFailure,
 } from '../utils/githubError';
+import {
+  SAFE_REPO_SEGMENT_PATTERN,
+  normalizeBranchName,
+  isValidBranchName,
+  encodeBranchPath,
+  buildGithubRestHeaders,
+  extractGithubApiMessage,
+} from '../utils/githubRest';
 
 const OID_REGEX = /^[0-9a-f]{40}$/i;
-const INVALID_BRANCH_PATTERN = /(?:^\/|\/$|\/\/|\.\.|[\s~^:?*[\]\\]|\u0000)/;
-const SAFE_REPO_SEGMENT_PATTERN = /^[a-zA-Z0-9._-]+$/;
 
-export function normalizeHistoryBranch(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  return raw.trim().replace(/^refs\/heads\//, '').trim();
-}
-
-function isValidBranchName(branch: string): boolean {
-  if (!branch || branch.length > 255) return false;
-  if (INVALID_BRANCH_PATTERN.test(branch)) return false;
-  for (let i = 0; i < branch.length; i++) {
-    if (branch.charCodeAt(i) < 32 || branch.charCodeAt(i) === 127) return false;
-  }
-  return true;
-}
-
-function encodeBranchPath(branch: string): string {
-  return branch
-    .split('/')
-    .map((segment) => encodeURIComponent(segment))
-    .join('/');
-}
-
-function buildGithubHeaders(githubToken: string, includeJsonBody = false): Record<string, string> {
-  const headers: Record<string, string> = {
-    'User-Agent': 'Cloudflare-Worker-gemini-git-bridge',
-    'Authorization': `Bearer ${githubToken}`,
-    'Accept': 'application/vnd.github+json',
-    'X-GitHub-Api-Version': '2022-11-28',
-  };
-  if (includeJsonBody) {
-    headers['Content-Type'] = 'application/json';
-  }
-  return headers;
-}
-
-function extractApiMessage(bodyText: string): string {
-  if (!bodyText) return '';
-  try {
-    const parsed = JSON.parse(bodyText) as {
-      message?: unknown;
-      errors?: Array<{ message?: unknown }>;
-    };
-    const main = typeof parsed?.message === 'string' ? parsed.message.trim() : '';
-    const extra = Array.isArray(parsed?.errors)
-      ? parsed.errors
-          .map((e) => (typeof e?.message === 'string' ? e.message.trim() : ''))
-          .filter(Boolean)
-          .join('; ')
-      : '';
-    if (main && extra) return `${main} (${extra})`;
-    if (main) return main;
-  } catch {
-    // Plain-text fallback
-  }
-  return bodyText.slice(0, 240).trim();
-}
+export const normalizeHistoryBranch = normalizeBranchName;
 
 function isAuthOrRateLimitDetail(status: number, detail: string): boolean {
-  const lower = detail.toLowerCase();
   if (status === 401) return true;
-  if (isRateLimitBody(detail) || isAuthFailureBody(detail) || isWorkflowAuthFailure(detail)) {
-    return true;
-  }
-  if (lower.includes('resource not accessible by integration')) {
-    return true;
-  }
-  return false;
+  return isRateLimitBody(detail) || isAuthFailureBody(detail) || isWorkflowAuthFailure(detail);
 }
 
 function shouldFallbackToForwardCommit(status: number, detail: string): boolean {
@@ -135,7 +80,7 @@ async function fetchLiveBranchRefOid(
     return {
       ok: false,
       status: res.status,
-      detail: extractApiMessage(bodyText) || res.statusText,
+      detail: extractGithubApiMessage(bodyText) || res.statusText,
     };
   }
   const data = (await res.json().catch(() => null)) as { object?: { sha?: unknown } } | null;
@@ -218,8 +163,8 @@ export async function handleHistoryRequest(
 
   const repoSlug = `${owner}/${repo}`;
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  const readHeaders = buildGithubHeaders(githubToken, false);
-  const writeHeaders = buildGithubHeaders(githubToken, true);
+  const readHeaders = buildGithubRestHeaders(githubToken, false);
+  const writeHeaders = buildGithubRestHeaders(githubToken, true);
   const refUpdateUrl = `${repoApiBase}/git/refs/heads/${encodeBranchPath(branch)}`;
 
   try {
@@ -283,7 +228,7 @@ export async function handleHistoryRequest(
     }
 
     const primaryErrBody = await primaryRes.text().catch(() => '');
-    const primaryDetail = extractApiMessage(primaryErrBody) || primaryRes.statusText;
+    const primaryDetail = extractGithubApiMessage(primaryErrBody) || primaryRes.statusText;
 
     if (!shouldFallbackToForwardCommit(primaryRes.status, primaryDetail)) {
       const classified = classifyGitHubError(
@@ -306,7 +251,7 @@ export async function handleHistoryRequest(
     });
     if (!targetCommitRes.ok) {
       const errBody = await targetCommitRes.text().catch(() => '');
-      const detail = extractApiMessage(errBody) || targetCommitRes.statusText;
+      const detail = extractGithubApiMessage(errBody) || targetCommitRes.statusText;
       return {
         status: 'ERROR',
         branch,
@@ -350,7 +295,7 @@ export async function handleHistoryRequest(
 
     if (!createCommitRes.ok) {
       const errBody = await createCommitRes.text().catch(() => '');
-      const detail = extractApiMessage(errBody) || createCommitRes.statusText;
+      const detail = extractGithubApiMessage(errBody) || createCommitRes.statusText;
       const classified = classifyGitHubError(
         new Error(`GitHub REST create commit HTTP error ${createCommitRes.status}: ${detail}`),
         { repo: repoSlug, branch }
@@ -406,7 +351,7 @@ export async function handleHistoryRequest(
     }
 
     const ffErrBody = await ffRes.text().catch(() => '');
-    const ffDetail = extractApiMessage(ffErrBody) || ffRes.statusText;
+    const ffDetail = extractGithubApiMessage(ffErrBody) || ffRes.statusText;
 
     if (ffRes.status === 422 && /not a fast forward/i.test(ffDetail)) {
       const latestCheck = await fetchLiveBranchRefOid(repoApiBase, branch, readHeaders);
@@ -423,10 +368,7 @@ export async function handleHistoryRequest(
     }
 
     if (
-      (ffRes.status === 403 &&
-        !isRateLimitBody(ffDetail) &&
-        !isAuthFailureBody(ffDetail) &&
-        !isWorkflowAuthFailure(ffDetail)) ||
+      (ffRes.status === 403 && !isAuthOrRateLimitDetail(ffRes.status, ffDetail)) ||
       (ffRes.status === 422 && /protect|rule|pull request|required status/i.test(ffDetail))
     ) {
       return {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Automates: PR (branch -> main) -> sanity check -> Squash & Merge -> watch CI -> verify live /health.
-// Usage: node scripts/merge-release.mjs <branch> [--title "..."] [--bump patch|minor|major|none] [--base main] [--dry-run] [--redeploy]
-//   --bump      : append [patch], [minor], [major], or [no-bump] to PR & squash commit title
+// Usage: node scripts/merge-release.mjs <branch> [--title "..."] [--bump auto|patch|minor|major|none] [--base main] [--dry-run] [--redeploy]
+//   --bump      : auto (default) or replace/append [patch], [minor], [major], or [no-bump] on PR & squash commit title
 //   --dry-run   : only preflight + sanity check, no PR / merge
 //   --redeploy  : skip PR/merge, dispatch workflow (bump=none) on main, watch, verify (use after fixing the CF token)
 // Exit codes: 0 ok | 1 preflight/sanity failed | 2 CI failed | 3 live version mismatch

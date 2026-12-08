@@ -83,7 +83,7 @@ const RATE_LIMIT_PATTERN =
   /rate limit|secondary rate limit|abuse detection|HTTP error 429/i;
 
 const AUTH_FORBIDDEN_PATTERN =
-  /Bad credentials|Resource not accessible by personal access token|INSUFFICIENT_SCOPES|requires one of the following scopes|must have push access|write access to repository not granted|without [`'"]?workflow[`'"]? scope|refusing to allow[^\n]*workflow|workflows?:?\s*read and write|HTTP error 401|HTTP error 403/i;
+  /Bad credentials|Resource not accessible by (?:personal access token|integration)|INSUFFICIENT_SCOPES|requires one of the following scopes|must have push access|write access to repository not granted|without [`'"]?workflow[`'"]? scope|refusing to allow[^\n]*workflow|workflows?:?\s*read and write|HTTP error 401|HTTP error 403/i;
 
 const WORKFLOW_PATH_PATTERN = /(?:^|\/)\.github\/workflows\//i;
 

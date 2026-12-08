@@ -537,6 +537,14 @@ try {
     assert.match(workflowRes.errorMessage, /Workflows: Read and write/i);
     assert.doesNotMatch(workflowRes.errorMessage, /branch protection/i);
 
+    setupDirectSquashPatch403({ message: 'Resource not accessible by integration' });
+    const integrationRes = await handleMergeRequest(
+      { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/integration-403' },
+      'gh-token'
+    );
+    assert.equal(integrationRes.status, 'ERROR');
+    assert.doesNotMatch(integrationRes.errorMessage, /branch protection/i);
+
     setupDirectSquashPatch403({ message: 'Protected branch update failed for refs/heads/main' });
     const protectedRes = await handleMergeRequest(
       { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/protected' },

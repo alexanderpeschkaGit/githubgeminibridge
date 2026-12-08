@@ -272,6 +272,16 @@ function makeJsonResponse(status, body) {
     assert.match(ffWorkflowScope.errorMessage, /Workflows: Read and write/i);
     assert.doesNotMatch(ffWorkflowScope.errorMessage, /branch protection/i);
 
+    mockFallbackFastForward403({ message: 'Resource not accessible by integration' });
+    const ffIntegration = await handleHistoryRequest(
+      { repo: 'octo/repo', branch: 'main', direction: 'undo', expectedHeadOid: OID_B, targetOid: OID_A },
+      'tok'
+    );
+    assert.equal(ffIntegration.status, 'ERROR');
+    assert.equal(ffIntegration.errorCode, 'AUTH_FORBIDDEN');
+    assert.equal(ffIntegration.retryable, false);
+    assert.doesNotMatch(ffIntegration.errorMessage, /branch protection/i);
+
     mockFallbackFastForward403({ message: 'Protected branch update failed for refs/heads/main' });
     const ffProtected = await handleHistoryRequest(
       { repo: 'octo/repo', branch: 'main', direction: 'undo', expectedHeadOid: OID_B, targetOid: OID_A },

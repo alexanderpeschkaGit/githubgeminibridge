@@ -20,9 +20,13 @@ import type {
   WorkflowRunSummary,
 } from '../types';
 import { parseRepoOwner } from '../utils/github';
+import {
+  SAFE_REPO_SEGMENT_PATTERN,
+  normalizeBranchName,
+  isValidBranchName,
+  buildGithubRestHeaders,
+} from '../utils/githubRest';
 
-const SAFE_REPO_SEGMENT_PATTERN = /^[a-zA-Z0-9._-]+$/;
-const INVALID_BRANCH_PATTERN = /(?:^\/|\/$|\/\/|\.\.|[\s~^:?*[\]\\]|\u0000)/;
 const SAFE_WORKFLOW_FILE_PATTERN = /^[a-zA-Z0-9._-]+\.ya?ml$/;
 const SAFE_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
 const DEFAULT_BRANCH = 'main';
@@ -47,27 +51,6 @@ interface RawWorkflowJob {
   name?: unknown;
   conclusion?: unknown;
   steps?: RawWorkflowJobStep[];
-}
-
-function isValidBranchName(branch: string): boolean {
-  if (!branch || branch.length > 255) return false;
-  if (INVALID_BRANCH_PATTERN.test(branch)) return false;
-  for (let i = 0; i < branch.length; i++) {
-    if (branch.charCodeAt(i) < 32 || branch.charCodeAt(i) === 127) return false;
-  }
-  return true;
-}
-
-function buildGithubHeaders(githubToken?: string): Record<string, string> {
-  const headers: Record<string, string> = {
-    'User-Agent': 'Cloudflare-Worker-gemini-git-bridge',
-    'Accept': 'application/vnd.github+json',
-    'X-GitHub-Api-Version': '2022-11-28',
-  };
-  if (githubToken) {
-    headers['Authorization'] = `Bearer ${githubToken}`;
-  }
-  return headers;
 }
 
 function sanitizeGithubHtmlUrl(rawUrl: unknown): string {
@@ -195,7 +178,7 @@ export async function handleReleaseStatusRequest(
 
   const branch =
     typeof req.branch === 'string' && req.branch.trim()
-      ? req.branch.trim().replace(/^refs\/heads\//, '').trim()
+      ? normalizeBranchName(req.branch)
       : DEFAULT_BRANCH;
   if (!isValidBranchName(branch)) {
     return { status: 'ERROR', workerVersion, errorMessage: 'Invalid branch name.' };
@@ -220,13 +203,13 @@ export async function handleReleaseStatusRequest(
     `?branch=${encodeURIComponent(branch)}&per_page=8`;
 
   try {
-    let activeHeaders = buildGithubHeaders(githubToken);
+    let activeHeaders = buildGithubRestHeaders(githubToken);
     let actionsAccess: 'ok' | 'public_fallback' | 'unavailable' = 'ok';
 
     let res = await fetch(runsUrl, { method: 'GET', headers: activeHeaders });
     if (res.status === 403 && githubToken) {
       // Fine-grained PAT without Actions: Read — retry unauthenticated for public repos
-      const publicHeaders = buildGithubHeaders();
+      const publicHeaders = buildGithubRestHeaders();
       const publicRes = await fetch(runsUrl, { method: 'GET', headers: publicHeaders });
       if (publicRes.ok) {
         res = publicRes;
