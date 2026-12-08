@@ -374,6 +374,27 @@ async function mount(checkResult, extraDeps = {}) {
       'stale CDN version must not downgrade .has-update tooltip'
     );
     assert.equal(dismissCase.dom.updateBanner.style.display, 'none');
+
+    // 7d. Same-version notifyPublishedVersion with a commitSha upgrades an active /main/ Install URL in-place
+    const TEST_SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+    const shaUpgradeCase = await mount(
+      { currentVersion: '3.1.16', latestVersion: '3.2.0', hasUpdate: true },
+      {
+        getRunningVersion: () => '3.1.16',
+        getLastVersion: () => '3.1.16',
+        getCachedLatest: () => '',
+        setCachedLatest: () => {},
+        getCachedLatestSha: () => '',
+        setCachedLatestSha: () => {},
+      }
+    );
+    shaUpgradeCase.handle.notifyPublishedVersion('3.2.0', TEST_SHA);
+    shaUpgradeCase.dom.updateBannerBtn.fire('click');
+    assert.deepEqual(opened.at(-1), [
+      `https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/${TEST_SHA}/gemini-bridge.user.js?v=3.2.0`,
+      '_blank',
+      'noopener',
+    ]);
   } finally {
     if (prevDocument === undefined) {
       delete globalThis.document;

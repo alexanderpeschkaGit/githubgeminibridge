@@ -415,6 +415,38 @@ try {
     assert.equal(explicitNoBump.shouldStopPolling, true);
     assert.match(explicitNoBump.summaryMessage, /no version bump/);
 
+    // 6e. Live Worker ahead of lagging CDN HUD must NOT show green checkmark on stale HUD
+    const idleWorkerAhead = evaluateDeployProgress({
+      ciRun: { id: 6, status: 'completed', conclusion: 'success', headSha: SQUASH_SHA, htmlUrl: 'https://github.com/a/b/actions/runs/6' },
+      actionsAccess: 'ok',
+      liveWorkerVersion: '3.2.0',
+      publishedScriptVersion: '3.1.16',
+      runningScriptVersion: '3.1.16',
+      baselineWorkerVersion: '',
+      baselineScriptVersion: '',
+      mergeCommitOid: '',
+      watching: false,
+    });
+    assert.equal(idleWorkerAhead.workerBadgeText, 'Worker: v3.2.0 ✓');
+    assert.equal(idleWorkerAhead.workerBadgeTone, 'success');
+    assert.equal(idleWorkerAhead.hudBadgeText, 'HUD: v3.1.16 (behind)');
+    assert.equal(idleWorkerAhead.hudBadgeTone, 'warn');
+    assert.match(idleWorkerAhead.summaryMessage, /Worker v3\.2\.0 is live.*still v3\.1\.16/i);
+
+    const watchingWorkerAhead = evaluateDeployProgress({
+      ciRun: { id: 6, status: 'completed', conclusion: 'success', headSha: SQUASH_SHA, htmlUrl: 'https://github.com/a/b/actions/runs/6' },
+      actionsAccess: 'ok',
+      liveWorkerVersion: '3.2.0',
+      publishedScriptVersion: '3.1.16',
+      runningScriptVersion: '3.1.16',
+      baselineWorkerVersion: '3.1.16',
+      baselineScriptVersion: '3.1.16',
+      mergeCommitOid: SQUASH_SHA,
+      watching: true,
+    });
+    assert.equal(watchingWorkerAhead.hudBadgeText, 'HUD: v3.1.16 ⏳');
+    assert.equal(watchingWorkerAhead.hudBadgeTone, 'info');
+
     console.log('PASS: Self-Deploy Monitor scoping, safe link validation, stale HUD/CDN gating, and bump grace transitions verified');
   }
 
@@ -680,7 +712,43 @@ try {
       assert.equal(targetBranchClearBtn.style.display, 'none');
       assert.equal(mergeBranchBtn.disabled, true);
       assert.ok(updates.length > 0);
-      console.log('PASS: HUD Deploy Monitor visibility gating, async race guard, baseline seeding, and Target Branch clear-reset verified');
+
+      // 7e. Uncached releaseData.publishedScriptVersion overrides stale main CDN version and forwards commitSha
+      const apiSlot = makeEl('div');
+      const apiEvents = [];
+      let receivedIncludePublished = false;
+      const apiMonitor = initHudDeployMonitor({
+        dom: { deployMonitorSlot: apiSlot, repoInput, ownerInput },
+        config,
+        onScriptUpdateDetected: (ver, sha) => apiEvents.push({ ver, sha }),
+        fetchReleaseStatus: async (_cfg, req) => {
+          receivedIncludePublished = req?.includePublishedScript === true;
+          return {
+            status: 'OK',
+            workerVersion: '3.2.0',
+            actionsAccess: 'ok',
+            publishedScriptVersion: '3.2.0',
+            publishedScriptCommitSha: SQUASH_SHA,
+            run: {
+              id: 404,
+              status: 'completed',
+              conclusion: 'success',
+              headSha: SQUASH_SHA,
+              htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/404',
+            },
+          };
+        },
+        fetchWorkerHealth: async () => ({ status: 'ok', version: '3.2.0' }),
+        fetchScriptVersion: async () => '3.1.16', // Stale 5m Fastly CDN response
+        getRunningVersion: () => '3.1.16',
+      });
+      await apiMonitor.checkNow();
+      assert.equal(receivedIncludePublished, true);
+      assert.deepEqual(apiEvents, [{ ver: '3.2.0', sha: SQUASH_SHA }]);
+      const apiHudPill = apiSlot.children[0].children[1].children[2];
+      assert.equal(apiHudPill.textContent, 'HUD: ⬆ v3.2.0');
+
+      console.log('PASS: HUD Deploy Monitor visibility gating, async race guard, baseline seeding, uncached script override, and Target Branch clear-reset verified');
     } finally {
       globalThis.document = prevDocument;
     }

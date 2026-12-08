@@ -21,6 +21,15 @@ import { HUD_HOST_CSS_TEXT, HUD_STYLES, HUD_SHADOW_STYLES, createHudElement, typ
 import { buildHudDomTree } from './hudDomTree';
 import { initHudUpdateBanner, type HudUpdateBannerHandle } from './updateBanner';
 import { initHudDeployMonitor, type HudDeployMonitorController } from './hudDeployMonitor';
+import { SELF_BRIDGE_REPO_SLUG } from '../services/deployMonitor';
+import {
+  checkForScriptUpdate,
+  compareVersions,
+  evaluateUpdateState,
+  setCachedLatestCommitSha,
+  setCachedLatestVersion,
+} from '../services/updateChecker';
+import { requestReleaseStatus } from '../services/workerClient';
 import { bindHudConfigInputs, setRepoHistorySelectRefresher } from './hudConfigBindings';
 import { bindRepoHistoryDropdown } from './hudRepoHistoryDropdown';
 import { renderHudState } from './hudRender';
@@ -150,7 +159,32 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   }
   let updateBannerHandle: HudUpdateBannerHandle | null = null;
   try {
-    updateBannerHandle = initHudUpdateBanner(dom);
+    updateBannerHandle = initHudUpdateBanner(dom, {
+      check: async (opts) => {
+        const info = await checkForScriptUpdate(opts);
+        if (opts?.force && config.workerSecret && (!info || !info.hasUpdate)) {
+          try {
+            const rel = await requestReleaseStatus(config, {
+              repo: SELF_BRIDGE_REPO_SLUG,
+              branch: 'main',
+              includePublishedScript: true,
+            });
+            const apiVer = (rel.publishedScriptVersion || '').trim();
+            if (apiVer && runningVersion) {
+              const evalApi = evaluateUpdateState(runningVersion, apiVer);
+              if (evalApi.hasUpdate && (!info?.latestVersion || compareVersions(apiVer, info.latestVersion) > 0)) {
+                setCachedLatestVersion(apiVer);
+                if (rel.publishedScriptCommitSha) setCachedLatestCommitSha(rel.publishedScriptCommitSha);
+                return { ...evalApi, commitSha: rel.publishedScriptCommitSha };
+              }
+            }
+          } catch {
+            // Keep raw CDN result if Worker release-status lookup fails
+          }
+        }
+        return info;
+      },
+    });
   } catch (bannerErr) {
     console.warn('[Gemini Edge HUD] Failed to initialize update banner:', bannerErr);
   }
@@ -160,8 +194,8 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     deployMonitor = initHudDeployMonitor({
       dom,
       config,
-      onScriptUpdateDetected: (publishedVersion) => {
-        updateBannerHandle?.notifyPublishedVersion(publishedVersion);
+      onScriptUpdateDetected: (publishedVersion, commitSha) => {
+        updateBannerHandle?.notifyPublishedVersion(publishedVersion, commitSha);
       },
     });
   } catch (monitorErr) {
@@ -208,12 +242,22 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   }
 
   // Toggle Panel
+  let hasInitialDeployCheckRun = false;
   const openPanel = () => {
     dom.panel.classList.add('open');
     dom.trigger.classList.add('expanded');
     dom.trigger.setAttribute('aria-hidden', 'true');
     dom.trigger.setAttribute('aria-expanded', 'true');
     syncPanelPosition(dom.trigger, dom.panel);
+    if (
+      !hasInitialDeployCheckRun &&
+      config.workerSecret &&
+      deployMonitor?.syncVisibility() &&
+      !deployMonitor.isPolling()
+    ) {
+      hasInitialDeployCheckRun = true;
+      void deployMonitor.checkNow();
+    }
   };
   const closePanel = () => {
     dom.panel.classList.remove('open');

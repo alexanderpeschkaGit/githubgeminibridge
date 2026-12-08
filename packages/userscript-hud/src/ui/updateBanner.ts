@@ -4,9 +4,11 @@ import {
   checkForScriptUpdate,
   compareVersions,
   evaluateUpdateState,
+  getCachedLatestCommitSha,
   getCachedLatestVersion,
   getLastExecutedVersion,
   isLegacyV2Running,
+  setCachedLatestCommitSha,
   setCachedLatestVersion,
   setLastExecutedVersion,
 } from '../services/updateChecker';
@@ -21,6 +23,7 @@ interface BannerAction {
   label: string;
   url?: string;
   version?: string;
+  commitSha?: string;
   className?: string;
   onClick?: () => void;
 }
@@ -32,12 +35,14 @@ export interface HudUpdateBannerDeps {
   setLastVersion?: typeof setLastExecutedVersion;
   getCachedLatest?: typeof getCachedLatestVersion;
   setCachedLatest?: typeof setCachedLatestVersion;
+  getCachedLatestSha?: typeof getCachedLatestCommitSha;
+  setCachedLatestSha?: typeof setCachedLatestCommitSha;
   getRunningVersion?: typeof getRunningScriptVersion;
   reload?: () => void;
 }
 
 export interface HudUpdateBannerHandle {
-  notifyPublishedVersion: (publishedVersion: string) => void;
+  notifyPublishedVersion: (publishedVersion: string, commitSha?: string) => void;
 }
 
 function toggleElementClass(
@@ -73,6 +78,8 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   const setLastVersion = deps.setLastVersion ?? setLastExecutedVersion;
   const getCachedLatest = deps.getCachedLatest ?? getCachedLatestVersion;
   const setCachedLatest = deps.setCachedLatest ?? setCachedLatestVersion;
+  const getCachedLatestSha = deps.getCachedLatestSha ?? getCachedLatestCommitSha;
+  const setCachedLatestSha = deps.setCachedLatestSha ?? setCachedLatestCommitSha;
   const getRunningVersion = deps.getRunningVersion ?? getRunningScriptVersion;
   const reload =
     deps.reload ??
@@ -94,6 +101,7 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   let currentAction: BannerAction | null = null;
   let installUrl = '';
   let installVersion = '';
+  let installCommitSha = '';
   let lastNotifiedPublishedVersion = '';
 
   const runningVersion = (getRunningVersion() || '').trim();
@@ -159,6 +167,7 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     }
     installUrl = '';
     installVersion = '';
+    installCommitSha = '';
     currentAction = null;
     if (dismissBtn) {
       dismissBtn.style.display = 'none';
@@ -179,6 +188,7 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     currentAction = action ?? null;
     installUrl = action?.url || '';
     installVersion = action?.version || '';
+    installCommitSha = action?.commitSha || '';
     dom.updateBanner.className = `hud-update-banner ${tone}`;
     dom.updateBannerText.textContent = message;
     dom.updateBannerBtn.textContent = action ? action.label : '×';
@@ -197,7 +207,8 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     }
   };
 
-  const showAvailableUpdate = (currentVer: string, latestVer: string) => {
+  const showAvailableUpdate = (currentVer: string, latestVer: string, commitSha?: string) => {
+    const cleanSha = (commitSha || '').trim();
     lastNotifiedPublishedVersion = latestVer;
     setUpdateWaitingIndicator(latestVer);
     show(
@@ -205,8 +216,9 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
       'update',
       {
         label: `⬆ Install v${latestVer}`,
-        url: buildUpdateUrl(latestVer),
+        url: buildUpdateUrl(latestVer, cleanSha || undefined),
         version: latestVer,
+        commitSha: cleanSha || undefined,
       },
       true
     );
@@ -265,8 +277,12 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
       }
 
       if (info.hasUpdate) {
-        showAvailableUpdate(info.currentVersion, info.latestVersion);
+        if (info.commitSha) {
+          setCachedLatestSha(info.commitSha);
+        }
+        showAvailableUpdate(info.currentVersion, info.latestVersion, info.commitSha);
       } else {
+        setCachedLatestSha('');
         setUpdateWaitingIndicator(null);
         if (force) {
           // A manual "up to date" stays a toast: a sticky all-clear banner would
@@ -309,9 +325,15 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     if (cachedLatest) {
       const cachedState = evaluateUpdateState(runningVersion, cachedLatest);
       if (cachedState.hasUpdate) {
-        showAvailableUpdate(cachedState.currentVersion, cachedState.latestVersion);
+        const cachedSha = (getCachedLatestSha() || '').trim();
+        showAvailableUpdate(
+          cachedState.currentVersion,
+          cachedState.latestVersion,
+          cachedSha || undefined
+        );
       } else {
         setCachedLatest('');
+        setCachedLatestSha('');
         setUpdateWaitingIndicator(null);
       }
     }
@@ -322,8 +344,9 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   void runCheck(false, true);
 
   return {
-    notifyPublishedVersion: (publishedVersion: string) => {
+    notifyPublishedVersion: (publishedVersion: string, commitSha?: string) => {
       const latest = (publishedVersion || '').trim();
+      const sha = (commitSha || '').trim();
       if (!latest || !runningVersion) return;
       const evaluated = evaluateUpdateState(runningVersion, latest);
       if (!evaluated.hasUpdate) return;
@@ -332,9 +355,22 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
         : 1;
       if (cmp < 0) return;
       setCachedLatest(latest);
+      if (sha) {
+        setCachedLatestSha(sha);
+      } else if (cmp > 0) {
+        setCachedLatestSha('');
+      }
       setUpdateWaitingIndicator(evaluated.latestVersion);
-      if (cmp === 0) return;
-      showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion);
+      if (cmp === 0) {
+        if (sha && currentAction && !currentAction.onClick && installUrl && sha !== installCommitSha) {
+          const nextUrl = buildUpdateUrl(evaluated.latestVersion, sha);
+          installCommitSha = sha;
+          installUrl = nextUrl;
+          currentAction.url = nextUrl;
+        }
+        return;
+      }
+      showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion, sha || undefined);
     },
   };
 }

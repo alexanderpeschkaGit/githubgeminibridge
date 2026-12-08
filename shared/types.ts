@@ -249,6 +249,7 @@ export interface WorkerReleaseStatusRequest {
   branch?: string;        // Default: 'main'
   workflowFile?: string;  // Default: 'release-and-deploy.yml'
   headSha?: string;       // Optional 40-char commit SHA to match the triggered run
+  includePublishedScript?: boolean; // Optional: also resolve uncached branch HEAD & gemini-bridge.user.js @version
 }
 
 export interface WorkflowRunSummary {
@@ -267,6 +268,8 @@ export interface WorkerReleaseStatusResponse {
   workerVersion: string;
   actionsAccess?: 'ok' | 'public_fallback' | 'unavailable';
   run?: WorkflowRunSummary | null;
+  publishedScriptVersion?: string;
+  publishedScriptCommitSha?: string;
   errorMessage?: string;
 }
 

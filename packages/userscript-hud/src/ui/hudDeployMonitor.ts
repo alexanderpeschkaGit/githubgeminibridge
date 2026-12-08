@@ -24,7 +24,7 @@ import { createHudElement, type HudDomElements } from './hudStylesAndDom';
 export interface HudDeployMonitorDeps {
   dom: HudDomElements;
   config: HudConfig;
-  onScriptUpdateDetected?: (publishedVersion: string) => void;
+  onScriptUpdateDetected?: (publishedVersion: string, commitSha?: string) => void;
   /** Optional overrides for deterministic Node regression tests. */
   fetchReleaseStatus?: typeof requestReleaseStatus;
   fetchWorkerHealth?: typeof checkWorkerHealth;
@@ -204,6 +204,7 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
               repo: fullRepo,
               branch: 'main',
               workflowFile: 'release-and-deploy.yml',
+              includePublishedScript: true,
               ...(mergeCommitOid ? { headSha: mergeCommitOid } : {}),
             })
           : Promise.resolve(null),
@@ -215,9 +216,22 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
 
       const releaseData = releaseRes.status === 'fulfilled' ? releaseRes.value : null;
       const healthData = healthRes.status === 'fulfilled' ? healthRes.value : null;
-      const publishedScriptVersion =
+      const cdnScriptVersion =
         scriptRes.status === 'fulfilled' && typeof scriptRes.value === 'string'
           ? scriptRes.value.trim()
+          : '';
+      const apiScriptVersion = (releaseData?.publishedScriptVersion || '').trim();
+      const apiScriptCommitSha = (releaseData?.publishedScriptCommitSha || '').trim();
+      const useApiScript = Boolean(
+        apiScriptVersion &&
+          (!cdnScriptVersion || compareVersions(apiScriptVersion, cdnScriptVersion) > 0)
+      );
+      const publishedScriptVersion = useApiScript ? apiScriptVersion : cdnScriptVersion;
+      const publishedScriptCommitSha =
+        apiScriptVersion &&
+        apiScriptCommitSha &&
+        (!publishedScriptVersion || compareVersions(apiScriptVersion, publishedScriptVersion) >= 0)
+          ? apiScriptCommitSha
           : '';
 
       const liveWorkerVersion = (
@@ -291,7 +305,10 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
       msgEl.textContent = evalResult.summaryMessage;
 
       if (evalResult.hasNewPublishedScript && publishedScriptVersion) {
-        deps.onScriptUpdateDetected?.(publishedScriptVersion);
+        deps.onScriptUpdateDetected?.(
+          publishedScriptVersion,
+          publishedScriptCommitSha || undefined
+        );
       }
 
       if (polling) {

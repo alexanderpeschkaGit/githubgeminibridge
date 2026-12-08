@@ -11,7 +11,7 @@ import { compareVersions } from './updateChecker';
 export const SELF_BRIDGE_REPO_SLUG = 'alexanderpeschkaGit/githubgeminibridge';
 export const DEPLOY_POLL_INTERVAL_MS = 8_000;
 export const DEPLOY_INITIAL_DELAY_MS = 2_500;
-export const DEPLOY_MAX_POLLS = 30; // ~4 minutes bounded ceiling
+export const DEPLOY_MAX_POLLS = 45; // ~6 minutes ceiling (exceeds 5m raw.githubusercontent.com branch cache)
 export const POST_CI_NO_BUMP_GRACE_POLLS = 2;
 
 export type DeployMonitorPhase = 'idle' | 'watching' | 'ready' | 'failed' | 'timeout';
@@ -135,6 +135,10 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
     ciBadgeTone = 'info';
   }
 
+  const workerAheadOfPublished = Boolean(
+    liveVer && pubVer && compareVersions(liveVer, pubVer) > 0
+  );
+
   // 2. Live Worker badge
   let workerBadgeText = liveVer ? `Worker: v${liveVer}` : 'Worker: ?';
   let workerBadgeTone: DeployProgressEvaluation['workerBadgeTone'] = liveVer ? 'idle' : 'warn';
@@ -144,6 +148,9 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
   } else if (watching && liveVer) {
     workerBadgeTone = 'info';
   } else if (!watching && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+    workerBadgeTone = 'success';
+  } else if (!watching && workerAheadOfPublished) {
+    workerBadgeText = `Worker: v${liveVer} ✓`;
     workerBadgeTone = 'success';
   } else if (!watching && liveVer && pubVer && compareVersions(pubVer, liveVer) > 0) {
     workerBadgeTone = 'warn';
@@ -155,6 +162,9 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
   if (hasNewPublishedScript) {
     hudBadgeText = `HUD: ⬆ v${pubVer}`;
     hudBadgeTone = 'warn';
+  } else if (workerAheadOfPublished) {
+    hudBadgeText = watching ? `HUD: v${pubVer} ⏳` : `HUD: v${pubVer} (behind)`;
+    hudBadgeTone = watching ? 'info' : 'warn';
   } else if (pubVer && runVer && compareVersions(pubVer, runVer) === 0) {
     hudBadgeText = `HUD: v${pubVer} ✓`;
     hudBadgeTone = 'success';
@@ -265,11 +275,24 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
 
   // Non-polling (manual / idle snapshot)
   let idleSummary = 'Self-dev monitor active (auto-tracks after Merge into main).';
-  if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+  if (ciRunning) {
+    idleSummary = workerAheadOfPublished
+      ? `⚙️ Worker v${liveVer} is live while CI finishes building/publishing HUD (currently v${pubVer})…`
+      : '⚙️ GitHub Actions release-and-deploy is currently running…';
+  } else if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
     idleSummary = `✅ Worker v${liveVer} is live — HUD v${pubVer} ready to install.`;
+  } else if (hasNewPublishedScript && pubVer) {
+    idleSummary = `⬆ HUD v${pubVer} is ready to install${liveVer ? ` (Worker: v${liveVer})` : ''}.`;
+  } else if (workerAheadOfPublished) {
+    idleSummary = `⏳ Worker v${liveVer} is live, but published HUD is still v${pubVer} (CDN cache lag or release bundle missing — click ↻).`;
   } else if (liveVer && pubVer && compareVersions(pubVer, liveVer) > 0) {
     idleSummary = `⚠️ Userscript v${pubVer} is ahead of live Worker v${liveVer} (deploy still running or skipped).`;
-  } else if (liveVer && runVer && compareVersions(liveVer, runVer) === 0 && ciSucceeded) {
+  } else if (
+    liveVer &&
+    runVer &&
+    compareVersions(liveVer, runVer) === 0 &&
+    (!pubVer || compareVersions(pubVer, liveVer) === 0)
+  ) {
     idleSummary = `✅ Self-deploy in sync (Worker & HUD v${liveVer}).`;
   } else if (actionsAccess === 'unavailable' && actionsError) {
     idleSummary = actionsError;

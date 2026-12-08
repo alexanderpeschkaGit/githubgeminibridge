@@ -256,6 +256,7 @@ export async function requestReleaseStatus(
     ...(req?.branch ? { branch: req.branch.trim() } : {}),
     ...(req?.workflowFile ? { workflowFile: req.workflowFile.trim() } : {}),
     ...(req?.headSha ? { headSha: req.headSha.trim() } : {}),
+    ...(req?.includePublishedScript !== undefined ? { includePublishedScript: req.includePublishedScript } : {}),
   };
   return gmRequestJson<WorkerReleaseStatusResponse>(url, 'POST', cfg.workerSecret, payload);
 }

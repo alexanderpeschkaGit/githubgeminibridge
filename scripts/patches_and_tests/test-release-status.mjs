@@ -449,6 +449,93 @@ try {
 
     console.log('PASS: rate-limit 403 returns rate-limit diagnostic without firing unauthenticated fallback');
   }
+
+  // 9. includePublishedScript resolves commit-SHA-pinned @version (public + private fallback) even when Actions returns 403
+  {
+    const COMMIT_SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+    const seenUrls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      seenUrls.push(u);
+      if (u.includes('/actions/workflows/')) {
+        return makeJsonResponse(200, {
+          workflow_runs: [
+            {
+              id: 501,
+              status: 'completed',
+              conclusion: 'success',
+              head_sha: SHA_TARGET,
+              html_url: 'https://github.com/acme/bridge/actions/runs/501',
+            },
+          ],
+        });
+      }
+      if (u.endsWith('/git/ref/heads/main')) {
+        return makeJsonResponse(200, { object: { sha: COMMIT_SHA } });
+      }
+      if (u === `https://raw.githubusercontent.com/acme/bridge/${COMMIT_SHA}/gemini-bridge.user.js`) {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          headers: new Headers(),
+          async text() {
+            return '// ==UserScript==\n// @name Test\n// @version      3.2.0\n// ==/UserScript==\nconsole.log(1);\n';
+          },
+        };
+      }
+      throw new Error(`Unexpected fetch in test 9a: ${u}`);
+    };
+
+    const pubRes = await handleReleaseStatusRequest(
+      { repo: 'acme/bridge', headSha: SHA_TARGET, includePublishedScript: true },
+      'gh-pat',
+      '3.2.0'
+    );
+    assert.equal(pubRes.status, 'OK');
+    assert.equal(pubRes.publishedScriptCommitSha, COMMIT_SHA);
+    assert.equal(pubRes.publishedScriptVersion, '3.2.0');
+    assert.ok(seenUrls.some((u) => u.includes(`/${COMMIT_SHA}/gemini-bridge.user.js`)));
+
+    // 9b. Private repo: raw.githubusercontent returns 404 -> falls back to authenticated /contents?ref={sha} even if Actions is 403/404
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      const auth = init?.headers?.Authorization || init?.headers?.authorization || '';
+      if (u.includes('/actions/workflows/')) {
+        return makeJsonResponse(auth ? 403 : 404, { message: 'Forbidden' });
+      }
+      if (u.endsWith('/git/ref/heads/main')) {
+        return auth ? makeJsonResponse(200, { object: { sha: COMMIT_SHA } }) : makeJsonResponse(404, {});
+      }
+      if (u.startsWith('https://raw.githubusercontent.com/')) {
+        return { ok: false, status: 404, statusText: 'Not Found', headers: new Headers(), async text() { return ''; } };
+      }
+      if (u.includes(`/contents/gemini-bridge.user.js?ref=${COMMIT_SHA}`) && auth === 'Bearer gh-pat') {
+        assert.equal(init?.headers?.Accept, 'application/vnd.github.v3.raw');
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          headers: new Headers(),
+          async text() {
+            return '// ==UserScript==\n// @version 3.2.1\n// ==/UserScript==\n';
+          },
+        };
+      }
+      throw new Error(`Unexpected fetch in test 9b: ${u}`);
+    };
+
+    const privRes = await handleReleaseStatusRequest(
+      { repo: 'acme/private-bridge', includePublishedScript: true },
+      'gh-pat',
+      '3.2.1'
+    );
+    assert.equal(privRes.status, 'OK');
+    assert.equal(privRes.actionsAccess, 'unavailable');
+    assert.equal(privRes.publishedScriptCommitSha, COMMIT_SHA);
+    assert.equal(privRes.publishedScriptVersion, '3.2.1');
+    console.log('PASS: includePublishedScript resolves uncached commit-SHA userscript version on public and private repos');
+  }
 } finally {
   globalThis.fetch = originalFetch;
 }

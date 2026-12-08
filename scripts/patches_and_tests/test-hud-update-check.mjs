@@ -104,6 +104,12 @@ const bannerUpdateUrl = (rootBundle.match(/^\/\/ @updateURL\s+(\S+)$/m) || [])[1
 assert.equal(bannerUpdateUrl, SCRIPT_SOURCE_URL);
 assert.equal(buildUpdateUrl('0.80.1'), `${SCRIPT_SOURCE_URL}?v=0.80.1`);
 assert.equal(buildUpdateUrl(''), SCRIPT_SOURCE_URL);
+const TEST_SHA = '0123456789abcdef0123456789abcdef01234567';
+assert.equal(
+  buildUpdateUrl('3.2.0', TEST_SHA),
+  `https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/${TEST_SHA}/gemini-bridge.user.js?v=3.2.0`
+);
+assert.equal(buildUpdateUrl('3.2.0', 'short-sha'), `${SCRIPT_SOURCE_URL}?v=3.2.0`);
 
 // ---------------------------------------------------------------------------
 // 4. The shipped bundle is a valid update source

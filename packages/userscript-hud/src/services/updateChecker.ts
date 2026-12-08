@@ -9,14 +9,17 @@
 import { getRunningScriptVersion } from './runtimeInfo';
 import { getStoredValue, setStoredValue } from './storage';
 
-export const SCRIPT_SOURCE_URL =
-  'https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js';
+export const SCRIPT_RAW_BASE_URL =
+  'https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge';
+export const SCRIPT_SOURCE_URL = `${SCRIPT_RAW_BASE_URL}/main/gemini-bridge.user.js`;
 
 export const LAST_EXECUTED_VERSION_KEY = 'last_executed_version';
 export const LAST_KNOWN_LATEST_VERSION_KEY = 'script_update_latest_version';
+export const LAST_KNOWN_LATEST_SHA_KEY = 'script_update_latest_sha';
 const LAST_CHECK_KEY = 'script_update_last_check';
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const CHECK_TIMEOUT_MS = 15_000;
+const FULL_SHA_RX = /^[0-9a-f]{40}$/i;
 
 /** Reads the last executed userscript version from persistent storage. */
 export function getLastExecutedVersion(): string {
@@ -38,10 +41,23 @@ export function setCachedLatestVersion(version: string): void {
   setStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, (version || '').trim());
 }
 
+/** Reads the cached immutable commit SHA for the latest published userscript, if known. */
+export function getCachedLatestCommitSha(): string {
+  const sha = getStoredValue(LAST_KNOWN_LATEST_SHA_KEY, '').trim();
+  return FULL_SHA_RX.test(sha) ? sha : '';
+}
+
+/** Persists the immutable commit SHA for the latest published userscript. */
+export function setCachedLatestCommitSha(commitSha: string): void {
+  const trimmed = (commitSha || '').trim();
+  setStoredValue(LAST_KNOWN_LATEST_SHA_KEY, FULL_SHA_RX.test(trimmed) ? trimmed : '');
+}
+
 export interface ScriptUpdateInfo {
   currentVersion: string;
   latestVersion: string;
   hasUpdate: boolean;
+  commitSha?: string;
 }
 
 /** Reads `@version` from the `==UserScript==` metadata block. */
@@ -73,10 +89,18 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** Install/update page URL; the version query also defeats the raw CDN cache. */
-export function buildUpdateUrl(version: string): string {
+/**
+ * Install/update page URL. Uses the immutable commit-SHA raw URL when known so
+ * Fastly's 5-minute `main` branch CDN cache cannot serve an older release;
+ * falls back to the `main` URL with a version query otherwise.
+ */
+export function buildUpdateUrl(version: string, commitSha?: string): string {
+  const ref = (commitSha || '').trim();
+  const base = FULL_SHA_RX.test(ref)
+    ? `${SCRIPT_RAW_BASE_URL}/${ref}/gemini-bridge.user.js`
+    : SCRIPT_SOURCE_URL;
   const suffix = version ? `?v=${encodeURIComponent(version)}` : '';
-  return `${SCRIPT_SOURCE_URL}${suffix}`;
+  return `${base}${suffix}`;
 }
 
 export function isUpdateCheckDue(nowMs: number = Date.now()): boolean {
