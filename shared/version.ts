@@ -8,4 +8,4 @@
  * Sub-package package.json manifests remain static ("0.0.0") so releases only
  * ever bump this single file plus rebuilt distribution bundles.
  */
-export const BRIDGE_VERSION = '3.1.12';
+export const BRIDGE_VERSION = '3.1.13';

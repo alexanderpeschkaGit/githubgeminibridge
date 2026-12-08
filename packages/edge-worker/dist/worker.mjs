@@ -127,7 +127,7 @@ function extractConflictingHeadOid(message) {
 var BRANCH_PROTECTION_PATTERN = /protected branch|repository rule violations|Changes must be made through a pull request|Required status check|GH006|GH013|push declined due to repository rule|ruleset/i;
 var GIT_CONFLICT_PATTERN = /expectedHeadOid|Expected branch to point to|but it points to|fast[- ]forward|Head sha|reference update failed|cannot lock ref|was at [0-9a-f]{7,40} but expected|stale (?:ref|head|branch|commit)|merge conflict/i;
 var RATE_LIMIT_PATTERN = /rate limit|secondary rate limit|abuse detection|HTTP error 429/i;
-var AUTH_FORBIDDEN_PATTERN = /Bad credentials|Resource not accessible by personal access token|INSUFFICIENT_SCOPES|requires one of the following scopes|must have push access|write access to repository not granted|without [`'"]?workflow[`'"]? scope|refusing to allow[^\n]*workflow|workflows?:?\s*read and write|HTTP error 401|HTTP error 403/i;
+var AUTH_FORBIDDEN_PATTERN = /Bad credentials|Resource not accessible by (?:personal access token|integration)|INSUFFICIENT_SCOPES|requires one of the following scopes|must have push access|write access to repository not granted|without [`'"]?workflow[`'"]? scope|refusing to allow[^\n]*workflow|workflows?:?\s*read and write|HTTP error 401|HTTP error 403/i;
 var WORKFLOW_PATH_PATTERN = /(?:^|\/)\.github\/workflows\//i;
 var WORKFLOW_PERMISSION_ERROR_PATTERN = /without [`'"]?workflow[`'"]? scope|refusing to allow[^\n]*workflow|workflows?:?\s*read and write|requires[^\n]*[`'"]workflow[`'"]/i;
 var NOT_FOUND_404_PATTERN = /HTTP error 404|\b404\b[^\n]*not found|resource not found/i;
@@ -5666,6 +5666,51 @@ async function handleMixRequest(req, githubToken) {
   };
 }
 
+// packages/edge-worker/src/utils/githubRest.ts
+var SAFE_REPO_SEGMENT_PATTERN = /^[a-zA-Z0-9._-]+$/;
+var INVALID_BRANCH_PATTERN = /(?:^\/|\/$|\/\/|\.\.|[\s~^:?*[\]\\]|\u0000)/;
+function normalizeBranchName(raw) {
+  if (typeof raw !== "string") return "";
+  return raw.trim().replace(/^refs\/heads\//, "").trim();
+}
+function isValidBranchName(branch) {
+  if (!branch || branch.length > 255) return false;
+  if (INVALID_BRANCH_PATTERN.test(branch)) return false;
+  for (let i = 0; i < branch.length; i++) {
+    if (branch.charCodeAt(i) < 32 || branch.charCodeAt(i) === 127) return false;
+  }
+  return true;
+}
+function encodeBranchPath(branch) {
+  return branch.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+}
+function buildGithubRestHeaders(githubToken, includeJsonBody = false) {
+  const headers = {
+    "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
+    "Accept": "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28"
+  };
+  if (githubToken) {
+    headers["Authorization"] = `Bearer ${githubToken}`;
+  }
+  if (includeJsonBody) {
+    headers["Content-Type"] = "application/json";
+  }
+  return headers;
+}
+function extractGithubApiMessage(bodyText) {
+  if (!bodyText) return "";
+  try {
+    const parsed = JSON.parse(bodyText);
+    const main = typeof parsed?.message === "string" ? parsed.message.trim() : "";
+    const extra = Array.isArray(parsed?.errors) ? parsed.errors.map((e) => typeof e?.message === "string" ? e.message.trim() : "").filter(Boolean).join("; ") : "";
+    if (main && extra) return `${main} (${extra})`;
+    if (main) return main;
+  } catch {
+  }
+  return bodyText.slice(0, 240).trim();
+}
+
 // packages/edge-worker/src/modules/mergerDirectSquash.ts
 var OID_REGEX = /^[0-9a-f]{40}$/i;
 function isPullRequestPermissionError(status, detail) {
@@ -5675,14 +5720,14 @@ function isPullRequestPermissionError(status, detail) {
   if (lower.includes("protected branch") || lower.includes("repository rule")) return false;
   return lower.includes("resource not accessible by personal access token") || lower.includes("resource not accessible by integration") || lower.includes("insufficient_scopes") || lower.includes("must have") || lower.includes("forbidden") || lower.length === 0;
 }
-async function fetchBranchRefOid(repoApiBase, branch, headers, encodeBranchPath3, extractApiMessage3) {
-  const res = await fetch(`${repoApiBase}/git/ref/heads/${encodeBranchPath3(branch)}`, {
+async function fetchBranchRefOid(repoApiBase, branch, headers, encodeBranchPath2, extractApiMessage) {
+  const res = await fetch(`${repoApiBase}/git/ref/heads/${encodeBranchPath2(branch)}`, {
     method: "GET",
     headers
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    return { ok: false, status: res.status, detail: extractApiMessage3(body) || res.statusText };
+    return { ok: false, status: res.status, detail: extractApiMessage(body) || res.statusText };
   }
   const data = await res.json().catch(() => null);
   const oid = typeof data?.object?.sha === "string" ? data.object.sha.trim().toLowerCase() : "";
@@ -5691,14 +5736,14 @@ async function fetchBranchRefOid(repoApiBase, branch, headers, encodeBranchPath3
   }
   return { ok: true, oid };
 }
-async function fetchCommitTreeSha(repoApiBase, commitOid, headers, extractApiMessage3) {
+async function fetchCommitTreeSha(repoApiBase, commitOid, headers, extractApiMessage) {
   const res = await fetch(`${repoApiBase}/git/commits/${encodeURIComponent(commitOid)}`, {
     method: "GET",
     headers
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    return { ok: false, status: res.status, detail: extractApiMessage3(body) || res.statusText };
+    return { ok: false, status: res.status, detail: extractApiMessage(body) || res.statusText };
   }
   const data = await res.json().catch(() => null);
   const treeSha = typeof data?.tree?.sha === "string" ? data.tree.sha.trim().toLowerCase() : "";
@@ -5720,8 +5765,8 @@ async function executeDirectSquashFallback(params) {
     writeHeaders,
     compareMeta,
     prErrorMessage,
-    encodeBranchPath: encodeBranchPath3,
-    extractApiMessage: extractApiMessage3,
+    encodeBranchPath: encodeBranchPath2,
+    extractApiMessage,
     deleteBranchRef: deleteBranchRef2
   } = params;
   const isStrictlyAhead = compareMeta.status === "ahead" && typeof compareMeta.behindBy === "number" && compareMeta.behindBy === 0;
@@ -5737,8 +5782,8 @@ async function executeDirectSquashFallback(params) {
     repoApiBase,
     baseBranch,
     readHeaders,
-    encodeBranchPath3,
-    extractApiMessage3
+    encodeBranchPath2,
+    extractApiMessage
   );
   if (!liveBase.ok) {
     return {
@@ -5763,8 +5808,8 @@ async function executeDirectSquashFallback(params) {
         repoApiBase,
         targetBranch,
         readHeaders,
-        encodeBranchPath3,
-        extractApiMessage3
+        encodeBranchPath2,
+        extractApiMessage
       );
       if (!liveTarget.ok) {
         return {
@@ -5775,7 +5820,7 @@ async function executeDirectSquashFallback(params) {
       }
       targetHeadOid = liveTarget.oid;
     }
-    const commitInfo = await fetchCommitTreeSha(repoApiBase, targetHeadOid, readHeaders, extractApiMessage3);
+    const commitInfo = await fetchCommitTreeSha(repoApiBase, targetHeadOid, readHeaders, extractApiMessage);
     if (!commitInfo.ok) {
       return {
         status: "ERROR",
@@ -5799,7 +5844,7 @@ Squashed "${targetBranch}" into "${baseBranch}" via Cloudflare Edge Bridge (Cont
   });
   if (!createCommitRes.ok) {
     const errBody = await createCommitRes.text().catch(() => "");
-    const detail = extractApiMessage3(errBody) || createCommitRes.statusText;
+    const detail = extractApiMessage(errBody) || createCommitRes.statusText;
     const classified = classifyGitHubError(
       new Error(`GitHub REST create commit HTTP error ${createCommitRes.status}: ${detail}`),
       { repo: repoSlug, branch: baseBranch }
@@ -5819,7 +5864,7 @@ Squashed "${targetBranch}" into "${baseBranch}" via Cloudflare Edge Bridge (Cont
       errorMessage: "Direct squash commit did not return a valid 40-char commit SHA."
     };
   }
-  const refUpdateRes = await fetch(`${repoApiBase}/git/refs/heads/${encodeBranchPath3(baseBranch)}`, {
+  const refUpdateRes = await fetch(`${repoApiBase}/git/refs/heads/${encodeBranchPath2(baseBranch)}`, {
     method: "PATCH",
     headers: writeHeaders,
     body: JSON.stringify({
@@ -5829,7 +5874,7 @@ Squashed "${targetBranch}" into "${baseBranch}" via Cloudflare Edge Bridge (Cont
   });
   if (!refUpdateRes.ok) {
     const errBody = await refUpdateRes.text().catch(() => "");
-    const detail = extractApiMessage3(errBody) || refUpdateRes.statusText;
+    const detail = extractApiMessage(errBody) || refUpdateRes.statusText;
     if (refUpdateRes.status === 422 && /not a fast forward/i.test(detail)) {
       return {
         status: "GIT_CONFLICT",
@@ -5932,23 +5977,7 @@ var FORBIDDEN_MERGE_PATTERNS = [
   /^scripts\/dev-server/,
   /^scripts\/hud-preview-entry\.mjs$/
 ];
-var INVALID_BRANCH_PATTERN = /(?:^\/|\/$|\/\/|\.\.|[\s~^:?*[\]\\]|\u0000)/;
-var SAFE_REPO_SEGMENT_PATTERN = /^[a-zA-Z0-9._-]+$/;
-function normalizeMergeBranch(raw) {
-  if (typeof raw !== "string") return "";
-  return raw.trim().replace(/^refs\/heads\//, "").trim();
-}
-function isValidBranchName(branch) {
-  if (!branch || branch.length > 255) return false;
-  if (INVALID_BRANCH_PATTERN.test(branch)) return false;
-  for (let i = 0; i < branch.length; i++) {
-    if (branch.charCodeAt(i) < 32 || branch.charCodeAt(i) === 127) return false;
-  }
-  return true;
-}
-function encodeBranchPath(branch) {
-  return branch.split("/").map((segment) => encodeURIComponent(segment)).join("/");
-}
+var normalizeMergeBranch = normalizeBranchName;
 function normalizeAuditPath(rawPath) {
   return rawPath.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
 }
@@ -5969,30 +5998,6 @@ function findForbiddenMergeFiles(files) {
     }
   }
   return forbidden;
-}
-function buildGithubHeaders(githubToken, includeJsonBody = false) {
-  const headers = {
-    "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
-    "Authorization": `Bearer ${githubToken}`,
-    "Accept": "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28"
-  };
-  if (includeJsonBody) {
-    headers["Content-Type"] = "application/json";
-  }
-  return headers;
-}
-function extractApiMessage(bodyText) {
-  if (!bodyText) return "";
-  try {
-    const parsed = JSON.parse(bodyText);
-    const main = typeof parsed?.message === "string" ? parsed.message.trim() : "";
-    const extra = Array.isArray(parsed?.errors) ? parsed.errors.map((e) => typeof e?.message === "string" ? e.message.trim() : "").filter(Boolean).join("; ") : "";
-    if (main && extra) return `${main} (${extra})`;
-    if (main) return main;
-  } catch {
-  }
-  return bodyText.slice(0, 240).trim();
 }
 async function deleteBranchRef(repoApiBase, targetBranch, readHeaders) {
   try {
@@ -6020,7 +6025,7 @@ async function findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch,
   const res = await fetch(listUrl, { method: "GET", headers });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new PullRequestApiError(res.status, extractApiMessage(text) || res.statusText, "list pulls");
+    throw new PullRequestApiError(res.status, extractGithubApiMessage(text) || res.statusText, "list pulls");
   }
   const data = await res.json().catch(() => null);
   if (!Array.isArray(data)) return null;
@@ -6078,8 +6083,8 @@ async function handleMergeRequest(req, githubToken) {
   }
   const repoSlug = `${owner}/${repo}`;
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  const readHeaders = buildGithubHeaders(githubToken, false);
-  const writeHeaders = buildGithubHeaders(githubToken, true);
+  const readHeaders = buildGithubRestHeaders(githubToken, false);
+  const writeHeaders = buildGithubRestHeaders(githubToken, true);
   try {
     const compareUrl = `${repoApiBase}/compare/${encodeBranchPath(baseBranch)}...${encodeBranchPath(targetBranch)}?per_page=300`;
     const compareRes = await fetch(compareUrl, { method: "GET", headers: readHeaders });
@@ -6091,7 +6096,7 @@ async function handleMergeRequest(req, githubToken) {
           errorMessage: `Could not compare "${baseBranch}...${targetBranch}" in ${repoSlug} (branch or repository not found).`
         };
       }
-      const detail = extractApiMessage(errBody) || compareRes.statusText;
+      const detail = extractGithubApiMessage(errBody) || compareRes.statusText;
       const classified = classifyGitHubError(
         new Error(`GitHub REST compare HTTP error ${compareRes.status}: ${detail}`),
         { repo: repoSlug, branch: targetBranch }
@@ -6164,7 +6169,7 @@ async function handleMergeRequest(req, githubToken) {
           compareMeta,
           prErrorMessage: classified.message,
           encodeBranchPath,
-          extractApiMessage,
+          extractApiMessage: extractGithubApiMessage,
           deleteBranchRef
         });
       }
@@ -6196,12 +6201,12 @@ async function handleMergeRequest(req, githubToken) {
           return {
             status: "ERROR",
             changedFileCount,
-            errorMessage: `Failed to create Pull Request for "${targetBranch}" -> "${baseBranch}": ${extractApiMessage(errBody) || createRes.statusText}`
+            errorMessage: `Failed to create Pull Request for "${targetBranch}" -> "${baseBranch}": ${extractGithubApiMessage(errBody) || createRes.statusText}`
           };
         }
       } else {
         const errBody = await createRes.text().catch(() => "");
-        const detail = extractApiMessage(errBody) || createRes.statusText;
+        const detail = extractGithubApiMessage(errBody) || createRes.statusText;
         const classified = classifyGitHubError(
           new Error(`GitHub REST create PR HTTP error ${createRes.status}: ${detail}`),
           { repo: repoSlug, branch: baseBranch, operation: "pull_request" }
@@ -6220,7 +6225,7 @@ async function handleMergeRequest(req, githubToken) {
             compareMeta,
             prErrorMessage: classified.message,
             encodeBranchPath,
-            extractApiMessage,
+            extractApiMessage: extractGithubApiMessage,
             deleteBranchRef
           });
         }
@@ -6250,7 +6255,7 @@ async function handleMergeRequest(req, githubToken) {
     });
     if (mergeRes.status === 405 || mergeRes.status === 409) {
       const errBody = await mergeRes.text().catch(() => "");
-      const detail = extractApiMessage(errBody) || "Pull Request is not mergeable or has conflicts.";
+      const detail = extractGithubApiMessage(errBody) || "Pull Request is not mergeable or has conflicts.";
       return {
         status: "GIT_CONFLICT",
         pullRequestNumber: pr.number,
@@ -6261,7 +6266,7 @@ async function handleMergeRequest(req, githubToken) {
     }
     if (!mergeRes.ok) {
       const errBody = await mergeRes.text().catch(() => "");
-      const detail = extractApiMessage(errBody) || mergeRes.statusText;
+      const detail = extractGithubApiMessage(errBody) || mergeRes.statusText;
       const classified = classifyGitHubError(
         new Error(`GitHub REST merge PR HTTP error ${mergeRes.status}: ${detail}`),
         { repo: repoSlug, branch: baseBranch, operation: "pull_request" }
@@ -6297,57 +6302,10 @@ async function handleMergeRequest(req, githubToken) {
 
 // packages/edge-worker/src/modules/history.ts
 var OID_REGEX2 = /^[0-9a-f]{40}$/i;
-var INVALID_BRANCH_PATTERN2 = /(?:^\/|\/$|\/\/|\.\.|[\s~^:?*[\]\\]|\u0000)/;
-var SAFE_REPO_SEGMENT_PATTERN2 = /^[a-zA-Z0-9._-]+$/;
-function normalizeHistoryBranch(raw) {
-  if (typeof raw !== "string") return "";
-  return raw.trim().replace(/^refs\/heads\//, "").trim();
-}
-function isValidBranchName2(branch) {
-  if (!branch || branch.length > 255) return false;
-  if (INVALID_BRANCH_PATTERN2.test(branch)) return false;
-  for (let i = 0; i < branch.length; i++) {
-    if (branch.charCodeAt(i) < 32 || branch.charCodeAt(i) === 127) return false;
-  }
-  return true;
-}
-function encodeBranchPath2(branch) {
-  return branch.split("/").map((segment) => encodeURIComponent(segment)).join("/");
-}
-function buildGithubHeaders2(githubToken, includeJsonBody = false) {
-  const headers = {
-    "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
-    "Authorization": `Bearer ${githubToken}`,
-    "Accept": "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28"
-  };
-  if (includeJsonBody) {
-    headers["Content-Type"] = "application/json";
-  }
-  return headers;
-}
-function extractApiMessage2(bodyText) {
-  if (!bodyText) return "";
-  try {
-    const parsed = JSON.parse(bodyText);
-    const main = typeof parsed?.message === "string" ? parsed.message.trim() : "";
-    const extra = Array.isArray(parsed?.errors) ? parsed.errors.map((e) => typeof e?.message === "string" ? e.message.trim() : "").filter(Boolean).join("; ") : "";
-    if (main && extra) return `${main} (${extra})`;
-    if (main) return main;
-  } catch {
-  }
-  return bodyText.slice(0, 240).trim();
-}
+var normalizeHistoryBranch = normalizeBranchName;
 function isAuthOrRateLimitDetail(status, detail) {
-  const lower = detail.toLowerCase();
   if (status === 401) return true;
-  if (isRateLimitBody(detail) || isAuthFailureBody(detail) || isWorkflowAuthFailure(detail)) {
-    return true;
-  }
-  if (lower.includes("resource not accessible by integration")) {
-    return true;
-  }
-  return false;
+  return isRateLimitBody(detail) || isAuthFailureBody(detail) || isWorkflowAuthFailure(detail);
 }
 function shouldFallbackToForwardCommit(status, detail) {
   if (status === 422) return true;
@@ -6364,14 +6322,14 @@ function buildFallbackCommitMessage(direction, expectedHeadOid, targetOid, rawMe
 ${body}`;
 }
 async function fetchLiveBranchRefOid(repoApiBase, branch, headers) {
-  const refUrl = `${repoApiBase}/git/ref/heads/${encodeBranchPath2(branch)}`;
+  const refUrl = `${repoApiBase}/git/ref/heads/${encodeBranchPath(branch)}`;
   const res = await fetch(refUrl, { method: "GET", headers });
   if (!res.ok) {
     const bodyText = await res.text().catch(() => "");
     return {
       ok: false,
       status: res.status,
-      detail: extractApiMessage2(bodyText) || res.statusText
+      detail: extractGithubApiMessage(bodyText) || res.statusText
     };
   }
   const data = await res.json().catch(() => null);
@@ -6400,7 +6358,7 @@ async function handleHistoryRequest(req, githubToken) {
       errorMessage: err?.message || "Invalid repository format."
     };
   }
-  if (!SAFE_REPO_SEGMENT_PATTERN2.test(owner) || !SAFE_REPO_SEGMENT_PATTERN2.test(repo)) {
+  if (!SAFE_REPO_SEGMENT_PATTERN.test(owner) || !SAFE_REPO_SEGMENT_PATTERN.test(repo)) {
     return {
       status: "ERROR",
       errorCode: "VALIDATION_FAILED",
@@ -6408,7 +6366,7 @@ async function handleHistoryRequest(req, githubToken) {
     };
   }
   const branch = normalizeHistoryBranch(req.branch);
-  if (!branch || !isValidBranchName2(branch)) {
+  if (!branch || !isValidBranchName(branch)) {
     return {
       status: "ERROR",
       errorCode: "VALIDATION_FAILED",
@@ -6442,9 +6400,9 @@ async function handleHistoryRequest(req, githubToken) {
   }
   const repoSlug = `${owner}/${repo}`;
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  const readHeaders = buildGithubHeaders2(githubToken, false);
-  const writeHeaders = buildGithubHeaders2(githubToken, true);
-  const refUpdateUrl = `${repoApiBase}/git/refs/heads/${encodeBranchPath2(branch)}`;
+  const readHeaders = buildGithubRestHeaders(githubToken, false);
+  const writeHeaders = buildGithubRestHeaders(githubToken, true);
+  const refUpdateUrl = `${repoApiBase}/git/refs/heads/${encodeBranchPath(branch)}`;
   try {
     const liveRef = await fetchLiveBranchRefOid(repoApiBase, branch, readHeaders);
     if (!liveRef.ok) {
@@ -6500,7 +6458,7 @@ async function handleHistoryRequest(req, githubToken) {
       };
     }
     const primaryErrBody = await primaryRes.text().catch(() => "");
-    const primaryDetail = extractApiMessage2(primaryErrBody) || primaryRes.statusText;
+    const primaryDetail = extractGithubApiMessage(primaryErrBody) || primaryRes.statusText;
     if (!shouldFallbackToForwardCommit(primaryRes.status, primaryDetail)) {
       const classified2 = classifyGitHubError(
         new Error(`GitHub REST ref update HTTP error ${primaryRes.status}: ${primaryDetail}`),
@@ -6520,7 +6478,7 @@ async function handleHistoryRequest(req, githubToken) {
     });
     if (!targetCommitRes.ok) {
       const errBody = await targetCommitRes.text().catch(() => "");
-      const detail = extractApiMessage2(errBody) || targetCommitRes.statusText;
+      const detail = extractGithubApiMessage(errBody) || targetCommitRes.statusText;
       return {
         status: "ERROR",
         branch,
@@ -6557,7 +6515,7 @@ async function handleHistoryRequest(req, githubToken) {
     });
     if (!createCommitRes.ok) {
       const errBody = await createCommitRes.text().catch(() => "");
-      const detail = extractApiMessage2(errBody) || createCommitRes.statusText;
+      const detail = extractGithubApiMessage(errBody) || createCommitRes.statusText;
       const classified2 = classifyGitHubError(
         new Error(`GitHub REST create commit HTTP error ${createCommitRes.status}: ${detail}`),
         { repo: repoSlug, branch }
@@ -6601,7 +6559,7 @@ async function handleHistoryRequest(req, githubToken) {
       };
     }
     const ffErrBody = await ffRes.text().catch(() => "");
-    const ffDetail = extractApiMessage2(ffErrBody) || ffRes.statusText;
+    const ffDetail = extractGithubApiMessage(ffErrBody) || ffRes.statusText;
     if (ffRes.status === 422 && /not a fast forward/i.test(ffDetail)) {
       const latestCheck = await fetchLiveBranchRefOid(repoApiBase, branch, readHeaders);
       const conflictHead = latestCheck.ok ? latestCheck.oid.toLowerCase() : void 0;
@@ -6615,7 +6573,7 @@ async function handleHistoryRequest(req, githubToken) {
         errorMessage: `Branch "${branch}" moved concurrently while creating the ${direction} commit.`
       };
     }
-    if (ffRes.status === 403 && !isRateLimitBody(ffDetail) && !isAuthFailureBody(ffDetail) && !isWorkflowAuthFailure(ffDetail) || ffRes.status === 422 && /protect|rule|pull request|required status/i.test(ffDetail)) {
+    if (ffRes.status === 403 && !isAuthOrRateLimitDetail(ffRes.status, ffDetail) || ffRes.status === 422 && /protect|rule|pull request|required status/i.test(ffDetail)) {
       return {
         status: "ERROR",
         branch,
@@ -6648,31 +6606,10 @@ async function handleHistoryRequest(req, githubToken) {
 }
 
 // packages/edge-worker/src/modules/releaseStatus.ts
-var SAFE_REPO_SEGMENT_PATTERN3 = /^[a-zA-Z0-9._-]+$/;
-var INVALID_BRANCH_PATTERN3 = /(?:^\/|\/$|\/\/|\.\.|[\s~^:?*[\]\\]|\u0000)/;
 var SAFE_WORKFLOW_FILE_PATTERN = /^[a-zA-Z0-9._-]+\.ya?ml$/;
 var SAFE_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
 var DEFAULT_BRANCH = "main";
 var DEFAULT_WORKFLOW_FILE = "release-and-deploy.yml";
-function isValidBranchName3(branch) {
-  if (!branch || branch.length > 255) return false;
-  if (INVALID_BRANCH_PATTERN3.test(branch)) return false;
-  for (let i = 0; i < branch.length; i++) {
-    if (branch.charCodeAt(i) < 32 || branch.charCodeAt(i) === 127) return false;
-  }
-  return true;
-}
-function buildGithubHeaders3(githubToken) {
-  const headers = {
-    "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
-    "Accept": "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28"
-  };
-  if (githubToken) {
-    headers["Authorization"] = `Bearer ${githubToken}`;
-  }
-  return headers;
-}
 function sanitizeGithubHtmlUrl(rawUrl) {
   if (typeof rawUrl !== "string") return "";
   const trimmed = rawUrl.trim();
@@ -6759,15 +6696,15 @@ async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
   } catch (err) {
     return { status: "ERROR", workerVersion, errorMessage: err?.message || "Invalid repository format." };
   }
-  if (!SAFE_REPO_SEGMENT_PATTERN3.test(owner) || !SAFE_REPO_SEGMENT_PATTERN3.test(repo)) {
+  if (!SAFE_REPO_SEGMENT_PATTERN.test(owner) || !SAFE_REPO_SEGMENT_PATTERN.test(repo)) {
     return {
       status: "ERROR",
       workerVersion,
       errorMessage: `Invalid repository format "${rawRepo}". Expected "owner/repo".`
     };
   }
-  const branch = typeof req.branch === "string" && req.branch.trim() ? req.branch.trim().replace(/^refs\/heads\//, "").trim() : DEFAULT_BRANCH;
-  if (!isValidBranchName3(branch)) {
+  const branch = typeof req.branch === "string" && req.branch.trim() ? normalizeBranchName(req.branch) : DEFAULT_BRANCH;
+  if (!isValidBranchName(branch)) {
     return { status: "ERROR", workerVersion, errorMessage: "Invalid branch name." };
   }
   const workflowFile = typeof req.workflowFile === "string" && req.workflowFile.trim() ? req.workflowFile.trim() : DEFAULT_WORKFLOW_FILE;
@@ -6781,11 +6718,11 @@ async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const runsUrl = `${repoApiBase}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?branch=${encodeURIComponent(branch)}&per_page=8`;
   try {
-    let activeHeaders = buildGithubHeaders3(githubToken);
+    let activeHeaders = buildGithubRestHeaders(githubToken);
     let actionsAccess = "ok";
     let res = await fetch(runsUrl, { method: "GET", headers: activeHeaders });
     if (res.status === 403 && githubToken) {
-      const publicHeaders = buildGithubHeaders3();
+      const publicHeaders = buildGithubRestHeaders();
       const publicRes = await fetch(runsUrl, { method: "GET", headers: publicHeaders });
       if (publicRes.ok) {
         res = publicRes;
@@ -7282,7 +7219,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // shared/version.ts
-var BRIDGE_VERSION = "3.1.12";
+var BRIDGE_VERSION = "3.1.13";
 
 // packages/edge-worker/src/index.ts
 var CORS_HEADERS = {
