@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.4.0
+// @version      3.5.0
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -849,6 +849,713 @@
     };
   }
 
+  // src/services/repoHistory.ts
+  var HISTORY_KEY = "repo_history_v1";
+  var LEGACY_ACCOUNT1_HISTORY_KEY = "repo_history_v1_account1";
+  var MAX_ENTRIES = 4;
+  function normalizeEntry(entry) {
+    const cleanedRepo = sanitizeRepo(entry.repo || "");
+    const slashIdx = cleanedRepo.indexOf("/");
+    const derivedOwner = slashIdx > 0 ? cleanedRepo.slice(0, slashIdx).trim() : "";
+    const pureRepo = slashIdx > 0 ? cleanedRepo.slice(slashIdx + 1).trim() : cleanedRepo;
+    return {
+      owner: (entry.owner || "").trim() || derivedOwner,
+      repo: pureRepo,
+      branch: (entry.branch || "").trim(),
+      targetBranch: (entry.targetBranch || "").trim() || void 0
+    };
+  }
+  function repoKey(e) {
+    const n = normalizeEntry(e);
+    return `${n.owner.toLowerCase()}|||${n.repo.toLowerCase()}`;
+  }
+  function loadRepoHistory() {
+    try {
+      const raw = getStoredValue(HISTORY_KEY, "") || getStoredValue(LEGACY_ACCOUNT1_HISTORY_KEY, "");
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const out = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const p of parsed) {
+        if (!p) continue;
+        const n = normalizeEntry(p);
+        if (!n.repo) continue;
+        const key = repoKey(n);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(n);
+      }
+      return out.slice(0, MAX_ENTRIES);
+    } catch {
+      return [];
+    }
+  }
+  function saveRepoHistory(entries) {
+    try {
+      const cleaned = entries.map(normalizeEntry).filter((e) => e.repo).slice(0, MAX_ENTRIES);
+      setStoredValue(HISTORY_KEY, JSON.stringify(cleaned));
+    } catch {
+    }
+  }
+  function pushRepoHistory(entry) {
+    const n = normalizeEntry(entry);
+    if (!n.repo) return loadRepoHistory();
+    const current = loadRepoHistory();
+    const key = repoKey(n);
+    const filtered = current.filter((e) => repoKey(e) !== key);
+    const next = [n, ...filtered].slice(0, MAX_ENTRIES);
+    saveRepoHistory(next);
+    return next;
+  }
+  function recordFromConfig(cfg) {
+    return pushRepoHistory({
+      owner: cfg.owner || "",
+      repo: cfg.repo || "",
+      branch: cfg.branch || "",
+      targetBranch: cfg.targetBranch || ""
+    });
+  }
+
+  // src/services/chatRepoContext.ts
+  var CONVO_REPO_MAP_KEY = "convo_repo_map_v1";
+  var MAX_CONVO_BINDINGS = 100;
+  var CONVO_BINDING_TTL_MS = 90 * 24 * 60 * 60 * 1e3;
+  var DEFAULT_MAX_DOM_CHARS = 12e4;
+  var MIN_BARE_REPO_LEN = 6;
+  var SLUG_RE = "([A-Za-z0-9][A-Za-z0-9-]{0,38}\\/[A-Za-z0-9._-]{1,100})";
+  var SOURCE_RANK = {
+    conversation_binding: 4,
+    bridge_signature: 3,
+    known_repo_mention: 2,
+    github_url: 1
+  };
+  var NON_REPO_GITHUB_OWNERS = /* @__PURE__ */ new Set([
+    "settings",
+    "features",
+    "orgs",
+    "topics",
+    "login",
+    "marketplace",
+    "sponsors",
+    "explore",
+    "search",
+    "issues",
+    "pulls",
+    "notifications",
+    "pricing",
+    "about",
+    "security",
+    "docs",
+    "enterprise",
+    "apps",
+    "collections",
+    "events",
+    "trending",
+    "new",
+    "signup",
+    "join",
+    "contact",
+    "site",
+    "solutions",
+    "resources",
+    "team",
+    "mobile",
+    "codespaces",
+    "copilot",
+    "actions",
+    "packages",
+    "discussions",
+    "users",
+    "organizations",
+    "repositories",
+    "account",
+    "sessions",
+    "logout"
+  ]);
+  var PLACEHOLDER_REPO_SLUGS = /* @__PURE__ */ new Set([
+    "owner/repo",
+    "your-owner/your-repo",
+    "username/reponame",
+    "user/repo",
+    "org/repo",
+    "my-org/my-repo",
+    "example/repo",
+    "foo/bar"
+  ]);
+  var REJECTED_CONVO_SEGMENTS = /* @__PURE__ */ new Set(["new", "new_chat", "create"]);
+  var EXCLUDED_TAG_NAMES = /* @__PURE__ */ new Set(["NAV", "ASIDE", "SCRIPT", "STYLE", "NOSCRIPT"]);
+  var CONVERSATION_CONTAINER_SELECTOR = [
+    "main",
+    "chat-window",
+    "infinite-scroller",
+    "user-query",
+    "model-response",
+    "message-content",
+    "[data-message-author-role]",
+    "ms-chat-session",
+    "ms-chat-turn",
+    "ms-prompt-renderer",
+    ".chat-session-content",
+    ".turn-content",
+    "ms-system-instructions"
+  ].join(", ");
+  function normalizeCandidateSlug(raw) {
+    const cleaned = sanitizeRepo(raw || "").replace(/[.,;:!?)\]>'"`]+$/, "");
+    const parts = cleaned.split("/");
+    if (parts.length !== 2) return "";
+    const [owner, repo] = parts;
+    if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(owner)) return "";
+    if (!/^[A-Za-z0-9._-]{1,100}$/.test(repo) || repo === "." || repo === "..") return "";
+    const full = `${owner}/${repo}`;
+    if (NON_REPO_GITHUB_OWNERS.has(owner.toLowerCase()) || PLACEHOLDER_REPO_SLUGS.has(full.toLowerCase())) return "";
+    return full;
+  }
+  function extractStableConversationKey(href) {
+    const raw = href !== void 0 ? href : typeof window !== "undefined" ? window.location?.href || "" : "";
+    if (!raw) return "";
+    let url;
+    try {
+      url = new URL(raw);
+    } catch {
+      return "";
+    }
+    const host = url.hostname.toLowerCase();
+    const path = url.pathname.replace(/\/+$/, "");
+    if (!path) return "";
+    if (host === "gemini.google.com" || host.endsWith(".gemini.google.com")) {
+      const appM = path.match(/^(?:\/u\/\d+)?\/app\/([^/?#]+)$/);
+      if (appM && !REJECTED_CONVO_SEGMENTS.has(appM[1].toLowerCase())) return `gemini:app:${appM[1]}`;
+      const gemM = path.match(/^(?:\/u\/\d+)?\/gem\/([^/?#]+)\/([^/?#]+)$/);
+      if (gemM && !REJECTED_CONVO_SEGMENTS.has(gemM[2].toLowerCase())) return `gemini:gem:${gemM[1]}:${gemM[2]}`;
+      return "";
+    }
+    if (host === "aistudio.google.com" || host.endsWith(".aistudio.google.com")) {
+      const promptM = path.match(/^(?:\/app)?\/prompts\/([^/?#]+)$/);
+      if (promptM && !REJECTED_CONVO_SEGMENTS.has(promptM[1].toLowerCase())) return `aistudio:prompts:${promptM[1]}`;
+      const driveM = path.match(/^\/apps\/drive\/([^/?#]+)$/);
+      if (driveM && !REJECTED_CONVO_SEGMENTS.has(driveM[1].toLowerCase())) return `aistudio:apps:drive:${driveM[1]}`;
+      const appM = path.match(/^\/apps\/([^/?#]+)$/);
+      if (appM && appM[1].toLowerCase() !== "drive" && !REJECTED_CONVO_SEGMENTS.has(appM[1].toLowerCase())) {
+        return `aistudio:apps:${appM[1]}`;
+      }
+    }
+    return "";
+  }
+  function loadConvoRepoMap(nowMs) {
+    const raw = getStoredValue(CONVO_REPO_MAP_KEY, "");
+    if (!raw) return {};
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+      const valid = {};
+      for (const [key, entry] of Object.entries(parsed)) {
+        if (!key || !entry || typeof entry !== "object") continue;
+        if (typeof entry.repo !== "string" || typeof entry.updatedAt !== "number") continue;
+        if (!Number.isFinite(entry.updatedAt) || nowMs - entry.updatedAt > CONVO_BINDING_TTL_MS) continue;
+        const slug = normalizeCandidateSlug(entry.repo);
+        if (slug) valid[key] = { repo: slug, updatedAt: entry.updatedAt };
+      }
+      return valid;
+    } catch {
+      return {};
+    }
+  }
+  function getConversationRepo(convoKey, nowMs = Date.now()) {
+    const key = (convoKey !== void 0 ? convoKey : extractStableConversationKey()).trim();
+    return key ? loadConvoRepoMap(nowMs)[key]?.repo || "" : "";
+  }
+  function recordConversationRepo(repoFullName, owner, convoKey, nowMs = Date.now()) {
+    sanitizeNoGithubPat(repoFullName || "", "repo");
+    sanitizeNoGithubPat(owner || "", "owner");
+    const key = (convoKey !== void 0 ? convoKey : extractStableConversationKey()).trim();
+    if (!key) return;
+    const slug = normalizeCandidateSlug(formatFullRepoName(repoFullName, owner));
+    if (!slug) return;
+    const map = loadConvoRepoMap(nowMs);
+    map[key] = { repo: slug, updatedAt: nowMs };
+    const bounded = {};
+    for (const [k, v] of Object.entries(map).sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, MAX_CONVO_BINDINGS)) {
+      bounded[k] = v;
+    }
+    setStoredValue(CONVO_REPO_MAP_KEY, JSON.stringify(bounded));
+  }
+  function overlapsSpan(spans, start, end) {
+    return spans.some(([s, e]) => start < e && end > s);
+  }
+  function addScore(buckets, slug, source, weight, index) {
+    const key = slug.toLowerCase();
+    const cur = buckets.get(key);
+    if (!cur) {
+      buckets.set(key, { repo: slug, source, score: weight, matches: 1, lastIndex: index });
+      return;
+    }
+    cur.score += weight;
+    cur.matches += 1;
+    if (index > cur.lastIndex) {
+      cur.lastIndex = index;
+      cur.repo = slug;
+    }
+    if (SOURCE_RANK[source] > SOURCE_RANK[cur.source]) cur.source = source;
+  }
+  function extractRepoCandidatesFromText(text, options) {
+    if (!text) return [];
+    const buckets = /* @__PURE__ */ new Map();
+    const claimed = [];
+    const recordMatch = (rawSlug, idx, fullMatch, source, weight, target, resolve) => {
+      const slug = normalizeCandidateSlug(rawSlug);
+      if (!slug) return;
+      const finalSlug = resolve ? resolve(slug) : slug;
+      if (!finalSlug) return;
+      const start = idx + fullMatch.indexOf(rawSlug);
+      const end = start + rawSlug.length;
+      if (overlapsSpan(claimed, start, end)) return;
+      claimed.push([start, end]);
+      addScore(target, finalSlug, source, weight, start);
+    };
+    const tier2Regexes = [
+      new RegExp(`\\btargeting\\s+${SLUG_RE}@[^\\s)\\],;]+`, "gi"),
+      new RegExp(`\\brepository\\s+["'\`]${SLUG_RE}["'\`]`, "gi"),
+      new RegExp(`\\[RepoMix\\s+Continuation:[^\\]]*\\bfor\\s+${SLUG_RE}`, "gi"),
+      new RegExp(`(?:^|[\\s(*_>-])(?:Repository|Repo)\\*{0,2}\\s*:\\s*\\*{0,2}["'\`]?${SLUG_RE}["'\`]?`, "gim"),
+      new RegExp(`<repository_summary\\b[^>]*\\brepo=["']${SLUG_RE}["'][^>]*>`, "gi")
+    ];
+    for (const re of tier2Regexes) {
+      for (let m = re.exec(text); m !== null; m = re.exec(text)) recordMatch(m[1], m.index, m[0], "bridge_signature", 10, buckets);
+    }
+    const knownOwners = /* @__PURE__ */ new Set();
+    const knownFullRepos = /* @__PURE__ */ new Map();
+    const bareCandidates = /* @__PURE__ */ new Map();
+    const primaryOwner = (options?.knownOwner || "").trim().toLowerCase();
+    if (primaryOwner) knownOwners.add(primaryOwner);
+    for (const entry of options?.repoHistory || []) {
+      const full = normalizeCandidateSlug(formatFullRepoName(entry.repo, entry.owner));
+      if (!full) continue;
+      const [o, r] = full.split("/");
+      knownOwners.add(o.toLowerCase());
+      knownFullRepos.set(full.toLowerCase(), full);
+      if (r.length >= MIN_BARE_REPO_LEN) {
+        const k = r.toLowerCase();
+        bareCandidates.set(k, (bareCandidates.get(k) || /* @__PURE__ */ new Set()).add(full));
+      }
+    }
+    const ghUrlRegex = new RegExp(`(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/${SLUG_RE}(?=$|[\\s/?#"'\\x60),.;:\\]>])`, "gi");
+    if (knownOwners.size > 0 || knownFullRepos.size > 0) {
+      const resolveKnown = (slug) => {
+        const [o] = slug.split("/");
+        const lf = slug.toLowerCase();
+        return knownOwners.has(o.toLowerCase()) || knownFullRepos.has(lf) ? knownFullRepos.get(lf) || slug : null;
+      };
+      const bareOwnerRepoRe = new RegExp(`(?<![A-Za-z0-9._/-])${SLUG_RE}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_-])`, "gi");
+      for (const re of [new RegExp(ghUrlRegex.source, "gi"), bareOwnerRepoRe]) {
+        for (let m = re.exec(text); m !== null; m = re.exec(text)) recordMatch(m[1], m.index, m[0], "known_repo_mention", 6, buckets, resolveKnown);
+      }
+      for (const [bareLower, fullSet] of bareCandidates.entries()) {
+        const resolved = fullSet.size === 1 ? Array.from(fullSet)[0] : primaryOwner ? Array.from(fullSet).find((f) => f.toLowerCase().startsWith(`${primaryOwner}/`)) || "" : "";
+        if (!resolved) continue;
+        const escaped = bareLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const bareRe = new RegExp(`(?<![A-Za-z0-9._/-])${escaped}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_-])`, "gi");
+        for (let m = bareRe.exec(text); m !== null; m = bareRe.exec(text)) {
+          const start = m.index;
+          const end = start + m[0].length;
+          if (overlapsSpan(claimed, start, end)) continue;
+          claimed.push([start, end]);
+          addScore(buckets, resolved, "known_repo_mention", 3, start);
+        }
+      }
+    }
+    if (buckets.size === 0) {
+      const urlBuckets = /* @__PURE__ */ new Map();
+      for (let m = ghUrlRegex.exec(text); m !== null; m = ghUrlRegex.exec(text)) {
+        const slug = normalizeCandidateSlug(m[1]);
+        if (!slug) continue;
+        const start = m.index + m[0].indexOf(m[1]);
+        if (!overlapsSpan(claimed, start, start + m[1].length)) addScore(urlBuckets, slug, "github_url", 2, start);
+      }
+      for (const [k, v] of urlBuckets.entries()) if (v.matches >= 2) buckets.set(k, v);
+    }
+    return Array.from(buckets.values()).sort((a, b) => b.score - a.score || SOURCE_RANK[b.source] - SOURCE_RANK[a.source] || b.lastIndex - a.lastIndex || b.matches - a.matches).map((b) => ({
+      repo: b.repo,
+      source: b.source,
+      confidence: b.source === "bridge_signature" || b.score >= 6 ? "high" : "medium",
+      score: b.score,
+      matches: b.matches
+    }));
+  }
+  function isExcludedElement(node) {
+    if (!node || typeof node !== "object") return false;
+    const el = node;
+    if (el.id === "gemini-edge-hud-root") return true;
+    if (typeof el.tagName === "string" && EXCLUDED_TAG_NAMES.has(el.tagName.toUpperCase())) return true;
+    if (typeof el.getAttribute === "function") {
+      if ((el.getAttribute("role") || "").trim().toLowerCase() === "navigation") return true;
+      if ((el.getAttribute("aria-label") || "").toLowerCase().includes("sidebar")) return true;
+    }
+    return false;
+  }
+  function appendText(raw, chunks, state) {
+    if (!raw || state.len >= state.max) return;
+    const remaining = state.max - state.len;
+    const prefix = chunks.length > 0 ? "\n" : "";
+    if (remaining <= prefix.length) {
+      state.len = state.max;
+      return;
+    }
+    const slice = raw.slice(0, remaining - prefix.length);
+    if (prefix) chunks.push(prefix);
+    chunks.push(slice);
+    state.len += prefix.length + slice.length;
+  }
+  function collectNodeText(node, chunks, state) {
+    if (!node || state.len >= state.max) return;
+    if (typeof node === "string") {
+      appendText(node, chunks, state);
+      return;
+    }
+    const el = node;
+    if (el.nodeType === 3) {
+      if (el.nodeValue) appendText(el.nodeValue, chunks, state);
+      return;
+    }
+    if (isExcludedElement(el)) return;
+    const kids = el.childNodes?.length ? el.childNodes : el.children?.length ? el.children : null;
+    if (kids) {
+      if (typeof el.nodeType !== "number" && el.textContent) appendText(el.textContent, chunks, state);
+      for (let i = 0; i < kids.length && state.len < state.max; i++) collectNodeText(kids[i], chunks, state);
+      return;
+    }
+    if (el.textContent) appendText(el.textContent, chunks, state);
+  }
+  function collectConversationTextFromDom(root, maxChars = DEFAULT_MAX_DOM_CHARS) {
+    const safeMax = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : DEFAULT_MAX_DOM_CHARS;
+    const searchRoot = root ?? (typeof document !== "undefined" ? document.body || document.documentElement : null);
+    if (!searchRoot) return "";
+    const chunks = [];
+    const state = { len: 0, max: safeMax };
+    const matched = typeof searchRoot.querySelectorAll === "function" ? Array.from(searchRoot.querySelectorAll(CONVERSATION_CONTAINER_SELECTOR)) : [];
+    const valid = matched.filter((el) => {
+      for (let cur = el; cur; cur = cur === searchRoot ? null : cur.parentNode) {
+        if (isExcludedElement(cur)) return false;
+      }
+      return true;
+    });
+    if (valid.length > 0) {
+      const validSet = new Set(valid);
+      for (const container of valid) {
+        let nested = false;
+        for (let cur = container.parentNode; cur; cur = cur.parentNode) if (validSet.has(cur)) {
+          nested = true;
+          break;
+        }
+        if (!nested && state.len < state.max) collectNodeText(container, chunks, state);
+      }
+      return chunks.join("");
+    }
+    collectNodeText(searchRoot, chunks, state);
+    return chunks.join("");
+  }
+  function reposMatch(a, b) {
+    const la = a.trim().toLowerCase(), lb = b.trim().toLowerCase();
+    return Boolean(la && lb && (la === lb || !la.includes("/") && lb.endsWith(`/${la}`) || !lb.includes("/") && la.endsWith(`/${lb}`)));
+  }
+  function detectChatRepoContext(config, options) {
+    const convoKey = extractStableConversationKey(options?.href);
+    const boundRepo = convoKey ? getConversationRepo(convoKey, options?.nowMs) : "";
+    if (boundRepo) return { repo: boundRepo, source: "conversation_binding", confidence: "high", score: 100, matches: 1 };
+    const maxChars = options?.maxChars ?? DEFAULT_MAX_DOM_CHARS;
+    const text = options?.text !== void 0 ? options.text.slice(0, maxChars) : collectConversationTextFromDom(options?.domRoot, maxChars);
+    if (!text.trim()) return null;
+    return extractRepoCandidatesFromText(text, { knownOwner: config.owner, repoHistory: options?.repoHistory ?? loadRepoHistory() })[0] ?? null;
+  }
+  function evaluateRepoMismatch(config, options) {
+    const convoKey = extractStableConversationKey(options?.href);
+    const hudRepo = formatFullRepoName(config.repo, config.owner);
+    const detected = detectChatRepoContext(config, options);
+    return { hasMismatch: Boolean(detected && hudRepo && !reposMatch(detected.repo, hudRepo)), convoKey, hudRepo, detected };
+  }
+
+  // src/ui/hudRepoMismatchPopup.ts
+  var HUD_REPO_MISMATCH_STYLES = `
+  .hud-mismatch-popup {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+    z-index: 2147483647; pointer-events: auto;
+    width: min(520px, calc(100vw - 32px));
+    display: none; flex-direction: column; gap: 10px;
+    padding: 14px 16px; border-radius: 12px;
+    background: linear-gradient(135deg, #450a0a, #7f1d1d);
+    color: #fef2f2; border: 2px solid #f59e0b;
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.8), 0 0 24px rgba(239, 68, 68, 0.58);
+  }
+  .hud-mismatch-popup.open { display: flex; }
+  .hud-mismatch-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .hud-mismatch-title {
+    font-size: 13px; font-weight: 800; letter-spacing: 0.4px;
+    color: #fde047; text-transform: uppercase;
+  }
+  .hud-mismatch-close {
+    background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(254, 242, 242, 0.25);
+    color: #fef2f2; font-size: 16px; line-height: 1; cursor: pointer;
+    padding: 2px 7px; border-radius: 6px; flex: 0 0 auto;
+  }
+  .hud-mismatch-close:hover { background: rgba(255, 255, 255, 0.22); }
+  .hud-mismatch-grid {
+    display: flex; flex-direction: column; gap: 6px;
+    background: rgba(15, 23, 42, 0.52); border: 1px solid rgba(245, 158, 11, 0.45);
+    border-radius: 8px; padding: 8px 10px;
+  }
+  .hud-mismatch-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 11px;
+  }
+  .hud-mismatch-row-label {
+    color: #fed7aa; font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px;
+    white-space: nowrap;
+  }
+  .hud-mismatch-repo-chip {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 6px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 310px;
+  }
+  .hud-mismatch-repo-chip.detected {
+    background: rgba(6, 78, 59, 0.85); color: #6ee7b7; border: 1px solid #10b981;
+  }
+  .hud-mismatch-repo-chip.selected {
+    background: rgba(127, 29, 29, 0.9); color: #fecaca; border: 1px solid #ef4444;
+  }
+  .hud-mismatch-meta {
+    display: flex; flex-direction: column; gap: 2px; font-size: 11px; line-height: 1.35;
+    color: #fecaca;
+  }
+  .hud-mismatch-note { color: #fde68a; font-weight: 600; }
+  .hud-mismatch-actions {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .hud-mismatch-switch-btn {
+    flex: 1 1 auto; background: linear-gradient(135deg, #d97706, #b45309);
+    color: #ffffff; border: 1px solid #fde047; border-radius: 8px;
+    padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer;
+    transition: background 0.15s ease, box-shadow 0.15s ease;
+  }
+  .hud-mismatch-switch-btn:hover {
+    background: #b45309; box-shadow: 0 4px 14px rgba(245, 158, 11, 0.45);
+  }
+  .hud-mismatch-dismiss-btn {
+    flex: 0 0 auto; background: rgba(15, 23, 42, 0.72); color: #e2e8f0;
+    border: 1px solid rgba(226, 232, 240, 0.3); border-radius: 8px;
+    padding: 7px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  }
+  .hud-mismatch-dismiss-btn:hover { background: rgba(30, 41, 59, 0.95); color: #ffffff; }
+  .hud-mismatch-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px 10px; border-radius: 8px; font-size: 11px; line-height: 1.35;
+    background: #7f1d1d; color: #fef2f2; border: 1px solid #f59e0b;
+  }
+  .hud-mismatch-banner.open { display: flex; }
+  .hud-mismatch-banner-text {
+    flex: 1 1 auto; min-width: 0; word-break: break-word; font-weight: 600;
+  }
+  .hud-mismatch-banner-btn {
+    flex: 0 0 auto; padding: 4px 9px; font-size: 11px; font-weight: 700;
+    border-radius: 6px; border: 1px solid #fde047; background: #b45309; color: #ffffff;
+    cursor: pointer; white-space: nowrap;
+  }
+  .hud-mismatch-banner-btn:hover { background: #d97706; }
+  .hud-trigger.repo-mismatch {
+    border-color: #ef4444;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65), 0 0 16px rgba(239, 68, 68, 0.78);
+  }
+  .hud-trigger.repo-mismatch .hud-trigger-dot { background: #ef4444; }
+  @media (prefers-reduced-motion: no-preference) {
+    @keyframes hudMismatchPulse {
+      0%, 100% {
+        box-shadow: 0 18px 46px rgba(0, 0, 0, 0.8), 0 0 14px rgba(239, 68, 68, 0.5);
+        border-color: #f59e0b;
+      }
+      50% {
+        box-shadow: 0 18px 46px rgba(0, 0, 0, 0.8), 0 0 28px rgba(239, 68, 68, 0.92);
+        border-color: #ef4444;
+      }
+    }
+    .hud-mismatch-popup.open {
+      animation: hudMismatchPulse 1.8s ease-in-out infinite;
+    }
+    .hud-trigger.repo-mismatch {
+      animation: hudMismatchPulse 1.8s ease-in-out infinite;
+    }
+  }
+`;
+  var DEFAULT_HYDRATION_DELAYS_MS = [800, 2500];
+  function createEl(tag, className, textContent) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (textContent !== void 0) el.textContent = textContent;
+    return el;
+  }
+  function formatDetectionSource(source) {
+    switch (source) {
+      case "conversation_binding":
+        return "Source: Previously bound to this conversation / app";
+      case "bridge_signature":
+        return "Source: Bridge prompt / RepoMix signature in this chat";
+      case "known_repo_mention":
+        return "Source: Known repository mention in this chat";
+      case "github_url":
+        return "Source: Repeated GitHub repository links in this chat";
+    }
+  }
+  function buildDismissTupleKey(result) {
+    const detected = result.detected?.repo?.toLowerCase() || "";
+    return `${result.convoKey || "__dom__"}|${detected}|${result.hudRepo.toLowerCase()}`;
+  }
+  function resolvePanelBody(panel) {
+    const queried = typeof panel.querySelector === "function" ? panel.querySelector(".hud-body") : null;
+    if (queried) return queried;
+    const secondChild = panel.children?.[1];
+    return secondChild || panel;
+  }
+  function initHudRepoMismatchGuard(deps) {
+    const { dom, config, onSwitchRepo } = deps;
+    const runEvaluation = deps.evaluateMismatch ?? (() => evaluateRepoMismatch(config));
+    const hydrationDelays = deps.hydrationDelaysMs ?? DEFAULT_HYDRATION_DELAYS_MS;
+    const popup = createEl("div", "hud-mismatch-popup");
+    popup.setAttribute("role", "status");
+    popup.setAttribute("aria-live", "polite");
+    const header = createEl("div", "hud-mismatch-header");
+    const title = createEl("div", "hud-mismatch-title", "\u{1F6A8} WRONG REPOSITORY SELECTED!");
+    const closeBtn = createEl("button", "hud-mismatch-close", "\xD7");
+    closeBtn.type = "button";
+    closeBtn.title = "Dismiss popup warning (keeps inline HUD indicator)";
+    closeBtn.setAttribute("aria-label", "Dismiss repository mismatch popup");
+    header.appendChild(title);
+    header.appendChild(closeBtn);
+    const grid = createEl("div", "hud-mismatch-grid");
+    const chatRow = createEl("div", "hud-mismatch-row");
+    chatRow.appendChild(createEl("span", "hud-mismatch-row-label", "This Chat / App"));
+    const chatRepoChip = createEl("span", "hud-mismatch-repo-chip detected", "");
+    chatRow.appendChild(chatRepoChip);
+    const hudRow = createEl("div", "hud-mismatch-row");
+    hudRow.appendChild(createEl("span", "hud-mismatch-row-label", "HUD Selected"));
+    const hudRepoChip = createEl("span", "hud-mismatch-repo-chip selected", "");
+    hudRow.appendChild(hudRepoChip);
+    grid.appendChild(chatRow);
+    grid.appendChild(hudRow);
+    const meta = createEl("div", "hud-mismatch-meta");
+    const sourceHint = createEl("div", "hud-mismatch-source", "");
+    const nonBlockingNote = createEl("div", "hud-mismatch-note", "Warning only \u2014 actions are NOT blocked.");
+    meta.appendChild(sourceHint);
+    meta.appendChild(nonBlockingNote);
+    const actions = createEl("div", "hud-mismatch-actions");
+    const switchBtn = createEl("button", "hud-mismatch-switch-btn", "\u{1F504} Switch HUD");
+    switchBtn.type = "button";
+    const dismissBtn = createEl("button", "hud-mismatch-dismiss-btn", "\u2713 Keep Current (Dismiss)");
+    dismissBtn.type = "button";
+    actions.appendChild(switchBtn);
+    actions.appendChild(dismissBtn);
+    popup.appendChild(header);
+    popup.appendChild(grid);
+    popup.appendChild(meta);
+    popup.appendChild(actions);
+    dom.shadowRoot.appendChild(popup);
+    const banner = createEl("div", "hud-mismatch-banner");
+    const bannerText = createEl("span", "hud-mismatch-banner-text", "");
+    const bannerSwitchBtn = createEl("button", "hud-mismatch-banner-btn", "\u{1F504} Switch");
+    bannerSwitchBtn.type = "button";
+    banner.appendChild(bannerText);
+    banner.appendChild(bannerSwitchBtn);
+    const panelBody = resolvePanelBody(dom.panel);
+    if (typeof panelBody.insertBefore === "function" && panelBody.firstChild) {
+      panelBody.insertBefore(banner, panelBody.firstChild);
+    } else {
+      panelBody.appendChild(banner);
+    }
+    let activeResult = null;
+    let dismissedTupleKey = "";
+    let destroyed = false;
+    const pendingTimers = [];
+    const clearUi = () => {
+      popup.classList.remove("open");
+      banner.classList.remove("open");
+      dom.trigger.classList.remove("repo-mismatch");
+      dom.trigger.removeAttribute?.("data-repo-mismatch");
+    };
+    const applyResult = (result) => {
+      activeResult = result;
+      if (!result.hasMismatch || !result.detected) {
+        dismissedTupleKey = "";
+        clearUi();
+        return;
+      }
+      const detectedRepo = result.detected.repo;
+      const hudRepo = result.hudRepo;
+      const tupleKey = buildDismissTupleKey(result);
+      chatRepoChip.textContent = detectedRepo;
+      chatRepoChip.title = detectedRepo;
+      hudRepoChip.textContent = hudRepo;
+      hudRepoChip.title = hudRepo;
+      sourceHint.textContent = formatDetectionSource(result.detected.source);
+      switchBtn.textContent = `\u{1F504} Switch HUD to ${detectedRepo}`;
+      dismissBtn.textContent = `\u2713 Keep ${hudRepo} (Dismiss)`;
+      bannerText.textContent = `\u26A0\uFE0F Repo mismatch: this chat uses ${detectedRepo}, HUD targets ${hudRepo} (non-blocking).`;
+      bannerSwitchBtn.textContent = "\u{1F504} Switch";
+      bannerSwitchBtn.title = `Switch HUD repository to ${detectedRepo}`;
+      banner.classList.add("open");
+      dom.trigger.classList.add("repo-mismatch");
+      dom.trigger.setAttribute?.("data-repo-mismatch", detectedRepo);
+      if (dismissedTupleKey === tupleKey) {
+        popup.classList.remove("open");
+      } else {
+        popup.classList.add("open");
+      }
+    };
+    const checkNow = () => {
+      if (destroyed) {
+        return activeResult ?? { hasMismatch: false, convoKey: "", hudRepo: "", detected: null };
+      }
+      const result = runEvaluation();
+      applyResult(result);
+      return result;
+    };
+    const dismissCurrent = () => {
+      if (activeResult?.hasMismatch && activeResult.detected) {
+        dismissedTupleKey = buildDismissTupleKey(activeResult);
+      }
+      popup.classList.remove("open");
+    };
+    const triggerSwitch = () => {
+      const targetRepo = activeResult?.detected?.repo;
+      if (!targetRepo) return;
+      dismissedTupleKey = "";
+      onSwitchRepo(targetRepo);
+      checkNow();
+    };
+    switchBtn.onclick = triggerSwitch;
+    bannerSwitchBtn.onclick = triggerSwitch;
+    dismissBtn.onclick = dismissCurrent;
+    closeBtn.onclick = dismissCurrent;
+    const destroy = () => {
+      destroyed = true;
+      while (pendingTimers.length > 0) {
+        const id = pendingTimers.pop();
+        if (id !== void 0) clearTimeout(id);
+      }
+      clearUi();
+      if (popup.parentNode) popup.parentNode.removeChild(popup);
+      if (banner.parentNode) banner.parentNode.removeChild(banner);
+    };
+    checkNow();
+    for (const delayMs of hydrationDelays) {
+      if (!Number.isFinite(delayMs) || delayMs < 0) continue;
+      const timer = setTimeout(() => {
+        if (!destroyed) checkNow();
+      }, delayMs);
+      timer?.unref?.();
+      pendingTimers.push(timer);
+    }
+    return { checkNow, dismissCurrent, destroy };
+  }
+
   // src/ui/hudStylesAndDom.ts
   var HUD_HOST_CSS_TEXT = "all: initial !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; display: block !important; visibility: visible !important; opacity: 1 !important; pointer-events: none !important; z-index: 2147483647 !important;";
   var HUD_STYLES = `
@@ -869,9 +1576,6 @@
   .hud-trigger.dragging {
     cursor: grabbing; transition: none;
   }
-  .hud-trigger.expanded {
-    opacity: 0; visibility: hidden; pointer-events: none;
-  }
   .hud-trigger:hover,
   .hud-trigger:focus-visible,
   .hud-trigger.active-state {
@@ -880,6 +1584,12 @@
   .hud-trigger:hover {
     transform: translateY(-2px); box-shadow: 0 10px 28px rgba(56, 189, 248, 0.4);
     background: #0284c7; color: #ffffff;
+  }
+  .hud-trigger.expanded {
+    opacity: 0; visibility: hidden; pointer-events: none; transform: none; transition: none;
+  }
+  .hud-trigger.expanded:hover {
+    transform: none;
   }
   .hud-trigger.has-update {
     border-color: #f59e0b;
@@ -1215,6 +1925,7 @@
   .hud-deploy-pill.warn { background: #422006; border-color: #d97706; color: #fcd34d; }
   .hud-deploy-pill.error { background: #7f1d1d; border-color: #dc2626; color: #fca5a5; }
   .hud-deploy-msg { font-size: 10.5px; line-height: 1.35; color: #cbd5e1; word-break: break-word; }
+${HUD_REPO_MISMATCH_STYLES}
 `;
   var HUD_SHADOW_STYLES = HUD_STYLES;
   function createHudElement(tag, className, textContent) {
@@ -2993,7 +3704,7 @@
     refreshRepoHistorySelect?.();
   }
   function bindHudConfigInputs(deps) {
-    const { dom, config, state, resetPatchOidState, clearTargetOidState: clearTargetOidState2, renderState } = deps;
+    const { dom, config, state, resetPatchOidState, clearTargetOidState: clearTargetOidState2, renderState, onRepoConfigChanged } = deps;
     const recordCurrentHistory = () => {
       refreshRepoHistorySelect?.();
     };
@@ -3017,6 +3728,7 @@
         updateRepoTooltips();
         if (sanitized !== previousRepo) resetPatchOidState(`Repository changed to "${sanitized}".`);
         recordCurrentHistory();
+        onRepoConfigChanged?.();
       } catch (e) {
         alert(e.message);
         dom.repoInput.value = config.repo;
@@ -3034,6 +3746,7 @@
         dom.ownerInput.value = sanitized;
         updateRepoTooltips();
         recordCurrentHistory();
+        onRepoConfigChanged?.();
       } catch (e) {
         alert(e.message);
         dom.ownerInput.value = config.owner;
@@ -3270,74 +3983,6 @@
     };
   }
 
-  // src/services/repoHistory.ts
-  var HISTORY_KEY = "repo_history_v1";
-  var LEGACY_ACCOUNT1_HISTORY_KEY = "repo_history_v1_account1";
-  var MAX_ENTRIES = 4;
-  function normalizeEntry(entry) {
-    const cleanedRepo = sanitizeRepo(entry.repo || "");
-    const slashIdx = cleanedRepo.indexOf("/");
-    const derivedOwner = slashIdx > 0 ? cleanedRepo.slice(0, slashIdx).trim() : "";
-    const pureRepo = slashIdx > 0 ? cleanedRepo.slice(slashIdx + 1).trim() : cleanedRepo;
-    return {
-      owner: (entry.owner || "").trim() || derivedOwner,
-      repo: pureRepo,
-      branch: (entry.branch || "").trim(),
-      targetBranch: (entry.targetBranch || "").trim() || void 0
-    };
-  }
-  function repoKey(e) {
-    const n = normalizeEntry(e);
-    return `${n.owner.toLowerCase()}|||${n.repo.toLowerCase()}`;
-  }
-  function loadRepoHistory() {
-    try {
-      const raw = getStoredValue(HISTORY_KEY, "") || getStoredValue(LEGACY_ACCOUNT1_HISTORY_KEY, "");
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      const out = [];
-      const seen = /* @__PURE__ */ new Set();
-      for (const p of parsed) {
-        if (!p) continue;
-        const n = normalizeEntry(p);
-        if (!n.repo) continue;
-        const key = repoKey(n);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(n);
-      }
-      return out.slice(0, MAX_ENTRIES);
-    } catch {
-      return [];
-    }
-  }
-  function saveRepoHistory(entries) {
-    try {
-      const cleaned = entries.map(normalizeEntry).filter((e) => e.repo).slice(0, MAX_ENTRIES);
-      setStoredValue(HISTORY_KEY, JSON.stringify(cleaned));
-    } catch {
-    }
-  }
-  function pushRepoHistory(entry) {
-    const n = normalizeEntry(entry);
-    if (!n.repo) return loadRepoHistory();
-    const current = loadRepoHistory();
-    const key = repoKey(n);
-    const filtered = current.filter((e) => repoKey(e) !== key);
-    const next = [n, ...filtered].slice(0, MAX_ENTRIES);
-    saveRepoHistory(next);
-    return next;
-  }
-  function recordFromConfig(cfg) {
-    return pushRepoHistory({
-      owner: cfg.owner || "",
-      repo: cfg.repo || "",
-      branch: cfg.branch || "",
-      targetBranch: cfg.targetBranch || ""
-    });
-  }
-
   // src/ui/hudRepoHistoryDropdown.ts
   var activeDocumentClickHandler = null;
   var activeDocumentKeydownHandler = null;
@@ -3347,7 +3992,7 @@
     return `${repoLabel} @ ${entry.branch}${target}`;
   }
   function bindRepoHistoryDropdown(deps) {
-    const { dom, config, state, resetPatchOidState, clearTargetOidState: clearTargetOidState2, renderState } = deps;
+    const { dom, config, state, resetPatchOidState, clearTargetOidState: clearTargetOidState2, renderState, onRepoConfigChanged } = deps;
     if (activeDocumentClickHandler) {
       document.removeEventListener("click", activeDocumentClickHandler);
       activeDocumentClickHandler = null;
@@ -3397,6 +4042,7 @@
       refresh();
       closeMenu();
       renderState();
+      onRepoConfigChanged?.();
     };
     const refresh = () => {
       const entries = loadRepoHistory();
@@ -4647,7 +5293,8 @@ Fix Instructions:
     config,
     state,
     updateState,
-    onMergeSucceeded
+    onMergeSucceeded,
+    onConversationRepoBound
   }) {
     if (!dom.mergeBranchBtn) return;
     const syncMergeBtnFromInputs = () => {
@@ -4745,6 +5392,8 @@ Fix Instructions:
           }
           try {
             recordFromConfig(config);
+            recordConversationRepo(fullRepo, config.owner);
+            onConversationRepoBound?.();
             refreshRepoHistorySelectNow();
           } catch {
           }
@@ -4835,7 +5484,7 @@ Fix Instructions:
   }
 
   // src/ui/hudMixAction.ts
-  function bindMixAction({ dom, config, state, updateState, onMergeSucceeded }) {
+  function bindMixAction({ dom, config, state, updateState, onMergeSucceeded, onConversationRepoBound }) {
     dom.mixBtn.onclick = async () => {
       try {
         dom.mixBtn.disabled = true;
@@ -4857,6 +5506,8 @@ Fix Instructions:
           clearTargetOidState(state);
           try {
             recordFromConfig(config);
+            recordConversationRepo(config.repo, config.owner);
+            onConversationRepoBound?.();
             refreshRepoHistorySelectNow();
           } catch {
           }
@@ -4999,11 +5650,18 @@ Fix Instructions:
     };
     dom.batchFormulaBtn.onclick = () => {
       const injected = injectPromptText(buildBatchFormulaPrompt(config, state), false);
+      if (injected) {
+        try {
+          recordConversationRepo(config.repo, config.owner);
+          onConversationRepoBound?.();
+        } catch {
+        }
+      }
       updateState({
         statusMessage: injected ? "\u{1F4CB} Injected optimal V2 Batch Formula into chat prompt." : "\u274C Could not find the chat prompt input to inject the Batch Formula."
       });
     };
-    bindMergeAction({ dom, config, state, updateState, onMergeSucceeded });
+    bindMergeAction({ dom, config, state, updateState, onMergeSucceeded, onConversationRepoBound });
   }
 
   // src/ui/hudHistoryAction.ts
@@ -5563,7 +6221,7 @@ Fix Instructions:
       );
     }
   }
-  async function applyHudPatch(patch, { config, state, openPanel, updateState, onApplyPatchCustom }) {
+  async function applyHudPatch(patch, { config, state, openPanel, updateState, onApplyPatchCustom, onConversationRepoBound }) {
     if (onApplyPatchCustom) return onApplyPatchCustom(patch);
     openPanel();
     const resolvedPaths = resolvePatchPaths(patch.payload, (index, total) => {
@@ -5588,6 +6246,8 @@ Fix Instructions:
         if (res.status === "COMMITTED") {
           try {
             recordFromConfig(config);
+            recordConversationRepo(config.repo, config.owner);
+            onConversationRepoBound?.();
             refreshRepoHistorySelectNow();
           } catch {
           }
@@ -5647,6 +6307,8 @@ Fix Instructions:
         if (res.status === "NO_CHANGES_NEEDED") {
           try {
             recordFromConfig(config);
+            recordConversationRepo(config.repo, config.owner);
+            onConversationRepoBound?.();
             refreshRepoHistorySelectNow();
           } catch {
           }
@@ -5794,6 +6456,8 @@ Fix Instructions:
       if (workerRes?.status === "COMMITTED" || workerRes?.status === "NO_CHANGES_NEEDED") {
         try {
           recordFromConfig(deps.config);
+          recordConversationRepo(deps.config.repo, deps.config.owner);
+          deps.onConversationRepoBound?.();
           refreshRepoHistorySelectNow();
         } catch {
         }
@@ -5839,14 +6503,15 @@ Fix Instructions:
 
   // src/ui/hudQueueActions.ts
   function bindHudQueueActions(deps) {
-    const { dom, config, state, openPanel, updateState, renderState, onApplyPatchCustom } = deps;
+    const { dom, config, state, openPanel, updateState, renderState, onApplyPatchCustom, onConversationRepoBound } = deps;
     let supersededPatchIds = /* @__PURE__ */ new Set();
     const handleApplyPatch = (patch) => applyHudPatch(patch, {
       config,
       state,
       openPanel,
       updateState: (partial) => updateState(partial),
-      onApplyPatchCustom
+      onApplyPatchCustom,
+      onConversationRepoBound
     });
     const handleCheckPatch = async (patch) => {
       openPanel();
@@ -5904,7 +6569,8 @@ Fix Instructions:
         openPanel,
         updateState: (partial) => updateState(partial),
         dryRun: false,
-        isFocused: false
+        isFocused: false,
+        onConversationRepoBound
       });
     };
     dom.undoApplyBtn.onclick = async () => {
@@ -6052,8 +6718,10 @@ Fix Instructions:
     const viewportH = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
     const triggerRect = trigger.getBoundingClientRect();
     const panelRect = panel.getBoundingClientRect();
-    const panelW = panelRect.width > 0 ? panelRect.width : Math.min(FALLBACK_PANEL_WIDTH, Math.max(200, viewportW - margin * 2));
-    const panelH = panelRect.height > 0 ? panelRect.height : Math.min(FALLBACK_PANEL_HEIGHT, Math.max(160, viewportH - margin * 2));
+    const rawPanelW = Number.isFinite(panel.offsetWidth) && panel.offsetWidth > 0 ? panel.offsetWidth : panelRect.width;
+    const rawPanelH = Number.isFinite(panel.offsetHeight) && panel.offsetHeight > 0 ? panel.offsetHeight : panelRect.height;
+    const panelW = Number.isFinite(rawPanelW) && rawPanelW > 0 ? rawPanelW : Math.min(FALLBACK_PANEL_WIDTH, Math.max(200, viewportW - margin * 2));
+    const panelH = Number.isFinite(rawPanelH) && rawPanelH > 0 ? rawPanelH : Math.min(FALLBACK_PANEL_HEIGHT, Math.max(160, viewportH - margin * 2));
     const pos = computePanelPosition(
       {
         left: triggerRect.left,
@@ -6286,9 +6954,11 @@ Fix Instructions:
   }
   function getPanelDimensions(panel, viewportW, viewportH, margin = DEFAULT_MARGIN_PX2) {
     const rect = panel.getBoundingClientRect();
+    const rawWidth = Number.isFinite(panel.offsetWidth) && panel.offsetWidth > 0 ? panel.offsetWidth : rect.width;
+    const rawHeight = Number.isFinite(panel.offsetHeight) && panel.offsetHeight > 0 ? panel.offsetHeight : rect.height;
     return {
-      width: rect.width > 0 ? rect.width : Math.min(FALLBACK_PANEL_WIDTH2, Math.max(200, viewportW - margin * 2)),
-      height: rect.height > 0 ? rect.height : Math.min(FALLBACK_PANEL_HEIGHT2, Math.max(160, viewportH - margin * 2))
+      width: Number.isFinite(rawWidth) && rawWidth > 0 ? rawWidth : Math.min(FALLBACK_PANEL_WIDTH2, Math.max(200, viewportW - margin * 2)),
+      height: Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : Math.min(FALLBACK_PANEL_HEIGHT2, Math.max(160, viewportH - margin * 2))
     };
   }
   function clampPanelPosition(x, y, panelW, panelH, viewportW, viewportH, margin = DEFAULT_MARGIN_PX2) {
@@ -6646,19 +7316,28 @@ Fix Instructions:
         void deployMonitor.checkNow();
       }
     };
+    let repoMismatchGuard = null;
     const openPanel = () => {
+      const wasOpen = dom.panel.classList.contains("open");
       dom.panel.classList.add("open");
       dom.trigger.classList.add("expanded");
       dom.trigger.setAttribute("aria-hidden", "true");
       dom.trigger.setAttribute("aria-expanded", "true");
-      syncPanelPosition(dom.trigger, dom.panel);
       triggerDeployCheckIfVisible();
+      repoMismatchGuard?.checkNow();
+      if (!wasOpen) {
+        savePanelPosition(null);
+        positionPanelRelativeToTrigger(dom.trigger, dom.panel);
+      } else {
+        syncPanelPosition(dom.trigger, dom.panel);
+      }
     };
     const closePanel = () => {
       dom.panel.classList.remove("open");
       dom.trigger.classList.remove("expanded");
       dom.trigger.setAttribute("aria-hidden", "false");
       dom.trigger.setAttribute("aria-expanded", "false");
+      savePanelPosition(null);
     };
     if (activePanelEscapeHandler && typeof document.removeEventListener === "function") {
       document.removeEventListener("keydown", activePanelEscapeHandler);
@@ -6701,7 +7380,10 @@ Fix Instructions:
       state,
       resetPatchOidState,
       clearTargetOidState,
-      renderState
+      renderState,
+      onRepoConfigChanged: () => {
+        repoMismatchGuard?.checkNow();
+      }
     });
     bindHudConfigInputs({
       dom,
@@ -6709,13 +7391,19 @@ Fix Instructions:
       state,
       resetPatchOidState,
       clearTargetOidState,
-      renderState
+      renderState,
+      onRepoConfigChanged: () => {
+        repoMismatchGuard?.checkNow();
+      }
     });
     setRepoHistorySelectRefresher(refreshRepoHistoryDropdown);
     dom.repoInput?.addEventListener?.("input", () => triggerDeployCheckIfVisible());
     dom.ownerInput?.addEventListener?.("input", () => triggerDeployCheckIfVisible());
     dom.secretInput?.addEventListener?.("input", () => triggerDeployCheckIfVisible());
     dom.secretInput?.addEventListener?.("change", () => triggerDeployCheckIfVisible());
+    const onConversationRepoBound = () => {
+      repoMismatchGuard?.checkNow();
+    };
     bindMixAction({
       dom,
       config,
@@ -6725,7 +7413,8 @@ Fix Instructions:
         if (baseBranch === "main") {
           deployMonitor?.startTracking({ mergeCommitOid, expectedBump: bump });
         }
-      }
+      },
+      onConversationRepoBound
     });
     const queueActions = bindHudQueueActions({
       dom,
@@ -6734,8 +7423,37 @@ Fix Instructions:
       openPanel,
       updateState: (partial) => updateState(partial),
       renderState,
-      onApplyPatchCustom
+      onApplyPatchCustom,
+      onConversationRepoBound
     });
+    try {
+      repoMismatchGuard = initHudRepoMismatchGuard({
+        dom,
+        config,
+        onSwitchRepo: (detectedRepo) => {
+          const slashIdx = detectedRepo.indexOf("/");
+          const nextOwner = slashIdx > 0 ? detectedRepo.slice(0, slashIdx) : config.owner;
+          const nextRepo = formatFullRepoName(detectedRepo, nextOwner);
+          if (!nextRepo) return;
+          config.owner = nextOwner;
+          config.repo = nextRepo;
+          dom.ownerInput.value = config.owner;
+          dom.repoInput.value = config.repo;
+          const tip = `Repository: ${config.repo}`;
+          dom.repoInput.title = tip;
+          dom.inputCombo.title = tip;
+          const baseTitle = `Gemini Edge HUD (${config.repo}${config.branch ? ` @ ${config.branch}` : ""})`;
+          const waiting = dom.trigger.getAttribute?.("data-update-version")?.trim() || "";
+          dom.trigger.title = waiting ? `${baseTitle} \u2014 \u2B06 Update v${waiting} available` : baseTitle;
+          saveHudConfig({ owner: config.owner, repo: config.repo });
+          resetPatchOidState(`Switched to "${config.repo}".`);
+          refreshRepoHistoryDropdown();
+          renderState();
+        }
+      });
+    } catch (mismatchErr) {
+      console.warn("[Gemini Edge HUD] Failed to initialize repo mismatch guard:", mismatchErr);
+    }
     const controller = {
       getState: () => ({ ...state }),
       updateState: (partial) => {
@@ -6747,7 +7465,10 @@ Fix Instructions:
       handleCheckPatch: queueActions.handleCheckPatch,
       ensureMounted,
       getHostElement: () => dom.host,
-      addHarvestedPatch: queueActions.addHarvestedPatch
+      addHarvestedPatch: queueActions.addHarvestedPatch,
+      checkRepoMismatch: () => {
+        repoMismatchGuard?.checkNow();
+      }
     };
     renderState();
     return controller;
@@ -7745,6 +8466,7 @@ Fix Instructions:
         ensureMounted: () => controllerInstance?.ensureMounted?.() ?? false,
         onRouteSettled: () => {
           harvesterObserver.rescan?.();
+          controllerInstance?.checkRepoMismatch?.();
         }
       });
     } catch (error) {
