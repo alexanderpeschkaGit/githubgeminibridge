@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.3.1
+// @version      3.4.0
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -900,7 +900,8 @@
   }
   .hud-trigger-dot.idle { background: #94a3b8; }
   .hud-trigger-dot.mixing { background: #38bdf8; }
-  .hud-trigger-dot.patching { background: #f59e0b; }
+  .hud-trigger-dot.patching,
+  .hud-trigger-dot.merge_pending { background: #f59e0b; }
   .hud-trigger-dot.committed { background: #10b981; }
   .hud-trigger-dot.error,
   .hud-trigger-dot.preflight_failed,
@@ -921,7 +922,8 @@
   }
   .hud-trigger-badge.idle { background: #334155; color: #94a3b8; }
   .hud-trigger-badge.mixing { background: #0284c7; color: #ffffff; }
-  .hud-trigger-badge.patching { background: #d97706; color: #ffffff; }
+  .hud-trigger-badge.patching,
+  .hud-trigger-badge.merge_pending { background: #d97706; color: #ffffff; }
   .hud-trigger-badge.committed { background: #059669; color: #ffffff; }
   .hud-trigger-badge.error { background: #dc2626; color: #ffffff; }
 
@@ -1130,6 +1132,7 @@
   }
   .hud-status-box.info { background: #0c4a6e; color: #7dd3fc; border-color: #0284c7; }
   .hud-status-box.success { background: #064e3b; color: #6ee7b7; border-color: #059669; }
+  .hud-status-box.warn { background: #78350f; color: #fde68a; border-color: #d97706; }
   .hud-status-box.error { background: #7f1d1d; color: #fca5a5; border-color: #dc2626; }
   .hud-status-box.idle { background: #1e293b; color: #94a3b8; border-color: #334155; }
   .hud-next-batch-btn {
@@ -2329,6 +2332,49 @@
   var DEPLOY_INITIAL_DELAY_MS = 2500;
   var DEPLOY_MAX_POLLS = 45;
   var POST_CI_NO_BUMP_GRACE_POLLS = 2;
+  var DEPLOY_CI_HANG_WARN_MS = 5 * 60 * 1e3;
+  var DEPLOY_TRACKING_STATE_KEY = "self_deploy_tracking_state";
+  var DEPLOY_TRACKING_TTL_MS = 10 * 60 * 1e3;
+  var fallbackTrackingStateRaw = "";
+  function saveDeployTrackingSession(session) {
+    const serialized = JSON.stringify(session);
+    fallbackTrackingStateRaw = serialized;
+    try {
+      setStoredValue(DEPLOY_TRACKING_STATE_KEY, serialized);
+    } catch {
+    }
+  }
+  function clearDeployTrackingSession() {
+    fallbackTrackingStateRaw = "";
+    try {
+      setStoredValue(DEPLOY_TRACKING_STATE_KEY, "");
+    } catch {
+    }
+  }
+  function loadDeployTrackingSession(nowMs = Date.now()) {
+    try {
+      const hasPersistentStorage = typeof GM_getValue === "function" || typeof localStorage !== "undefined";
+      const raw = (getStoredValue(DEPLOY_TRACKING_STATE_KEY, "") || (!hasPersistentStorage ? fallbackTrackingStateRaw : "")).trim();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      const startedAt = typeof parsed.startedAt === "number" && Number.isFinite(parsed.startedAt) ? parsed.startedAt : 0;
+      if (startedAt <= 0 || nowMs - startedAt > DEPLOY_TRACKING_TTL_MS) {
+        clearDeployTrackingSession();
+        return null;
+      }
+      const validBump = parsed.expectedBump === "auto" || parsed.expectedBump === "patch" || parsed.expectedBump === "minor" || parsed.expectedBump === "major" || parsed.expectedBump === "none" ? parsed.expectedBump : void 0;
+      return {
+        mergeCommitOid: typeof parsed.mergeCommitOid === "string" ? parsed.mergeCommitOid.trim() : "",
+        baselineWorkerVersion: typeof parsed.baselineWorkerVersion === "string" ? parsed.baselineWorkerVersion.trim() : "",
+        baselineScriptVersion: typeof parsed.baselineScriptVersion === "string" ? parsed.baselineScriptVersion.trim() : "",
+        ...validBump ? { expectedBump: validBump } : {},
+        startedAt
+      };
+    } catch {
+      return null;
+    }
+  }
   function isSelfBridgeRepo(repo, owner) {
     const full = formatFullRepoName(repo || "", owner || "").trim().toLowerCase();
     return full === SELF_BRIDGE_REPO_SLUG.toLowerCase();
@@ -2364,7 +2410,8 @@
       mergeCommitOid,
       watching,
       expectedBump,
-      postCiStablePolls
+      postCiStablePolls,
+      nowMs
     } = input;
     const liveVer = (liveWorkerVersion || "").trim();
     const pubVer = (publishedScriptVersion || "").trim();
@@ -2377,6 +2424,12 @@
     const scriptCaughtUpToWorker = Boolean(
       pubVer && liveVer && compareVersions(pubVer, liveVer) >= 0
     );
+    const workerAheadOfPublished = Boolean(
+      liveVer && pubVer && compareVersions(liveVer, pubVer) > 0
+    );
+    const scriptAheadOfWorker = Boolean(
+      liveVer && pubVer && compareVersions(pubVer, liveVer) > 0
+    );
     const runMatchesMerge = Boolean(
       mergeCommitOid && ciRun?.headSha && ciRun.headSha.toLowerCase().startsWith(mergeCommitOid.slice(0, 7).toLowerCase())
     );
@@ -2384,6 +2437,11 @@
     const ciSucceeded = ciCompleted && ciRun?.conclusion === "success";
     const ciFailed = ciCompleted && isCiFailure(ciRun?.conclusion);
     const ciRunning = Boolean(ciRun && !ciCompleted);
+    const effectiveNowMs = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
+    const ciCreatedMs = ciRun?.createdAt ? Date.parse(ciRun.createdAt) : NaN;
+    const ciElapsedMs = ciRunning && Number.isFinite(ciCreatedMs) && effectiveNowMs > ciCreatedMs ? effectiveNowMs - ciCreatedMs : 0;
+    const ciStuck = Boolean(ciRunning && ciElapsedMs >= DEPLOY_CI_HANG_WARN_MS);
+    const ciElapsedMin = Math.floor(ciElapsedMs / 6e4);
     let ciBadgeText = "CI: idle";
     let ciBadgeTone = "idle";
     if (actionsAccess === "unavailable") {
@@ -2393,8 +2451,13 @@
       ciBadgeText = `CI: ${ciRun?.conclusion || "failed"}`;
       ciBadgeTone = "error";
     } else if (ciRunning) {
-      ciBadgeText = ciRun?.status === "queued" ? "CI: queued" : "CI: running";
-      ciBadgeTone = "info";
+      if (ciStuck) {
+        ciBadgeText = `CI: ${ciElapsedMin}m \u23F3`;
+        ciBadgeTone = "warn";
+      } else {
+        ciBadgeText = ciRun?.status === "queued" ? "CI: queued" : "CI: running";
+        ciBadgeTone = "info";
+      }
     } else if (ciSucceeded) {
       ciBadgeText = "CI: passed";
       ciBadgeTone = "success";
@@ -2402,23 +2465,22 @@
       ciBadgeText = "CI: waiting";
       ciBadgeTone = "info";
     }
-    const workerAheadOfPublished = Boolean(
-      liveVer && pubVer && compareVersions(liveVer, pubVer) > 0
-    );
     let workerBadgeText = liveVer ? `Worker: v${liveVer}` : "Worker: ?";
     let workerBadgeTone = liveVer ? "idle" : "warn";
-    if (workerAdvanced) {
+    if (workerAdvanced && !scriptAheadOfWorker) {
       workerBadgeText = `Worker: v${liveVer} \u2713`;
       workerBadgeTone = "success";
-    } else if (watching && liveVer) {
+    } else if (scriptAheadOfWorker) {
+      workerBadgeText = watching || ciRunning ? `Worker: v${liveVer} \u23F3` : `Worker: v${liveVer} (behind)`;
+      workerBadgeTone = watching || ciRunning ? "info" : "warn";
+    } else if ((watching || ciRunning) && liveVer) {
       workerBadgeTone = "info";
-    } else if (!watching && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+    } else if (!watching && !ciRunning && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+      workerBadgeText = `Worker: v${liveVer} \u2713`;
       workerBadgeTone = "success";
     } else if (!watching && workerAheadOfPublished) {
       workerBadgeText = `Worker: v${liveVer} \u2713`;
       workerBadgeTone = "success";
-    } else if (!watching && liveVer && pubVer && compareVersions(pubVer, liveVer) > 0) {
-      workerBadgeTone = "warn";
     }
     let hudBadgeText = pubVer ? `HUD: v${pubVer}` : "HUD: ?";
     let hudBadgeTone = pubVer ? "idle" : "warn";
@@ -2457,7 +2519,7 @@
           workerBadgeTone,
           hudBadgeText,
           hudBadgeTone,
-          summaryMessage: `\u2705 Worker v${liveVer} is live & HUD v${pubVer} is ready to install!`,
+          summaryMessage: hasNewPublishedScript ? `\u2705 Worker v${liveVer} is live & HUD v${pubVer} is ready to install!` : `\u2705 Self-deploy complete \u2014 Worker & HUD v${liveVer} are live and in sync!`,
           shouldStopPolling: true,
           hasNewPublishedScript
         };
@@ -2505,7 +2567,7 @@
           hasNewPublishedScript
         };
       }
-      const detail = ciRunning ? "\u2699\uFE0F GitHub Actions building bundle & deploying Edge Worker\u2026" : ciSucceeded && pubVer && liveVer && compareVersions(pubVer, liveVer) > 0 ? `\u23F3 Userscript v${pubVer} published \u2014 waiting for Worker v${liveVer} \u2192 v${pubVer}\u2026` : actionsAccess === "unavailable" && actionsError ? `\u23F3 Watching Worker /health & userscript (CI API unavailable)\u2026` : "\u23F3 Waiting for GitHub Actions release-and-deploy\u2026";
+      const detail = ciStuck ? `\u26A0\uFE0F GitHub Actions has been running for ${ciElapsedMin}m (Worker deploy may be stuck) \u2014 open Logs \u2197.` : ciRunning && scriptAheadOfWorker ? `\u2699\uFE0F HUD v${pubVer} published \u2014 waiting for Worker v${liveVer} \u2192 v${pubVer} deploy\u2026` : ciRunning ? "\u2699\uFE0F GitHub Actions building bundle & deploying Edge Worker\u2026" : ciSucceeded && scriptAheadOfWorker ? `\u23F3 Userscript v${pubVer} published \u2014 waiting for Worker v${liveVer} \u2192 v${pubVer}\u2026` : actionsAccess === "unavailable" && actionsError ? `\u23F3 Watching Worker /health & userscript (CI API unavailable)\u2026` : "\u23F3 Waiting for GitHub Actions release-and-deploy\u2026";
       return {
         phase: "watching",
         ciBadgeText,
@@ -2519,19 +2581,33 @@
         hasNewPublishedScript
       };
     }
-    let idleSummary = "Self-dev monitor active (auto-tracks after Merge into main).";
     if (ciRunning) {
-      idleSummary = workerAheadOfPublished ? `\u2699\uFE0F Worker v${liveVer} is live while CI finishes building/publishing HUD (currently v${pubVer})\u2026` : "\u2699\uFE0F GitHub Actions release-and-deploy is currently running\u2026";
-    } else if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+      const runningSummary = ciStuck ? `\u26A0\uFE0F GitHub Actions has been running for ${ciElapsedMin}m (Worker deploy may be stuck) \u2014 open Logs \u2197.` : scriptAheadOfWorker ? `\u2699\uFE0F HUD v${pubVer} published \u2014 waiting for Worker v${liveVer} \u2192 v${pubVer} deploy\u2026` : workerAheadOfPublished ? `\u2699\uFE0F Worker v${liveVer} is live while CI finishes building/publishing HUD (currently v${pubVer})\u2026` : "\u2699\uFE0F GitHub Actions release-and-deploy is currently running\u2026";
+      return {
+        phase: "watching",
+        ciBadgeText,
+        ciBadgeTone,
+        workerBadgeText,
+        workerBadgeTone,
+        hudBadgeText,
+        hudBadgeTone,
+        summaryMessage: runningSummary,
+        shouldStopPolling: false,
+        hasNewPublishedScript
+      };
+    }
+    let idleSummary = "Self-dev monitor active (auto-tracks after Merge into main).";
+    if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
       idleSummary = `\u2705 Worker v${liveVer} is live \u2014 HUD v${pubVer} ready to install.`;
     } else if (hasNewPublishedScript && pubVer) {
       idleSummary = `\u2B06 HUD v${pubVer} is ready to install${liveVer ? ` (Worker: v${liveVer})` : ""}.`;
     } else if (workerAheadOfPublished) {
       idleSummary = `\u23F3 Worker v${liveVer} is live, but published HUD is still v${pubVer} (CDN cache lag or release bundle missing \u2014 click \u21BB).`;
-    } else if (liveVer && pubVer && compareVersions(pubVer, liveVer) > 0) {
+    } else if (scriptAheadOfWorker) {
       idleSummary = `\u26A0\uFE0F Userscript v${pubVer} is ahead of live Worker v${liveVer} (deploy still running or skipped).`;
     } else if (liveVer && runVer && compareVersions(liveVer, runVer) === 0 && (!pubVer || compareVersions(pubVer, liveVer) === 0)) {
-      idleSummary = `\u2705 Self-deploy in sync (Worker & HUD v${liveVer}).`;
+      const shortSha = ciRun?.headSha ? ciRun.headSha.trim().slice(0, 7) : "";
+      idleSummary = shortSha ? `\u2705 Self-deploy in sync (Worker & HUD v${liveVer} \xB7 CI @${shortSha}).` : `\u2705 Self-deploy in sync (Worker & HUD v${liveVer}).`;
     } else if (actionsAccess === "unavailable" && actionsError) {
       idleSummary = actionsError;
     }
@@ -2648,8 +2724,19 @@
         window.open(activeRunUrl, "_blank", "noopener,noreferrer");
       }
     };
-    const stopPolling = (reason) => {
+    const resetTrackingState = () => {
+      mergeCommitOid = "";
+      expectedBump = void 0;
+      postCiStablePolls = 0;
+      baselineWorkerVersion = "";
+      baselineScriptVersion = "";
+    };
+    const stopPolling = (reason, options) => {
       clearTimer();
+      if (!options?.preserveSession) {
+        clearDeployTrackingSession();
+      }
+      resetTrackingState();
       cycleToken += 1;
       polling = false;
       inFlight = false;
@@ -2660,6 +2747,39 @@
       applyCardAppearance(lastPhase === "watching" ? "idle" : lastPhase);
     };
     const getActiveFullRepo = () => formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+    const scheduleNextPoll = (delayMs) => {
+      clearTimer();
+      if (!polling) return;
+      pollTimer = setTimeout(() => {
+        if (!polling) return;
+        pollCount += 1;
+        applyCardAppearance("watching");
+        void runCheckCycle(true);
+      }, delayMs);
+    };
+    const resumePersistedTrackingIfActive = () => {
+      if (polling) return true;
+      const persisted = loadDeployTrackingSession();
+      if (!persisted) return false;
+      const runningVer = (getRunning() || "").trim();
+      mergeCommitOid = persisted.mergeCommitOid;
+      expectedBump = persisted.expectedBump;
+      postCiStablePolls = 0;
+      baselineWorkerVersion = persisted.baselineWorkerVersion || runningVer;
+      baselineScriptVersion = persisted.baselineScriptVersion || runningVer;
+      pollCount = 0;
+      polling = true;
+      ciPill.className = "hud-deploy-pill info";
+      ciPill.textContent = "CI: checking";
+      workerPill.className = "hud-deploy-pill info";
+      workerPill.textContent = baselineWorkerVersion ? `Worker: v${baselineWorkerVersion} \u23F3` : "Worker: checking";
+      hudPill.className = "hud-deploy-pill info";
+      hudPill.textContent = runningVer ? `HUD: v${runningVer}` : "HUD: checking";
+      msgEl.textContent = "\u23F3 Resuming self-deploy monitor after reload\u2026";
+      applyCardAppearance("watching");
+      scheduleNextPoll(initialDelayMs);
+      return true;
+    };
     const syncVisibility = () => {
       const visible = isSelfBridgeRepo(
         dom.repoInput?.value || config.repo,
@@ -2668,12 +2788,14 @@
       slot.style.display = visible ? "block" : "none";
       if (!visible) {
         if (polling) {
-          stopPolling();
+          stopPolling(void 0, { preserveSession: true });
         } else if (inFlight) {
           cycleToken += 1;
           inFlight = false;
           checkBtn.disabled = false;
         }
+      } else if (!polling) {
+        resumePersistedTrackingIfActive();
       }
       return visible;
     };
@@ -2755,7 +2877,10 @@
         hudPill.className = `hud-deploy-pill ${evalResult.hudBadgeTone}`;
         hudPill.textContent = evalResult.hudBadgeText;
         msgEl.textContent = evalResult.summaryMessage;
-        if (evalResult.hasNewPublishedScript && publishedScriptVersion) {
+        const waitForWorkerDeploy = Boolean(
+          (polling || evalResult.phase === "watching") && ciRun && ciRun.status !== "completed" && liveWorkerVersion && publishedScriptVersion && compareVersions(publishedScriptVersion, liveWorkerVersion) > 0
+        );
+        if (evalResult.hasNewPublishedScript && publishedScriptVersion && !waitForWorkerDeploy) {
           deps.onScriptUpdateDetected?.(
             publishedScriptVersion,
             publishedScriptCommitSha || void 0
@@ -2764,10 +2889,14 @@
         if (polling) {
           if (evalResult.shouldStopPolling) {
             clearTimer();
+            clearDeployTrackingSession();
+            resetTrackingState();
             polling = false;
             applyCardAppearance(evalResult.phase);
           } else if (fromPoll && pollCount >= maxPolls) {
             clearTimer();
+            clearDeployTrackingSession();
+            resetTrackingState();
             polling = false;
             applyCardAppearance("timeout");
             msgEl.textContent = `\u23F1\uFE0F Deploy check timed out after ${maxPolls} polls \u2014 click \u21BB to re-check or open Logs.`;
@@ -2775,6 +2904,20 @@
             applyCardAppearance("watching");
             scheduleNextPoll(pollIntervalMs);
           }
+        } else if (evalResult.phase === "watching" && !evalResult.shouldStopPolling) {
+          polling = true;
+          pollCount = 0;
+          if (!baselineWorkerVersion && liveWorkerVersion) {
+            baselineWorkerVersion = liveWorkerVersion;
+          }
+          if (!baselineScriptVersion) {
+            const scriptAheadDuringCi = Boolean(
+              liveWorkerVersion && publishedScriptVersion && compareVersions(publishedScriptVersion, liveWorkerVersion) > 0
+            );
+            baselineScriptVersion = scriptAheadDuringCi ? liveWorkerVersion : publishedScriptVersion || runningVer;
+          }
+          applyCardAppearance("watching");
+          scheduleNextPoll(pollIntervalMs);
         } else {
           applyCardAppearance(evalResult.phase);
         }
@@ -2793,16 +2936,6 @@
         }
       }
     };
-    const scheduleNextPoll = (delayMs) => {
-      clearTimer();
-      if (!polling) return;
-      pollTimer = setTimeout(() => {
-        if (!polling) return;
-        pollCount += 1;
-        applyCardAppearance("watching");
-        void runCheckCycle(true);
-      }, delayMs);
-    };
     const startTracking = (options) => {
       if (!syncVisibility()) return;
       clearTimer();
@@ -2818,6 +2951,13 @@
       pollCount = 0;
       polling = true;
       setRunLink(null);
+      saveDeployTrackingSession({
+        mergeCommitOid,
+        baselineWorkerVersion,
+        baselineScriptVersion,
+        ...expectedBump ? { expectedBump } : {},
+        startedAt: Date.now()
+      });
       ciPill.className = "hud-deploy-pill info";
       ciPill.textContent = "CI: waiting";
       workerPill.className = "hud-deploy-pill info";
@@ -2838,7 +2978,7 @@
     return {
       syncVisibility,
       startTracking,
-      stopPolling,
+      stopPolling: (reason) => stopPolling(reason),
       checkNow: () => runCheckCycle(false),
       isPolling: () => polling
     };
@@ -4479,6 +4619,17 @@ Fix Instructions:
   function normalizeBranchForMergeUi(value) {
     return (value || "").trim().replace(/^refs\/heads\//, "").trim();
   }
+  function formatSafeGithubPrSuffix(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return "";
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol === "https:" && parsed.hostname === "github.com") {
+        return ` | \u{1F517} PR: ${parsed.toString()}`;
+      }
+    } catch {
+    }
+    return "";
+  }
   function normalizeMergeBumpSelection(value) {
     const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
     return VALID_BUMP_VALUES.includes(normalized) ? normalized : "auto";
@@ -4562,7 +4713,7 @@ Fix Instructions:
         updateState({
           status: "PATCHING",
           lastErrors: [],
-          statusMessage: `\u23F3 Preflight & Squash-merging "${targetBranch}" into "${baseBranch}"${bumpLabel}...`
+          statusMessage: `\u23F3 Preflight, checking PR readiness & squash-merging "${targetBranch}" into "${baseBranch}"${bumpLabel}...`
         });
         const res = await requestBranchMerge(config, {
           repo: fullRepo,
@@ -4630,8 +4781,18 @@ Fix Instructions:
           });
           return;
         }
+        if (res.status === "MERGE_PENDING") {
+          const prSuffix = formatSafeGithubPrSuffix(res.pullRequestUrl);
+          const fallbackPending = `GitHub is still processing the PR for "${targetBranch}" into "${baseBranch}" \u2014 wait a few seconds and click \u{1F500} Merge again.`;
+          updateState({
+            status: "MERGE_PENDING",
+            lastErrors: [],
+            statusMessage: `\u23F3 ${res.errorMessage || fallbackPending}${prSuffix}`
+          });
+          return;
+        }
         if (res.status === "GIT_CONFLICT") {
-          const prSuffix = res.pullRequestUrl ? ` | \u{1F517} PR: ${res.pullRequestUrl}` : "";
+          const prSuffix = formatSafeGithubPrSuffix(res.pullRequestUrl);
           updateState({
             status: "GIT_CONFLICT",
             lastErrors: [],
@@ -5055,6 +5216,7 @@ Fix Instructions:
       ERROR: "error",
       PREFLIGHT_FAILED: "error",
       GIT_CONFLICT: "error",
+      MERGE_PENDING: "warn",
       COMMITTED: "success",
       MIXING: "info",
       PATCHING: "info"
@@ -6469,19 +6631,28 @@ Fix Instructions:
           queueActions.markQueueSuperseded(ids);
         }
       });
-      deployMonitor?.syncVisibility();
+      triggerDeployCheckIfVisible();
     }
     let hasInitialDeployCheckRun = false;
+    const triggerDeployCheckIfVisible = () => {
+      if (!deployMonitor) return;
+      const visible = deployMonitor.syncVisibility();
+      if (!visible) {
+        hasInitialDeployCheckRun = false;
+        return;
+      }
+      if (dom.panel.classList?.contains("open") && !hasInitialDeployCheckRun && config.workerSecret && !deployMonitor.isPolling()) {
+        hasInitialDeployCheckRun = true;
+        void deployMonitor.checkNow();
+      }
+    };
     const openPanel = () => {
       dom.panel.classList.add("open");
       dom.trigger.classList.add("expanded");
       dom.trigger.setAttribute("aria-hidden", "true");
       dom.trigger.setAttribute("aria-expanded", "true");
       syncPanelPosition(dom.trigger, dom.panel);
-      if (!hasInitialDeployCheckRun && config.workerSecret && deployMonitor?.syncVisibility() && !deployMonitor.isPolling()) {
-        hasInitialDeployCheckRun = true;
-        void deployMonitor.checkNow();
-      }
+      triggerDeployCheckIfVisible();
     };
     const closePanel = () => {
       dom.panel.classList.remove("open");
@@ -6541,8 +6712,10 @@ Fix Instructions:
       renderState
     });
     setRepoHistorySelectRefresher(refreshRepoHistoryDropdown);
-    dom.repoInput?.addEventListener?.("input", () => deployMonitor?.syncVisibility());
-    dom.ownerInput?.addEventListener?.("input", () => deployMonitor?.syncVisibility());
+    dom.repoInput?.addEventListener?.("input", () => triggerDeployCheckIfVisible());
+    dom.ownerInput?.addEventListener?.("input", () => triggerDeployCheckIfVisible());
+    dom.secretInput?.addEventListener?.("input", () => triggerDeployCheckIfVisible());
+    dom.secretInput?.addEventListener?.("change", () => triggerDeployCheckIfVisible());
     bindMixAction({
       dom,
       config,

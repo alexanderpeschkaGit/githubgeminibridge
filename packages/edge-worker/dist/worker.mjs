@@ -5960,6 +5960,261 @@ function resolveMergeCommitTitle(baseBranch, targetBranch, customTitle, bump = "
   };
 }
 
+// packages/edge-worker/src/modules/mergerPrReady.ts
+var DEFAULT_MERGE_RETRY_DELAYS_MS = [1200, 1500, 2e3, 2500];
+var DEFAULT_MERGE_RETRY_AFTER_MS = 4e3;
+var BLOCKED_MERGE_RETRY_AFTER_MS = 5e3;
+var TRANSIENT_BRANCH_MODIFIED_RX = /head branch was modified|base branch was modified|mergeability|not mergeable yet|try the merge again/i;
+var REQUIRED_CHECK_OR_PROTECTION_RX = /required status check|status check|branch protection|review is required|reviews? required/i;
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function isTransientMergeRetryDetail(detail) {
+  return TRANSIENT_BRANCH_MODIFIED_RX.test(detail || "");
+}
+async function attemptPrSquashMerge(repoApiBase, prNumber, writeHeaders, mergePayload) {
+  return fetch(`${repoApiBase}/pulls/${prNumber}/merge`, {
+    method: "PUT",
+    headers: writeHeaders,
+    body: JSON.stringify(mergePayload)
+  });
+}
+async function fetchPrReadiness(repoApiBase, prNumber, readHeaders) {
+  try {
+    const res = await fetch(`${repoApiBase}/pulls/${prNumber}`, {
+      method: "GET",
+      headers: readHeaders
+    });
+    if (!res.ok) return { ok: false };
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== "object") return { ok: false };
+    const mergeable = typeof data.mergeable === "boolean" ? data.mergeable : null;
+    const mergeableState = typeof data.mergeable_state === "string" ? data.mergeable_state.trim().toLowerCase() : "";
+    const isDraft = data.draft === true || mergeableState === "draft";
+    return { ok: true, mergeable, mergeableState, isDraft };
+  } catch {
+    return { ok: false };
+  }
+}
+function buildErrorResponse(res, errBody, params) {
+  const detail = extractGithubApiMessage(errBody) || res.statusText;
+  const classified = classifyGitHubError(
+    new Error(`GitHub REST merge PR HTTP error ${res.status}: ${detail}`),
+    { repo: params.repoSlug, branch: params.baseBranch, operation: "pull_request" }
+  );
+  return {
+    status: "ERROR",
+    pullRequestNumber: params.prNumber,
+    pullRequestUrl: params.pullRequestUrl,
+    changedFileCount: params.changedFileCount,
+    errorMessage: classified.message
+  };
+}
+function buildConflictResponse(params, detail, waitAttempts, mergeableState) {
+  return {
+    status: "GIT_CONFLICT",
+    pullRequestNumber: params.prNumber,
+    pullRequestUrl: params.pullRequestUrl,
+    changedFileCount: params.changedFileCount,
+    retryable: false,
+    ...mergeableState ? { mergeableState } : {},
+    ...waitAttempts > 0 ? { waitAttempts } : {},
+    errorMessage: `Merge conflict on PR #${params.prNumber}: ${detail}`
+  };
+}
+function buildPendingStateResponse(params, mergeableState, detail, waitAttempts) {
+  let errorMessage;
+  let retryable = true;
+  let retryAfterMs = DEFAULT_MERGE_RETRY_AFTER_MS;
+  if (mergeableState === "draft") {
+    errorMessage = `PR #${params.prNumber} is still a draft on GitHub \u2014 mark it ready for review before merging.`;
+    retryable = false;
+    retryAfterMs = void 0;
+  } else if (mergeableState === "blocked") {
+    errorMessage = `PR #${params.prNumber} is waiting on required GitHub checks or branch protection (${detail}). Wait for checks to finish and click Merge again.`;
+    retryAfterMs = BLOCKED_MERGE_RETRY_AFTER_MS;
+  } else if (mergeableState === "behind") {
+    errorMessage = `PR #${params.prNumber} is behind "${params.baseBranch}" and requires an update before merging (${detail}).`;
+    retryAfterMs = void 0;
+  } else {
+    errorMessage = `GitHub is still processing PR #${params.prNumber} (computing mergeability). Wait a few seconds and click Merge again.`;
+  }
+  return {
+    status: "MERGE_PENDING",
+    pullRequestNumber: params.prNumber,
+    pullRequestUrl: params.pullRequestUrl,
+    changedFileCount: params.changedFileCount,
+    mergeableState,
+    retryable,
+    ...retryAfterMs !== void 0 ? { retryAfterMs } : {},
+    ...waitAttempts > 0 ? { waitAttempts } : {},
+    errorMessage
+  };
+}
+async function executePrSquashMergeWithRetry(params) {
+  const retryDelaysMs = params.options?.retryDelaysMs ?? DEFAULT_MERGE_RETRY_DELAYS_MS;
+  const sleep = params.options?.sleep ?? defaultSleep;
+  const mergePayload = { merge_method: "squash" };
+  if (params.commitTitle) {
+    mergePayload.commit_title = params.commitTitle;
+  }
+  const parseSuccessOid = async (res) => {
+    const mergeData = await res.json().catch(() => null);
+    return typeof mergeData?.sha === "string" && mergeData.sha.trim() ? mergeData.sha.trim() : void 0;
+  };
+  const initialRes = await attemptPrSquashMerge(
+    params.repoApiBase,
+    params.prNumber,
+    params.writeHeaders,
+    mergePayload
+  );
+  if (initialRes.ok) {
+    return {
+      ok: true,
+      mergeCommitOid: await parseSuccessOid(initialRes),
+      waitAttempts: 0
+    };
+  }
+  if (initialRes.status !== 405 && initialRes.status !== 409) {
+    const errBody = await initialRes.text().catch(() => "");
+    return { ok: false, response: buildErrorResponse(initialRes, errBody, params) };
+  }
+  const initialErrBody = await initialRes.text().catch(() => "");
+  let lastDetail = extractGithubApiMessage(initialErrBody) || "Pull Request is not mergeable or has conflicts.";
+  let waitAttempts = 0;
+  for (let pollIndex = 0; pollIndex <= retryDelaysMs.length; pollIndex++) {
+    const readiness = await fetchPrReadiness(
+      params.repoApiBase,
+      params.prNumber,
+      params.readHeaders
+    );
+    if (!readiness.ok) {
+      if (isTransientMergeRetryDetail(lastDetail) && pollIndex < retryDelaysMs.length) {
+        await sleep(retryDelaysMs[pollIndex]);
+        waitAttempts += 1;
+        const retryRes = await attemptPrSquashMerge(
+          params.repoApiBase,
+          params.prNumber,
+          params.writeHeaders,
+          mergePayload
+        );
+        if (retryRes.ok) {
+          return {
+            ok: true,
+            mergeCommitOid: await parseSuccessOid(retryRes),
+            waitAttempts
+          };
+        }
+        if (retryRes.status !== 405 && retryRes.status !== 409) {
+          const errBody = await retryRes.text().catch(() => "");
+          return { ok: false, response: buildErrorResponse(retryRes, errBody, params) };
+        }
+        const retryErrBody = await retryRes.text().catch(() => "");
+        lastDetail = extractGithubApiMessage(retryErrBody) || lastDetail;
+        continue;
+      }
+      if (isTransientMergeRetryDetail(lastDetail)) {
+        return {
+          ok: false,
+          response: buildPendingStateResponse(params, "unknown", lastDetail, waitAttempts)
+        };
+      }
+      return {
+        ok: false,
+        response: buildConflictResponse(params, lastDetail, waitAttempts)
+      };
+    }
+    if (readiness.mergeable === false || readiness.mergeableState === "dirty") {
+      return {
+        ok: false,
+        response: buildConflictResponse(
+          params,
+          lastDetail,
+          waitAttempts,
+          readiness.mergeableState || "dirty"
+        )
+      };
+    }
+    if (readiness.isDraft || readiness.mergeableState === "blocked" || readiness.mergeableState === "behind") {
+      const stateKey = readiness.isDraft ? "draft" : readiness.mergeableState;
+      return {
+        ok: false,
+        response: buildPendingStateResponse(params, stateKey, lastDetail, waitAttempts)
+      };
+    }
+    if (readiness.mergeable === true) {
+      const retryRes = await attemptPrSquashMerge(
+        params.repoApiBase,
+        params.prNumber,
+        params.writeHeaders,
+        mergePayload
+      );
+      if (retryRes.ok) {
+        return {
+          ok: true,
+          mergeCommitOid: await parseSuccessOid(retryRes),
+          waitAttempts
+        };
+      }
+      if (retryRes.status !== 405 && retryRes.status !== 409) {
+        const errBody = await retryRes.text().catch(() => "");
+        return { ok: false, response: buildErrorResponse(retryRes, errBody, params) };
+      }
+      const retryErrBody = await retryRes.text().catch(() => "");
+      lastDetail = extractGithubApiMessage(retryErrBody) || lastDetail;
+      if (isTransientMergeRetryDetail(lastDetail) && pollIndex < retryDelaysMs.length) {
+        await sleep(retryDelaysMs[pollIndex]);
+        waitAttempts += 1;
+        continue;
+      }
+      if (isTransientMergeRetryDetail(lastDetail)) {
+        return {
+          ok: false,
+          response: buildPendingStateResponse(
+            params,
+            readiness.mergeableState || "unknown",
+            lastDetail,
+            waitAttempts
+          )
+        };
+      }
+      if (REQUIRED_CHECK_OR_PROTECTION_RX.test(lastDetail)) {
+        return {
+          ok: false,
+          response: buildPendingStateResponse(params, "blocked", lastDetail, waitAttempts)
+        };
+      }
+      return {
+        ok: false,
+        response: buildConflictResponse(
+          params,
+          lastDetail,
+          waitAttempts,
+          readiness.mergeableState || void 0
+        )
+      };
+    }
+    if (pollIndex < retryDelaysMs.length) {
+      await sleep(retryDelaysMs[pollIndex]);
+      waitAttempts += 1;
+      continue;
+    }
+    return {
+      ok: false,
+      response: buildPendingStateResponse(
+        params,
+        readiness.mergeableState || "unknown",
+        lastDetail,
+        waitAttempts
+      )
+    };
+  }
+  return {
+    ok: false,
+    response: buildPendingStateResponse(params, "unknown", lastDetail, waitAttempts)
+  };
+}
+
 // packages/edge-worker/src/modules/merger.ts
 var FORBIDDEN_MERGE_PATTERNS = [
   /(^|\/)server\.mjs$/,
@@ -6030,7 +6285,7 @@ async function findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch,
   }
   return null;
 }
-async function handleMergeRequest(req, githubToken) {
+async function handleMergeRequest(req, githubToken, options) {
   if (!req || typeof req !== "object") {
     return { status: "ERROR", errorMessage: "Missing merge request body." };
   }
@@ -6233,43 +6488,22 @@ async function handleMergeRequest(req, githubToken) {
       };
     }
     const pullRequestUrl = pr.url || `https://github.com/${owner}/${repo}/pull/${pr.number}`;
-    const mergePayload = { merge_method: "squash" };
-    if (commitTitle) {
-      mergePayload.commit_title = commitTitle;
-    }
-    const mergeRes = await fetch(`${repoApiBase}/pulls/${pr.number}/merge`, {
-      method: "PUT",
-      headers: writeHeaders,
-      body: JSON.stringify(mergePayload)
+    const mergeExec = await executePrSquashMergeWithRetry({
+      repoApiBase,
+      repoSlug,
+      baseBranch,
+      prNumber: pr.number,
+      pullRequestUrl,
+      changedFileCount,
+      commitTitle,
+      readHeaders,
+      writeHeaders,
+      options
     });
-    if (mergeRes.status === 405 || mergeRes.status === 409) {
-      const errBody = await mergeRes.text().catch(() => "");
-      const detail = extractGithubApiMessage(errBody) || "Pull Request is not mergeable or has conflicts.";
-      return {
-        status: "GIT_CONFLICT",
-        pullRequestNumber: pr.number,
-        pullRequestUrl,
-        changedFileCount,
-        errorMessage: `Merge conflict on PR #${pr.number}: ${detail}`
-      };
+    if (!mergeExec.ok) {
+      return mergeExec.response;
     }
-    if (!mergeRes.ok) {
-      const errBody = await mergeRes.text().catch(() => "");
-      const detail = extractGithubApiMessage(errBody) || mergeRes.statusText;
-      const classified = classifyGitHubError(
-        new Error(`GitHub REST merge PR HTTP error ${mergeRes.status}: ${detail}`),
-        { repo: repoSlug, branch: baseBranch, operation: "pull_request" }
-      );
-      return {
-        status: "ERROR",
-        pullRequestNumber: pr.number,
-        pullRequestUrl,
-        changedFileCount,
-        errorMessage: classified.message
-      };
-    }
-    const mergeData = await mergeRes.json().catch(() => null);
-    const mergeCommitOid = typeof mergeData?.sha === "string" && mergeData.sha.trim() ? mergeData.sha.trim() : void 0;
+    const mergeCommitOid = mergeExec.mergeCommitOid;
     const branchDeleted = shouldDeleteBranch ? await deleteBranchRef(repoApiBase, targetBranch, readHeaders) : false;
     return {
       status: "MERGED",
@@ -6278,7 +6512,8 @@ async function handleMergeRequest(req, githubToken) {
       pullRequestNumber: pr.number,
       pullRequestUrl,
       changedFileCount,
-      branchDeleted
+      branchDeleted,
+      ...mergeExec.waitAttempts > 0 ? { waitAttempts: mergeExec.waitAttempts } : {}
     };
   } catch (err) {
     const classified = classifyGitHubError(err, { repo: repoSlug, branch: targetBranch });
@@ -7311,7 +7546,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // shared/version.ts
-var BRIDGE_VERSION = "3.3.1";
+var BRIDGE_VERSION = "3.4.0";
 
 // packages/edge-worker/src/index.ts
 var CORS_HEADERS = {
