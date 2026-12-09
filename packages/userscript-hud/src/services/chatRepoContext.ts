@@ -26,7 +26,7 @@ export interface DetectChatRepoOptions extends ExtractRepoCandidatesOptions {
 interface StoredConvoBinding { repo: string; updatedAt: number; }
 interface CandidateBucket { repo: string; source: RepoDetectionSource; score: number; matches: number; lastIndex: number; }
 interface ElementLike {
-  id?: string; tagName?: string; nodeType?: number; nodeValue?: string | null; textContent?: string | null;
+  id?: string; tagName?: string; className?: string; nodeType?: number; nodeValue?: string | null; textContent?: string | null;
   parentNode?: ElementLike | null; childNodes?: ArrayLike<unknown>; children?: ArrayLike<unknown>;
   getAttribute?: (name: string) => string | null; querySelectorAll?: (selector: string) => ArrayLike<ElementLike>;
 }
@@ -48,12 +48,18 @@ const PLACEHOLDER_REPO_SLUGS = new Set([
   'user/repo', 'org/repo', 'my-org/my-repo', 'example/repo', 'foo/bar',
 ]);
 const REJECTED_CONVO_SEGMENTS = new Set(['new', 'new_chat', 'create']);
-const EXCLUDED_TAG_NAMES = new Set(['NAV', 'ASIDE', 'SCRIPT', 'STYLE', 'NOSCRIPT']);
-const CONVERSATION_CONTAINER_SELECTOR = [
-  'main', 'chat-window', 'infinite-scroller', 'user-query', 'model-response', 'message-content',
+const EXCLUDED_TAG_NAMES = new Set([
+  'NAV', 'ASIDE', 'SCRIPT', 'STYLE', 'NOSCRIPT',
+  'PRE', 'CODE-BLOCK', 'MS-CODE-BLOCK', 'TEXTAREA', 'INPUT', 'SVG', 'CANVAS', 'IFRAME',
+  'MS-CODE-EDITOR', 'MS-FILE-VIEWER', 'MS-DIFF-VIEWER', 'MS-FILE-TREE', 'MS-APP-PREVIEW', 'MS-CONSOLE-PANEL',
+]);
+const EXCLUDED_CLASS_NAMES = new Set(['monaco-editor', 'cm-editor', 'code-block', 'code-container']);
+const SPECIFIC_CONVERSATION_SELECTOR = [
+  'chat-window', 'infinite-scroller', 'user-query', 'model-response', 'message-content',
   '[data-message-author-role]', 'ms-chat-session', 'ms-chat-turn', 'ms-prompt-renderer',
   '.chat-session-content', '.turn-content', 'ms-system-instructions',
 ].join(', ');
+const FALLBACK_CONVERSATION_SELECTOR = 'main';
 
 function normalizeCandidateSlug(raw: string): string {
   const cleaned = sanitizeRepo(raw || '').replace(/[.,;:!?)\]>'"`]+$/, '');
@@ -154,8 +160,47 @@ function addScore(buckets: Map<string, CandidateBucket>, slug: string, source: R
   if (SOURCE_RANK[source] > SOURCE_RANK[cur.source]) cur.source = source;
 }
 
+function stripFencedCodeBlocks(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/(?:^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*?\n)?[ \t]*\1[ \t]*(?=\n|$)/g, '\n')
+    .replace(/(?:^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*$/, '\n');
+}
+
+interface KnownRepoSet {
+  primaryOwner: string;
+  knownOwners: Set<string>;
+  knownFullRepos: Map<string, string>;
+  bareCandidates: Map<string, Set<string>>;
+}
+
+function collectKnownRepoSet(
+  knownOwner?: string,
+  repoHistory?: Array<Pick<RepoHistoryEntry, 'owner' | 'repo'>>
+): KnownRepoSet {
+  const knownOwners = new Set<string>();
+  const knownFullRepos = new Map<string, string>();
+  const bareCandidates = new Map<string, Set<string>>();
+  const primaryOwner = (knownOwner || '').trim().toLowerCase();
+  if (primaryOwner) knownOwners.add(primaryOwner);
+
+  for (const entry of repoHistory || []) {
+    const full = normalizeCandidateSlug(formatFullRepoName(entry.repo, entry.owner));
+    if (!full) continue;
+    const [o, r] = full.split('/');
+    knownOwners.add(o.toLowerCase());
+    knownFullRepos.set(full.toLowerCase(), full);
+    if (r.length >= MIN_BARE_REPO_LEN) {
+      const k = r.toLowerCase();
+      bareCandidates.set(k, (bareCandidates.get(k) || new Set<string>()).add(full));
+    }
+  }
+  return { primaryOwner, knownOwners, knownFullRepos, bareCandidates };
+}
+
 export function extractRepoCandidatesFromText(text: string, options?: ExtractRepoCandidatesOptions): DetectedChatRepo[] {
-  if (!text) return [];
+  const scanText = stripFencedCodeBlocks(text);
+  if (!scanText.trim()) return [];
   const buckets = new Map<string, CandidateBucket>();
   const claimed: Array<[number, number]> = [];
   const recordMatch = (rawSlug: string, idx: number, fullMatch: string, source: RepoDetectionSource, weight: number, target: Map<string, CandidateBucket>, resolve?: (slug: string) => string | null): void => {
@@ -176,30 +221,18 @@ export function extractRepoCandidatesFromText(text: string, options?: ExtractRep
     new RegExp(`\\brepository\\s+["'\`]${SLUG_RE}["'\`]`, 'gi'),
     new RegExp(`\\[RepoMix\\s+Continuation:[^\\]]*\\bfor\\s+${SLUG_RE}`, 'gi'),
     new RegExp(`(?:^|[\\s(*_>-])(?:Repository|Repo)\\*{0,2}\\s*:\\s*\\*{0,2}["'\`]?${SLUG_RE}["'\`]?`, 'gim'),
+    new RegExp(`<repository\\b[^>]*\\brepo=["']${SLUG_RE}["'][^>]*>`, 'gi'),
     new RegExp(`<repository_summary\\b[^>]*\\brepo=["']${SLUG_RE}["'][^>]*>`, 'gi'),
   ];
   for (const re of tier2Regexes) {
-    for (let m = re.exec(text); m !== null; m = re.exec(text)) recordMatch(m[1], m.index, m[0], 'bridge_signature', 10, buckets);
+    for (let m = re.exec(scanText); m !== null; m = re.exec(scanText)) recordMatch(m[1], m.index, m[0], 'bridge_signature', 10, buckets);
   }
 
   // Tier 3: Known-owner & repo-history mentions (+6 owner/repo, +3 bare history repo >= 6 chars)
-  const knownOwners = new Set<string>();
-  const knownFullRepos = new Map<string, string>();
-  const bareCandidates = new Map<string, Set<string>>();
-  const primaryOwner = (options?.knownOwner || '').trim().toLowerCase();
-  if (primaryOwner) knownOwners.add(primaryOwner);
-
-  for (const entry of options?.repoHistory || []) {
-    const full = normalizeCandidateSlug(formatFullRepoName(entry.repo, entry.owner));
-    if (!full) continue;
-    const [o, r] = full.split('/');
-    knownOwners.add(o.toLowerCase());
-    knownFullRepos.set(full.toLowerCase(), full);
-    if (r.length >= MIN_BARE_REPO_LEN) {
-      const k = r.toLowerCase();
-      bareCandidates.set(k, (bareCandidates.get(k) || new Set<string>()).add(full));
-    }
-  }
+  const { primaryOwner, knownOwners, knownFullRepos, bareCandidates } = collectKnownRepoSet(
+    options?.knownOwner,
+    options?.repoHistory
+  );
 
   const ghUrlRegex = new RegExp(`(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/${SLUG_RE}(?=$|[\\s/?#"'\\x60),.;:\\]>])`, 'gi');
   if (knownOwners.size > 0 || knownFullRepos.size > 0) {
@@ -210,7 +243,7 @@ export function extractRepoCandidatesFromText(text: string, options?: ExtractRep
     };
     const bareOwnerRepoRe = new RegExp(`(?<![A-Za-z0-9._/-])${SLUG_RE}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_-])`, 'gi');
     for (const re of [new RegExp(ghUrlRegex.source, 'gi'), bareOwnerRepoRe]) {
-      for (let m = re.exec(text); m !== null; m = re.exec(text)) recordMatch(m[1], m.index, m[0], 'known_repo_mention', 6, buckets, resolveKnown);
+      for (let m = re.exec(scanText); m !== null; m = re.exec(scanText)) recordMatch(m[1], m.index, m[0], 'known_repo_mention', 6, buckets, resolveKnown);
     }
     for (const [bareLower, fullSet] of bareCandidates.entries()) {
       const resolved = fullSet.size === 1
@@ -219,7 +252,7 @@ export function extractRepoCandidatesFromText(text: string, options?: ExtractRep
       if (!resolved) continue;
       const escaped = bareLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const bareRe = new RegExp(`(?<![A-Za-z0-9._/-])${escaped}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_-])`, 'gi');
-      for (let m = bareRe.exec(text); m !== null; m = bareRe.exec(text)) {
+      for (let m = bareRe.exec(scanText); m !== null; m = bareRe.exec(scanText)) {
         const start = m.index;
         const end = start + m[0].length;
         if (overlapsSpan(claimed, start, end)) continue;
@@ -232,7 +265,7 @@ export function extractRepoCandidatesFromText(text: string, options?: ExtractRep
   // Tier 4: Repeated third-party github.com/<owner>/<repo> URLs (+2/match, >= 2 mentions, only if no Tier 2–3 winner)
   if (buckets.size === 0) {
     const urlBuckets = new Map<string, CandidateBucket>();
-    for (let m = ghUrlRegex.exec(text); m !== null; m = ghUrlRegex.exec(text)) {
+    for (let m = ghUrlRegex.exec(scanText); m !== null; m = ghUrlRegex.exec(scanText)) {
       const slug = normalizeCandidateSlug(m[1]);
       if (!slug) continue;
       const start = m.index + m[0].indexOf(m[1]);
@@ -257,8 +290,13 @@ function isExcludedElement(node: unknown): boolean {
   const el = node as ElementLike;
   if (el.id === 'gemini-edge-hud-root') return true;
   if (typeof el.tagName === 'string' && EXCLUDED_TAG_NAMES.has(el.tagName.toUpperCase())) return true;
+  const classStr = `${typeof el.className === 'string' ? el.className : ''} ${typeof el.getAttribute === 'function' ? el.getAttribute('class') || '' : ''}`.trim();
+  if (classStr && classStr.split(/\s+/).some((cls) => EXCLUDED_CLASS_NAMES.has(cls.toLowerCase()))) return true;
   if (typeof el.getAttribute === 'function') {
-    if ((el.getAttribute('role') || '').trim().toLowerCase() === 'navigation') return true;
+    const role = (el.getAttribute('role') || '').trim().toLowerCase();
+    if (role === 'navigation' || role === 'code' || role === 'textbox') return true;
+    const contentEditable = (el.getAttribute('contenteditable') || '').trim().toLowerCase();
+    if (contentEditable === 'true' || contentEditable === 'plaintext-only') return true;
     if ((el.getAttribute('aria-label') || '').toLowerCase().includes('sidebar')) return true;
   }
   return false;
@@ -297,13 +335,20 @@ export function collectConversationTextFromDom(root?: ParentNode | null, maxChar
   const chunks: string[] = [];
   const state = { len: 0, max: safeMax };
 
-  const matched = typeof searchRoot.querySelectorAll === 'function' ? Array.from(searchRoot.querySelectorAll(CONVERSATION_CONTAINER_SELECTOR)) : [];
-  const valid = matched.filter((el) => {
+  const filterValid = (nodes: ElementLike[]): ElementLike[] => nodes.filter((el) => {
     for (let cur: ElementLike | null | undefined = el; cur; cur = cur === searchRoot ? null : cur.parentNode) {
       if (isExcludedElement(cur)) return false;
     }
     return true;
   });
+
+  let valid: ElementLike[] = [];
+  if (typeof searchRoot.querySelectorAll === 'function') {
+    valid = filterValid(Array.from(searchRoot.querySelectorAll(SPECIFIC_CONVERSATION_SELECTOR)));
+    if (valid.length === 0) {
+      valid = filterValid(Array.from(searchRoot.querySelectorAll(FALLBACK_CONVERSATION_SELECTOR)));
+    }
+  }
 
   if (valid.length > 0) {
     const validSet = new Set(valid);
@@ -330,7 +375,21 @@ export function detectChatRepoContext(config: Pick<HudConfig, 'owner' | 'repo'>,
   const maxChars = options?.maxChars ?? DEFAULT_MAX_DOM_CHARS;
   const text = options?.text !== undefined ? options.text.slice(0, maxChars) : collectConversationTextFromDom(options?.domRoot, maxChars);
   if (!text.trim()) return null;
-  return extractRepoCandidatesFromText(text, { knownOwner: config.owner, repoHistory: options?.repoHistory ?? loadRepoHistory() })[0] ?? null;
+  const repoHistory = options?.repoHistory ?? loadRepoHistory();
+  const candidates = extractRepoCandidatesFromText(text, { knownOwner: config.owner, repoHistory });
+  if (candidates.length === 0) return null;
+  const top = candidates[0];
+  const hudRepo = formatFullRepoName(config.repo, config.owner);
+  if (hudRepo && !reposMatch(top.repo, hudRepo)) {
+    const { knownOwners, knownFullRepos } = collectKnownRepoSet(config.owner, repoHistory);
+    const topOwner = top.repo.split('/')[0]?.toLowerCase() || '';
+    const isKnownTop = knownOwners.has(topOwner) || knownFullRepos.has(top.repo.toLowerCase());
+    const hudCandidate = candidates.find(
+      (c) => reposMatch(c.repo, hudRepo) && (c.source === 'bridge_signature' || c.source === 'known_repo_mention')
+    );
+    if (!isKnownTop && hudCandidate) return hudCandidate;
+  }
+  return top;
 }
 
 export function evaluateRepoMismatch(config: Pick<HudConfig, 'owner' | 'repo'>, options?: DetectChatRepoOptions): RepoMismatchResult {

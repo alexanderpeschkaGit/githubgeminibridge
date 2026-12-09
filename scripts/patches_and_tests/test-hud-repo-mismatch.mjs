@@ -254,6 +254,7 @@ const {
     'Repository: acme/BridgeDelta\nBranch: main',
     'Repo: acme/BridgeEpsilon',
     '<repository_summary repo="acme/BridgeZeta" branch="main">',
+    '<repository repo="acme/BridgeEta" branch="main" headOid="abc1234">',
   ];
   const expectedRepos = [
     'acme/BridgeAlpha',
@@ -262,6 +263,7 @@ const {
     'acme/BridgeDelta',
     'acme/BridgeEpsilon',
     'acme/BridgeZeta',
+    'acme/BridgeEta',
   ];
   bridgeSamples.forEach((sample, idx) => {
     const res = extractRepoCandidatesFromText(sample, { knownOwner: 'other' });
@@ -270,6 +272,51 @@ const {
     assert.equal(res[0]?.score, 10);
     assert.equal(res[0]?.confidence, 'high');
   });
+
+  // Fenced markdown blocks (closed ``` / ~~~, trailing unclosed ```, empty fence) must be ignored
+  const closedBacktickFence = [
+    'Here is a test fixture snippet:',
+    '```js',
+    "const msg = 'Next batch — targeting alexGit/ActualChatRepo@main (base headOid: abc1234)';",
+    '```',
+    'No live repo target outside the code block.',
+  ].join('\n');
+  assert.equal(
+    extractRepoCandidatesFromText(closedBacktickFence, { knownOwner: 'alexGit' }).length,
+    0,
+    'closed ``` fenced code block must not produce repo candidates'
+  );
+
+  const closedTildeFence = [
+    '~~~ts',
+    'Repo: alexGit/TildeFencedRepo',
+    '~~~',
+  ].join('\n');
+  assert.equal(
+    extractRepoCandidatesFromText(closedTildeFence, { knownOwner: 'alexGit' }).length,
+    0,
+    'closed ~~~ fenced code block must not produce repo candidates'
+  );
+
+  const unclosedTrailingFence = [
+    'Working on Repo: acme/LiveBeforeFence',
+    '```json',
+    '{"note": "Next batch — targeting alexGit/ActualChatRepo@main"}',
+  ].join('\n');
+  const unclosedRes = extractRepoCandidatesFromText(unclosedTrailingFence, { knownOwner: 'other' });
+  assert.equal(unclosedRes.length, 1, 'trailing unclosed fenced block must be ignored');
+  assert.equal(unclosedRes[0]?.repo, 'acme/LiveBeforeFence');
+
+  const emptyFenceFollowedByProse = [
+    '```js',
+    '```',
+    'Repo: acme/AfterEmptyFence',
+  ].join('\n');
+  assert.equal(
+    extractRepoCandidatesFromText(emptyFenceFollowedByProse, { knownOwner: 'other' })[0]?.repo,
+    'acme/AfterEmptyFence',
+    'empty fenced block must not swallow subsequent prose'
+  );
 
   // Tier 3: known owner + repoHistory (+6 owner/repo, +3 bare repo >= 6 chars, ignore short bare < 6)
   const history = [
@@ -408,7 +455,84 @@ const {
   const bigMain = new MockDomNode('main', { text: 'A'.repeat(5000) });
   const capped = collectConversationTextFromDom(bigMain, 128);
   assert.equal(capped.length, 128, 'collectConversationTextFromDom strictly enforces maxChars cap');
-  console.log('PASS: collectConversationTextFromDom prioritizes active chat containers, excludes HUD/sidebars/scripts, and enforces maxChars');
+
+  // Two-tier scoping: <main> with sibling editors + <ms-chat-turn> only collects <ms-chat-turn>
+  const studioBody = new MockDomNode('body');
+  const studioMain = new MockDomNode('main');
+  const monacoPane = new MockDomNode('div', {
+    className: 'pane monaco-editor',
+    text: 'Next batch — targeting alexGit/ActualChatRepo@main',
+  });
+  const msEditor = new MockDomNode('ms-code-editor', {
+    text: 'Repo: alexGit/MsCodeEditorRepo',
+  });
+  const msFileViewer = new MockDomNode('ms-file-viewer', {
+    text: 'Repo: alexGit/MsFileViewerRepo',
+  });
+  const msDiffViewer = new MockDomNode('ms-diff-viewer', {
+    text: 'Repo: alexGit/MsDiffViewerRepo',
+  });
+  const studioTurn = new MockDomNode('ms-chat-turn');
+  const inlineProse = new MockDomNode('p', { text: 'Repo: ' });
+  inlineProse.appendChild(new MockDomNode('code', { text: 'alexGit/InlineCodeRepo' }));
+  studioTurn.appendChild(inlineProse);
+  studioTurn.appendChild(new MockDomNode('pre', { text: 'targeting alexGit/PreCodeBlockRepo@main' }));
+  studioTurn.appendChild(new MockDomNode('code-block', { text: 'targeting alexGit/CodeBlockTagRepo@main' }));
+  studioTurn.appendChild(new MockDomNode('ms-code-block', { text: 'targeting alexGit/MsCodeBlockRepo@main' }));
+  studioTurn.appendChild(new MockDomNode('textarea', { text: 'targeting alexGit/TextareaDraftRepo@main' }));
+  studioTurn.appendChild(new MockDomNode('div', {
+    attrs: { contenteditable: 'true' },
+    text: 'targeting alexGit/ContentEditableRepo@main',
+  }));
+  studioTurn.appendChild(new MockDomNode('div', {
+    attrs: { role: 'textbox' },
+    text: 'targeting alexGit/RoleTextboxRepo@main',
+  }));
+  studioTurn.appendChild(new MockDomNode('div', {
+    attrs: { role: 'code' },
+    text: 'targeting alexGit/RoleCodeRepo@main',
+  }));
+  studioTurn.appendChild(new MockDomNode('div', {
+    className: 'cm-editor',
+    text: 'targeting alexGit/CodeMirrorRepo@main',
+  }));
+  studioMain.appendChild(monacoPane);
+  studioMain.appendChild(msEditor);
+  studioMain.appendChild(msFileViewer);
+  studioMain.appendChild(msDiffViewer);
+  studioMain.appendChild(studioTurn);
+  studioBody.appendChild(studioMain);
+
+  const studioText = collectConversationTextFromDom(studioBody);
+  assert.ok(studioText.includes('alexGit/InlineCodeRepo'), 'inline <code> inside prose must still be collected');
+  for (const excluded of [
+    'ActualChatRepo',
+    'MsCodeEditorRepo',
+    'MsFileViewerRepo',
+    'MsDiffViewerRepo',
+    'PreCodeBlockRepo',
+    'CodeBlockTagRepo',
+    'MsCodeBlockRepo',
+    'TextareaDraftRepo',
+    'ContentEditableRepo',
+    'RoleTextboxRepo',
+    'RoleCodeRepo',
+    'CodeMirrorRepo',
+  ]) {
+    assert.equal(studioText.includes(excluded), false, `editor/code-block/input leaked: ${excluded}`);
+  }
+
+  // Minimal DOM without specific chat containers still falls back to <main> while excluding editors
+  const fallbackBody = new MockDomNode('body');
+  const fallbackMain = new MockDomNode('main');
+  fallbackMain.appendChild(new MockDomNode('p', { text: 'Repo: alexGit/MainFallbackRepo' }));
+  fallbackMain.appendChild(new MockDomNode('pre', { text: 'Repo: alexGit/MainFallbackPre' }));
+  fallbackBody.appendChild(fallbackMain);
+  const fallbackText = collectConversationTextFromDom(fallbackBody);
+  assert.ok(fallbackText.includes('alexGit/MainFallbackRepo'), '<main> fallback works when no specific chat container exists');
+  assert.equal(fallbackText.includes('MainFallbackPre'), false, '<pre> remains excluded inside <main> fallback');
+
+  console.log('PASS: collectConversationTextFromDom prioritizes active chat containers, excludes HUD/sidebars/scripts/editors/code blocks, preserves inline <code>, and enforces maxChars');
 }
 
 // ============================================================================
@@ -483,7 +607,47 @@ const {
     null
   );
 
-  console.log('PASS: detectChatRepoContext & evaluateRepoMismatch handle Tier 1 priority, dual platforms, and clean new chats');
+  // HUD-repo corroboration guard: unknown-owner fixture mention cannot override corroborated HUD repo
+  const selfHostHistory = [{ owner: 'alexanderpeschkaGit', repo: 'githubgeminibridge' }];
+  const resCorroborated = evaluateRepoMismatch(
+    { owner: 'alexanderpeschkaGit', repo: 'alexanderpeschkaGit/githubgeminibridge' },
+    {
+      href: 'https://aistudio.google.com/apps/drive/self-host-1',
+      text: 'Debugging githubgeminibridge test fixture that says targeting alexGit/ActualChatRepo@main in prose.',
+      repoHistory: selfHostHistory,
+      nowMs: now,
+    }
+  );
+  assert.equal(resCorroborated.hasMismatch, false, 'corroborated HUD repo suppresses unknown-owner false positive');
+  assert.equal(resCorroborated.detected?.repo, 'alexanderpeschkaGit/githubgeminibridge');
+
+  // Unknown-owner repo still triggers a real mismatch when HUD repo is absent from chat
+  const resUnknownNoHud = evaluateRepoMismatch(
+    { owner: 'alexanderpeschkaGit', repo: 'alexanderpeschkaGit/githubgeminibridge' },
+    {
+      href: 'https://aistudio.google.com/apps/drive/client-app-1',
+      text: 'Next batch — targeting otherOrg/ClientApp@main (base headOid: 9999999)',
+      repoHistory: selfHostHistory,
+      nowMs: now,
+    }
+  );
+  assert.equal(resUnknownNoHud.hasMismatch, true, 'unknown-owner repo without HUD corroboration must still flag mismatch');
+  assert.equal(resUnknownNoHud.detected?.repo, 'otherOrg/ClientApp');
+
+  // Known-owner other repo outscoring HUD repo still triggers a real mismatch
+  const resKnownOutscore = evaluateRepoMismatch(
+    { owner: 'alexanderpeschkaGit', repo: 'alexanderpeschkaGit/githubgeminibridge' },
+    {
+      href: 'https://aistudio.google.com/apps/drive/other-owned-1',
+      text: 'Earlier we compared with githubgeminibridge, now targeting alexanderpeschkaGit/OtherApp@main.',
+      repoHistory: selfHostHistory,
+      nowMs: now,
+    }
+  );
+  assert.equal(resKnownOutscore.hasMismatch, true, 'known-owner repo outscoring HUD repo must still flag mismatch');
+  assert.equal(resKnownOutscore.detected?.repo, 'alexanderpeschkaGit/OtherApp');
+
+  console.log('PASS: detectChatRepoContext & evaluateRepoMismatch handle Tier 1 priority, corroboration guard, dual platforms, and clean new chats');
 }
 
 // ============================================================================
@@ -824,15 +988,48 @@ const {
   assert.equal(banner.classList.contains('open'), false, 'binding conversation repo immediately clears inline mismatch banner');
   assert.equal(trigger.classList.contains('repo-mismatch'), false, 'binding conversation repo immediately clears trigger hazard state');
 
-  // Navigating to a clean new chat with no DOM mentions keeps warnings cleared
+  // 7.7: 1-click "📌 Always use <hudRepo> here" binds Tier 1 and clears warnings permanently across re-checks
+  const bindBtn = root.querySelector('.hud-mismatch-bind-btn');
+  assert.ok(bindBtn, 'permanent bind button mounted inside Shadow DOM popup');
+
+  globalThis.window.location.href = 'https://gemini.google.com/app/convo-bind-btn-77';
+  chatTurn.textContent = 'Earlier prompt targeting alexGit/FixtureNoiseRepo@main';
+  controller.checkRepoMismatch();
+  assert.equal(popup.classList.contains('open'), true, 'mismatch opens on stable convo before permanent bind');
+  assert.equal(bindBtn.style.display, '', 'bind button is visible when convoKey is present');
+  assert.equal(bindBtn.textContent, '📌 Always use otherOrg/StudioAppRepo here');
+
+  bindBtn.onclick();
+  assert.equal(
+    getConversationRepo('gemini:app:convo-bind-btn-77'),
+    'otherOrg/StudioAppRepo',
+    '1-click bind persists HUD repo as Tier 1 conversation binding'
+  );
+  assert.equal(popup.classList.contains('open'), false, '1-click bind closes floating popup');
+  assert.equal(banner.classList.contains('open'), false, '1-click bind hides inline banner');
+  assert.equal(trigger.classList.contains('repo-mismatch'), false, '1-click bind clears trigger hazard state');
+
+  // Re-checking keeps warnings permanently cleared
+  controller.checkRepoMismatch();
+  assert.equal(popup.classList.contains('open'), false, 'permanent bind keeps popup closed on re-check');
+  assert.equal(banner.classList.contains('open'), false, 'permanent bind keeps banner closed on re-check');
+  assert.equal(trigger.classList.contains('repo-mismatch'), false, 'permanent bind keeps trigger clear on re-check');
+
+  // 7.8: Empty convoKey (e.g. new_chat) with DOM mismatch hides bind button
   globalThis.window.location.href = 'https://aistudio.google.com/prompts/new_chat';
+  chatTurn.textContent = 'Next batch — targeting alexGit/UnboundMismatchRepo@main';
+  controller.checkRepoMismatch();
+  assert.equal(popup.classList.contains('open'), true, 'DOM mismatch opens on new_chat');
+  assert.equal(bindBtn.style.display, 'none', 'bind button is hidden when convoKey is empty');
+
+  // Navigating to a clean new chat with no DOM mentions keeps warnings cleared
   chatTurn.textContent = 'Fresh brainstorm session';
   controller.checkRepoMismatch();
   assert.equal(popup.classList.contains('open'), false);
   assert.equal(banner.classList.contains('open'), false);
   assert.equal(trigger.classList.contains('repo-mismatch'), false);
 
-  console.log('PASS: Shadow-DOM mismatch popup UI, non-blocking actions, dismiss-per-tuple, 1-click switch, immediate rebind clear, and SPA route re-evaluation');
+  console.log('PASS: Shadow-DOM mismatch popup UI, non-blocking actions, dismiss-per-tuple, 1-click switch, 1-click permanent bind, immediate rebind clear, and SPA route re-evaluation');
 }
 
 console.log('HUD repo mismatch context suite: PASS');

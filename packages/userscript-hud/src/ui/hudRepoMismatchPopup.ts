@@ -2,6 +2,7 @@ import type { HudConfig } from '../types';
 import type { HudDomElements } from './hudStylesAndDom';
 import {
   evaluateRepoMismatch,
+  recordConversationRepo,
   type RepoDetectionSource,
   type RepoMismatchResult,
 } from '../services/chatRepoContext';
@@ -78,6 +79,15 @@ export const HUD_REPO_MISMATCH_STYLES = `
     padding: 7px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer;
   }
   .hud-mismatch-dismiss-btn:hover { background: rgba(30, 41, 59, 0.95); color: #ffffff; }
+  .hud-mismatch-bind-btn {
+    flex: 0 0 auto; background: rgba(6, 78, 59, 0.82); color: #a7f3d0;
+    border: 1px solid rgba(16, 185, 129, 0.55); border-radius: 8px;
+    padding: 7px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .hud-mismatch-bind-btn:hover {
+    background: rgba(5, 150, 105, 0.92); color: #ffffff; border-color: #34d399;
+  }
   .hud-mismatch-banner {
     display: none; align-items: center; justify-content: space-between; gap: 8px;
     padding: 8px 10px; border-radius: 8px; font-size: 11px; line-height: 1.35;
@@ -211,9 +221,12 @@ export function initHudRepoMismatchGuard(deps: HudRepoMismatchGuardDeps): HudRep
   const actions = createEl('div', 'hud-mismatch-actions');
   const switchBtn = createEl('button', 'hud-mismatch-switch-btn', '🔄 Switch HUD');
   switchBtn.type = 'button';
+  const bindBtn = createEl('button', 'hud-mismatch-bind-btn', '📌 Always use here');
+  bindBtn.type = 'button';
   const dismissBtn = createEl('button', 'hud-mismatch-dismiss-btn', '✓ Keep Current (Dismiss)');
   dismissBtn.type = 'button';
   actions.appendChild(switchBtn);
+  actions.appendChild(bindBtn);
   actions.appendChild(dismissBtn);
 
   popup.appendChild(header);
@@ -268,6 +281,13 @@ export function initHudRepoMismatchGuard(deps: HudRepoMismatchGuardDeps): HudRep
     sourceHint.textContent = formatDetectionSource(result.detected.source);
     switchBtn.textContent = `🔄 Switch HUD to ${detectedRepo}`;
     dismissBtn.textContent = `✓ Keep ${hudRepo} (Dismiss)`;
+    if (result.convoKey) {
+      bindBtn.style.display = '';
+      bindBtn.textContent = `📌 Always use ${hudRepo} here`;
+      bindBtn.title = `Bind ${hudRepo} to this conversation/app so this warning clears permanently`;
+    } else {
+      bindBtn.style.display = 'none';
+    }
 
     bannerText.textContent = `⚠️ Repo mismatch: this chat uses ${detectedRepo}, HUD targets ${hudRepo} (non-blocking).`;
     bannerSwitchBtn.textContent = '🔄 Switch';
@@ -308,8 +328,16 @@ export function initHudRepoMismatchGuard(deps: HudRepoMismatchGuardDeps): HudRep
     checkNow();
   };
 
+  const bindCurrentRepoHere = () => {
+    if (!activeResult?.convoKey) return;
+    recordConversationRepo(config.repo, config.owner, activeResult.convoKey);
+    dismissedTupleKey = '';
+    checkNow();
+  };
+
   switchBtn.onclick = triggerSwitch;
   bannerSwitchBtn.onclick = triggerSwitch;
+  bindBtn.onclick = bindCurrentRepoHere;
   dismissBtn.onclick = dismissCurrent;
   closeBtn.onclick = dismissCurrent;
 
