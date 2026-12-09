@@ -172,8 +172,8 @@ try {
     );
     assert.doesNotMatch(yamlText, /\beval\b/, 'workflow YAML must contain zero eval statements');
     assert.equal(
-      yamlText.trim(),
-      BRIDGE_CHECKS_WORKFLOW_YAML.trim(),
+      yamlText.replace(/\r\n/g, '\n').trim(),
+      BRIDGE_CHECKS_WORKFLOW_YAML.replace(/\r\n/g, '\n').trim(),
       'bundled BRIDGE_CHECKS_WORKFLOW_YAML template must stay in sync with .github/workflows/bridge-checks.yml'
     );
     console.log('PASS: .github/workflows/bridge-checks.yml satisfies security and loop-guard invariants');

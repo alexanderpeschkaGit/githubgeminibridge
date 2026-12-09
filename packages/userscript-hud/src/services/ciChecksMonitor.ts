@@ -4,11 +4,7 @@
  * Kept free of Shadow-DOM dependencies so it is deterministically unit-testable in Node.
  */
 
-import type {
-  CiPrettierMode,
-  GeminiPatchPayload,
-  WorkflowRunSummary,
-} from '../types';
+import type { CiPrettierMode, GeminiPatchPayload, WorkflowRunSummary } from '../types';
 import {
   ANCHOR_CONTEXT_RULE_SELF_HEALING,
   PLACEHOLDER_BAN_EXAMPLES_EXTENDED,
