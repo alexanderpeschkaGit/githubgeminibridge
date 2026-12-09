@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.5.1
+// @version      3.5.2
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -213,7 +213,11 @@
     includeDiffs: true,
     includeRelatedFiles: false,
     disableRepomixIgnore: false,
-    disableRepomixIgnoreCf: false
+    disableRepomixIgnoreCf: false,
+    ciRunCheck: true,
+    ciRunTest: true,
+    ciPrettierMode: "off",
+    ciAutoTriggerOnCommit: false
   };
   var RECENT_COMMITS_MIGRATION_KEY = "recent_commits_opt_in_migration_v1";
   function migrateRecentCommitsOptIn() {
@@ -263,6 +267,10 @@
     const includeRelatedFilesStr = getStoredValue("include_related_files", "false");
     const disableRepomixIgnoreStr = getStoredValue("disable_repomixignore", "false");
     const disableRepomixIgnoreCfStr = getStoredValue("disable_repomixignore_cf", "false");
+    const ciRunCheckStr = getStoredValue("ci_run_check", "true");
+    const ciRunTestStr = getStoredValue("ci_run_test", "true");
+    const ciPrettierModeStr = getStoredValue("ci_prettier_mode", "off");
+    const ciAutoTriggerStr = getStoredValue("ci_auto_trigger_on_commit", "false");
     let includePaths = [];
     if (includePathsStr) {
       try {
@@ -292,6 +300,7 @@
     const lastCommitsCount = clampLastCommitsCount(lastCommitsCountStr);
     const includeDiffs = includeDiffsStr !== "false";
     const includeRelatedFiles = includeRelatedFilesStr === "true";
+    const ciPrettierMode = ciPrettierModeStr === "check" || ciPrettierModeStr === "write" ? ciPrettierModeStr : "off";
     return {
       workerUrl: workerUrl.replace(/\/+$/, ""),
       workerSecret,
@@ -311,7 +320,11 @@
       includeDiffs,
       includeRelatedFiles,
       disableRepomixIgnore: disableRepomixIgnoreStr === "true",
-      disableRepomixIgnoreCf: disableRepomixIgnoreCfStr === "true"
+      disableRepomixIgnoreCf: disableRepomixIgnoreCfStr === "true",
+      ciRunCheck: ciRunCheckStr !== "false",
+      ciRunTest: ciRunTestStr !== "false",
+      ciPrettierMode,
+      ciAutoTriggerOnCommit: ciAutoTriggerStr === "true"
     };
   }
   function saveHudConfig(cfg) {
@@ -379,6 +392,20 @@
     }
     if (cfg.disableRepomixIgnoreCf !== void 0) {
       setStoredValue("disable_repomixignore_cf", updated.disableRepomixIgnoreCf ? "true" : "false");
+    }
+    if (cfg.ciRunCheck !== void 0) {
+      setStoredValue("ci_run_check", updated.ciRunCheck !== false ? "true" : "false");
+    }
+    if (cfg.ciRunTest !== void 0) {
+      setStoredValue("ci_run_test", updated.ciRunTest !== false ? "true" : "false");
+    }
+    if (cfg.ciPrettierMode !== void 0) {
+      const mode = updated.ciPrettierMode === "check" || updated.ciPrettierMode === "write" ? updated.ciPrettierMode : "off";
+      updated.ciPrettierMode = mode;
+      setStoredValue("ci_prettier_mode", mode);
+    }
+    if (cfg.ciAutoTriggerOnCommit !== void 0) {
+      setStoredValue("ci_auto_trigger_on_commit", updated.ciAutoTriggerOnCommit ? "true" : "false");
     }
     return updated;
   }
@@ -528,6 +555,12 @@
     setStoredValue("target_head_oid", "");
     setStoredValue("target_head_branch", "");
   }
+  function setTargetHeadOid(_config, state, branch, oid) {
+    state.targetHeadOid = oid;
+    state.targetHeadBranch = branch;
+    setStoredValue("target_head_oid", oid);
+    setStoredValue("target_head_branch", branch);
+  }
   function applyPatchResponseOids(config, state, response) {
     const updates = advancePatchOidState(config, response);
     if (updates.headOid) {
@@ -535,10 +568,7 @@
     }
     if (updates.targetHeadOid) {
       const branch = updates.targetHeadBranch || "";
-      state.targetHeadOid = updates.targetHeadOid;
-      state.targetHeadBranch = branch;
-      setStoredValue("target_head_oid", updates.targetHeadOid);
-      setStoredValue("target_head_branch", branch);
+      setTargetHeadOid(config, state, branch, updates.targetHeadOid);
     }
   }
 
@@ -2010,6 +2040,15 @@
   .hud-deploy-pill.warn { background: #422006; border-color: #d97706; color: #fcd34d; }
   .hud-deploy-pill.error { background: #7f1d1d; border-color: #dc2626; color: #fca5a5; }
   .hud-deploy-msg { font-size: 10.5px; line-height: 1.35; color: #cbd5e1; word-break: break-word; }
+  .hud-ci-checks-slot { display: block; }
+  .hud-ci-checks-toggles { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .hud-ci-prettier-select {
+    padding: 2px 5px; font-size: 10px; font-weight: 600; border-radius: 5px;
+    background: #1e293b; color: #cbd5e1; border: 1px solid #334155; cursor: pointer; outline: none;
+  }
+  .hud-ci-repair-btn {
+    padding: 4px 8px; font-size: 10.5px; align-self: flex-start;
+  }
 ${HUD_REPO_MISMATCH_STYLES}
 `;
   var HUD_SHADOW_STYLES = HUD_STYLES;
@@ -2099,6 +2138,8 @@ ${HUD_REPO_MISMATCH_STYLES}
     const deployMonitorSlot = createHudElement("div", "hud-deploy-slot");
     deployMonitorSlot.style.display = "none";
     body.appendChild(deployMonitorSlot);
+    const ciChecksSlot = createHudElement("div", "hud-ci-checks-slot");
+    body.appendChild(ciChecksSlot);
     return {
       host,
       shadowRoot,
@@ -2114,6 +2155,7 @@ ${HUD_REPO_MISMATCH_STYLES}
       updateBannerText,
       updateBannerBtn,
       deployMonitorSlot,
+      ciChecksSlot,
       closeBtn,
       body,
       initialFullRepo
@@ -2501,6 +2543,7 @@ ${HUD_REPO_MISMATCH_STYLES}
       updateBannerText: shell.updateBannerText,
       updateBannerBtn: shell.updateBannerBtn,
       deployMonitorSlot: shell.deployMonitorSlot,
+      ciChecksSlot: shell.ciChecksSlot,
       closeBtn: shell.closeBtn,
       ...form,
       ...controls
@@ -3075,6 +3118,15 @@ ${HUD_REPO_MISMATCH_STYLES}
       ...req?.workflowFile ? { workflowFile: req.workflowFile.trim() } : {},
       ...req?.headSha ? { headSha: req.headSha.trim() } : {},
       ...req?.includePublishedScript !== void 0 ? { includePublishedScript: req.includePublishedScript } : {}
+    };
+    return gmRequestJson(url, "POST", cfg.workerSecret, payload);
+  }
+  async function requestCiChecks(cfg, req) {
+    const url = `${cfg.workerUrl}/api/ci-checks`;
+    const payload = {
+      ...req,
+      repo: formatFullRepoName(req.repo || cfg.repo, cfg.owner),
+      ...req.branch ? { branch: req.branch.trim() } : {}
     };
     return gmRequestJson(url, "POST", cfg.workerSecret, payload);
   }
@@ -3780,6 +3832,930 @@ ${HUD_REPO_MISMATCH_STYLES}
     };
   }
 
+  // src/dom/injector.ts
+  function findFirstVisible(selectors) {
+    for (const sel of selectors) {
+      if (typeof document.querySelectorAll === "function") {
+        const list = document.querySelectorAll(sel);
+        for (let i = 0; i < list.length; i += 1) {
+          const el = list[i];
+          if (el && el.offsetParent !== null) {
+            return el;
+          }
+        }
+      } else {
+        const el = document.querySelector(sel);
+        if (el && el.offsetParent !== null) {
+          return el;
+        }
+      }
+    }
+    return null;
+  }
+  function isEditablePasteTarget(el) {
+    if (!el) return false;
+    if (el === document.body || el === document.documentElement) return false;
+    if (typeof HTMLTextAreaElement !== "undefined" && el instanceof HTMLTextAreaElement) {
+      return true;
+    }
+    const htmlEl = el;
+    if (htmlEl.isContentEditable) return true;
+    const ce = typeof htmlEl.getAttribute === "function" ? htmlEl.getAttribute("contenteditable") : null;
+    if (ce !== null && ce !== "false") return true;
+    const role = typeof htmlEl.getAttribute === "function" ? htmlEl.getAttribute("role") : null;
+    return role === "textbox";
+  }
+  function findPromptInputElement() {
+    if (typeof document === "undefined") return null;
+    const geminiSelectors = [
+      'rich-textarea div[contenteditable="true"]',
+      'div.ql-editor[contenteditable="true"]',
+      'div[contenteditable="true"][role="textbox"]',
+      'div[contenteditable="true"]'
+    ];
+    const geminiEl = findFirstVisible(geminiSelectors);
+    if (geminiEl) {
+      return geminiEl;
+    }
+    const aiStudioSelectors = [
+      "ms-autosize-textarea textarea",
+      "textarea[msfilecopypaste]",
+      'ms-autocomplete-textarea div[role="textbox"]',
+      "ms-autocomplete-textarea [contenteditable]",
+      'div.prompt-textarea[role="textbox"]',
+      'div[contenteditable="plaintext-only"][role="textbox"]',
+      'textarea[aria-label*="prompt" i]',
+      'textarea[placeholder*="prompt" i]',
+      "textarea.prompt-textarea",
+      "textarea"
+    ];
+    const aiStudioEl = findFirstVisible(aiStudioSelectors);
+    if (aiStudioEl) {
+      return aiStudioEl;
+    }
+    return document.querySelector(
+      'textarea, div[contenteditable="true"], div[contenteditable="plaintext-only"], ms-autocomplete-textarea [role="textbox"]'
+    );
+  }
+  var DEFAULT_PASTE_BATCH_SIZE = 5;
+  function yieldToMainThread(fallbackDelayMs = 50) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timerId;
+      let rafId;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timerId !== void 0) {
+          clearTimeout(timerId);
+          timerId = void 0;
+        }
+        if (rafId !== void 0 && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(rafId);
+          rafId = void 0;
+        }
+        resolve();
+      };
+      const canUseRaf = typeof requestAnimationFrame === "function" && (typeof document === "undefined" || document.hidden !== true);
+      timerId = setTimeout(finish, canUseRaf ? fallbackDelayMs : 0);
+      if (canUseRaf) {
+        rafId = requestAnimationFrame(() => {
+          rafId = void 0;
+          if (!settled) {
+            setTimeout(finish, 0);
+          }
+        });
+      }
+    });
+  }
+  async function injectRepoMixParts(parts, batchSize = DEFAULT_PASTE_BATCH_SIZE) {
+    if (typeof window === "undefined" || typeof document === "undefined") return false;
+    if (!parts || parts.length === 0) return false;
+    const safeBatchSize = Number.isFinite(batchSize) && batchSize >= 1 ? Math.floor(batchSize) : DEFAULT_PASTE_BATCH_SIZE;
+    const resolvePasteTarget = () => {
+      const promptEl = findPromptInputElement();
+      if (promptEl) return promptEl;
+      const active = typeof document.activeElement !== "undefined" ? document.activeElement : null;
+      return isEditablePasteTarget(active) ? active : null;
+    };
+    let target = resolvePasteTarget();
+    if (!target) return false;
+    try {
+      for (let i = 0; i < parts.length; i += safeBatchSize) {
+        const maybeNode = target;
+        if (typeof maybeNode.isConnected === "boolean" && !maybeNode.isConnected) {
+          target = resolvePasteTarget() || target;
+        }
+        const batch = parts.slice(i, i + safeBatchSize);
+        const dataTransfer = new DataTransfer();
+        for (const part of batch) {
+          const file = new File([part.xmlContent], part.fileName, { type: "text/plain" });
+          dataTransfer.items.add(file);
+        }
+        const pasteEvent = new ClipboardEvent("paste", {
+          clipboardData: dataTransfer,
+          bubbles: true,
+          cancelable: true
+        });
+        target.dispatchEvent(pasteEvent);
+        if (i + safeBatchSize < parts.length) {
+          await yieldToMainThread();
+        }
+      }
+      return true;
+    } catch (err) {
+      console.error("[Gemini Bridge Injector] Failed to inject repo mix parts:", err);
+      return false;
+    }
+  }
+  async function injectRepoMixFile(xmlContent, fileName = "repo-mix.txt") {
+    return injectRepoMixParts([{ fileName, xmlContent }]);
+  }
+  function replaceOrAppendPromptText(existingText, promptText, replacePrefix) {
+    if (replacePrefix && existingText.includes(replacePrefix)) {
+      const markerIndex = existingText.indexOf(replacePrefix);
+      const before = existingText.slice(0, markerIndex).trimEnd();
+      return {
+        nextText: before ? `${before}
+
+${promptText}` : promptText,
+        replaced: true
+      };
+    }
+    const needsLeadingNewline = existingText.length > 0 && !/\r?\n$/.test(existingText);
+    return {
+      nextText: needsLeadingNewline ? `
+
+${promptText}` : promptText,
+      replaced: false
+    };
+  }
+  function injectPromptText(promptText, autoSubmit = false, options) {
+    if (typeof document === "undefined") return false;
+    const inputEl = findPromptInputElement();
+    if (!inputEl) {
+      console.warn("[Gemini Bridge Injector] Prompt input element not found");
+      return false;
+    }
+    inputEl.focus();
+    const isTextArea = typeof HTMLTextAreaElement !== "undefined" && inputEl instanceof HTMLTextAreaElement || "value" in inputEl;
+    const existingText = isTextArea ? inputEl.value : inputEl.textContent || "";
+    const { nextText, replaced } = replaceOrAppendPromptText(
+      existingText,
+      promptText,
+      options?.replacePrefix
+    );
+    const cleanPromptText = nextText.replace(/\u200B/g, "");
+    if (replaced) {
+      if (isTextArea) {
+        const textarea = inputEl;
+        textarea.value = cleanPromptText;
+        if (typeof textarea.setSelectionRange === "function") {
+          try {
+            textarea.setSelectionRange(cleanPromptText.length, cleanPromptText.length);
+          } catch {
+          }
+        } else {
+          textarea.selectionStart = cleanPromptText.length;
+          textarea.selectionEnd = cleanPromptText.length;
+        }
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+        textarea.dispatchEvent(new Event("change", { bubbles: true }));
+      } else {
+        let replacedViaExec = false;
+        try {
+          if (typeof document.execCommand === "function") {
+            const selected = document.execCommand("selectAll", false);
+            if (selected) {
+              replacedViaExec = document.execCommand("insertText", false, cleanPromptText);
+            }
+          }
+        } catch {
+          replacedViaExec = false;
+        }
+        if (!replacedViaExec) {
+          inputEl.textContent = cleanPromptText;
+          const inputEvent = typeof InputEvent !== "undefined" ? new InputEvent("input", {
+            bubbles: true,
+            inputType: "insertReplacementText",
+            data: cleanPromptText
+          }) : new Event("input", { bubbles: true });
+          inputEl.dispatchEvent(inputEvent);
+        }
+      }
+    } else {
+      let inserted = false;
+      try {
+        inserted = document.execCommand("insertText", false, cleanPromptText);
+      } catch (e) {
+        inserted = false;
+      }
+      if (!inserted) {
+        if (isTextArea) {
+          const textarea = inputEl;
+          const start = textarea.selectionStart ?? textarea.value.length;
+          const end = textarea.selectionEnd ?? textarea.value.length;
+          textarea.value = textarea.value.slice(0, start) + cleanPromptText + textarea.value.slice(end);
+          textarea.dispatchEvent(new Event("input", { bubbles: true }));
+          textarea.dispatchEvent(new Event("change", { bubbles: true }));
+        } else {
+          inputEl.textContent = (inputEl.textContent || "") + cleanPromptText;
+          inputEl.dispatchEvent(
+            new InputEvent("input", { bubbles: true, inputType: "insertText", data: cleanPromptText })
+          );
+        }
+      }
+    }
+    if (autoSubmit) {
+      setTimeout(() => {
+        const sendButtonSelectors = [
+          "button.send-button",
+          'button[aria-label*="Send" i]',
+          'button[aria-label*="Senden" i]',
+          "ms-run-button button",
+          "button.run-button",
+          'button[aria-label="Run" i]'
+        ];
+        for (const sel of sendButtonSelectors) {
+          const btn = document.querySelector(sel);
+          if (btn && !btn.disabled) {
+            btn.click();
+            break;
+          }
+        }
+      }, 300);
+    }
+    return true;
+  }
+
+  // ../../shared/promptContracts.ts
+  var CANONICAL_V2_PATCH_EXAMPLE = {
+    commitMessage: "feat: describe the change",
+    patches: [
+      {
+        path: "src/example.ts",
+        action: "modify",
+        blocks: [
+          {
+            search: "export const oldValue = 1;",
+            replace: "export const newValue = 2;"
+          }
+        ]
+      },
+      {
+        path: "src/new-file.ts",
+        action: "create",
+        fullContent: "export const helper = () => true;\n"
+      },
+      {
+        path: "src/obsolete.ts",
+        action: "delete"
+      }
+    ]
+  };
+  var PLACEHOLDER_BAN_EXAMPLES = '"// ... existing code ...", "/* rest unchanged */"';
+  var PLACEHOLDER_BAN_EXAMPLES_EXTENDED = '"// ... existing code ...", "/* remaining code */", or "# ... existing code ..."';
+  var PLACEHOLDER_BAN_RULE_SHORT = `Never use placeholders (e.g. ${PLACEHOLDER_BAN_EXAMPLES}).`;
+  var PLACEHOLDER_BAN_RULE_STRICT = `NEVER use placeholders (${PLACEHOLDER_BAN_EXAMPLES}) or unclosed brackets/JSX tags.`;
+  var VERBATIM_ANCHOR_RULE = 'Every "search" string MUST include 2-4 lines of unique verbatim surrounding context. You must extract this directly from the file system or snapshot using grep/read; never rely on your memory of the file.';
+  var PRESERVE_API_NO_UNION_REORDER_RULE = "Preserve existing API/behavior: do not rename exports, reorder union types, or change function/type signatures unless explicitly required; prefer minimal, localized edits without reordering union types.";
+  var ANCHOR_CONTEXT_RULE_SELF_HEALING = "Anchor Context: Provide 2\u20134 lines of verbatim surrounding context in each search block copied directly from LIVE FILE GROUND TRUTH below so patches match unambiguously. Never reorder or alter union types in unmodified signature anchors.";
+  var V2_ACTION_SHAPE_LINES = [
+    '   - Existing files: { "path": "repo/relative/path.ts", "action": "modify", "blocks": [{ "search": "...", "replace": "..." }] }',
+    '   - New files: { "path": "repo/relative/new.ts", "action": "create", "fullContent": "..." }',
+    '   - Deleted files: { "path": "repo/relative/old.ts", "action": "delete" }'
+  ];
+
+  // src/services/ciChecksMonitor.ts
+  var CI_CHECKS_WORKFLOW_PATH = ".github/workflows/bridge-checks.yml";
+  var CI_CHECKS_POLL_INTERVAL_MS = 6e3;
+  var CI_CHECKS_INITIAL_DELAY_MS = 2500;
+  var CI_CHECKS_MAX_POLLS = 35;
+  var CI_FAILURE_PROMPT_HEADER_PREFIX = "#solve CI Workflow Failure Repair Prompt";
+  var FULL_SHA_REGEX = /^[0-9a-f]{40}$/i;
+  function isFailureConclusion(conclusion) {
+    return conclusion === "failure" || conclusion === "timed_out" || conclusion === "cancelled";
+  }
+  function evaluateCiCheckRun(input) {
+    const {
+      run,
+      actionsAccess,
+      errorMessage,
+      branch,
+      baselineBranchHeadOid,
+      latestBranchHeadOid,
+      failedStepName,
+      failureLogExcerpt,
+      polling,
+      prettierMode
+    } = input;
+    const baseOid = (baselineBranchHeadOid || "").trim();
+    const latestOid = (latestBranchHeadOid || "").trim();
+    const headMoved = Boolean(
+      FULL_SHA_REGEX.test(latestOid) && baseOid && FULL_SHA_REGEX.test(baseOid) && latestOid.toLowerCase() !== baseOid.toLowerCase()
+    );
+    const completed = run?.status === "completed";
+    const succeeded = completed && run?.conclusion === "success";
+    const failed = completed && isFailureConclusion(run?.conclusion);
+    const running = Boolean(run && !completed);
+    const stepName = (failedStepName || run?.failedStepName || "").trim();
+    if (actionsAccess === "unavailable" && errorMessage) {
+      return {
+        phase: "idle",
+        badgeText: "CI: n/a",
+        badgeTone: "warn",
+        summaryMessage: errorMessage,
+        headMoved: false,
+        shouldStopPolling: true,
+        canInjectRepair: false
+      };
+    }
+    if (failed) {
+      const stepSuffix = stepName ? ` at "${stepName}"` : "";
+      const shaSuffix = run?.headSha ? ` (@${run.headSha.slice(0, 7)})` : "";
+      return {
+        phase: "failed",
+        badgeText: `CI: ${run?.conclusion || "failed"}`,
+        badgeTone: "error",
+        summaryMessage: `\u274C Checks failed on ${branch}${shaSuffix}${stepSuffix}. Click "\u{1F527} Send CI Failure to Chat" to repair.`,
+        headMoved,
+        ...headMoved ? { newBranchHeadOid: latestOid } : {},
+        shouldStopPolling: true,
+        canInjectRepair: Boolean(stepName || failureLogExcerpt || run)
+      };
+    }
+    if (running) {
+      const statusLabel = run?.status === "queued" ? "CI: queued" : "CI: running";
+      const shaSuffix = run?.headSha ? ` (@${run.headSha.slice(0, 7)})` : "";
+      return {
+        phase: "running",
+        badgeText: statusLabel,
+        badgeTone: "info",
+        summaryMessage: `\u23F3 Running GitHub Actions checks on ${branch}${shaSuffix}\u2026`,
+        headMoved: false,
+        shouldStopPolling: false,
+        canInjectRepair: false
+      };
+    }
+    if (succeeded) {
+      const shortSha = (latestOid || run?.headSha || "").slice(0, 7);
+      const shaLabel = shortSha ? ` (@${shortSha})` : "";
+      const formattedSuffix = headMoved && prettierMode === "write" ? ` \xB7 \u2728 Prettier formatted branch (HEAD synced to @${latestOid.slice(0, 7)})` : headMoved ? ` \xB7 \u{1F504} Branch HEAD synced to @${latestOid.slice(0, 7)}` : "";
+      return {
+        phase: "passed",
+        badgeText: "CI: passed \u2713",
+        badgeTone: "success",
+        summaryMessage: `\u2705 GitHub Actions checks passed on ${branch}${shaLabel}${formattedSuffix}.`,
+        headMoved,
+        ...headMoved ? { newBranchHeadOid: latestOid } : {},
+        shouldStopPolling: true,
+        canInjectRepair: false
+      };
+    }
+    if (polling) {
+      return {
+        phase: "running",
+        badgeText: "CI: waiting",
+        badgeTone: "info",
+        summaryMessage: `\u23F3 Waiting for GitHub Actions run to start on ${branch}\u2026`,
+        headMoved: false,
+        shouldStopPolling: false,
+        canInjectRepair: false
+      };
+    }
+    return {
+      phase: "idle",
+      badgeText: "CI: idle",
+      badgeTone: "idle",
+      summaryMessage: "Select checks (check / test / prettier) and click \u25B6\uFE0F Run.",
+      headMoved: false,
+      shouldStopPolling: true,
+      canInjectRepair: false
+    };
+  }
+  function buildCiFailureRepairPrompt(input) {
+    const repo = (input.repo || "").trim() || "(unknown-repo)";
+    const branch = (input.branch || "").trim() || "main";
+    const headSha = (input.headSha || "").trim() || "(latest)";
+    const stepName = (input.failedStepName || "").trim() || "Quality Checks";
+    const logExcerpt = (input.failureLogExcerpt || "").trim();
+    const runUrlLine = input.runUrl ? `
+Workflow Run URL: ${input.runUrl}` : "";
+    const logSection = logExcerpt ? `
+GitHub Actions Failure Log Excerpt ("${stepName}"):
+\`\`\`text
+${logExcerpt}
+\`\`\`
+` : `
+Failed Step: "${stepName}" (no log excerpt available \u2014 inspect the repository context and fix the failing check/test script).
+`;
+    return `${CI_FAILURE_PROMPT_HEADER_PREFIX}
+
+GitHub Actions quality checks failed for repository "${repo}" on branch "${branch}" at commit "${headSha}".
+Failed Step: "${stepName}"${runUrlLine}
+${logSection}
+Fix Instructions:
+1. Analyze the CI failure log above and fix ALL reported TypeScript, lint, test, or formatting errors across the affected files.
+2. Hard Guardrail: NEVER use placeholder comments like ${PLACEHOLDER_BAN_EXAMPLES_EXTENDED}. Always provide complete search/replace blocks or full file content.
+3. ${ANCHOR_CONTEXT_RULE_SELF_HEALING}
+4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object (payload only \u2014 do NOT include worker fields like "branch" or "expectedHeadOid") with "commitMessage": "fix(ci): resolve ${stepName} failure" and "patches": [...].
+`;
+  }
+  var BRIDGE_CHECKS_WORKFLOW_YAML = `name: Bridge Quality Checks (Check, Test & Prettier)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_check:
+        description: 'Run check / typecheck / lint from package.json'
+        required: false
+        default: true
+        type: boolean
+      run_test:
+        description: 'Run unit / regression tests (npm test)'
+        required: false
+        default: true
+        type: boolean
+      prettier_mode:
+        description: 'Prettier mode (off, check, or write)'
+        required: false
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'check'
+          - 'write'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bridge-checks-\${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-checks:
+    name: Configurable Quality Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci || npm install --no-package-lock
+          elif [ -f package.json ]; then
+            npm install --no-package-lock
+          fi
+
+      - name: Run Check / Typecheck
+        if: \${{ inputs.run_check != false && inputs.run_check != 'false' }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { execFileSync } = require("child_process");
+            if (!fs.existsSync("package.json")) process.exit(0);
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const scripts = (pkg && pkg.scripts) || {};
+            const chosen = ["check", "typecheck", "lint"].find((n) => typeof scripts[n] === "string" && scripts[n].trim());
+            if (!chosen) process.exit(0);
+            execFileSync("npm", ["run", chosen], { stdio: "inherit" });
+          '
+
+      - name: Run Tests
+        if: \${{ inputs.run_test != false && inputs.run_test != 'false' }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { execFileSync } = require("child_process");
+            if (!fs.existsSync("package.json")) process.exit(0);
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const scripts = (pkg && pkg.scripts) || {};
+            if (typeof scripts.test !== "string" || !scripts.test.trim()) process.exit(0);
+            execFileSync("npm", ["test"], { stdio: "inherit" });
+          '
+
+      - name: Run Prettier (Check)
+        if: \${{ inputs.prettier_mode == 'check' }}
+        run: npx --yes prettier --check .
+
+      - name: Run Prettier (Write & Commit)
+        if: \${{ inputs.prettier_mode == 'write' }}
+        env:
+          TARGET_BRANCH: \${{ github.ref_name }}
+        run: |
+          npx --yes prettier --write .
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -u
+            git commit -m "style: auto-format with prettier [skip ci] [no-bump]"
+            git pull --rebase --autostash origin "$TARGET_BRANCH"
+            git push origin "HEAD:$TARGET_BRANCH"
+          fi
+`;
+  function buildBridgeChecksWorkflowPatchPayload() {
+    return {
+      commitMessage: "ci: add configurable bridge-checks GitHub Actions workflow",
+      patches: [
+        {
+          path: CI_CHECKS_WORKFLOW_PATH,
+          action: "create",
+          fullContent: BRIDGE_CHECKS_WORKFLOW_YAML
+        }
+      ]
+    };
+  }
+
+  // src/ui/hudCiChecks.ts
+  function initHudCiChecks(deps) {
+    const { dom, config, state, updateState } = deps;
+    const fetchCi = deps.fetchCiChecks ?? requestCiChecks;
+    const injectFn = deps.injectPrompt ?? injectPromptText;
+    const pollIntervalMs = deps.pollIntervalMs ?? CI_CHECKS_POLL_INTERVAL_MS;
+    const initialDelayMs = deps.initialDelayMs ?? CI_CHECKS_INITIAL_DELAY_MS;
+    const maxPolls = deps.maxPolls ?? CI_CHECKS_MAX_POLLS;
+    const slot = dom.ciChecksSlot;
+    if (!slot) {
+      return {
+        dispatchChecksNow: async () => {
+        },
+        checkStatusNow: async () => {
+        },
+        notifyCommitLanded: () => {
+        },
+        stopPolling: () => {
+        },
+        isPolling: () => false
+      };
+    }
+    const card = createHudElement("div", "hud-deploy-monitor idle");
+    const topRow = createHudElement("div", "hud-deploy-header");
+    const titleEl = createHudElement("span", "hud-deploy-title", "\u{1F9EA} GitHub Actions Checks");
+    const controls = createHudElement("div", "hud-deploy-controls");
+    const ciPill = createHudElement("span", "hud-deploy-pill idle", "CI: idle");
+    const makeActionBtn = (className, label, title, ariaLabel) => {
+      const btn = createHudElement("button", className, label);
+      btn.type = "button";
+      btn.title = title;
+      if (ariaLabel) btn.setAttribute("aria-label", ariaLabel);
+      return btn;
+    };
+    const runBtn = makeActionBtn("hud-btn hud-btn-primary hud-deploy-mini-btn", "\u25B6\uFE0F Run", "Trigger selected GitHub Actions checks (workflow_dispatch)", "Run selected GitHub Actions checks");
+    const checkBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "\u21BB", "Refresh latest GitHub Actions check status", "Refresh GitHub Actions status");
+    const openRunBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "Logs \u2197", "Open GitHub Actions workflow run in browser");
+    openRunBtn.style.display = "none";
+    const templateBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "\u{1F4CB} +Workflow", "Queue .github/workflows/bridge-checks.yml patch for this repository", "Add bridge-checks workflow template to patch queue");
+    controls.append(ciPill, runBtn, checkBtn, openRunBtn, templateBtn);
+    topRow.append(titleEl, controls);
+    const togglesRow = createHudElement("div", "hud-ci-checks-toggles");
+    const makeCheckboxToggle = (labelText, tooltip, initial) => {
+      const label = createHudElement("label", "hud-inline-check");
+      label.title = tooltip;
+      const input = createHudElement("input");
+      input.type = "checkbox";
+      input.checked = initial;
+      label.append(input, createHudElement("span", void 0, labelText));
+      return { label, input };
+    };
+    const { label: checkLabel, input: runCheckInput } = makeCheckboxToggle("check", "Run npm run check / typecheck / lint", config.ciRunCheck !== false);
+    const { label: testLabel, input: runTestInput } = makeCheckboxToggle("test", "Run npm test", config.ciRunTest !== false);
+    const { label: autoLabel, input: autoTriggerInput } = makeCheckboxToggle("Auto on Apply", "Automatically trigger selected checks after Apply / Apply All commits", config.ciAutoTriggerOnCommit === true);
+    const prettierSelect = createHudElement("select", "hud-ci-prettier-select");
+    prettierSelect.title = "Prettier mode: Off, Check (--check), or Write & Auto-Commit (--write)";
+    prettierSelect.setAttribute("aria-label", "Prettier check mode");
+    const prettierOptions = [
+      { value: "off", label: "Prettier: Off" },
+      { value: "check", label: "Prettier: Check" },
+      { value: "write", label: "Prettier: Write" }
+    ];
+    for (const opt of prettierOptions) {
+      const optEl = createHudElement("option", void 0, opt.label);
+      optEl.value = opt.value;
+      prettierSelect.appendChild(optEl);
+    }
+    prettierSelect.value = config.ciPrettierMode === "check" || config.ciPrettierMode === "write" ? config.ciPrettierMode : "off";
+    togglesRow.append(checkLabel, testLabel, prettierSelect, autoLabel);
+    const msgEl = createHudElement("div", "hud-deploy-msg", "Select checks (check / test / prettier) and click \u25B6\uFE0F Run.");
+    const repairBtn = makeActionBtn("hud-btn hud-btn-primary hud-ci-repair-btn", "\u{1F527} Send CI Failure to Chat", "Insert #solve CI failure repair prompt into chat composer (manual send)");
+    repairBtn.style.display = "none";
+    card.append(topRow, togglesRow, msgEl, repairBtn);
+    slot.textContent = "";
+    slot.appendChild(card);
+    let polling = false;
+    let pollTimer = null;
+    let pollCount = 0;
+    let inFlight = false;
+    let cycleToken = 0;
+    let activeRunUrl = "";
+    let baselineBranchHeadOid = "";
+    let trackedBranch = "";
+    let lastFailedStepName = "";
+    let lastFailureLogExcerpt = "";
+    let lastFailedHeadSha = "";
+    const clearTimer = () => {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    };
+    const resolveBranchPair = () => ({
+      baseBranch: ((dom.branchInput?.value ?? config.branch) || "main").trim().replace(/^refs\/heads\//, "") || "main",
+      targetBranch: ((dom.targetBranchInput?.value ?? config.targetBranch) || "").trim().replace(/^refs\/heads\//, "")
+    });
+    const resolveActiveBranch = () => {
+      const { baseBranch, targetBranch } = resolveBranchPair();
+      return targetBranch || baseBranch;
+    };
+    const resolveKnownBranchOid = (branch) => {
+      const { baseBranch, targetBranch } = resolveBranchPair();
+      if (targetBranch && branch === targetBranch && targetBranch !== baseBranch) {
+        return state.targetHeadBranch === targetBranch ? state.targetHeadOid : "";
+      }
+      return branch === baseBranch ? state.headOid || "" : "";
+    };
+    const resolveActiveRepo = () => formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+    const applyPhaseStyle = (phase) => {
+      const mapped = phase === "running" ? "watching" : phase === "passed" ? "ready" : phase === "failed" ? "failed" : "idle";
+      card.className = `hud-deploy-monitor ${mapped}`;
+      titleEl.textContent = polling ? `\u{1F9EA} GitHub Actions (${pollCount}/${maxPolls})` : "\u{1F9EA} GitHub Actions Checks";
+    };
+    const setRunLink = (run) => {
+      const safeUrl = run?.htmlUrl && isSafeGithubRunUrl(run.htmlUrl) ? run.htmlUrl : "";
+      activeRunUrl = safeUrl;
+      openRunBtn.style.display = safeUrl ? "inline-flex" : "none";
+    };
+    openRunBtn.onclick = () => {
+      if (!activeRunUrl || !isSafeGithubRunUrl(activeRunUrl)) return;
+      if (typeof window !== "undefined" && typeof window.open === "function") {
+        window.open(activeRunUrl, "_blank", "noopener,noreferrer");
+      }
+    };
+    runCheckInput.onchange = () => {
+      config.ciRunCheck = saveHudConfig({ ciRunCheck: runCheckInput.checked }).ciRunCheck;
+    };
+    runTestInput.onchange = () => {
+      config.ciRunTest = saveHudConfig({ ciRunTest: runTestInput.checked }).ciRunTest;
+    };
+    prettierSelect.onchange = () => {
+      const val = prettierSelect.value === "check" || prettierSelect.value === "write" ? prettierSelect.value : "off";
+      config.ciPrettierMode = saveHudConfig({ ciPrettierMode: val }).ciPrettierMode;
+    };
+    autoTriggerInput.onchange = () => {
+      config.ciAutoTriggerOnCommit = saveHudConfig({ ciAutoTriggerOnCommit: autoTriggerInput.checked }).ciAutoTriggerOnCommit;
+    };
+    const syncBranchOidIfMoved = (branch, newOid) => {
+      const { baseBranch, targetBranch } = resolveBranchPair();
+      if (targetBranch && branch === targetBranch && targetBranch !== baseBranch) {
+        setTargetHeadOid(config, state, targetBranch, newOid);
+      } else if (branch === baseBranch) {
+        setSourceHeadOid(config, state, newOid);
+        if (dom.oidBadge) dom.oidBadge.textContent = newOid;
+      }
+      baselineBranchHeadOid = newOid;
+    };
+    const stopPolling = (reason) => {
+      clearTimer();
+      cycleToken += 1;
+      polling = false;
+      inFlight = false;
+      baselineBranchHeadOid = "";
+      trackedBranch = "";
+      runBtn.disabled = false;
+      checkBtn.disabled = false;
+      if (reason) msgEl.textContent = reason;
+      applyPhaseStyle("idle");
+    };
+    dom.targetBranchInput?.addEventListener?.("input", () => stopPolling());
+    dom.targetBranchInput?.addEventListener?.("change", () => stopPolling());
+    dom.targetBranchClearBtn?.addEventListener?.("click", () => stopPolling());
+    const scheduleNextPoll = (delayMs) => {
+      clearTimer();
+      if (!polling) return;
+      pollTimer = setTimeout(() => {
+        if (!polling) return;
+        pollCount += 1;
+        applyPhaseStyle("running");
+        void runStatusCycle(true);
+      }, delayMs);
+    };
+    const runStatusCycle = async (fromPoll) => {
+      if (inFlight || !config.workerSecret) return;
+      const token = cycleToken;
+      inFlight = true;
+      checkBtn.disabled = true;
+      try {
+        const branch = resolveActiveBranch();
+        if (trackedBranch && trackedBranch !== branch) baselineBranchHeadOid = "";
+        trackedBranch = branch;
+        const res = await fetchCi(config, {
+          action: "status",
+          repo: resolveActiveRepo(),
+          branch,
+          includeFailureLogs: true,
+          ...polling && baselineBranchHeadOid ? { headSha: baselineBranchHeadOid } : {}
+        });
+        if (token !== cycleToken) return;
+        const run = res.status === "OK" ? res.run ?? null : null;
+        setRunLink(run);
+        const comparisonBaseOid = baselineBranchHeadOid || resolveKnownBranchOid(branch);
+        const evalResult = evaluateCiCheckRun({
+          run,
+          actionsAccess: res.actionsAccess,
+          errorMessage: res.errorMessage,
+          branch,
+          baselineBranchHeadOid: comparisonBaseOid,
+          latestBranchHeadOid: res.latestBranchHeadOid,
+          failedStepName: res.failedStepName,
+          failureLogExcerpt: res.failureLogExcerpt,
+          polling,
+          prettierMode: config.ciPrettierMode
+        });
+        if (evalResult.headMoved && evalResult.newBranchHeadOid) {
+          syncBranchOidIfMoved(branch, evalResult.newBranchHeadOid);
+        } else if (!baselineBranchHeadOid && res.latestBranchHeadOid) {
+          baselineBranchHeadOid = res.latestBranchHeadOid;
+        }
+        ciPill.className = `hud-deploy-pill ${evalResult.badgeTone}`;
+        ciPill.textContent = evalResult.badgeText;
+        msgEl.textContent = evalResult.summaryMessage;
+        if (evalResult.canInjectRepair) {
+          lastFailedStepName = res.failedStepName || run?.failedStepName || "Quality Checks";
+          lastFailureLogExcerpt = res.failureLogExcerpt || "";
+          lastFailedHeadSha = run?.headSha || res.latestBranchHeadOid || "";
+          repairBtn.textContent = "\u{1F527} Send CI Failure to Chat";
+          repairBtn.style.display = "inline-flex";
+        } else {
+          repairBtn.style.display = "none";
+        }
+        if (polling) {
+          if (evalResult.shouldStopPolling) {
+            clearTimer();
+            polling = false;
+            applyPhaseStyle(evalResult.phase);
+          } else if (fromPoll && pollCount >= maxPolls) {
+            clearTimer();
+            polling = false;
+            applyPhaseStyle("idle");
+            msgEl.textContent = `\u23F1\uFE0F CI check polling timed out after ${maxPolls} polls \u2014 click \u21BB to refresh.`;
+          } else {
+            applyPhaseStyle("running");
+            scheduleNextPoll(pollIntervalMs);
+          }
+        } else {
+          applyPhaseStyle(evalResult.phase);
+        }
+      } catch (err) {
+        if (token !== cycleToken) return;
+        msgEl.textContent = `\u26A0\uFE0F CI check error: ${err?.message || String(err)}`;
+        if (polling && pollCount < maxPolls) {
+          scheduleNextPoll(pollIntervalMs);
+        } else {
+          polling = false;
+          applyPhaseStyle("idle");
+        }
+      } finally {
+        if (token === cycleToken) {
+          inFlight = false;
+          checkBtn.disabled = false;
+          runBtn.disabled = false;
+        }
+      }
+    };
+    const dispatchChecksNow = async () => {
+      if (!config.workerSecret) {
+        msgEl.textContent = "\u26A0\uFE0F Set your Worker Secret before triggering GitHub Actions checks.";
+        return;
+      }
+      clearTimer();
+      cycleToken += 1;
+      const token = cycleToken;
+      inFlight = true;
+      runBtn.disabled = true;
+      checkBtn.disabled = true;
+      repairBtn.style.display = "none";
+      const branch = resolveActiveBranch();
+      ciPill.className = "hud-deploy-pill info";
+      ciPill.textContent = "CI: dispatching";
+      msgEl.textContent = `\u23F3 Triggering GitHub Actions checks on ${branch}\u2026`;
+      try {
+        const res = await fetchCi(config, {
+          action: "dispatch",
+          repo: resolveActiveRepo(),
+          branch,
+          checks: {
+            runCheck: config.ciRunCheck !== false,
+            runTest: config.ciRunTest !== false,
+            prettierMode: config.ciPrettierMode ?? "off"
+          }
+        });
+        if (token !== cycleToken) return;
+        if (res.status !== "DISPATCHED") {
+          ciPill.className = "hud-deploy-pill warn";
+          ciPill.textContent = "CI: error";
+          msgEl.textContent = `\u274C ${res.errorMessage || "Could not dispatch GitHub Actions checks."}`;
+          applyPhaseStyle("idle");
+          return;
+        }
+        trackedBranch = branch;
+        baselineBranchHeadOid = res.latestBranchHeadOid || resolveKnownBranchOid(branch);
+        polling = true;
+        pollCount = 0;
+        ciPill.className = "hud-deploy-pill info";
+        ciPill.textContent = "CI: queued";
+        msgEl.textContent = `\u{1F680} Dispatched checks on ${branch} \u2014 watching GitHub Actions\u2026`;
+        applyPhaseStyle("running");
+        scheduleNextPoll(initialDelayMs);
+      } catch (err) {
+        if (token !== cycleToken) return;
+        ciPill.className = "hud-deploy-pill error";
+        ciPill.textContent = "CI: error";
+        msgEl.textContent = `\u274C Dispatch error: ${err?.message || String(err)}`;
+        applyPhaseStyle("idle");
+      } finally {
+        if (token === cycleToken) {
+          inFlight = false;
+          runBtn.disabled = false;
+          checkBtn.disabled = false;
+        }
+      }
+    };
+    runBtn.onclick = () => {
+      void dispatchChecksNow();
+    };
+    checkBtn.onclick = () => {
+      void runStatusCycle(false);
+    };
+    templateBtn.onclick = () => {
+      deps.onQueueWorkflowPatch?.(buildBridgeChecksWorkflowPatchPayload());
+      msgEl.textContent = '\u{1F4CB} Added .github/workflows/bridge-checks.yml to Harvested Patches \u2014 click "\u26A1 Apply All" to commit.';
+    };
+    repairBtn.onclick = () => {
+      const prompt = buildCiFailureRepairPrompt({
+        repo: resolveActiveRepo(),
+        branch: resolveActiveBranch(),
+        headSha: lastFailedHeadSha,
+        failedStepName: lastFailedStepName,
+        failureLogExcerpt: lastFailureLogExcerpt,
+        runUrl: activeRunUrl || void 0
+      });
+      if (injectFn(prompt, false, { replacePrefix: CI_FAILURE_PROMPT_HEADER_PREFIX }) === false) {
+        updateState({ statusMessage: "\u26A0\uFE0F Could not locate chat prompt input to insert CI repair prompt." });
+        return;
+      }
+      repairBtn.textContent = "\u2705 CI Repair Prompt Inserted";
+      msgEl.textContent = "\u{1F527} Inserted #solve CI repair prompt into chat composer (review & send).";
+    };
+    const notifyCommitLanded = (info) => {
+      if (info.branch) trackedBranch = info.branch.replace(/^refs\/heads\//, "").trim();
+      if (info.newHeadOid) baselineBranchHeadOid = info.newHeadOid;
+      if (config.ciAutoTriggerOnCommit) void dispatchChecksNow();
+    };
+    return { dispatchChecksNow, checkStatusNow: () => runStatusCycle(false), notifyCommitLanded, stopPolling, isPolling: () => polling };
+  }
+
+  // src/services/patchIdentity.ts
+  function canonicalize(value) {
+    if (Array.isArray(value)) {
+      return value.map((entry) => canonicalize(entry));
+    }
+    if (value && typeof value === "object") {
+      const record = value;
+      const sorted = {};
+      for (const key of Object.keys(record).sort()) {
+        const entry = record[key];
+        if (entry === void 0) continue;
+        sorted[key] = canonicalize(entry);
+      }
+      return sorted;
+    }
+    return value;
+  }
+  function computePatchSignature(mode, payload) {
+    return JSON.stringify([mode, payload.commitMessage, canonicalize(payload.patches)]);
+  }
+  function djb2Hash(input) {
+    let hash = 5381;
+    for (let index = 0; index < input.length; index++) {
+      hash = hash * 33 ^ input.charCodeAt(index);
+    }
+    return hash >>> 0;
+  }
+  function createStablePatchId(mode, payload) {
+    return "patch-" + djb2Hash(computePatchSignature(mode, payload)).toString(36);
+  }
+
   // src/ui/hudConfigBindings.ts
   var refreshRepoHistorySelect = null;
   function setRepoHistorySelectRefresher(fn) {
@@ -4206,300 +5182,6 @@ ${HUD_REPO_MISMATCH_STYLES}
     );
     return refresher;
   }
-
-  // src/dom/injector.ts
-  function findFirstVisible(selectors) {
-    for (const sel of selectors) {
-      if (typeof document.querySelectorAll === "function") {
-        const list = document.querySelectorAll(sel);
-        for (let i = 0; i < list.length; i += 1) {
-          const el = list[i];
-          if (el && el.offsetParent !== null) {
-            return el;
-          }
-        }
-      } else {
-        const el = document.querySelector(sel);
-        if (el && el.offsetParent !== null) {
-          return el;
-        }
-      }
-    }
-    return null;
-  }
-  function isEditablePasteTarget(el) {
-    if (!el) return false;
-    if (el === document.body || el === document.documentElement) return false;
-    if (typeof HTMLTextAreaElement !== "undefined" && el instanceof HTMLTextAreaElement) {
-      return true;
-    }
-    const htmlEl = el;
-    if (htmlEl.isContentEditable) return true;
-    const ce = typeof htmlEl.getAttribute === "function" ? htmlEl.getAttribute("contenteditable") : null;
-    if (ce !== null && ce !== "false") return true;
-    const role = typeof htmlEl.getAttribute === "function" ? htmlEl.getAttribute("role") : null;
-    return role === "textbox";
-  }
-  function findPromptInputElement() {
-    if (typeof document === "undefined") return null;
-    const geminiSelectors = [
-      'rich-textarea div[contenteditable="true"]',
-      'div.ql-editor[contenteditable="true"]',
-      'div[contenteditable="true"][role="textbox"]',
-      'div[contenteditable="true"]'
-    ];
-    const geminiEl = findFirstVisible(geminiSelectors);
-    if (geminiEl) {
-      return geminiEl;
-    }
-    const aiStudioSelectors = [
-      "ms-autosize-textarea textarea",
-      "textarea[msfilecopypaste]",
-      'ms-autocomplete-textarea div[role="textbox"]',
-      "ms-autocomplete-textarea [contenteditable]",
-      'div.prompt-textarea[role="textbox"]',
-      'div[contenteditable="plaintext-only"][role="textbox"]',
-      'textarea[aria-label*="prompt" i]',
-      'textarea[placeholder*="prompt" i]',
-      "textarea.prompt-textarea",
-      "textarea"
-    ];
-    const aiStudioEl = findFirstVisible(aiStudioSelectors);
-    if (aiStudioEl) {
-      return aiStudioEl;
-    }
-    return document.querySelector(
-      'textarea, div[contenteditable="true"], div[contenteditable="plaintext-only"], ms-autocomplete-textarea [role="textbox"]'
-    );
-  }
-  var DEFAULT_PASTE_BATCH_SIZE = 5;
-  function yieldToMainThread(fallbackDelayMs = 50) {
-    return new Promise((resolve) => {
-      let settled = false;
-      let timerId;
-      let rafId;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        if (timerId !== void 0) {
-          clearTimeout(timerId);
-          timerId = void 0;
-        }
-        if (rafId !== void 0 && typeof cancelAnimationFrame === "function") {
-          cancelAnimationFrame(rafId);
-          rafId = void 0;
-        }
-        resolve();
-      };
-      const canUseRaf = typeof requestAnimationFrame === "function" && (typeof document === "undefined" || document.hidden !== true);
-      timerId = setTimeout(finish, canUseRaf ? fallbackDelayMs : 0);
-      if (canUseRaf) {
-        rafId = requestAnimationFrame(() => {
-          rafId = void 0;
-          if (!settled) {
-            setTimeout(finish, 0);
-          }
-        });
-      }
-    });
-  }
-  async function injectRepoMixParts(parts, batchSize = DEFAULT_PASTE_BATCH_SIZE) {
-    if (typeof window === "undefined" || typeof document === "undefined") return false;
-    if (!parts || parts.length === 0) return false;
-    const safeBatchSize = Number.isFinite(batchSize) && batchSize >= 1 ? Math.floor(batchSize) : DEFAULT_PASTE_BATCH_SIZE;
-    const resolvePasteTarget = () => {
-      const promptEl = findPromptInputElement();
-      if (promptEl) return promptEl;
-      const active = typeof document.activeElement !== "undefined" ? document.activeElement : null;
-      return isEditablePasteTarget(active) ? active : null;
-    };
-    let target = resolvePasteTarget();
-    if (!target) return false;
-    try {
-      for (let i = 0; i < parts.length; i += safeBatchSize) {
-        const maybeNode = target;
-        if (typeof maybeNode.isConnected === "boolean" && !maybeNode.isConnected) {
-          target = resolvePasteTarget() || target;
-        }
-        const batch = parts.slice(i, i + safeBatchSize);
-        const dataTransfer = new DataTransfer();
-        for (const part of batch) {
-          const file = new File([part.xmlContent], part.fileName, { type: "text/plain" });
-          dataTransfer.items.add(file);
-        }
-        const pasteEvent = new ClipboardEvent("paste", {
-          clipboardData: dataTransfer,
-          bubbles: true,
-          cancelable: true
-        });
-        target.dispatchEvent(pasteEvent);
-        if (i + safeBatchSize < parts.length) {
-          await yieldToMainThread();
-        }
-      }
-      return true;
-    } catch (err) {
-      console.error("[Gemini Bridge Injector] Failed to inject repo mix parts:", err);
-      return false;
-    }
-  }
-  async function injectRepoMixFile(xmlContent, fileName = "repo-mix.txt") {
-    return injectRepoMixParts([{ fileName, xmlContent }]);
-  }
-  function replaceOrAppendPromptText(existingText, promptText, replacePrefix) {
-    if (replacePrefix && existingText.includes(replacePrefix)) {
-      const markerIndex = existingText.indexOf(replacePrefix);
-      const before = existingText.slice(0, markerIndex).trimEnd();
-      return {
-        nextText: before ? `${before}
-
-${promptText}` : promptText,
-        replaced: true
-      };
-    }
-    const needsLeadingNewline = existingText.length > 0 && !/\r?\n$/.test(existingText);
-    return {
-      nextText: needsLeadingNewline ? `
-
-${promptText}` : promptText,
-      replaced: false
-    };
-  }
-  function injectPromptText(promptText, autoSubmit = false, options) {
-    if (typeof document === "undefined") return false;
-    const inputEl = findPromptInputElement();
-    if (!inputEl) {
-      console.warn("[Gemini Bridge Injector] Prompt input element not found");
-      return false;
-    }
-    inputEl.focus();
-    const isTextArea = typeof HTMLTextAreaElement !== "undefined" && inputEl instanceof HTMLTextAreaElement || "value" in inputEl;
-    const existingText = isTextArea ? inputEl.value : inputEl.textContent || "";
-    const { nextText, replaced } = replaceOrAppendPromptText(
-      existingText,
-      promptText,
-      options?.replacePrefix
-    );
-    const cleanPromptText = nextText.replace(/\u200B/g, "");
-    if (replaced) {
-      if (isTextArea) {
-        const textarea = inputEl;
-        textarea.value = cleanPromptText;
-        if (typeof textarea.setSelectionRange === "function") {
-          try {
-            textarea.setSelectionRange(cleanPromptText.length, cleanPromptText.length);
-          } catch {
-          }
-        } else {
-          textarea.selectionStart = cleanPromptText.length;
-          textarea.selectionEnd = cleanPromptText.length;
-        }
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        textarea.dispatchEvent(new Event("change", { bubbles: true }));
-      } else {
-        let replacedViaExec = false;
-        try {
-          if (typeof document.execCommand === "function") {
-            const selected = document.execCommand("selectAll", false);
-            if (selected) {
-              replacedViaExec = document.execCommand("insertText", false, cleanPromptText);
-            }
-          }
-        } catch {
-          replacedViaExec = false;
-        }
-        if (!replacedViaExec) {
-          inputEl.textContent = cleanPromptText;
-          const inputEvent = typeof InputEvent !== "undefined" ? new InputEvent("input", {
-            bubbles: true,
-            inputType: "insertReplacementText",
-            data: cleanPromptText
-          }) : new Event("input", { bubbles: true });
-          inputEl.dispatchEvent(inputEvent);
-        }
-      }
-    } else {
-      let inserted = false;
-      try {
-        inserted = document.execCommand("insertText", false, cleanPromptText);
-      } catch (e) {
-        inserted = false;
-      }
-      if (!inserted) {
-        if (isTextArea) {
-          const textarea = inputEl;
-          const start = textarea.selectionStart ?? textarea.value.length;
-          const end = textarea.selectionEnd ?? textarea.value.length;
-          textarea.value = textarea.value.slice(0, start) + cleanPromptText + textarea.value.slice(end);
-          textarea.dispatchEvent(new Event("input", { bubbles: true }));
-          textarea.dispatchEvent(new Event("change", { bubbles: true }));
-        } else {
-          inputEl.textContent = (inputEl.textContent || "") + cleanPromptText;
-          inputEl.dispatchEvent(
-            new InputEvent("input", { bubbles: true, inputType: "insertText", data: cleanPromptText })
-          );
-        }
-      }
-    }
-    if (autoSubmit) {
-      setTimeout(() => {
-        const sendButtonSelectors = [
-          "button.send-button",
-          'button[aria-label*="Send" i]',
-          'button[aria-label*="Senden" i]',
-          "ms-run-button button",
-          "button.run-button",
-          'button[aria-label="Run" i]'
-        ];
-        for (const sel of sendButtonSelectors) {
-          const btn = document.querySelector(sel);
-          if (btn && !btn.disabled) {
-            btn.click();
-            break;
-          }
-        }
-      }, 300);
-    }
-    return true;
-  }
-
-  // ../../shared/promptContracts.ts
-  var CANONICAL_V2_PATCH_EXAMPLE = {
-    commitMessage: "feat: describe the change",
-    patches: [
-      {
-        path: "src/example.ts",
-        action: "modify",
-        blocks: [
-          {
-            search: "export const oldValue = 1;",
-            replace: "export const newValue = 2;"
-          }
-        ]
-      },
-      {
-        path: "src/new-file.ts",
-        action: "create",
-        fullContent: "export const helper = () => true;\n"
-      },
-      {
-        path: "src/obsolete.ts",
-        action: "delete"
-      }
-    ]
-  };
-  var PLACEHOLDER_BAN_EXAMPLES = '"// ... existing code ...", "/* rest unchanged */"';
-  var PLACEHOLDER_BAN_EXAMPLES_EXTENDED = '"// ... existing code ...", "/* remaining code */", or "# ... existing code ..."';
-  var PLACEHOLDER_BAN_RULE_SHORT = `Never use placeholders (e.g. ${PLACEHOLDER_BAN_EXAMPLES}).`;
-  var PLACEHOLDER_BAN_RULE_STRICT = `NEVER use placeholders (${PLACEHOLDER_BAN_EXAMPLES}) or unclosed brackets/JSX tags.`;
-  var VERBATIM_ANCHOR_RULE = 'Every "search" string MUST include 2-4 lines of unique verbatim surrounding context. You must extract this directly from the file system or snapshot using grep/read; never rely on your memory of the file.';
-  var PRESERVE_API_NO_UNION_REORDER_RULE = "Preserve existing API/behavior: do not rename exports, reorder union types, or change function/type signatures unless explicitly required; prefer minimal, localized edits without reordering union types.";
-  var ANCHOR_CONTEXT_RULE_SELF_HEALING = "Anchor Context: Provide 2\u20134 lines of verbatim surrounding context in each search block copied directly from LIVE FILE GROUND TRUTH below so patches match unambiguously. Never reorder or alter union types in unmodified signature anchors.";
-  var V2_ACTION_SHAPE_LINES = [
-    '   - Existing files: { "path": "repo/relative/path.ts", "action": "modify", "blocks": [{ "search": "...", "replace": "..." }] }',
-    '   - New files: { "path": "repo/relative/new.ts", "action": "create", "fullContent": "..." }',
-    '   - Deleted files: { "path": "repo/relative/old.ts", "action": "delete" }'
-  ];
 
   // src/services/batchFormula.ts
   var NEXT_BATCH_PROMPT_PREFIX = "Next batch \u2014 targeting ";
@@ -4967,37 +5649,6 @@ Fix Instructions:
       if (setA.has(canonicalPathKey(p))) return true;
     }
     return false;
-  }
-
-  // src/services/patchIdentity.ts
-  function canonicalize(value) {
-    if (Array.isArray(value)) {
-      return value.map((entry) => canonicalize(entry));
-    }
-    if (value && typeof value === "object") {
-      const record = value;
-      const sorted = {};
-      for (const key of Object.keys(record).sort()) {
-        const entry = record[key];
-        if (entry === void 0) continue;
-        sorted[key] = canonicalize(entry);
-      }
-      return sorted;
-    }
-    return value;
-  }
-  function computePatchSignature(mode, payload) {
-    return JSON.stringify([mode, payload.commitMessage, canonicalize(payload.patches)]);
-  }
-  function djb2Hash(input) {
-    let hash = 5381;
-    for (let index = 0; index < input.length; index++) {
-      hash = hash * 33 ^ input.charCodeAt(index);
-    }
-    return hash >>> 0;
-  }
-  function createStablePatchId(mode, payload) {
-    return "patch-" + djb2Hash(computePatchSignature(mode, payload)).toString(36);
   }
 
   // src/services/patchQueue.ts
@@ -6306,7 +6957,7 @@ Fix Instructions:
       );
     }
   }
-  async function applyHudPatch(patch, { config, state, openPanel, updateState, onApplyPatchCustom, onConversationRepoBound }) {
+  async function applyHudPatch(patch, { config, state, openPanel, updateState, onApplyPatchCustom, onConversationRepoBound, onPatchCommitted }) {
     if (onApplyPatchCustom) return onApplyPatchCustom(patch);
     openPanel();
     const resolvedPaths = resolvePatchPaths(patch.payload, (index, total) => {
@@ -6357,6 +7008,7 @@ Fix Instructions:
             repairPromptInserted: false,
             nextBatchPromptInserted: false
           });
+          onPatchCommitted?.({ branch: branchLabel, newHeadOid: res.newHeadOid });
           return true;
         }
         if (res.status === "PREFLIGHT_FAILED") {
@@ -6570,6 +7222,9 @@ Fix Instructions:
           repairPromptInserted: false,
           nextBatchPromptInserted: false
         });
+        if (workerRes.status === "COMMITTED") {
+          deps.onPatchCommitted?.({ branch: branchLabel, newHeadOid: workerRes.newHeadOid });
+        }
         return true;
       }
       deps.updateState({
@@ -6588,7 +7243,7 @@ Fix Instructions:
 
   // src/ui/hudQueueActions.ts
   function bindHudQueueActions(deps) {
-    const { dom, config, state, openPanel, updateState, renderState, onApplyPatchCustom, onConversationRepoBound } = deps;
+    const { dom, config, state, openPanel, updateState, renderState, onApplyPatchCustom, onConversationRepoBound, onPatchCommitted } = deps;
     let supersededPatchIds = /* @__PURE__ */ new Set();
     const handleApplyPatch = (patch) => applyHudPatch(patch, {
       config,
@@ -6596,7 +7251,8 @@ Fix Instructions:
       openPanel,
       updateState: (partial) => updateState(partial),
       onApplyPatchCustom,
-      onConversationRepoBound
+      onConversationRepoBound,
+      onPatchCommitted
     });
     const handleCheckPatch = async (patch) => {
       openPanel();
@@ -6655,7 +7311,8 @@ Fix Instructions:
         updateState: (partial) => updateState(partial),
         dryRun: false,
         isFocused: false,
-        onConversationRepoBound
+        onConversationRepoBound,
+        onPatchCommitted
       });
     };
     dom.undoApplyBtn.onclick = async () => {
@@ -7350,6 +8007,7 @@ Fix Instructions:
     } catch (monitorErr) {
       console.warn("[Gemini Edge HUD] Failed to initialize deploy monitor:", monitorErr);
     }
+    let ciChecks = null;
     function updateState(partial) {
       Object.assign(state, partial);
       renderState();
@@ -7358,6 +8016,7 @@ Fix Instructions:
       clearPatchOidState(state);
       queueActions.clearSupersededPatches();
       state.continuationQueue = [];
+      ciChecks?.stopPolling();
       updateState({
         status: "IDLE",
         statusMessage: `\u{1F504} ${reason} Snapshot OID reset \u2014 click "Load Repo Mix" before applying patches.`,
@@ -7459,12 +8118,16 @@ Fix Instructions:
       onMinimize: closePanel
     });
     dom.closeBtn.onclick = closePanel;
+    const resetTargetOidAndCiState = (st) => {
+      clearTargetOidState(st);
+      ciChecks?.stopPolling();
+    };
     const refreshRepoHistoryDropdown = bindRepoHistoryDropdown({
       dom,
       config,
       state,
       resetPatchOidState,
-      clearTargetOidState,
+      clearTargetOidState: resetTargetOidAndCiState,
       renderState,
       onRepoConfigChanged: () => {
         repoMismatchGuard?.checkNow();
@@ -7475,7 +8138,7 @@ Fix Instructions:
       config,
       state,
       resetPatchOidState,
-      clearTargetOidState,
+      clearTargetOidState: resetTargetOidAndCiState,
       renderState,
       onRepoConfigChanged: () => {
         repoMismatchGuard?.checkNow();
@@ -7509,8 +8172,30 @@ Fix Instructions:
       updateState: (partial) => updateState(partial),
       renderState,
       onApplyPatchCustom,
-      onConversationRepoBound
+      onConversationRepoBound,
+      onPatchCommitted: (info) => {
+        ciChecks?.notifyCommitLanded(info);
+      }
     });
+    try {
+      ciChecks = initHudCiChecks({
+        dom,
+        config,
+        state,
+        updateState: (partial) => updateState(partial),
+        onQueueWorkflowPatch: (payload) => {
+          queueActions.addHarvestedPatch({
+            id: createStablePatchId("v2_json", payload),
+            mode: "v2_json",
+            commitMessage: payload.commitMessage,
+            payload,
+            timestamp: (/* @__PURE__ */ new Date()).toLocaleTimeString()
+          });
+        }
+      });
+    } catch (ciErr) {
+      console.warn("[Gemini Edge HUD] Failed to initialize CI checks monitor:", ciErr);
+    }
     try {
       repoMismatchGuard = initHudRepoMismatchGuard({
         dom,
