@@ -97,6 +97,20 @@ check(
   deploySection.includes('npx wrangler deploy') && !deploySection.includes('account2'),
   'deploy step deploys single default Worker without --env account2'
 );
+check(
+  /^\s*timeout-minutes:\s*10\b/m.test(beforeDeploy),
+  'release-and-deploy job enforces timeout-minutes: 10'
+);
+check(
+  /^\s*timeout-minutes:\s*6\b/m.test(deploySection) &&
+    /CI:\s*'true'/.test(deploySection) &&
+    /WRANGLER_SEND_METRICS:\s*'false'/.test(deploySection) &&
+    /for attempt in 1 2 3;\s*do[\s\S]*?timeout\s+--kill-after=10s\s+90s\s+npx\s+wrangler\s+deploy/.test(
+      deploySection
+    ) &&
+    /if\s+\[\s+"\$attempt"\s+-lt\s+3\s+\];\s*then[\s\S]*?sleep\s+5[\s\S]*?fi/.test(deploySection),
+  'deploy step enforces timeout-minutes: 6, CI=true, WRANGLER_SEND_METRICS=false, 3-attempt 90s timeout retry loop, and skips retry sleep on attempt 3'
+);
 
 // 1e. Regression gate runs before git commit/push and all 8 lockstep artifacts are staged
 const regIndex = workflowYaml.indexOf('node scripts/patches_and_tests/run-regressions.mjs');

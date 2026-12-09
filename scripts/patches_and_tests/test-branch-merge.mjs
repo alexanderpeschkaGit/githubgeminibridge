@@ -456,10 +456,11 @@ try {
     console.log('PASS: reuses existing open PR, ignores 422 on already-deleted ref, and honors deleteBranch: false');
   }
 
-  // 1.8: 405 and 409 merge conflicts normalize as GIT_CONFLICT without deleting branch
+  // 1.8: 405 and 409 genuine conflicts (mergeable: false / dirty) fail fast as GIT_CONFLICT without sleeping or deleting branch
   {
     for (const conflictStatus of [405, 409]) {
       const requests = [];
+      const sleeps = [];
       globalThis.fetch = async (url, init) => {
         const u = String(url);
         const method = init?.method || 'GET';
@@ -476,20 +477,195 @@ try {
         if (method === 'PUT' && u.endsWith('/pulls/91/merge')) {
           return makeJsonResponse(conflictStatus, { message: 'Pull Request is not mergeable' });
         }
+        if (method === 'GET' && u.endsWith('/pulls/91')) {
+          return makeJsonResponse(200, { mergeable: false, mergeable_state: 'dirty' });
+        }
         throw new Error(`Unexpected request: ${method} ${u}`);
       };
 
       const res = await handleMergeRequest(
         { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/conflict' },
-        'gh-token'
+        'gh-token',
+        { retryDelaysMs: [10, 20], sleep: async (ms) => { sleeps.push(ms); } }
       );
       assert.equal(res.status, 'GIT_CONFLICT');
       assert.equal(res.pullRequestNumber, 91);
       assert.equal(res.pullRequestUrl, 'https://github.com/acme/bridge/pull/91');
+      assert.equal(res.retryable, false);
+      assert.equal(res.mergeableState, 'dirty');
       assert.match(res.errorMessage, /PR #91/);
+      assert.equal(sleeps.length, 0, 'genuine conflict must fail fast without sleeping');
       assert.equal(requests.some((r) => r.method === 'DELETE'), false);
     }
-    console.log('PASS: 405 and 409 merge errors normalize as GIT_CONFLICT without deleting feature branch');
+    console.log('PASS: 405 and 409 genuine merge conflicts fail fast as GIT_CONFLICT without deleting feature branch');
+  }
+
+  // 1.8a: PR mergeability auto-wait recovers on unknown->clean, returns MERGE_PENDING on timeout/blocked, and recovers on 409 race
+  {
+    // (a) unknown -> clean auto-retry succeeds seamlessly
+    {
+      let mergeAttempts = 0;
+      let prPolls = 0;
+      const sleeps = [];
+      const requests = [];
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        const method = init?.method || 'GET';
+        requests.push({ url: u, method });
+        if (method === 'GET' && u.includes('/compare/')) {
+          return makeJsonResponse(200, { files: [{ filename: 'shared/types.ts' }] });
+        }
+        if (method === 'GET' && u.includes('/pulls?state=open')) {
+          return makeJsonResponse(200, [
+            { number: 92, html_url: 'https://github.com/acme/bridge/pull/92' },
+          ]);
+        }
+        if (method === 'PUT' && u.endsWith('/pulls/92/merge')) {
+          mergeAttempts += 1;
+          if (mergeAttempts === 1) {
+            return makeJsonResponse(405, { message: 'Pull Request is not mergeable' });
+          }
+          return makeJsonResponse(200, { sha: MERGE_SHA, merged: true });
+        }
+        if (method === 'GET' && u.endsWith('/pulls/92')) {
+          prPolls += 1;
+          return prPolls === 1
+            ? makeJsonResponse(200, { mergeable: null, mergeable_state: 'unknown' })
+            : makeJsonResponse(200, { mergeable: true, mergeable_state: 'clean' });
+        }
+        if (method === 'DELETE' && u.includes('/git/refs/heads/feat/pending-ok')) {
+          return makeJsonResponse(204, null);
+        }
+        throw new Error(`Unexpected request in 1.8a(a): ${method} ${u}`);
+      };
+
+      const res = await handleMergeRequest(
+        { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/pending-ok' },
+        'gh-token',
+        { retryDelaysMs: [15, 25], sleep: async (ms) => { sleeps.push(ms); } }
+      );
+      assert.equal(res.status, 'MERGED');
+      assert.equal(res.mergeCommitOid, MERGE_SHA);
+      assert.equal(res.waitAttempts, 1);
+      assert.deepEqual(sleeps, [15]);
+      assert.equal(mergeAttempts, 2);
+      assert.equal(res.branchDeleted, true);
+    }
+
+    // (b) still unknown after bounded retry budget -> MERGE_PENDING without deleting branch
+    {
+      const sleeps = [];
+      const requests = [];
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        const method = init?.method || 'GET';
+        requests.push({ url: u, method });
+        if (method === 'GET' && u.includes('/compare/')) {
+          return makeJsonResponse(200, { files: [{ filename: 'shared/types.ts' }] });
+        }
+        if (method === 'GET' && u.includes('/pulls?state=open')) {
+          return makeJsonResponse(200, [
+            { number: 93, html_url: 'https://github.com/acme/bridge/pull/93' },
+          ]);
+        }
+        if (method === 'PUT' && u.endsWith('/pulls/93/merge')) {
+          return makeJsonResponse(405, { message: 'Pull Request is not mergeable' });
+        }
+        if (method === 'GET' && u.endsWith('/pulls/93')) {
+          return makeJsonResponse(200, { mergeable: null, mergeable_state: 'unknown' });
+        }
+        throw new Error(`Unexpected request in 1.8a(b): ${method} ${u}`);
+      };
+
+      const res = await handleMergeRequest(
+        { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/still-computing' },
+        'gh-token',
+        { retryDelaysMs: [10, 20], sleep: async (ms) => { sleeps.push(ms); } }
+      );
+      assert.equal(res.status, 'MERGE_PENDING');
+      assert.equal(res.retryable, true);
+      assert.equal(res.mergeableState, 'unknown');
+      assert.equal(res.waitAttempts, 2);
+      assert.equal(res.pullRequestNumber, 93);
+      assert.equal(res.pullRequestUrl, 'https://github.com/acme/bridge/pull/93');
+      assert.match(res.errorMessage, /still processing PR #93/i);
+      assert.deepEqual(sleeps, [10, 20]);
+      assert.equal(requests.some((r) => r.method === 'DELETE'), false);
+    }
+
+    // (c) mergeable_state === 'blocked' returns MERGE_PENDING immediately with 0 sleeps
+    {
+      const sleeps = [];
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        const method = init?.method || 'GET';
+        if (method === 'GET' && u.includes('/compare/')) {
+          return makeJsonResponse(200, { files: [{ filename: 'shared/types.ts' }] });
+        }
+        if (method === 'GET' && u.includes('/pulls?state=open')) {
+          return makeJsonResponse(200, [
+            { number: 94, html_url: 'https://github.com/acme/bridge/pull/94' },
+          ]);
+        }
+        if (method === 'PUT' && u.endsWith('/pulls/94/merge')) {
+          return makeJsonResponse(405, { message: 'Required status check "build" is pending' });
+        }
+        if (method === 'GET' && u.endsWith('/pulls/94')) {
+          return makeJsonResponse(200, { mergeable: true, mergeable_state: 'blocked' });
+        }
+        throw new Error(`Unexpected request in 1.8a(c): ${method} ${u}`);
+      };
+
+      const res = await handleMergeRequest(
+        { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/checks-pending' },
+        'gh-token',
+        { retryDelaysMs: [10, 20], sleep: async (ms) => { sleeps.push(ms); } }
+      );
+      assert.equal(res.status, 'MERGE_PENDING');
+      assert.equal(res.mergeableState, 'blocked');
+      assert.equal(res.retryable, true);
+      assert.equal(sleeps.length, 0, 'blocked PR must surface MERGE_PENDING without spinning');
+      assert.match(res.errorMessage, /required GitHub checks|branch protection/i);
+    }
+
+    // (d) 409 "Head branch was modified" recovers when PR is already clean
+    {
+      let mergeAttempts = 0;
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        const method = init?.method || 'GET';
+        if (method === 'GET' && u.includes('/compare/')) {
+          return makeJsonResponse(200, { files: [{ filename: 'shared/types.ts' }] });
+        }
+        if (method === 'GET' && u.includes('/pulls?state=open')) {
+          return makeJsonResponse(200, [
+            { number: 95, html_url: 'https://github.com/acme/bridge/pull/95' },
+          ]);
+        }
+        if (method === 'PUT' && u.endsWith('/pulls/95/merge')) {
+          mergeAttempts += 1;
+          return mergeAttempts === 1
+            ? makeJsonResponse(409, { message: 'Head branch was modified. Review and try the merge again.' })
+            : makeJsonResponse(200, { sha: MERGE_SHA, merged: true });
+        }
+        if (method === 'GET' && u.endsWith('/pulls/95')) {
+          return makeJsonResponse(200, { mergeable: true, mergeable_state: 'clean' });
+        }
+        if (method === 'DELETE') {
+          return makeJsonResponse(204, null);
+        }
+        throw new Error(`Unexpected request in 1.8a(d): ${method} ${u}`);
+      };
+
+      const res = await handleMergeRequest(
+        { repo: 'acme/bridge', baseBranch: 'main', targetBranch: 'feat/race-409' },
+        'gh-token',
+        { retryDelaysMs: [10], sleep: async () => {} }
+      );
+      assert.equal(res.status, 'MERGED');
+      assert.equal(mergeAttempts, 2);
+    }
+    console.log('PASS: mergerPrReady auto-waits on unknown->clean, reports MERGE_PENDING on timeout/blocked, and recovers from 409 race');
   }
 
   // 1.8b: Direct-squash fallback fast-forward 403 rate-limit / workflow-scope must not report branch protection
@@ -804,6 +980,27 @@ try {
     assert.match(state.statusMessage, /package\.json/);
     assert.equal(config.targetBranch, 'feat/track-1', 'PREFLIGHT_FAILED must not clear targetBranch');
     assert.equal(dom.mergeBranchBtn.disabled, false, 'button unlocks after PREFLIGHT_FAILED');
+
+    // 2.3b: Click -> MERGE_PENDING shows amber warning, preserves targetBranch & bump selection, and unlocks for retry
+    dom.mergeBumpSelect.value = 'minor';
+    globalThis.fetch = async () =>
+      makeJsonResponse(200, {
+        status: 'MERGE_PENDING',
+        pullRequestNumber: 42,
+        pullRequestUrl: 'https://github.com/acme/bridge/pull/42',
+        mergeableState: 'unknown',
+        retryable: true,
+        errorMessage: 'GitHub is still processing PR #42 (computing mergeability). Wait a few seconds and click Merge again.',
+      });
+    await dom.mergeBranchBtn.onclick();
+    assert.equal(state.status, 'MERGE_PENDING');
+    assert.equal(dom.statusBox.className, 'hud-status-box warn');
+    assert.match(state.statusMessage, /^⏳ /);
+    assert.match(state.statusMessage, /https:\/\/github\.com\/acme\/bridge\/pull\/42/);
+    assert.equal(config.targetBranch, 'feat/track-1', 'MERGE_PENDING must preserve targetBranch for one-click retry');
+    assert.equal(dom.mergeBumpSelect.value, 'minor', 'MERGE_PENDING must preserve selected bump');
+    assert.equal(dom.mergeBranchBtn.disabled, false, 'merge button unlocks after MERGE_PENDING');
+    assert.equal(dom.mergeBumpSelect.disabled, false, 'bump selector unlocks after MERGE_PENDING');
 
     // 2.4: Click -> MERGED forwards selected bump, updates headOid, clears targetBranch, and resets bump selector to auto
     gmStore.set('target_branch', 'feat/track-1');

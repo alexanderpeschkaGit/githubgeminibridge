@@ -57,10 +57,15 @@ const { default: workerEntry } = await import(workerEntryUrl);
 
 const deployMonitorUrl = await bundleModule('packages/userscript-hud/src/services/deployMonitor.ts');
 const {
+  DEPLOY_CI_HANG_WARN_MS,
+  DEPLOY_TRACKING_TTL_MS,
   POST_CI_NO_BUMP_GRACE_POLLS,
+  clearDeployTrackingSession,
   isSelfBridgeRepo,
   isSafeGithubRunUrl,
   evaluateDeployProgress,
+  loadDeployTrackingSession,
+  saveDeployTrackingSession,
 } = await import(deployMonitorUrl);
 
 const hudDeployMonitorUrl = await bundleModule('packages/userscript-hud/src/ui/hudDeployMonitor.ts');
@@ -484,7 +489,14 @@ try {
     };
 
     const prevDocument = globalThis.document;
+    const prevGmGet = globalThis.GM_getValue;
+    const prevGmSet = globalThis.GM_setValue;
+    const gmStore = new Map();
     globalThis.document = { createElement: (tag) => makeEl(tag) };
+    globalThis.GM_getValue = (key, fallback) => (gmStore.has(key) ? gmStore.get(key) : fallback);
+    globalThis.GM_setValue = (key, value) => {
+      gmStore.set(key, value);
+    };
 
     try {
       const deployMonitorSlot = makeEl('div');
@@ -748,9 +760,388 @@ try {
       const apiHudPill = apiSlot.children[0].children[1].children[2];
       assert.equal(apiHudPill.textContent, 'HUD: ⬆ v3.2.0');
 
-      console.log('PASS: HUD Deploy Monitor visibility gating, async race guard, baseline seeding, uncached script override, and Target Branch clear-reset verified');
+      // 7f. evaluateDeployProgress stuck-CI (> 5m), post-update pubVer > liveVer watching status, and idle sync @shortSha
+      assert.equal(DEPLOY_CI_HANG_WARN_MS, 5 * 60 * 1000);
+      assert.equal(DEPLOY_TRACKING_TTL_MS, 10 * 60 * 1000);
+      const createdAtIso = '2026-12-08T10:00:00Z';
+      const stuckNowMs = Date.parse(createdAtIso) + 6 * 60 * 1000;
+      const stuckCiEval = evaluateDeployProgress({
+        ciRun: {
+          id: 505,
+          status: 'in_progress',
+          conclusion: null,
+          headSha: SQUASH_SHA,
+          htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/505',
+          createdAt: createdAtIso,
+        },
+        actionsAccess: 'ok',
+        liveWorkerVersion: '3.3.0',
+        publishedScriptVersion: '3.3.1',
+        runningScriptVersion: '3.3.1',
+        baselineWorkerVersion: '3.3.0',
+        baselineScriptVersion: '3.3.0',
+        mergeCommitOid: SQUASH_SHA,
+        watching: true,
+        nowMs: stuckNowMs,
+      });
+      assert.equal(stuckCiEval.phase, 'watching');
+      assert.equal(stuckCiEval.ciBadgeText, 'CI: 6m ⏳');
+      assert.equal(stuckCiEval.ciBadgeTone, 'warn');
+      assert.equal(stuckCiEval.workerBadgeText, 'Worker: v3.3.0 ⏳');
+      assert.match(stuckCiEval.summaryMessage, /running for 6m.*Worker deploy may be stuck/i);
+
+      const postUpdateMidCiEval = evaluateDeployProgress({
+        ciRun: {
+          id: 506,
+          status: 'in_progress',
+          conclusion: null,
+          headSha: SQUASH_SHA,
+          htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/506',
+          createdAt: createdAtIso,
+        },
+        actionsAccess: 'ok',
+        liveWorkerVersion: '3.3.0',
+        publishedScriptVersion: '3.3.1',
+        runningScriptVersion: '3.3.1',
+        baselineWorkerVersion: '',
+        baselineScriptVersion: '',
+        mergeCommitOid: '',
+        watching: false,
+        nowMs: Date.parse(createdAtIso) + 60 * 1000,
+      });
+      assert.equal(postUpdateMidCiEval.phase, 'watching', 'non-polling check during active CI must return watching phase');
+      assert.equal(postUpdateMidCiEval.shouldStopPolling, false);
+      assert.equal(postUpdateMidCiEval.workerBadgeText, 'Worker: v3.3.0 ⏳');
+      assert.equal(postUpdateMidCiEval.hudBadgeText, 'HUD: v3.3.1 ✓');
+      assert.match(postUpdateMidCiEval.summaryMessage, /HUD v3\.3\.1 published — waiting for Worker v3\.3\.0 → v3\.3\.1 deploy/);
+
+      const idleSyncWithSha = evaluateDeployProgress({
+        ciRun: {
+          id: 507,
+          status: 'completed',
+          conclusion: 'success',
+          headSha: SQUASH_SHA,
+          htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/507',
+        },
+        actionsAccess: 'ok',
+        liveWorkerVersion: '3.3.1',
+        publishedScriptVersion: '3.3.1',
+        runningScriptVersion: '3.3.1',
+        baselineWorkerVersion: '',
+        baselineScriptVersion: '',
+        mergeCommitOid: '',
+        watching: false,
+      });
+      assert.equal(idleSyncWithSha.phase, 'idle');
+      assert.equal(idleSyncWithSha.workerBadgeText, 'Worker: v3.3.1 ✓');
+      assert.equal(idleSyncWithSha.workerBadgeTone, 'success');
+      assert.equal(idleSyncWithSha.hudBadgeText, 'HUD: v3.3.1 ✓');
+      assert.match(idleSyncWithSha.summaryMessage, /Self-deploy in sync \(Worker & HUD v3\.3\.1 · CI @4444444\)/);
+
+      // 7g. Persisted tracking session reload recovery & deferred onScriptUpdateDetected until Worker catches up
+      saveDeployTrackingSession({
+        mergeCommitOid: SQUASH_SHA,
+        baselineWorkerVersion: '3.3.0',
+        baselineScriptVersion: '3.3.0',
+        expectedBump: 'patch',
+        startedAt: Date.now() - DEPLOY_TRACKING_TTL_MS - 1000,
+      });
+      assert.equal(loadDeployTrackingSession(), null, 'expired tracking session beyond TTL must be cleared');
+
+      let deferredStep = 0;
+      const deferredSlot = makeEl('div');
+      const deferredUpdates = [];
+      const deferredMonitor = initHudDeployMonitor({
+        dom: { deployMonitorSlot: deferredSlot, repoInput, ownerInput },
+        config,
+        onScriptUpdateDetected: (ver, sha) => deferredUpdates.push({ ver, sha }),
+        fetchReleaseStatus: async () => ({
+          status: 'OK',
+          workerVersion: deferredStep === 0 ? '3.3.0' : '3.3.1',
+          actionsAccess: 'ok',
+          publishedScriptVersion: '3.3.1',
+          publishedScriptCommitSha: SQUASH_SHA,
+          run: {
+            id: 606,
+            status: deferredStep === 0 ? 'in_progress' : 'completed',
+            conclusion: deferredStep === 0 ? null : 'success',
+            headSha: SQUASH_SHA,
+            htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/606',
+          },
+        }),
+        fetchWorkerHealth: async () => ({ status: 'ok', version: deferredStep === 0 ? '3.3.0' : '3.3.1' }),
+        fetchScriptVersion: async () => '3.3.1',
+        getRunningVersion: () => '3.3.0',
+        initialDelayMs: 5,
+        pollIntervalMs: 10,
+        maxPolls: 6,
+      });
+
+      deferredMonitor.startTracking({ mergeCommitOid: SQUASH_SHA, expectedBump: 'patch' });
+      const persistedAfterStart = loadDeployTrackingSession();
+      assert.ok(persistedAfterStart, 'startTracking must persist active tracking session');
+      assert.equal(persistedAfterStart.mergeCommitOid, SQUASH_SHA);
+      assert.equal(persistedAfterStart.expectedBump, 'patch');
+
+      await new Promise((r) => setTimeout(r, 12));
+      assert.equal(deferredMonitor.isPolling(), true);
+      assert.deepEqual(
+        deferredUpdates,
+        [],
+        'onScriptUpdateDetected must wait while CI is in_progress and liveWorkerVersion < publishedScriptVersion'
+      );
+
+      // Simulate page reload after installing userscript v3.3.1 while persisted session is still active
+      const reloadSlot = makeEl('div');
+      const reloadMonitor = initHudDeployMonitor({
+        dom: { deployMonitorSlot: reloadSlot, repoInput, ownerInput },
+        config,
+        fetchReleaseStatus: async () => ({
+          status: 'OK',
+          workerVersion: deferredStep === 0 ? '3.3.0' : '3.3.1',
+          actionsAccess: 'ok',
+          publishedScriptVersion: '3.3.1',
+          run: {
+            id: 606,
+            status: deferredStep === 0 ? 'in_progress' : 'completed',
+            conclusion: deferredStep === 0 ? null : 'success',
+            headSha: SQUASH_SHA,
+            htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/606',
+          },
+        }),
+        fetchWorkerHealth: async () => ({ status: 'ok', version: deferredStep === 0 ? '3.3.0' : '3.3.1' }),
+        fetchScriptVersion: async () => '3.3.1',
+        getRunningVersion: () => '3.3.1',
+        initialDelayMs: 5,
+        pollIntervalMs: 10,
+        maxPolls: 6,
+      });
+      assert.equal(reloadMonitor.isPolling(), true, 'reloaded HUD must auto-resume polling from persisted tracking session');
+
+      // Advance Worker to 3.3.1 and CI to completed
+      deferredStep = 1;
+      await new Promise((r) => setTimeout(r, 35));
+      assert.equal(deferredMonitor.isPolling(), false, 'polling concludes once Worker catches up and CI completes');
+      assert.equal(reloadMonitor.isPolling(), false, 'reloaded monitor also concludes once Worker catches up');
+      assert.deepEqual(
+        deferredUpdates,
+        [{ ver: '3.3.1', sha: SQUASH_SHA }],
+        'onScriptUpdateDetected fires once Worker deploy finishes'
+      );
+      assert.equal(loadDeployTrackingSession(), null, 'persisted tracking session is cleared upon completion');
+      clearDeployTrackingSession();
+
+      // 7h. Non-polling active-CI Worker badge, mid-CI auto-promotion convergence, and repo-switch session preservation
+      const activeCiSameVer = evaluateDeployProgress({
+        ciRun: {
+          id: 701,
+          status: 'in_progress',
+          conclusion: null,
+          headSha: SQUASH_SHA,
+          htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/701',
+        },
+        actionsAccess: 'ok',
+        liveWorkerVersion: '3.3.0',
+        publishedScriptVersion: '3.3.0',
+        runningScriptVersion: '3.3.0',
+        baselineWorkerVersion: '',
+        baselineScriptVersion: '',
+        mergeCommitOid: '',
+        watching: false,
+      });
+      assert.equal(activeCiSameVer.phase, 'watching');
+      assert.equal(activeCiSameVer.workerBadgeTone, 'info', 'active CI must use neutral info tone for Worker badge');
+      assert.ok(
+        !activeCiSameVer.workerBadgeText.includes('✓'),
+        'non-polling check during active CI must never show green checkmark on Worker badge'
+      );
+
+      // Unpolled checkNow() mid-CI with pub > live must defer banner, auto-promote with baselineScriptVersion = live, and converge cleanly
+      clearDeployTrackingSession();
+      let promoStep = 0;
+      const promoSlot = makeEl('div');
+      const promoUpdates = [];
+      const promoMonitor = initHudDeployMonitor({
+        dom: { deployMonitorSlot: promoSlot, repoInput, ownerInput },
+        config,
+        onScriptUpdateDetected: (ver, sha) => promoUpdates.push({ ver, sha }),
+        fetchReleaseStatus: async () => ({
+          status: 'OK',
+          workerVersion: promoStep === 0 ? '3.3.0' : '3.3.1',
+          actionsAccess: 'ok',
+          publishedScriptVersion: '3.3.1',
+          publishedScriptCommitSha: SQUASH_SHA,
+          run: {
+            id: 702,
+            status: promoStep === 0 ? 'in_progress' : 'completed',
+            conclusion: promoStep === 0 ? null : 'success',
+            headSha: SQUASH_SHA,
+            htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/702',
+          },
+        }),
+        fetchWorkerHealth: async () => ({ status: 'ok', version: promoStep === 0 ? '3.3.0' : '3.3.1' }),
+        fetchScriptVersion: async () => '3.3.1',
+        getRunningVersion: () => '3.3.0',
+        initialDelayMs: 5,
+        pollIntervalMs: 10,
+        maxPolls: 6,
+      });
+      await promoMonitor.checkNow();
+      assert.equal(promoMonitor.isPolling(), true, 'unpolled mid-CI checkNow() must auto-promote to polling');
+      assert.deepEqual(
+        promoUpdates,
+        [],
+        'initial unpolled mid-CI checkNow() must defer onScriptUpdateDetected until Worker catches up'
+      );
+      promoStep = 1;
+      await new Promise((r) => setTimeout(r, 35));
+      assert.equal(
+        promoMonitor.isPolling(),
+        false,
+        'auto-promoted mid-CI monitor must conclude cleanly without hanging until timeout'
+      );
+      assert.equal(promoSlot.children[0].className, 'hud-deploy-monitor ready');
+      assert.deepEqual(promoUpdates, [{ ver: '3.3.1', sha: SQUASH_SHA }]);
+
+      // Temporarily switching repo away and back preserves persisted session and resumes polling; explicit stopPolling clears it
+      clearDeployTrackingSession();
+      const preserveSlot = makeEl('div');
+      const preserveRepoInput = makeEl('input');
+      const preserveOwnerInput = makeEl('input');
+      preserveRepoInput.value = 'githubgeminibridge';
+      preserveOwnerInput.value = 'alexanderpeschkaGit';
+      const preserveConfig = { ...config, repo: 'githubgeminibridge' };
+      const preserveMonitor = initHudDeployMonitor({
+        dom: { deployMonitorSlot: preserveSlot, repoInput: preserveRepoInput, ownerInput: preserveOwnerInput },
+        config: preserveConfig,
+        fetchReleaseStatus: async () => ({
+          status: 'OK',
+          workerVersion: '3.3.0',
+          actionsAccess: 'ok',
+          publishedScriptVersion: '3.3.0',
+          run: {
+            id: 703,
+            status: 'in_progress',
+            conclusion: null,
+            headSha: SQUASH_SHA,
+            htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/703',
+          },
+        }),
+        fetchWorkerHealth: async () => ({ status: 'ok', version: '3.3.0' }),
+        fetchScriptVersion: async () => '3.3.0',
+        getRunningVersion: () => '3.3.0',
+        initialDelayMs: 50,
+        pollIntervalMs: 50,
+        maxPolls: 10,
+      });
+      preserveMonitor.startTracking({ mergeCommitOid: SQUASH_SHA, expectedBump: 'patch' });
+      assert.equal(preserveMonitor.isPolling(), true);
+      assert.ok(loadDeployTrackingSession(), 'session persisted after startTracking');
+
+      preserveConfig.repo = 'other-repo';
+      preserveRepoInput.value = 'other-repo';
+      assert.equal(preserveMonitor.syncVisibility(), false);
+      assert.equal(preserveMonitor.isPolling(), false, 'hiding monitor pauses in-memory polling');
+      assert.ok(
+        loadDeployTrackingSession(),
+        'temporary repo switch must preserve persisted deploy tracking session'
+      );
+
+      preserveConfig.repo = 'githubgeminibridge';
+      preserveRepoInput.value = 'githubgeminibridge';
+      assert.equal(preserveMonitor.syncVisibility(), true);
+      assert.equal(preserveMonitor.isPolling(), true, 'switching back to self-bridge repo resumes polling from persisted session');
+
+      preserveMonitor.stopPolling('⏹️ Explicit stop');
+      assert.equal(preserveMonitor.isPolling(), false);
+      assert.equal(
+        loadDeployTrackingSession(),
+        null,
+        'explicit stopPolling() must clear persisted deploy tracking session'
+      );
+      clearDeployTrackingSession();
+
+      // 7i. Stopping, completing, or returning after TTL expiry must clear mergeCommitOid & baselines (no stale headSha pin)
+      const seenHeadShas = [];
+      let resetStep = 0; // 0: idle 3.3.0, 1: deploy1 ready 3.3.1, 2: deploy2 mid-CI (worker 3.3.1, hud 3.3.2), 3: deploy2 ready 3.3.2
+      const resetSlot = makeEl('div');
+      const resetRepoInput = makeEl('input');
+      const resetOwnerInput = makeEl('input');
+      resetRepoInput.value = 'githubgeminibridge';
+      resetOwnerInput.value = 'alexanderpeschkaGit';
+      const resetConfig = { ...config, repo: 'githubgeminibridge' };
+      const resetMonitor = initHudDeployMonitor({
+        dom: { deployMonitorSlot: resetSlot, repoInput: resetRepoInput, ownerInput: resetOwnerInput },
+        config: resetConfig,
+        fetchReleaseStatus: async (_cfg, req) => {
+          seenHeadShas.push(req?.headSha ?? null);
+          const workerVer = resetStep === 0 ? '3.3.0' : resetStep < 3 ? '3.3.1' : '3.3.2';
+          const scriptVer = resetStep === 0 ? '3.3.0' : resetStep === 1 ? '3.3.1' : '3.3.2';
+          return {
+            status: 'OK',
+            workerVersion: workerVer,
+            actionsAccess: 'ok',
+            publishedScriptVersion: scriptVer,
+            run: {
+              id: 710 + resetStep,
+              status: resetStep === 2 ? 'in_progress' : 'completed',
+              conclusion: resetStep === 2 ? null : 'success',
+              headSha: resetStep <= 1 ? SQUASH_SHA : TARGET_SHA,
+              htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/710',
+            },
+          };
+        },
+        fetchWorkerHealth: async () => ({
+          status: 'ok',
+          version: resetStep === 0 ? '3.3.0' : resetStep < 3 ? '3.3.1' : '3.3.2',
+        }),
+        fetchScriptVersion: async () => (resetStep === 0 ? '3.3.0' : resetStep === 1 ? '3.3.1' : '3.3.2'),
+        getRunningVersion: () => '3.3.0',
+        initialDelayMs: 5,
+        pollIntervalMs: 10,
+        maxPolls: 5,
+      });
+
+      // (a) Explicit stopPolling() clears pinned headSha before next checkNow()
+      resetMonitor.startTracking({ mergeCommitOid: SQUASH_SHA, expectedBump: 'patch' });
+      resetMonitor.stopPolling('⏹️ Stopped');
+      await resetMonitor.checkNow();
+      assert.equal(seenHeadShas.at(-1), null, 'checkNow() after stopPolling() must not send stale headSha');
+
+      // (b) Completed tracking clears pinned headSha and re-seeds baselines on a later CI run
+      resetStep = 1; // First deploy completes at 3.3.1 (above 3.3.0 baseline)
+      resetMonitor.startTracking({ mergeCommitOid: SQUASH_SHA, expectedBump: 'patch' });
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(resetMonitor.isPolling(), false, 'first tracked deploy completes cleanly');
+      assert.equal(seenHeadShas.at(-1), SQUASH_SHA, 'active deploy poll sends mergeCommitOid as headSha');
+
+      resetStep = 2; // Later external CI run for 3.3.2 (Worker still 3.3.1, HUD 3.3.2)
+      await resetMonitor.checkNow();
+      assert.equal(seenHeadShas.at(-1), null, 'checkNow() after completed deploy must not stay pinned to old headSha');
+      assert.equal(resetMonitor.isPolling(), true, 'new external CI run promotes to watching');
+      resetStep = 3; // Worker deploys 3.3.2
+      await new Promise((r) => setTimeout(r, 30));
+      assert.equal(resetMonitor.isPolling(), false, 're-seeded baselines converge cleanly on second deploy');
+      assert.equal(resetSlot.children[0].className, 'hud-deploy-monitor ready');
+
+      // (c) Switching away and returning after persisted session expires must not pin fetchRelease to expired headSha
+      resetMonitor.startTracking({ mergeCommitOid: SQUASH_SHA, expectedBump: 'patch' });
+      resetConfig.repo = 'other-repo';
+      resetRepoInput.value = 'other-repo';
+      assert.equal(resetMonitor.syncVisibility(), false);
+      clearDeployTrackingSession(); // simulate TTL expiry while on other repo
+      resetConfig.repo = 'githubgeminibridge';
+      resetRepoInput.value = 'githubgeminibridge';
+      assert.equal(resetMonitor.syncVisibility(), true);
+      assert.equal(resetMonitor.isPolling(), false);
+      await resetMonitor.checkNow();
+      assert.equal(seenHeadShas.at(-1), null, 'returning after expired session must not send stale headSha');
+
+      console.log('PASS: HUD Deploy Monitor visibility gating, async race guard, baseline seeding, uncached script override, reload persistence, mid-CI auto-promotion, repo-switch session preservation, stale-state reset, and Target Branch clear-reset verified');
     } finally {
       globalThis.document = prevDocument;
+      globalThis.GM_getValue = prevGmGet;
+      globalThis.GM_setValue = prevGmSet;
     }
   }
 } finally {

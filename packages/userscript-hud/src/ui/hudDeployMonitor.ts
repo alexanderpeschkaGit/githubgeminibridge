@@ -14,9 +14,12 @@ import {
   DEPLOY_INITIAL_DELAY_MS,
   DEPLOY_MAX_POLLS,
   DEPLOY_POLL_INTERVAL_MS,
+  clearDeployTrackingSession,
   evaluateDeployProgress,
   isSafeGithubRunUrl,
   isSelfBridgeRepo,
+  loadDeployTrackingSession,
+  saveDeployTrackingSession,
   type DeployMonitorPhase,
 } from '../services/deployMonitor';
 import { createHudElement, type HudDomElements } from './hudStylesAndDom';
@@ -155,8 +158,20 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
     }
   };
 
-  const stopPolling = (reason?: string) => {
+  const resetTrackingState = () => {
+    mergeCommitOid = '';
+    expectedBump = undefined;
+    postCiStablePolls = 0;
+    baselineWorkerVersion = '';
+    baselineScriptVersion = '';
+  };
+
+  const stopPolling = (reason?: string, options?: { preserveSession?: boolean }) => {
     clearTimer();
+    if (!options?.preserveSession) {
+      clearDeployTrackingSession();
+    }
+    resetTrackingState();
     cycleToken += 1;
     polling = false;
     inFlight = false;
@@ -170,6 +185,43 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
   const getActiveFullRepo = () =>
     formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
 
+  const scheduleNextPoll = (delayMs: number) => {
+    clearTimer();
+    if (!polling) return;
+    pollTimer = setTimeout(() => {
+      if (!polling) return;
+      pollCount += 1;
+      applyCardAppearance('watching');
+      void runCheckCycle(true);
+    }, delayMs);
+  };
+
+  const resumePersistedTrackingIfActive = (): boolean => {
+    if (polling) return true;
+    const persisted = loadDeployTrackingSession();
+    if (!persisted) return false;
+    const runningVer = (getRunning() || '').trim();
+    mergeCommitOid = persisted.mergeCommitOid;
+    expectedBump = persisted.expectedBump;
+    postCiStablePolls = 0;
+    baselineWorkerVersion = persisted.baselineWorkerVersion || runningVer;
+    baselineScriptVersion = persisted.baselineScriptVersion || runningVer;
+    pollCount = 0;
+    polling = true;
+    ciPill.className = 'hud-deploy-pill info';
+    ciPill.textContent = 'CI: checking';
+    workerPill.className = 'hud-deploy-pill info';
+    workerPill.textContent = baselineWorkerVersion
+      ? `Worker: v${baselineWorkerVersion} ⏳`
+      : 'Worker: checking';
+    hudPill.className = 'hud-deploy-pill info';
+    hudPill.textContent = runningVer ? `HUD: v${runningVer}` : 'HUD: checking';
+    msgEl.textContent = '⏳ Resuming self-deploy monitor after reload…';
+    applyCardAppearance('watching');
+    scheduleNextPoll(initialDelayMs);
+    return true;
+  };
+
   const syncVisibility = (): boolean => {
     const visible = isSelfBridgeRepo(
       dom.repoInput?.value || config.repo,
@@ -178,12 +230,14 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
     slot.style.display = visible ? 'block' : 'none';
     if (!visible) {
       if (polling) {
-        stopPolling();
+        stopPolling(undefined, { preserveSession: true });
       } else if (inFlight) {
         cycleToken += 1;
         inFlight = false;
         checkBtn.disabled = false;
       }
+    } else if (!polling) {
+      resumePersistedTrackingIfActive();
     }
     return visible;
   };
@@ -304,7 +358,15 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
       hudPill.textContent = evalResult.hudBadgeText;
       msgEl.textContent = evalResult.summaryMessage;
 
-      if (evalResult.hasNewPublishedScript && publishedScriptVersion) {
+      const waitForWorkerDeploy = Boolean(
+        (polling || evalResult.phase === 'watching') &&
+          ciRun &&
+          ciRun.status !== 'completed' &&
+          liveWorkerVersion &&
+          publishedScriptVersion &&
+          compareVersions(publishedScriptVersion, liveWorkerVersion) > 0
+      );
+      if (evalResult.hasNewPublishedScript && publishedScriptVersion && !waitForWorkerDeploy) {
         deps.onScriptUpdateDetected?.(
           publishedScriptVersion,
           publishedScriptCommitSha || undefined
@@ -314,10 +376,14 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
       if (polling) {
         if (evalResult.shouldStopPolling) {
           clearTimer();
+          clearDeployTrackingSession();
+          resetTrackingState();
           polling = false;
           applyCardAppearance(evalResult.phase);
         } else if (fromPoll && pollCount >= maxPolls) {
           clearTimer();
+          clearDeployTrackingSession();
+          resetTrackingState();
           polling = false;
           applyCardAppearance('timeout');
           msgEl.textContent = `⏱️ Deploy check timed out after ${maxPolls} polls — click ↻ to re-check or open Logs.`;
@@ -325,6 +391,24 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
           applyCardAppearance('watching');
           scheduleNextPoll(pollIntervalMs);
         }
+      } else if (evalResult.phase === 'watching' && !evalResult.shouldStopPolling) {
+        polling = true;
+        pollCount = 0;
+        if (!baselineWorkerVersion && liveWorkerVersion) {
+          baselineWorkerVersion = liveWorkerVersion;
+        }
+        if (!baselineScriptVersion) {
+          const scriptAheadDuringCi = Boolean(
+            liveWorkerVersion &&
+              publishedScriptVersion &&
+              compareVersions(publishedScriptVersion, liveWorkerVersion) > 0
+          );
+          baselineScriptVersion = scriptAheadDuringCi
+            ? liveWorkerVersion
+            : publishedScriptVersion || runningVer;
+        }
+        applyCardAppearance('watching');
+        scheduleNextPoll(pollIntervalMs);
       } else {
         applyCardAppearance(evalResult.phase);
       }
@@ -344,17 +428,6 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
     }
   };
 
-  const scheduleNextPoll = (delayMs: number) => {
-    clearTimer();
-    if (!polling) return;
-    pollTimer = setTimeout(() => {
-      if (!polling) return;
-      pollCount += 1;
-      applyCardAppearance('watching');
-      void runCheckCycle(true);
-    }, delayMs);
-  };
-
   const startTracking = (options?: { mergeCommitOid?: string; expectedBump?: MergeBumpKind }) => {
     if (!syncVisibility()) return;
     clearTimer();
@@ -370,6 +443,13 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
     pollCount = 0;
     polling = true;
     setRunLink(null);
+    saveDeployTrackingSession({
+      mergeCommitOid,
+      baselineWorkerVersion,
+      baselineScriptVersion,
+      ...(expectedBump ? { expectedBump } : {}),
+      startedAt: Date.now(),
+    });
 
     ciPill.className = 'hud-deploy-pill info';
     ciPill.textContent = 'CI: waiting';
@@ -396,7 +476,7 @@ export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonit
   return {
     syncVisibility,
     startTracking,
-    stopPolling,
+    stopPolling: (reason?: string) => stopPolling(reason),
     checkNow: () => runCheckCycle(false),
     isPolling: () => polling,
   };

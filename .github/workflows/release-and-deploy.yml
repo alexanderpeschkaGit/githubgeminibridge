@@ -41,6 +41,7 @@ jobs:
   release-and-deploy:
     name: Build Userscript, Commit Bundle & Deploy Worker
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     # Prevent infinite loop when the bot commits back with [skip ci]
     if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
 
@@ -110,14 +111,9 @@ jobs:
                 commitMsg = execFileSync("git", ["log", "--format=%B", baseRef + "..HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
               } catch {}
               if (!commitMsg.trim()) {
-              try {
-                commitMsg = execFileSync("git", ["log", "--format=%B", baseRef + "..HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-              } catch {}
-              if (!commitMsg.trim()) {
                 try {
                   commitMsg = execFileSync("git", ["log", "-1", "--pretty=%B"], { encoding: "utf8" });
                 } catch {}
-              }
               }
               const hasNoBumpTag = /\[(?:no-bump|bump:none)\]/i.test(commitMsg);
               const sharedVersionChanged = Boolean(sharedVer && prevSharedVer && sharedVer !== prevSharedVer);
@@ -182,11 +178,30 @@ jobs:
 
       - name: Deploy Cloudflare Edge Worker
         working-directory: packages/edge-worker
+        timeout-minutes: 6
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CI: 'true'
+          WRANGLER_SEND_METRICS: 'false'
         run: |
           if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
-            npx wrangler deploy
+            DEPLOY_OK=0
+            for attempt in 1 2 3; do
+              echo "Wrangler deploy attempt ${attempt}/3..."
+              if timeout --kill-after=10s 90s npx wrangler deploy; then
+                DEPLOY_OK=1
+                echo "✅ Cloudflare Edge Worker deploy completed on attempt ${attempt}."
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                echo "::warning::npx wrangler deploy timed out or failed on attempt ${attempt}/3; retrying in 5s..."
+                sleep 5
+              fi
+            done
+            if [ "$DEPLOY_OK" -ne 1 ]; then
+              echo "::error::Cloudflare Edge Worker deployment failed after 3 attempts."
+              exit 1
+            fi
           elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "::error::CLOUDFLARE_API_TOKEN secret is not set; failing manual release deploy."
             exit 1

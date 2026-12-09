@@ -50,7 +50,8 @@ export const HUD_STYLES = `
   }
   .hud-trigger-dot.idle { background: #94a3b8; }
   .hud-trigger-dot.mixing { background: #38bdf8; }
-  .hud-trigger-dot.patching { background: #f59e0b; }
+  .hud-trigger-dot.patching,
+  .hud-trigger-dot.merge_pending { background: #f59e0b; }
   .hud-trigger-dot.committed { background: #10b981; }
   .hud-trigger-dot.error,
   .hud-trigger-dot.preflight_failed,
@@ -71,7 +72,8 @@ export const HUD_STYLES = `
   }
   .hud-trigger-badge.idle { background: #334155; color: #94a3b8; }
   .hud-trigger-badge.mixing { background: #0284c7; color: #ffffff; }
-  .hud-trigger-badge.patching { background: #d97706; color: #ffffff; }
+  .hud-trigger-badge.patching,
+  .hud-trigger-badge.merge_pending { background: #d97706; color: #ffffff; }
   .hud-trigger-badge.committed { background: #059669; color: #ffffff; }
   .hud-trigger-badge.error { background: #dc2626; color: #ffffff; }
 
@@ -280,6 +282,7 @@ export const HUD_STYLES = `
   }
   .hud-status-box.info { background: #0c4a6e; color: #7dd3fc; border-color: #0284c7; }
   .hud-status-box.success { background: #064e3b; color: #6ee7b7; border-color: #059669; }
+  .hud-status-box.warn { background: #78350f; color: #fde68a; border-color: #d97706; }
   .hud-status-box.error { background: #7f1d1d; color: #fca5a5; border-color: #dc2626; }
   .hud-status-box.idle { background: #1e293b; color: #94a3b8; border-color: #334155; }
   .hud-next-batch-btn {

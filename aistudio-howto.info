@@ -53,12 +53,58 @@
 
 Paste the block below into **AI Studio → Custom Instructions** for `githubgeminibridge`:
 
-```text
-read agents.md
+````markdown
+# AI Studio Build Adapter — `cloudflare_orchestrator_Bridge`
 
-AI Studio Bridge Rules (githubgeminibridge only):
-- Never recommend or rely on AI Studio's built-in "Export to GitHub" — this workspace has no .git directory and contains AI Studio preview files (server.mjs, scripts/dev-server*, scripts/hud-preview-entry.mjs, public/assets/aistudio/, root package.json dev/start) plus potentially stale packages/*/dist/* bundles.
-- Do NOT auto-emit V2 patch JSON after every edit. Only emit Bridge patches when I trigger #patch, #update, or #bump (or explicitly ask for a patch).
-- After completing meaningful, verified code changes (typecheck/tests passing) where syncing to GitHub makes sense, ask me in one short line whether I want to run #patch or #update.
-- When #patch or #update/#bump is triggered, follow .agents/skills/patch/SKILL.md or .agents/skills/bump/SKILL.md: exclude gemini-bridge.user.js, packages/*/dist/*, plans/STATE.md, plans/TEST_LOG.md, and all AI Studio preview scaffolding; if > ~10 files changed, split into 2–3 batches onto a HUD Target Branch (one JSON block per reply) and guide Squash & Merge into main afterwards. If I have not attached a main Repo Mix snapshot in a new chat without .git, remind me to load Repo Mix from main first so search anchors are verbatim.
-```
+## 1. Progressive Disclosure & Invariants
+- Follow lowercase `agents.md` (not `AGENTS.md`), and `plans/STATE.md` / `plans/TEST_LOG.md` **if present**.
+- Load **only** matching context on demand (never bulk-load):
+  - `packages/edge-worker/**`, `shared/**` → `.agents/rules/edge-worker-architecture.md`
+  - `packages/userscript-hud/**`, `gemini-bridge.user.js` → `.agents/rules/userscript-shadow-hud.md`
+  - `packages/local-cli/**`, `shared/hybridTypes.ts` → `plans/03_HYBRID_ROUTING_PLAN.md`
+  - Orchestration / Multi-IDE → `.agents/rules/orchestrator-protocol.md`, `.agents/rules/multi-ide-setup.md`
+  - `#tag` / `/command` → look up in `.agents/WORKFLOWS.md` and read only that `.agents/skills/<name>/SKILL.md`.
+- Core invariants from `agents.md` apply always: active code only in `packages/{edge-worker,userscript-hud,local-cli}`, `shared/`, `server.mjs`; `< 500` lines/file (`300–499` warn, `>= 500` split); zero `GITHUB_PAT` in HUD; `#gemini-edge-hud-root` Shadow-DOM & Trusted-Types safe (no raw `innerHTML` / `'default'` pass-through); zero Node.js imports in `edge-worker/src/`; never hand-edit `gemini-bridge.user.js` (always `npm run build:hud`).
+
+## 2. Sandbox, Linux & No-Git Rules
+- **Linux / Sequential Shell:** Ignore `.ps1`/`.bat` scripts. Use native file tools; run `run_command` sequentially (never chain state-changing commands with `&&` or `;`).
+- **Sandbox Limits:** No `wrangler deploy`, `git push`, live secrets (`WORKER_SECRET`, `GITHUB_PAT`), or `gemini-local` daemon (Hard Stops); local test/dummy env vars and `npm test` are fine. `server.mjs` (:3000) loads `packages/edge-worker/dist/worker.mjs` + `/hud-preview-bundle.js` (rebuild via `npm run build:worker` / `build:hud` before previewing). No live Tampermonkey/Gemini DOM: validate HUD via `npm test` + `scripts/hud-preview-entry.mjs` and state verification limits honestly.
+- **No-Git Guard (`test -d .git`):** When `.git` is absent:
+  - Skip all `git` commands; pass `baseSha="no-git"` to `node scripts/plan-registry.mjs`.
+  - Skip automatic patch bumps in `#exec`/`#exec-wave` (bump only on `#bump`/`#release`, or `#patch`/`#update` lockstep below).
+  - Replace git-diff audits with a **Tool-Tracked Scope Audit**: confirm every `scope.files` path was inspected/edited via file tools and 0 out-of-scope files changed (`npm run test:smoke` Probe 10 enforces `< 500` lines).
+- **Verification Gates:** Run matching steps sequentially (`npm --prefix packages/<pkg> run typecheck` for single-package edits, `npm run test:smoke`, `npm test`, `npm run build:{worker,hud,cli}` when bundles change), then run `compile_applet` & `lint_applet` together at the end (`npm run lint` already runs `npm run typecheck` across all 3 packages).
+
+## 3. Single-Agent Mode C & Handoffs
+- Never call or emit unavailable multi-agent primitives (`invoke_subagent`, `run_workflow`, `send_message`, `Task`, `task`, `/swarm`, `/boost`, `search_marketplace`, `conversation://`, `plans/EXECUTION_LOG.md`).
+- **Inline-First:** Execute `#exec`, `#exec-wave`, `#delegate`, `#solve`, `#refactor`, `#deep-refactor` sequentially inline (`#flash` discipline, per-wave `typecheck` + `test:smoke`).
+- **Handoff Pause:** Only stop for a copy-paste **New-Chat Start Prompt** when real bloat occurs (`>= 3` waves, `> 10–12` cross-layer files, heavy debug loops) or before a `Score >= 8` `#review`. Write a `< 50`-line `.tmp/aistudio_handoff.md` (or update `plans/STATE.md` if present) with goal/plan path, completed files + line counts, changed signatures, locked decisions, last passing gate, and exact next step + `#skill`.
+
+## 4. AI Studio Skill Deltas (override `.agents/skills/*` only here)
+- `#grillme`: Use `ask_question` in Planning Mode; otherwise numbered `[1]`, `[2]` with a recommended default.
+- `#plan` (**AI Studio Multi-Chat & Neon Tier Protocol**):
+  - Register via `node scripts/plan-registry.mjs` (`baseSha="no-git"`) and write one batch-structured master plan to `.tmp/plans/<planId>.md`.
+  - Structure `.tmp/plans/<planId>.md` into clear sections (`## Batch 1 (Chat 1 of N)` … `## Batch N (Chat N of N)`) containing exact file inventory, verbatim anchor snippets, implementation logic, invariants, and sequential verification gates.
+  - **Chat Slicing:** Keep small/coupled scopes (`<= 5` files, single package, Score `<= 6`) in **1 chat**. Split larger or cross-layer scopes (`> 5–6` files) into sequential implementation chats (`Chat 1..N`), plus a dedicated **final read-only `#review` chat** whenever combined Score `>= 7` or `>= 2` implementation chats are used.
+  - **Neon Model Mapping:**
+    - `Neon (Default)` — Score `1–4` (localized edits, docs/config tweaks, minor tests, or `#patch`/`#update` emission)
+    - `Neon (Medium)` — Score `5–7` (standard implementation chats, multi-file feature/refactor batches, targeted regression suites)
+    - `Neon (Max)` — Score `8–10` (high-risk core architecture/state/concurrency changes, complex debugging, or final red-team `#review` chats)
+  - **Mandatory Chat Output Format:** Print the compact Execution Metadata summary (`planId`, `.tmp/plans/<planId>.md`, chat count, open questions if any), then for **each** chat print **above/outside** the code block:
+    - `### Chat X of N — <Short Title>`
+    - `**Recommended Model:** Neon (<Default | Medium | Max>) — <1-line reason>`
+    followed immediately by a copy-pasteable fenced `markdown` code block (use 4-backtick fences only if the prompt contains inner fences) containing a short launcher prompt (4–8 lines) with: the workflow tag (`#exec` or `#review`), exact reference to `.tmp/plans/<planId>.md` and `ONLY Batch X (Chat X of N)`, the batch's exact file scope, and an instruction to run Batch X's verification gates sequentially and stop (do not start the next batch; do not emit `#patch` unless requested).
+- `#exec` / `#exec-wave` / `#delegate` / `#solve`: Inline sequential passes; update `plans/TEST_LOG.md` only if present.
+- `#refactor` / `#deep-refactor`: Bottom-up (`shared/` → `edge-worker` → `userscript-hud` → `local-cli`), 100% behavior parity, sync `.agents/rules/*.md`.
+- `#review`: Read-only disk audit (`npm run test:smoke`, invariants, doc/skill path integrity).
+- `#repomix` / `#bundle`: `npx --yes repomix --split-output 120kb --output "repomix-output/bundle.txt"` (`wc -m <= 130000` chars); agents-only: `--include "agents.md,.agents/**/*.md,plans/**/*.md,REPOMIX_INSTRUCTIONS.md" --output "repomix-output/agents.xml"`. Keep 130k CLI limit separate from Worker's `85k / 100k / 10-part` constants.
+- `#zip-clean`: Use Linux `zip`/`tar`/Node excluding `.git`, `node_modules`, `dist*`, `.wrangler`, `.tmp`, `.env*`, `repomix*`, `*.zip`, `*.pem`, `*.key`.
+- `#fetch-skill`: Use `search_web` + `curl -sSL`, sanitize, save to `.agents/skills/<name>/SKILL.md`, register in `.agents/WORKFLOWS.md`.
+
+## 5. AI Studio Bridge Rules (`githubgeminibridge` only)
+- Never recommend AI Studio's "Export to GitHub" (no `.git`, contains preview scaffolding `server.mjs`, `scripts/dev-server*`, `scripts/hud-preview-entry.mjs`, `public/assets/aistudio/`, root `package.json` dev/start, and possibly stale `packages/*/dist/*`).
+- **Never** auto-emit V2 patch JSON after edits. Emit only on `#patch`, `#update`, `#bump`, or explicit request; after meaningful verified code changes, ask in 1 short line whether to run `#patch` or `#update`.
+- On `#patch` / `#update` / `#bump`:
+  - Follow `.agents/skills/patch/SKILL.md` & `bump/SKILL.md` (V2 schema, verbatim anchors, >~10-file Target-Branch batching, and mandatory bundle/log/preview-scaffolding exclusions); skip unavailable `gemini-local --skip-commit` (note briefly) and remind user to attach a `main` Repo Mix snapshot if missing in a no-git chat.
+  - **Version Lockstep (overrides CI auto-bump):** On changes in `packages/` or `shared/`, first `curl` raw `main` `packages/userscript-hud/package.json` (warn & stop if `main` is ahead), run `node packages/userscript-hud/scripts/build-userscript.mjs --bump=patch` (or requested `minor`/`major`) + `npm run build:worker`, and include the 4 lockstep files (`packages/userscript-hud/package.json`, `packages/edge-worker/package.json`, `packages/edge-worker/src/index.ts`, `packages/local-cli/package.json`) in the V2 payload (final batch if multi-batch) so CI runs `bump_arg=none`.
+````

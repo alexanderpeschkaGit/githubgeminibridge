@@ -5,7 +5,7 @@
  */
 
 import type { MergeBumpKind, WorkflowRunSummary } from '../types';
-import { formatFullRepoName } from './storage';
+import { formatFullRepoName, getStoredValue, setStoredValue } from './storage';
 import { compareVersions } from './updateChecker';
 
 export const SELF_BRIDGE_REPO_SLUG = 'alexanderpeschkaGit/githubgeminibridge';
@@ -13,8 +13,81 @@ export const DEPLOY_POLL_INTERVAL_MS = 8_000;
 export const DEPLOY_INITIAL_DELAY_MS = 2_500;
 export const DEPLOY_MAX_POLLS = 45; // ~6 minutes ceiling (exceeds 5m raw.githubusercontent.com branch cache)
 export const POST_CI_NO_BUMP_GRACE_POLLS = 2;
+export const DEPLOY_CI_HANG_WARN_MS = 5 * 60 * 1000;
+export const DEPLOY_TRACKING_STATE_KEY = 'self_deploy_tracking_state';
+export const DEPLOY_TRACKING_TTL_MS = 10 * 60 * 1000;
 
 export type DeployMonitorPhase = 'idle' | 'watching' | 'ready' | 'failed' | 'timeout';
+
+export interface PersistedDeployTrackingSession {
+  mergeCommitOid: string;
+  baselineWorkerVersion: string;
+  baselineScriptVersion: string;
+  expectedBump?: MergeBumpKind;
+  startedAt: number;
+}
+
+let fallbackTrackingStateRaw = '';
+
+export function saveDeployTrackingSession(session: PersistedDeployTrackingSession): void {
+  const serialized = JSON.stringify(session);
+  fallbackTrackingStateRaw = serialized;
+  try {
+    setStoredValue(DEPLOY_TRACKING_STATE_KEY, serialized);
+  } catch {
+    // Ignore storage write errors in non-browser harnesses
+  }
+}
+
+export function clearDeployTrackingSession(): void {
+  fallbackTrackingStateRaw = '';
+  try {
+    setStoredValue(DEPLOY_TRACKING_STATE_KEY, '');
+  } catch {
+    // Ignore storage write errors in non-browser harnesses
+  }
+}
+
+export function loadDeployTrackingSession(nowMs = Date.now()): PersistedDeployTrackingSession | null {
+  try {
+    const hasPersistentStorage =
+      typeof GM_getValue === 'function' || typeof localStorage !== 'undefined';
+    const raw = (
+      getStoredValue(DEPLOY_TRACKING_STATE_KEY, '') ||
+      (!hasPersistentStorage ? fallbackTrackingStateRaw : '')
+    ).trim();
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedDeployTrackingSession> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+    const startedAt =
+      typeof parsed.startedAt === 'number' && Number.isFinite(parsed.startedAt)
+        ? parsed.startedAt
+        : 0;
+    if (startedAt <= 0 || nowMs - startedAt > DEPLOY_TRACKING_TTL_MS) {
+      clearDeployTrackingSession();
+      return null;
+    }
+    const validBump =
+      parsed.expectedBump === 'auto' ||
+      parsed.expectedBump === 'patch' ||
+      parsed.expectedBump === 'minor' ||
+      parsed.expectedBump === 'major' ||
+      parsed.expectedBump === 'none'
+        ? parsed.expectedBump
+        : undefined;
+    return {
+      mergeCommitOid: typeof parsed.mergeCommitOid === 'string' ? parsed.mergeCommitOid.trim() : '',
+      baselineWorkerVersion:
+        typeof parsed.baselineWorkerVersion === 'string' ? parsed.baselineWorkerVersion.trim() : '',
+      baselineScriptVersion:
+        typeof parsed.baselineScriptVersion === 'string' ? parsed.baselineScriptVersion.trim() : '',
+      ...(validBump ? { expectedBump: validBump } : {}),
+      startedAt,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export interface DeployProgressInput {
   ciRun: WorkflowRunSummary | null;
@@ -29,6 +102,7 @@ export interface DeployProgressInput {
   watching: boolean;
   expectedBump?: MergeBumpKind;
   postCiStablePolls?: number;
+  nowMs?: number;
 }
 
 export interface DeployProgressEvaluation {
@@ -90,6 +164,7 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
     watching,
     expectedBump,
     postCiStablePolls,
+    nowMs,
   } = input;
 
   const liveVer = (liveWorkerVersion || '').trim();
@@ -104,6 +179,12 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
   const scriptCaughtUpToWorker = Boolean(
     pubVer && liveVer && compareVersions(pubVer, liveVer) >= 0
   );
+  const workerAheadOfPublished = Boolean(
+    liveVer && pubVer && compareVersions(liveVer, pubVer) > 0
+  );
+  const scriptAheadOfWorker = Boolean(
+    liveVer && pubVer && compareVersions(pubVer, liveVer) > 0
+  );
 
   const runMatchesMerge = Boolean(
     mergeCommitOid &&
@@ -115,6 +196,16 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
   const ciFailed = ciCompleted && isCiFailure(ciRun?.conclusion);
   const ciRunning = Boolean(ciRun && !ciCompleted);
 
+  const effectiveNowMs =
+    typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const ciCreatedMs = ciRun?.createdAt ? Date.parse(ciRun.createdAt) : NaN;
+  const ciElapsedMs =
+    ciRunning && Number.isFinite(ciCreatedMs) && effectiveNowMs > ciCreatedMs
+      ? effectiveNowMs - ciCreatedMs
+      : 0;
+  const ciStuck = Boolean(ciRunning && ciElapsedMs >= DEPLOY_CI_HANG_WARN_MS);
+  const ciElapsedMin = Math.floor(ciElapsedMs / 60000);
+
   // 1. CI badge
   let ciBadgeText = 'CI: idle';
   let ciBadgeTone: DeployProgressEvaluation['ciBadgeTone'] = 'idle';
@@ -125,8 +216,13 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
     ciBadgeText = `CI: ${ciRun?.conclusion || 'failed'}`;
     ciBadgeTone = 'error';
   } else if (ciRunning) {
-    ciBadgeText = ciRun?.status === 'queued' ? 'CI: queued' : 'CI: running';
-    ciBadgeTone = 'info';
+    if (ciStuck) {
+      ciBadgeText = `CI: ${ciElapsedMin}m ⏳`;
+      ciBadgeTone = 'warn';
+    } else {
+      ciBadgeText = ciRun?.status === 'queued' ? 'CI: queued' : 'CI: running';
+      ciBadgeTone = 'info';
+    }
   } else if (ciSucceeded) {
     ciBadgeText = 'CI: passed';
     ciBadgeTone = 'success';
@@ -135,25 +231,23 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
     ciBadgeTone = 'info';
   }
 
-  const workerAheadOfPublished = Boolean(
-    liveVer && pubVer && compareVersions(liveVer, pubVer) > 0
-  );
-
   // 2. Live Worker badge
   let workerBadgeText = liveVer ? `Worker: v${liveVer}` : 'Worker: ?';
   let workerBadgeTone: DeployProgressEvaluation['workerBadgeTone'] = liveVer ? 'idle' : 'warn';
-  if (workerAdvanced) {
+  if (workerAdvanced && !scriptAheadOfWorker) {
     workerBadgeText = `Worker: v${liveVer} ✓`;
     workerBadgeTone = 'success';
-  } else if (watching && liveVer) {
+  } else if (scriptAheadOfWorker) {
+    workerBadgeText = watching || ciRunning ? `Worker: v${liveVer} ⏳` : `Worker: v${liveVer} (behind)`;
+    workerBadgeTone = watching || ciRunning ? 'info' : 'warn';
+  } else if ((watching || ciRunning) && liveVer) {
     workerBadgeTone = 'info';
-  } else if (!watching && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+  } else if (!watching && !ciRunning && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+    workerBadgeText = `Worker: v${liveVer} ✓`;
     workerBadgeTone = 'success';
   } else if (!watching && workerAheadOfPublished) {
     workerBadgeText = `Worker: v${liveVer} ✓`;
     workerBadgeTone = 'success';
-  } else if (!watching && liveVer && pubVer && compareVersions(pubVer, liveVer) > 0) {
-    workerBadgeTone = 'warn';
   }
 
   // 3. Published Userscript badge
@@ -197,7 +291,9 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
         workerBadgeTone,
         hudBadgeText,
         hudBadgeTone,
-        summaryMessage: `✅ Worker v${liveVer} is live & HUD v${pubVer} is ready to install!`,
+        summaryMessage: hasNewPublishedScript
+          ? `✅ Worker v${liveVer} is live & HUD v${pubVer} is ready to install!`
+          : `✅ Self-deploy complete — Worker & HUD v${liveVer} are live and in sync!`,
         shouldStopPolling: true,
         hasNewPublishedScript,
       };
@@ -251,13 +347,17 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
       };
     }
 
-    const detail = ciRunning
-      ? '⚙️ GitHub Actions building bundle & deploying Edge Worker…'
-      : ciSucceeded && pubVer && liveVer && compareVersions(pubVer, liveVer) > 0
-        ? `⏳ Userscript v${pubVer} published — waiting for Worker v${liveVer} → v${pubVer}…`
-        : actionsAccess === 'unavailable' && actionsError
-          ? `⏳ Watching Worker /health & userscript (CI API unavailable)…`
-          : '⏳ Waiting for GitHub Actions release-and-deploy…';
+    const detail = ciStuck
+      ? `⚠️ GitHub Actions has been running for ${ciElapsedMin}m (Worker deploy may be stuck) — open Logs ↗.`
+      : ciRunning && scriptAheadOfWorker
+        ? `⚙️ HUD v${pubVer} published — waiting for Worker v${liveVer} → v${pubVer} deploy…`
+        : ciRunning
+          ? '⚙️ GitHub Actions building bundle & deploying Edge Worker…'
+          : ciSucceeded && scriptAheadOfWorker
+            ? `⏳ Userscript v${pubVer} published — waiting for Worker v${liveVer} → v${pubVer}…`
+            : actionsAccess === 'unavailable' && actionsError
+              ? `⏳ Watching Worker /health & userscript (CI API unavailable)…`
+              : '⏳ Waiting for GitHub Actions release-and-deploy…';
 
     return {
       phase: 'watching',
@@ -274,18 +374,36 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
   }
 
   // Non-polling (manual / idle snapshot)
-  let idleSummary = 'Self-dev monitor active (auto-tracks after Merge into main).';
   if (ciRunning) {
-    idleSummary = workerAheadOfPublished
-      ? `⚙️ Worker v${liveVer} is live while CI finishes building/publishing HUD (currently v${pubVer})…`
-      : '⚙️ GitHub Actions release-and-deploy is currently running…';
-  } else if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+    const runningSummary = ciStuck
+      ? `⚠️ GitHub Actions has been running for ${ciElapsedMin}m (Worker deploy may be stuck) — open Logs ↗.`
+      : scriptAheadOfWorker
+        ? `⚙️ HUD v${pubVer} published — waiting for Worker v${liveVer} → v${pubVer} deploy…`
+        : workerAheadOfPublished
+          ? `⚙️ Worker v${liveVer} is live while CI finishes building/publishing HUD (currently v${pubVer})…`
+          : '⚙️ GitHub Actions release-and-deploy is currently running…';
+    return {
+      phase: 'watching',
+      ciBadgeText,
+      ciBadgeTone,
+      workerBadgeText,
+      workerBadgeTone,
+      hudBadgeText,
+      hudBadgeTone,
+      summaryMessage: runningSummary,
+      shouldStopPolling: false,
+      hasNewPublishedScript,
+    };
+  }
+
+  let idleSummary = 'Self-dev monitor active (auto-tracks after Merge into main).';
+  if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
     idleSummary = `✅ Worker v${liveVer} is live — HUD v${pubVer} ready to install.`;
   } else if (hasNewPublishedScript && pubVer) {
     idleSummary = `⬆ HUD v${pubVer} is ready to install${liveVer ? ` (Worker: v${liveVer})` : ''}.`;
   } else if (workerAheadOfPublished) {
     idleSummary = `⏳ Worker v${liveVer} is live, but published HUD is still v${pubVer} (CDN cache lag or release bundle missing — click ↻).`;
-  } else if (liveVer && pubVer && compareVersions(pubVer, liveVer) > 0) {
+  } else if (scriptAheadOfWorker) {
     idleSummary = `⚠️ Userscript v${pubVer} is ahead of live Worker v${liveVer} (deploy still running or skipped).`;
   } else if (
     liveVer &&
@@ -293,7 +411,10 @@ export function evaluateDeployProgress(input: DeployProgressInput): DeployProgre
     compareVersions(liveVer, runVer) === 0 &&
     (!pubVer || compareVersions(pubVer, liveVer) === 0)
   ) {
-    idleSummary = `✅ Self-deploy in sync (Worker & HUD v${liveVer}).`;
+    const shortSha = ciRun?.headSha ? ciRun.headSha.trim().slice(0, 7) : '';
+    idleSummary = shortSha
+      ? `✅ Self-deploy in sync (Worker & HUD v${liveVer} · CI @${shortSha}).`
+      : `✅ Self-deploy in sync (Worker & HUD v${liveVer}).`;
   } else if (actionsAccess === 'unavailable' && actionsError) {
     idleSummary = actionsError;
   }

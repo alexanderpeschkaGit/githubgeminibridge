@@ -38,6 +38,7 @@ export type HudStatus =
   | 'MIXING'
   | 'PATCHING'
   | 'COMMITTED'
+  | 'MERGE_PENDING'
   | 'PREFLIGHT_FAILED'
   | 'GIT_CONFLICT'
   | 'ERROR';

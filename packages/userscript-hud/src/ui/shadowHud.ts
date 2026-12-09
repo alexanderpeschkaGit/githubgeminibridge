@@ -172,26 +172,36 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
         queueActions.markQueueSuperseded(ids);
       },
     });
-    deployMonitor?.syncVisibility();
+    triggerDeployCheckIfVisible();
   }
 
   // Toggle Panel
   let hasInitialDeployCheckRun = false;
+  const triggerDeployCheckIfVisible = () => {
+    if (!deployMonitor) return;
+    const visible = deployMonitor.syncVisibility();
+    if (!visible) {
+      hasInitialDeployCheckRun = false;
+      return;
+    }
+    if (
+      dom.panel.classList?.contains('open') &&
+      !hasInitialDeployCheckRun &&
+      config.workerSecret &&
+      !deployMonitor.isPolling()
+    ) {
+      hasInitialDeployCheckRun = true;
+      void deployMonitor.checkNow();
+    }
+  };
+
   const openPanel = () => {
     dom.panel.classList.add('open');
     dom.trigger.classList.add('expanded');
     dom.trigger.setAttribute('aria-hidden', 'true');
     dom.trigger.setAttribute('aria-expanded', 'true');
     syncPanelPosition(dom.trigger, dom.panel);
-    if (
-      !hasInitialDeployCheckRun &&
-      config.workerSecret &&
-      deployMonitor?.syncVisibility() &&
-      !deployMonitor.isPolling()
-    ) {
-      hasInitialDeployCheckRun = true;
-      void deployMonitor.checkNow();
-    }
+    triggerDeployCheckIfVisible();
   };
   const closePanel = () => {
     dom.panel.classList.remove('open');
@@ -257,8 +267,10 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
 
   setRepoHistorySelectRefresher(refreshRepoHistoryDropdown);
 
-  dom.repoInput?.addEventListener?.('input', () => deployMonitor?.syncVisibility());
-  dom.ownerInput?.addEventListener?.('input', () => deployMonitor?.syncVisibility());
+  dom.repoInput?.addEventListener?.('input', () => triggerDeployCheckIfVisible());
+  dom.ownerInput?.addEventListener?.('input', () => triggerDeployCheckIfVisible());
+  dom.secretInput?.addEventListener?.('input', () => triggerDeployCheckIfVisible());
+  dom.secretInput?.addEventListener?.('change', () => triggerDeployCheckIfVisible());
 
   bindMixAction({
     dom,

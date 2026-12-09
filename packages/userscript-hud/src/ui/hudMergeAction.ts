@@ -30,6 +30,19 @@ function normalizeBranchForMergeUi(value: string | undefined): string {
   return (value || '').trim().replace(/^refs\/heads\//, '').trim();
 }
 
+function formatSafeGithubPrSuffix(rawUrl: string | undefined): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'https:' && parsed.hostname === 'github.com') {
+      return ` | 🔗 PR: ${parsed.toString()}`;
+    }
+  } catch {
+    // Ignore malformed or non-GitHub URLs
+  }
+  return '';
+}
+
 export function normalizeMergeBumpSelection(value: unknown): MergeBumpKind {
   const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
   return (VALID_BUMP_VALUES as readonly string[]).includes(normalized)
@@ -136,7 +149,7 @@ export function bindMergeAction({
       updateState({
         status: 'PATCHING',
         lastErrors: [],
-        statusMessage: `⏳ Preflight & Squash-merging "${targetBranch}" into "${baseBranch}"${bumpLabel}...`,
+        statusMessage: `⏳ Preflight, checking PR readiness & squash-merging "${targetBranch}" into "${baseBranch}"${bumpLabel}...`,
       });
 
       const res = await requestBranchMerge(config, {
@@ -218,8 +231,19 @@ export function bindMergeAction({
         return;
       }
 
+      if (res.status === 'MERGE_PENDING') {
+        const prSuffix = formatSafeGithubPrSuffix(res.pullRequestUrl);
+        const fallbackPending = `GitHub is still processing the PR for "${targetBranch}" into "${baseBranch}" — wait a few seconds and click 🔀 Merge again.`;
+        updateState({
+          status: 'MERGE_PENDING',
+          lastErrors: [],
+          statusMessage: `⏳ ${res.errorMessage || fallbackPending}${prSuffix}`,
+        });
+        return;
+      }
+
       if (res.status === 'GIT_CONFLICT') {
-        const prSuffix = res.pullRequestUrl ? ` | 🔗 PR: ${res.pullRequestUrl}` : '';
+        const prSuffix = formatSafeGithubPrSuffix(res.pullRequestUrl);
         updateState({
           status: 'GIT_CONFLICT',
           lastErrors: [],

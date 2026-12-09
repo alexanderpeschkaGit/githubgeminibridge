@@ -23,6 +23,10 @@ import {
   type DirectSquashCompareMeta,
 } from './mergerDirectSquash';
 import { resolveMergeCommitTitle, validateMergeBump } from './mergerTitle';
+import {
+  executePrSquashMergeWithRetry,
+  type MergeRetryOptions,
+} from './mergerPrReady';
 
 export const FORBIDDEN_MERGE_PATTERNS: readonly RegExp[] = [
   /(^|\/)server\.mjs$/,
@@ -134,7 +138,8 @@ async function findOpenPullRequest(
 
 export async function handleMergeRequest(
   req: WorkerMergeRequest,
-  githubToken: string
+  githubToken: string,
+  options?: MergeRetryOptions
 ): Promise<WorkerMergeResponse> {
   if (!req || typeof req !== 'object') {
     return { status: 'ERROR', errorMessage: 'Missing merge request body.' };
@@ -378,49 +383,23 @@ export async function handleMergeRequest(
 
     const pullRequestUrl = pr.url || `https://github.com/${owner}/${repo}/pull/${pr.number}`;
 
-    // 5. Execute Squash & Merge
-    const mergePayload: Record<string, string> = { merge_method: 'squash' };
-    if (commitTitle) {
-      mergePayload.commit_title = commitTitle;
-    }
-
-    const mergeRes = await fetch(`${repoApiBase}/pulls/${pr.number}/merge`, {
-      method: 'PUT',
-      headers: writeHeaders,
-      body: JSON.stringify(mergePayload),
+    // 5. Execute Squash & Merge (with bounded PR mergeability wait/retry on transient 405/409)
+    const mergeExec = await executePrSquashMergeWithRetry({
+      repoApiBase,
+      repoSlug,
+      baseBranch,
+      prNumber: pr.number,
+      pullRequestUrl,
+      changedFileCount,
+      commitTitle,
+      readHeaders,
+      writeHeaders,
+      options,
     });
-
-    if (mergeRes.status === 405 || mergeRes.status === 409) {
-      const errBody = await mergeRes.text().catch(() => '');
-      const detail = extractGithubApiMessage(errBody) || 'Pull Request is not mergeable or has conflicts.';
-      return {
-        status: 'GIT_CONFLICT',
-        pullRequestNumber: pr.number,
-        pullRequestUrl,
-        changedFileCount,
-        errorMessage: `Merge conflict on PR #${pr.number}: ${detail}`,
-      };
+    if (!mergeExec.ok) {
+      return mergeExec.response;
     }
-
-    if (!mergeRes.ok) {
-      const errBody = await mergeRes.text().catch(() => '');
-      const detail = extractGithubApiMessage(errBody) || mergeRes.statusText;
-      const classified = classifyGitHubError(
-        new Error(`GitHub REST merge PR HTTP error ${mergeRes.status}: ${detail}`),
-        { repo: repoSlug, branch: baseBranch, operation: 'pull_request' }
-      );
-      return {
-        status: 'ERROR',
-        pullRequestNumber: pr.number,
-        pullRequestUrl,
-        changedFileCount,
-        errorMessage: classified.message,
-      };
-    }
-
-    const mergeData = (await mergeRes.json().catch(() => null)) as { sha?: unknown } | null;
-    const mergeCommitOid =
-      typeof mergeData?.sha === 'string' && mergeData.sha.trim() ? mergeData.sha.trim() : undefined;
+    const mergeCommitOid = mergeExec.mergeCommitOid;
 
     // 6. Delete feature branch ref unless explicitly disabled
     const branchDeleted = shouldDeleteBranch
@@ -435,6 +414,7 @@ export async function handleMergeRequest(
       pullRequestUrl,
       changedFileCount,
       branchDeleted,
+      ...(mergeExec.waitAttempts > 0 ? { waitAttempts: mergeExec.waitAttempts } : {}),
     };
   } catch (err: any) {
     const classified = classifyGitHubError(err, { repo: repoSlug, branch: targetBranch });

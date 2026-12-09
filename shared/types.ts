@@ -229,6 +229,7 @@ export interface WorkerMergeResponse {
     | 'VALIDATED'
     | 'PREFLIGHT_FAILED'
     | 'GIT_CONFLICT'
+    | 'MERGE_PENDING'
     | 'NO_CHANGES_NEEDED'
     | 'ERROR';
   mergeMethod?: 'pr_squash' | 'direct_squash';
@@ -238,6 +239,10 @@ export interface WorkerMergeResponse {
   forbiddenFiles?: string[];
   changedFileCount?: number;
   branchDeleted?: boolean;
+  retryable?: boolean;
+  mergeableState?: string;
+  retryAfterMs?: number;
+  waitAttempts?: number;
   errorMessage?: string;
 }
 

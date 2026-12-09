@@ -95,7 +95,7 @@ export function renderHudState({
 
   const statusClasses: Record<string, string> = {
     ERROR: 'error', PREFLIGHT_FAILED: 'error', GIT_CONFLICT: 'error',
-    COMMITTED: 'success', MIXING: 'info', PATCHING: 'info'
+    MERGE_PENDING: 'warn', COMMITTED: 'success', MIXING: 'info', PATCHING: 'info'
   };
   dom.statusBox.className = `hud-status-box ${statusClasses[state.status] || 'idle'}`;
 
