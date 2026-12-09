@@ -370,6 +370,15 @@ export const HUD_STYLES = `
   .hud-deploy-pill.warn { background: #422006; border-color: #d97706; color: #fcd34d; }
   .hud-deploy-pill.error { background: #7f1d1d; border-color: #dc2626; color: #fca5a5; }
   .hud-deploy-msg { font-size: 10.5px; line-height: 1.35; color: #cbd5e1; word-break: break-word; }
+  .hud-ci-checks-slot { display: block; }
+  .hud-ci-checks-toggles { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .hud-ci-prettier-select {
+    padding: 2px 5px; font-size: 10px; font-weight: 600; border-radius: 5px;
+    background: #1e293b; color: #cbd5e1; border: 1px solid #334155; cursor: pointer; outline: none;
+  }
+  .hud-ci-repair-btn {
+    padding: 4px 8px; font-size: 10.5px; align-self: flex-start;
+  }
 ${HUD_REPO_MISMATCH_STYLES}
 `;
 
@@ -391,6 +400,7 @@ export interface HudDomElements {
   updateBannerText: HTMLSpanElement;
   updateBannerBtn: HTMLButtonElement;
   deployMonitorSlot?: HTMLDivElement;
+  ciChecksSlot?: HTMLDivElement;
   inputCombo: HTMLDivElement;
   repoInput: HTMLInputElement;
   repoHistoryBtn: HTMLButtonElement;

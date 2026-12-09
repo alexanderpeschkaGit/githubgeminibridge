@@ -42,6 +42,18 @@ export function clearTargetOidState(state: PatchOidFields): void {
   setStoredValue('target_head_branch', '');
 }
 
+export function setTargetHeadOid(
+  _config: HudConfig,
+  state: PatchOidFields,
+  branch: string,
+  oid: string
+): void {
+  state.targetHeadOid = oid;
+  state.targetHeadBranch = branch;
+  setStoredValue('target_head_oid', oid);
+  setStoredValue('target_head_branch', branch);
+}
+
 /** Advances source/target OIDs after a COMMITTED or NO_CHANGES_NEEDED response. */
 export function applyPatchResponseOids(
   config: HudConfig,
@@ -54,9 +66,6 @@ export function applyPatchResponseOids(
   }
   if (updates.targetHeadOid) {
     const branch = updates.targetHeadBranch || '';
-    state.targetHeadOid = updates.targetHeadOid;
-    state.targetHeadBranch = branch;
-    setStoredValue('target_head_oid', updates.targetHeadOid);
-    setStoredValue('target_head_branch', branch);
+    setTargetHeadOid(config, state, branch, updates.targetHeadOid);
   }
 }

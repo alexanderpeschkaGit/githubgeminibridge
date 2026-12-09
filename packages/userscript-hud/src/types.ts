@@ -1,5 +1,12 @@
 export * from '../../../shared/types';
-import type { GeminiPatchPayload, CommitRequest, LinterError, MixPart, PatchFileContext } from '../../../shared/types';
+import type {
+  CiPrettierMode,
+  GeminiPatchPayload,
+  CommitRequest,
+  LinterError,
+  MixPart,
+  PatchFileContext,
+} from '../../../shared/types';
 
 export interface HudConfig {
   workerUrl: string;
@@ -21,6 +28,10 @@ export interface HudConfig {
   includeRelatedFiles: boolean;
   disableRepomixIgnore: boolean;
   disableRepomixIgnoreCf: boolean;
+  ciRunCheck?: boolean;
+  ciRunTest?: boolean;
+  ciPrettierMode?: CiPrettierMode;
+  ciAutoTriggerOnCommit?: boolean;
 }
 
 export interface HarvestedPatch {

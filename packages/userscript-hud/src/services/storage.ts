@@ -124,6 +124,10 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   includeRelatedFiles: false,
   disableRepomixIgnore: false,
   disableRepomixIgnoreCf: false,
+  ciRunCheck: true,
+  ciRunTest: true,
+  ciPrettierMode: 'off',
+  ciAutoTriggerOnCommit: false,
 };
 
 const RECENT_COMMITS_MIGRATION_KEY = 'recent_commits_opt_in_migration_v1';
@@ -185,6 +189,10 @@ export function loadHudConfig(): HudConfig {
   const includeRelatedFilesStr = getStoredValue('include_related_files', 'false');
   const disableRepomixIgnoreStr = getStoredValue('disable_repomixignore', 'false');
   const disableRepomixIgnoreCfStr = getStoredValue('disable_repomixignore_cf', 'false');
+  const ciRunCheckStr = getStoredValue('ci_run_check', 'true');
+  const ciRunTestStr = getStoredValue('ci_run_test', 'true');
+  const ciPrettierModeStr = getStoredValue('ci_prettier_mode', 'off');
+  const ciAutoTriggerStr = getStoredValue('ci_auto_trigger_on_commit', 'false');
 
   let includePaths: string[] = [];
   if (includePathsStr) {
@@ -220,6 +228,8 @@ export function loadHudConfig(): HudConfig {
   const lastCommitsCount = clampLastCommitsCount(lastCommitsCountStr);
   const includeDiffs = includeDiffsStr !== 'false';
   const includeRelatedFiles = includeRelatedFilesStr === 'true';
+  const ciPrettierMode =
+    ciPrettierModeStr === 'check' || ciPrettierModeStr === 'write' ? ciPrettierModeStr : 'off';
 
   return {
     workerUrl: workerUrl.replace(/\/+$/, ''),
@@ -241,6 +251,10 @@ export function loadHudConfig(): HudConfig {
     includeRelatedFiles,
     disableRepomixIgnore: disableRepomixIgnoreStr === 'true',
     disableRepomixIgnoreCf: disableRepomixIgnoreCfStr === 'true',
+    ciRunCheck: ciRunCheckStr !== 'false',
+    ciRunTest: ciRunTestStr !== 'false',
+    ciPrettierMode,
+    ciAutoTriggerOnCommit: ciAutoTriggerStr === 'true',
   };
 }
 
@@ -312,6 +326,23 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
   }
   if (cfg.disableRepomixIgnoreCf !== undefined) {
     setStoredValue('disable_repomixignore_cf', updated.disableRepomixIgnoreCf ? 'true' : 'false');
+  }
+  if (cfg.ciRunCheck !== undefined) {
+    setStoredValue('ci_run_check', updated.ciRunCheck !== false ? 'true' : 'false');
+  }
+  if (cfg.ciRunTest !== undefined) {
+    setStoredValue('ci_run_test', updated.ciRunTest !== false ? 'true' : 'false');
+  }
+  if (cfg.ciPrettierMode !== undefined) {
+    const mode =
+      updated.ciPrettierMode === 'check' || updated.ciPrettierMode === 'write'
+        ? updated.ciPrettierMode
+        : 'off';
+    updated.ciPrettierMode = mode;
+    setStoredValue('ci_prettier_mode', mode);
+  }
+  if (cfg.ciAutoTriggerOnCommit !== undefined) {
+    setStoredValue('ci_auto_trigger_on_commit', updated.ciAutoTriggerOnCommit ? 'true' : 'false');
   }
 
   return updated;

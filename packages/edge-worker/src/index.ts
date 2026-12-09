@@ -6,7 +6,8 @@ import type {
   WorkerPatchRequest,
   WorkerMergeRequest,
   WorkerHistoryRequest,
-  WorkerReleaseStatusRequest
+  WorkerReleaseStatusRequest,
+  WorkerCiChecksRequest
 } from './types';
 import {
   handleCommitRequest,
@@ -18,6 +19,7 @@ import { handleMixRequest } from './modules/mixer';
 import { handleMergeRequest } from './modules/merger';
 import { handleHistoryRequest } from './modules/history';
 import { handleReleaseStatusRequest } from './modules/releaseStatus';
+import { handleCiChecksRequest } from './modules/ciChecks';
 import { handleGithubWebhookRequest } from './modules/webhookHandler';
 import { executeGraphQL, classifyGitHubError } from './utils/github';
 import { BRIDGE_VERSION } from '../../../shared/version';
@@ -195,6 +197,16 @@ export default {
           BRIDGE_VERSION
         );
         return jsonResponse(releaseResult, releaseResult.status === 'ERROR' ? 400 : 200);
+      }
+
+      // 6e. V2 Configurable GitHub Actions Quality Checks Endpoint
+      if (request.method === 'POST' && path === '/api/ci-checks') {
+        const body = (await request.json().catch(() => {
+          throw new ClientValidationError('Malformed JSON payload');
+        })) as WorkerCiChecksRequest;
+
+        const ciResult = await handleCiChecksRequest(body, githubToken);
+        return jsonResponse(ciResult, ciResult.status === 'ERROR' ? 400 : 200);
       }
 
       // 7. Raw GraphQL Proxy Endpoint

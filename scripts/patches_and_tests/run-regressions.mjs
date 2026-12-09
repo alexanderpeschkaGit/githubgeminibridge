@@ -197,6 +197,11 @@ const LOCAL_SUITES = [
     script: 'test-merge-fallback-and-deploy-monitor.mjs',
     finding: 'Pull request 403 permission hint, safe Contents-only direct squash fallback, POST /api/release-status with public-repo fallback, and self-hosting HUD Deploy Monitor + Target Branch quick-clear',
   },
+  {
+    id: 'ci-checks',
+    script: 'test-ci-checks.mjs',
+    finding: 'Safe zero-eval bridge-checks.yml workflow template, Edge Worker POST /api/ci-checks dispatch/status/log-redaction, HUD CI Checks bar with prettier --write HEAD OID sync, 1-click workflow queueing, and #solve CI failure repair prompt injection',
+  },
 ];
 
 const SMOKE_SUITE = {

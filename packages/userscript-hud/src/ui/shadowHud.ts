@@ -18,6 +18,8 @@ import { HUD_HOST_CSS_TEXT, HUD_STYLES, HUD_SHADOW_STYLES, createHudElement, typ
 import { buildHudDomTree } from './hudDomTree';
 import { initHudUpdateBanner, type HudUpdateBannerHandle } from './updateBanner';
 import { initHudDeployMonitor, type HudDeployMonitorController } from './hudDeployMonitor';
+import { initHudCiChecks, type HudCiChecksController } from './hudCiChecks';
+import { createStablePatchId } from '../services/patchIdentity';
 import { SELF_BRIDGE_REPO_SLUG } from '../services/deployMonitor';
 import {
   checkForScriptUpdate,
@@ -144,6 +146,8 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     console.warn('[Gemini Edge HUD] Failed to initialize deploy monitor:', monitorErr);
   }
 
+  let ciChecks: HudCiChecksController | null = null;
+
   function updateState(partial: Partial<HudState>) {
     Object.assign(state, partial);
     renderState();
@@ -154,6 +158,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     clearPatchOidState(state);
     queueActions.clearSupersededPatches();
     state.continuationQueue = [];
+    ciChecks?.stopPolling();
     updateState({
       status: 'IDLE',
       statusMessage: `🔄 ${reason} Snapshot OID reset — click "Load Repo Mix" before applying patches.`,
@@ -264,12 +269,17 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   });
   dom.closeBtn.onclick = closePanel;
 
+  const resetTargetOidAndCiState = (st: Parameters<typeof clearTargetOidState>[0]) => {
+    clearTargetOidState(st);
+    ciChecks?.stopPolling();
+  };
+
   const refreshRepoHistoryDropdown = bindRepoHistoryDropdown({
     dom,
     config,
     state,
     resetPatchOidState,
-    clearTargetOidState,
+    clearTargetOidState: resetTargetOidAndCiState,
     renderState,
     onRepoConfigChanged: () => {
       repoMismatchGuard?.checkNow();
@@ -281,7 +291,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     config,
     state,
     resetPatchOidState,
-    clearTargetOidState,
+    clearTargetOidState: resetTargetOidAndCiState,
     renderState,
     onRepoConfigChanged: () => {
       repoMismatchGuard?.checkNow();
@@ -321,7 +331,30 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     renderState,
     onApplyPatchCustom,
     onConversationRepoBound,
+    onPatchCommitted: (info) => {
+      ciChecks?.notifyCommitLanded(info);
+    },
   });
+
+  try {
+    ciChecks = initHudCiChecks({
+      dom,
+      config,
+      state,
+      updateState: (partial) => updateState(partial),
+      onQueueWorkflowPatch: (payload) => {
+        queueActions.addHarvestedPatch({
+          id: createStablePatchId('v2_json', payload),
+          mode: 'v2_json',
+          commitMessage: payload.commitMessage,
+          payload,
+          timestamp: new Date().toLocaleTimeString(),
+        });
+      },
+    });
+  } catch (ciErr) {
+    console.warn('[Gemini Edge HUD] Failed to initialize CI checks monitor:', ciErr);
+  }
 
   try {
     repoMismatchGuard = initHudRepoMismatchGuard({

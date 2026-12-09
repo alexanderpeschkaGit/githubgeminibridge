@@ -31,6 +31,7 @@ export interface HudApplyPatchDeps {
   updateState: (partial: Partial<HudState>) => void;
   onApplyPatchCustom?: (patch: HarvestedPatch) => Promise<boolean>;
   onConversationRepoBound?: () => void;
+  onPatchCommitted?: (info: { branch: string; newHeadOid?: string }) => void;
 }
 
 async function ensureSourceHeadOid(
@@ -62,7 +63,7 @@ async function ensureSourceHeadOid(
 /** Applies one harvested patch through the worker, including OID recovery and self-healing. */
 export async function applyHudPatch(
   patch: HarvestedPatch,
-  { config, state, openPanel, updateState, onApplyPatchCustom, onConversationRepoBound }: HudApplyPatchDeps
+  { config, state, openPanel, updateState, onApplyPatchCustom, onConversationRepoBound, onPatchCommitted }: HudApplyPatchDeps
 ): Promise<boolean> {
   if (onApplyPatchCustom) return onApplyPatchCustom(patch);
 
@@ -121,6 +122,7 @@ export async function applyHudPatch(
           repairPromptInserted: false,
           nextBatchPromptInserted: false,
         });
+        onPatchCommitted?.({ branch: branchLabel, newHeadOid: res.newHeadOid });
         return true;
       }
 
@@ -334,14 +336,17 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
           lastErrors: [],
           lastFileContexts: [],
           lastRepairMeta: undefined,
-          retryCount: 0,
-          repairPromptInserted: false,
-          nextBatchPromptInserted: false,
-        });
-        return true;
+        retryCount: 0,
+        repairPromptInserted: false,
+        nextBatchPromptInserted: false,
+      });
+      if (workerRes.status === 'COMMITTED') {
+        deps.onPatchCommitted?.({ branch: branchLabel, newHeadOid: workerRes.newHeadOid });
       }
+      return true;
+    }
 
-      deps.updateState({
+    deps.updateState({
         status: 'ERROR',
         statusMessage: workerRes
           ? `❌ Dry-run could not be validated: Unexpected worker response status: "${workerRes.status}"`
@@ -384,6 +389,9 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         repairPromptInserted: false,
         nextBatchPromptInserted: false,
       });
+      if (workerRes.status === 'COMMITTED') {
+        deps.onPatchCommitted?.({ branch: branchLabel, newHeadOid: workerRes.newHeadOid });
+      }
       return true;
     }
 

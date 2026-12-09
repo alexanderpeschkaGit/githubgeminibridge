@@ -232,6 +232,7 @@ export function buildHudDomTree(config: HudConfig, state: HudState): HudDomEleme
     updateBannerText: shell.updateBannerText,
     updateBannerBtn: shell.updateBannerBtn,
     deployMonitorSlot: shell.deployMonitorSlot,
+    ciChecksSlot: shell.ciChecksSlot,
     closeBtn: shell.closeBtn,
     ...form,
     ...controls,

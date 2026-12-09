@@ -99,9 +99,12 @@ export function buildHudHostShellSection(config: HudConfig) {
   deployMonitorSlot.style.display = 'none';
   body.appendChild(deployMonitorSlot);
 
+  const ciChecksSlot = createHudElement('div', 'hud-ci-checks-slot');
+  body.appendChild(ciChecksSlot);
+
   return {
     host, shadowRoot, trigger, triggerDot, triggerUpdateGlyph, triggerBadge, panel, header, title,
-    updateCheckBtn, updateBanner, updateBannerText, updateBannerBtn, deployMonitorSlot, closeBtn, body, initialFullRepo,
+    updateCheckBtn, updateBanner, updateBannerText, updateBannerBtn, deployMonitorSlot, ciChecksSlot, closeBtn, body, initialFullRepo,
   };
 }
 

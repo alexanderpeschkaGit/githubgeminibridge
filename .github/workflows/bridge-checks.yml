@@ -1,0 +1,103 @@
+name: Bridge Quality Checks (Check, Test & Prettier)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_check:
+        description: 'Run check / typecheck / lint from package.json'
+        required: false
+        default: true
+        type: boolean
+      run_test:
+        description: 'Run unit / regression tests (npm test)'
+        required: false
+        default: true
+        type: boolean
+      prettier_mode:
+        description: 'Prettier mode (off, check, or write)'
+        required: false
+        default: 'off'
+        type: choice
+        options:
+          - 'off'
+          - 'check'
+          - 'write'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bridge-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-checks:
+    name: Configurable Quality Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci || npm install --no-package-lock
+          elif [ -f package.json ]; then
+            npm install --no-package-lock
+          fi
+
+      - name: Run Check / Typecheck
+        if: ${{ inputs.run_check != false && inputs.run_check != 'false' }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { execFileSync } = require("child_process");
+            if (!fs.existsSync("package.json")) process.exit(0);
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const scripts = (pkg && pkg.scripts) || {};
+            const chosen = ["check", "typecheck", "lint"].find((n) => typeof scripts[n] === "string" && scripts[n].trim());
+            if (!chosen) process.exit(0);
+            execFileSync("npm", ["run", chosen], { stdio: "inherit" });
+          '
+
+      - name: Run Tests
+        if: ${{ inputs.run_test != false && inputs.run_test != 'false' }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { execFileSync } = require("child_process");
+            if (!fs.existsSync("package.json")) process.exit(0);
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const scripts = (pkg && pkg.scripts) || {};
+            if (typeof scripts.test !== "string" || !scripts.test.trim()) process.exit(0);
+            execFileSync("npm", ["test"], { stdio: "inherit" });
+          '
+
+      - name: Run Prettier (Check)
+        if: ${{ inputs.prettier_mode == 'check' }}
+        run: npx --yes prettier --check .
+
+      - name: Run Prettier (Write & Commit)
+        if: ${{ inputs.prettier_mode == 'write' }}
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+        run: |
+          npx --yes prettier --write .
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -u
+            git commit -m "style: auto-format with prettier [skip ci] [no-bump]"
+            git pull --rebase --autostash origin "$TARGET_BRANCH"
+            git push origin "HEAD:$TARGET_BRANCH"
+          fi

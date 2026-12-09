@@ -279,6 +279,40 @@ export interface WorkerReleaseStatusResponse {
 }
 
 // ==========================================
+// 3e. CONFIGURABLE CI CHECKS (/api/ci-checks)
+// ==========================================
+export type CiPrettierMode = 'off' | 'check' | 'write';
+
+export interface CiCheckSelection {
+  runCheck: boolean;
+  runTest: boolean;
+  prettierMode: CiPrettierMode;
+}
+
+export interface WorkerCiChecksRequest {
+  action: 'status' | 'dispatch';
+  repo: string;
+  branch?: string;            // Default: 'main'
+  workflowFile?: string;      // Default: 'bridge-checks.yml' (or 'auto' on status)
+  headSha?: string;           // Optional 7..40-char commit SHA to correlate run
+  checks?: Partial<CiCheckSelection>;
+  includeFailureLogs?: boolean; // When true on failed run, extracts sanitized log tail
+}
+
+export interface WorkerCiChecksResponse {
+  status: 'OK' | 'DISPATCHED' | 'ERROR';
+  actionsAccess?: 'ok' | 'public_fallback' | 'unavailable';
+  dispatched?: boolean;
+  workflowFile?: string;
+  branch?: string;
+  latestBranchHeadOid?: string;
+  run?: WorkflowRunSummary | null;
+  failedStepName?: string;
+  failureLogExcerpt?: string;
+  errorMessage?: string;
+}
+
+// ==========================================
 // 3c. APPLY HISTORY UNDO / REDO (/api/history)
 // ==========================================
 export type WorkerHistoryDirection = 'undo' | 'redo';

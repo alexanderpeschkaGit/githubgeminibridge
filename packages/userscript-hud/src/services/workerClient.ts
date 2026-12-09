@@ -10,6 +10,8 @@ import type {
   WorkerHistoryResponse,
   WorkerReleaseStatusRequest,
   WorkerReleaseStatusResponse,
+  WorkerCiChecksRequest,
+  WorkerCiChecksResponse,
   CommitRequest,
 } from '../types';
 import { getPlatformMixLimits } from '../types';
@@ -259,6 +261,19 @@ export async function requestReleaseStatus(
     ...(req?.includePublishedScript !== undefined ? { includePublishedScript: req.includePublishedScript } : {}),
   };
   return gmRequestJson<WorkerReleaseStatusResponse>(url, 'POST', cfg.workerSecret, payload);
+}
+
+export async function requestCiChecks(
+  cfg: HudConfig,
+  req: Omit<WorkerCiChecksRequest, 'repo'> & { repo?: string }
+): Promise<WorkerCiChecksResponse> {
+  const url = `${cfg.workerUrl}/api/ci-checks`;
+  const payload: WorkerCiChecksRequest = {
+    ...req,
+    repo: formatFullRepoName(req.repo || cfg.repo, cfg.owner),
+    ...(req.branch ? { branch: req.branch.trim() } : {}),
+  };
+  return gmRequestJson<WorkerCiChecksResponse>(url, 'POST', cfg.workerSecret, payload);
 }
 
 const OID_REGEX = /^[0-9a-f]{40}$/i;
