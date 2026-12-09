@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.5.0
+// @version      3.5.1
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -984,9 +984,29 @@
     "foo/bar"
   ]);
   var REJECTED_CONVO_SEGMENTS = /* @__PURE__ */ new Set(["new", "new_chat", "create"]);
-  var EXCLUDED_TAG_NAMES = /* @__PURE__ */ new Set(["NAV", "ASIDE", "SCRIPT", "STYLE", "NOSCRIPT"]);
-  var CONVERSATION_CONTAINER_SELECTOR = [
-    "main",
+  var EXCLUDED_TAG_NAMES = /* @__PURE__ */ new Set([
+    "NAV",
+    "ASIDE",
+    "SCRIPT",
+    "STYLE",
+    "NOSCRIPT",
+    "PRE",
+    "CODE-BLOCK",
+    "MS-CODE-BLOCK",
+    "TEXTAREA",
+    "INPUT",
+    "SVG",
+    "CANVAS",
+    "IFRAME",
+    "MS-CODE-EDITOR",
+    "MS-FILE-VIEWER",
+    "MS-DIFF-VIEWER",
+    "MS-FILE-TREE",
+    "MS-APP-PREVIEW",
+    "MS-CONSOLE-PANEL"
+  ]);
+  var EXCLUDED_CLASS_NAMES = /* @__PURE__ */ new Set(["monaco-editor", "cm-editor", "code-block", "code-container"]);
+  var SPECIFIC_CONVERSATION_SELECTOR = [
     "chat-window",
     "infinite-scroller",
     "user-query",
@@ -1000,6 +1020,7 @@
     ".turn-content",
     "ms-system-instructions"
   ].join(", ");
+  var FALLBACK_CONVERSATION_SELECTOR = "main";
   function normalizeCandidateSlug(raw) {
     const cleaned = sanitizeRepo(raw || "").replace(/[.,;:!?)\]>'"`]+$/, "");
     const parts = cleaned.split("/");
@@ -1098,8 +1119,32 @@
     }
     if (SOURCE_RANK[source] > SOURCE_RANK[cur.source]) cur.source = source;
   }
+  function stripFencedCodeBlocks(raw) {
+    if (!raw) return "";
+    return raw.replace(/(?:^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n(?:[\s\S]*?\n)?[ \t]*\1[ \t]*(?=\n|$)/g, "\n").replace(/(?:^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*$/, "\n");
+  }
+  function collectKnownRepoSet(knownOwner, repoHistory) {
+    const knownOwners = /* @__PURE__ */ new Set();
+    const knownFullRepos = /* @__PURE__ */ new Map();
+    const bareCandidates = /* @__PURE__ */ new Map();
+    const primaryOwner = (knownOwner || "").trim().toLowerCase();
+    if (primaryOwner) knownOwners.add(primaryOwner);
+    for (const entry of repoHistory || []) {
+      const full = normalizeCandidateSlug(formatFullRepoName(entry.repo, entry.owner));
+      if (!full) continue;
+      const [o, r] = full.split("/");
+      knownOwners.add(o.toLowerCase());
+      knownFullRepos.set(full.toLowerCase(), full);
+      if (r.length >= MIN_BARE_REPO_LEN) {
+        const k = r.toLowerCase();
+        bareCandidates.set(k, (bareCandidates.get(k) || /* @__PURE__ */ new Set()).add(full));
+      }
+    }
+    return { primaryOwner, knownOwners, knownFullRepos, bareCandidates };
+  }
   function extractRepoCandidatesFromText(text, options) {
-    if (!text) return [];
+    const scanText = stripFencedCodeBlocks(text);
+    if (!scanText.trim()) return [];
     const buckets = /* @__PURE__ */ new Map();
     const claimed = [];
     const recordMatch = (rawSlug, idx, fullMatch, source, weight, target, resolve) => {
@@ -1118,27 +1163,16 @@
       new RegExp(`\\brepository\\s+["'\`]${SLUG_RE}["'\`]`, "gi"),
       new RegExp(`\\[RepoMix\\s+Continuation:[^\\]]*\\bfor\\s+${SLUG_RE}`, "gi"),
       new RegExp(`(?:^|[\\s(*_>-])(?:Repository|Repo)\\*{0,2}\\s*:\\s*\\*{0,2}["'\`]?${SLUG_RE}["'\`]?`, "gim"),
+      new RegExp(`<repository\\b[^>]*\\brepo=["']${SLUG_RE}["'][^>]*>`, "gi"),
       new RegExp(`<repository_summary\\b[^>]*\\brepo=["']${SLUG_RE}["'][^>]*>`, "gi")
     ];
     for (const re of tier2Regexes) {
-      for (let m = re.exec(text); m !== null; m = re.exec(text)) recordMatch(m[1], m.index, m[0], "bridge_signature", 10, buckets);
+      for (let m = re.exec(scanText); m !== null; m = re.exec(scanText)) recordMatch(m[1], m.index, m[0], "bridge_signature", 10, buckets);
     }
-    const knownOwners = /* @__PURE__ */ new Set();
-    const knownFullRepos = /* @__PURE__ */ new Map();
-    const bareCandidates = /* @__PURE__ */ new Map();
-    const primaryOwner = (options?.knownOwner || "").trim().toLowerCase();
-    if (primaryOwner) knownOwners.add(primaryOwner);
-    for (const entry of options?.repoHistory || []) {
-      const full = normalizeCandidateSlug(formatFullRepoName(entry.repo, entry.owner));
-      if (!full) continue;
-      const [o, r] = full.split("/");
-      knownOwners.add(o.toLowerCase());
-      knownFullRepos.set(full.toLowerCase(), full);
-      if (r.length >= MIN_BARE_REPO_LEN) {
-        const k = r.toLowerCase();
-        bareCandidates.set(k, (bareCandidates.get(k) || /* @__PURE__ */ new Set()).add(full));
-      }
-    }
+    const { primaryOwner, knownOwners, knownFullRepos, bareCandidates } = collectKnownRepoSet(
+      options?.knownOwner,
+      options?.repoHistory
+    );
     const ghUrlRegex = new RegExp(`(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/${SLUG_RE}(?=$|[\\s/?#"'\\x60),.;:\\]>])`, "gi");
     if (knownOwners.size > 0 || knownFullRepos.size > 0) {
       const resolveKnown = (slug) => {
@@ -1148,14 +1182,14 @@
       };
       const bareOwnerRepoRe = new RegExp(`(?<![A-Za-z0-9._/-])${SLUG_RE}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_-])`, "gi");
       for (const re of [new RegExp(ghUrlRegex.source, "gi"), bareOwnerRepoRe]) {
-        for (let m = re.exec(text); m !== null; m = re.exec(text)) recordMatch(m[1], m.index, m[0], "known_repo_mention", 6, buckets, resolveKnown);
+        for (let m = re.exec(scanText); m !== null; m = re.exec(scanText)) recordMatch(m[1], m.index, m[0], "known_repo_mention", 6, buckets, resolveKnown);
       }
       for (const [bareLower, fullSet] of bareCandidates.entries()) {
         const resolved = fullSet.size === 1 ? Array.from(fullSet)[0] : primaryOwner ? Array.from(fullSet).find((f) => f.toLowerCase().startsWith(`${primaryOwner}/`)) || "" : "";
         if (!resolved) continue;
         const escaped = bareLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const bareRe = new RegExp(`(?<![A-Za-z0-9._/-])${escaped}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_-])`, "gi");
-        for (let m = bareRe.exec(text); m !== null; m = bareRe.exec(text)) {
+        for (let m = bareRe.exec(scanText); m !== null; m = bareRe.exec(scanText)) {
           const start = m.index;
           const end = start + m[0].length;
           if (overlapsSpan(claimed, start, end)) continue;
@@ -1166,7 +1200,7 @@
     }
     if (buckets.size === 0) {
       const urlBuckets = /* @__PURE__ */ new Map();
-      for (let m = ghUrlRegex.exec(text); m !== null; m = ghUrlRegex.exec(text)) {
+      for (let m = ghUrlRegex.exec(scanText); m !== null; m = ghUrlRegex.exec(scanText)) {
         const slug = normalizeCandidateSlug(m[1]);
         if (!slug) continue;
         const start = m.index + m[0].indexOf(m[1]);
@@ -1187,8 +1221,13 @@
     const el = node;
     if (el.id === "gemini-edge-hud-root") return true;
     if (typeof el.tagName === "string" && EXCLUDED_TAG_NAMES.has(el.tagName.toUpperCase())) return true;
+    const classStr = `${typeof el.className === "string" ? el.className : ""} ${typeof el.getAttribute === "function" ? el.getAttribute("class") || "" : ""}`.trim();
+    if (classStr && classStr.split(/\s+/).some((cls) => EXCLUDED_CLASS_NAMES.has(cls.toLowerCase()))) return true;
     if (typeof el.getAttribute === "function") {
-      if ((el.getAttribute("role") || "").trim().toLowerCase() === "navigation") return true;
+      const role = (el.getAttribute("role") || "").trim().toLowerCase();
+      if (role === "navigation" || role === "code" || role === "textbox") return true;
+      const contentEditable = (el.getAttribute("contenteditable") || "").trim().toLowerCase();
+      if (contentEditable === "true" || contentEditable === "plaintext-only") return true;
       if ((el.getAttribute("aria-label") || "").toLowerCase().includes("sidebar")) return true;
     }
     return false;
@@ -1232,13 +1271,19 @@
     if (!searchRoot) return "";
     const chunks = [];
     const state = { len: 0, max: safeMax };
-    const matched = typeof searchRoot.querySelectorAll === "function" ? Array.from(searchRoot.querySelectorAll(CONVERSATION_CONTAINER_SELECTOR)) : [];
-    const valid = matched.filter((el) => {
+    const filterValid = (nodes) => nodes.filter((el) => {
       for (let cur = el; cur; cur = cur === searchRoot ? null : cur.parentNode) {
         if (isExcludedElement(cur)) return false;
       }
       return true;
     });
+    let valid = [];
+    if (typeof searchRoot.querySelectorAll === "function") {
+      valid = filterValid(Array.from(searchRoot.querySelectorAll(SPECIFIC_CONVERSATION_SELECTOR)));
+      if (valid.length === 0) {
+        valid = filterValid(Array.from(searchRoot.querySelectorAll(FALLBACK_CONVERSATION_SELECTOR)));
+      }
+    }
     if (valid.length > 0) {
       const validSet = new Set(valid);
       for (const container of valid) {
@@ -1265,7 +1310,21 @@
     const maxChars = options?.maxChars ?? DEFAULT_MAX_DOM_CHARS;
     const text = options?.text !== void 0 ? options.text.slice(0, maxChars) : collectConversationTextFromDom(options?.domRoot, maxChars);
     if (!text.trim()) return null;
-    return extractRepoCandidatesFromText(text, { knownOwner: config.owner, repoHistory: options?.repoHistory ?? loadRepoHistory() })[0] ?? null;
+    const repoHistory = options?.repoHistory ?? loadRepoHistory();
+    const candidates = extractRepoCandidatesFromText(text, { knownOwner: config.owner, repoHistory });
+    if (candidates.length === 0) return null;
+    const top = candidates[0];
+    const hudRepo = formatFullRepoName(config.repo, config.owner);
+    if (hudRepo && !reposMatch(top.repo, hudRepo)) {
+      const { knownOwners, knownFullRepos } = collectKnownRepoSet(config.owner, repoHistory);
+      const topOwner = top.repo.split("/")[0]?.toLowerCase() || "";
+      const isKnownTop = knownOwners.has(topOwner) || knownFullRepos.has(top.repo.toLowerCase());
+      const hudCandidate = candidates.find(
+        (c) => reposMatch(c.repo, hudRepo) && (c.source === "bridge_signature" || c.source === "known_repo_mention")
+      );
+      if (!isKnownTop && hudCandidate) return hudCandidate;
+    }
+    return top;
   }
   function evaluateRepoMismatch(config, options) {
     const convoKey = extractStableConversationKey(options?.href);
@@ -1347,6 +1406,15 @@
     padding: 7px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer;
   }
   .hud-mismatch-dismiss-btn:hover { background: rgba(30, 41, 59, 0.95); color: #ffffff; }
+  .hud-mismatch-bind-btn {
+    flex: 0 0 auto; background: rgba(6, 78, 59, 0.82); color: #a7f3d0;
+    border: 1px solid rgba(16, 185, 129, 0.55); border-radius: 8px;
+    padding: 7px 11px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .hud-mismatch-bind-btn:hover {
+    background: rgba(5, 150, 105, 0.92); color: #ffffff; border-color: #34d399;
+  }
   .hud-mismatch-banner {
     display: none; align-items: center; justify-content: space-between; gap: 8px;
     padding: 8px 10px; border-radius: 8px; font-size: 11px; line-height: 1.35;
@@ -1449,9 +1517,12 @@
     const actions = createEl("div", "hud-mismatch-actions");
     const switchBtn = createEl("button", "hud-mismatch-switch-btn", "\u{1F504} Switch HUD");
     switchBtn.type = "button";
+    const bindBtn = createEl("button", "hud-mismatch-bind-btn", "\u{1F4CC} Always use here");
+    bindBtn.type = "button";
     const dismissBtn = createEl("button", "hud-mismatch-dismiss-btn", "\u2713 Keep Current (Dismiss)");
     dismissBtn.type = "button";
     actions.appendChild(switchBtn);
+    actions.appendChild(bindBtn);
     actions.appendChild(dismissBtn);
     popup.appendChild(header);
     popup.appendChild(grid);
@@ -1497,6 +1568,13 @@
       sourceHint.textContent = formatDetectionSource(result.detected.source);
       switchBtn.textContent = `\u{1F504} Switch HUD to ${detectedRepo}`;
       dismissBtn.textContent = `\u2713 Keep ${hudRepo} (Dismiss)`;
+      if (result.convoKey) {
+        bindBtn.style.display = "";
+        bindBtn.textContent = `\u{1F4CC} Always use ${hudRepo} here`;
+        bindBtn.title = `Bind ${hudRepo} to this conversation/app so this warning clears permanently`;
+      } else {
+        bindBtn.style.display = "none";
+      }
       bannerText.textContent = `\u26A0\uFE0F Repo mismatch: this chat uses ${detectedRepo}, HUD targets ${hudRepo} (non-blocking).`;
       bannerSwitchBtn.textContent = "\u{1F504} Switch";
       bannerSwitchBtn.title = `Switch HUD repository to ${detectedRepo}`;
@@ -1530,8 +1608,15 @@
       onSwitchRepo(targetRepo);
       checkNow();
     };
+    const bindCurrentRepoHere = () => {
+      if (!activeResult?.convoKey) return;
+      recordConversationRepo(config.repo, config.owner, activeResult.convoKey);
+      dismissedTupleKey = "";
+      checkNow();
+    };
     switchBtn.onclick = triggerSwitch;
     bannerSwitchBtn.onclick = triggerSwitch;
+    bindBtn.onclick = bindCurrentRepoHere;
     dismissBtn.onclick = dismissCurrent;
     closeBtn.onclick = dismissCurrent;
     const destroy = () => {
