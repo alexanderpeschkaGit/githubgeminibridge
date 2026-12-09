@@ -24,6 +24,7 @@ export interface HudQueueActionsDeps {
   updateState: (partial: Partial<HudState>) => void;
   renderState: () => void;
   onApplyPatchCustom?: (patch: HarvestedPatch) => Promise<boolean>;
+  onConversationRepoBound?: () => void;
 }
 
 export interface HudQueueActionsController {
@@ -35,7 +36,7 @@ export interface HudQueueActionsController {
 }
 
 export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsController {
-  const { dom, config, state, openPanel, updateState, renderState, onApplyPatchCustom } = deps;
+  const { dom, config, state, openPanel, updateState, renderState, onApplyPatchCustom, onConversationRepoBound } = deps;
   let supersededPatchIds = new Set<string>();
 
   const handleApplyPatch = (patch: HarvestedPatch): Promise<boolean> =>
@@ -45,6 +46,7 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
       openPanel,
       updateState: (partial) => updateState(partial),
       onApplyPatchCustom,
+      onConversationRepoBound,
     });
 
   const handleCheckPatch = async (patch: HarvestedPatch): Promise<boolean> => {
@@ -111,6 +113,7 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
       updateState: (partial) => updateState(partial),
       dryRun: false,
       isFocused: false,
+      onConversationRepoBound,
     });
   };
 

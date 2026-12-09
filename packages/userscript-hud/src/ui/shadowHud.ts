@@ -3,7 +3,9 @@ import type {
   HarvestedPatch,
 } from '../types';
 import {
+  formatFullRepoName,
   loadHudConfig,
+  saveHudConfig,
 } from '../services/storage';
 import { getRunningScriptVersion } from '../services/runtimeInfo';
 import {
@@ -30,8 +32,12 @@ import { bindRepoHistoryDropdown } from './hudRepoHistoryDropdown';
 import { renderHudState } from './hudRender';
 import { bindMixAction } from './hudMixAction';
 import { bindHudQueueActions } from './hudQueueActions';
-import { bindHudTriggerDrag } from './hudTriggerDrag';
+import { bindHudTriggerDrag, positionPanelRelativeToTrigger } from './hudTriggerDrag';
 import { bindHudPanelDrag, savePanelPosition, syncPanelPosition } from './hudPanelDrag';
+import {
+  initHudRepoMismatchGuard,
+  type HudRepoMismatchGuardHandle,
+} from './hudRepoMismatchPopup';
 
 export {
   HUD_STYLES,
@@ -51,6 +57,7 @@ export interface ShadowHudController {
   addHarvestedPatch: (patch: HarvestedPatch) => void;
   ensureMounted?: () => boolean;
   getHostElement?: () => HTMLDivElement;
+  checkRepoMismatch?: () => void;
 }
 
 let activePanelEscapeHandler: ((event: Event) => void) | null = null;
@@ -195,19 +202,29 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     }
   };
 
+  let repoMismatchGuard: HudRepoMismatchGuardHandle | null = null;
+
   const openPanel = () => {
+    const wasOpen = dom.panel.classList.contains('open');
     dom.panel.classList.add('open');
     dom.trigger.classList.add('expanded');
     dom.trigger.setAttribute('aria-hidden', 'true');
     dom.trigger.setAttribute('aria-expanded', 'true');
-    syncPanelPosition(dom.trigger, dom.panel);
     triggerDeployCheckIfVisible();
+    repoMismatchGuard?.checkNow();
+    if (!wasOpen) {
+      savePanelPosition(null);
+      positionPanelRelativeToTrigger(dom.trigger, dom.panel);
+    } else {
+      syncPanelPosition(dom.trigger, dom.panel);
+    }
   };
   const closePanel = () => {
     dom.panel.classList.remove('open');
     dom.trigger.classList.remove('expanded');
     dom.trigger.setAttribute('aria-hidden', 'false');
     dom.trigger.setAttribute('aria-expanded', 'false');
+    savePanelPosition(null);
   };
 
   if (activePanelEscapeHandler && typeof document.removeEventListener === 'function') {
@@ -254,6 +271,9 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     resetPatchOidState,
     clearTargetOidState,
     renderState,
+    onRepoConfigChanged: () => {
+      repoMismatchGuard?.checkNow();
+    },
   });
 
   bindHudConfigInputs({
@@ -263,6 +283,9 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     resetPatchOidState,
     clearTargetOidState,
     renderState,
+    onRepoConfigChanged: () => {
+      repoMismatchGuard?.checkNow();
+    },
   });
 
   setRepoHistorySelectRefresher(refreshRepoHistoryDropdown);
@@ -271,6 +294,10 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   dom.ownerInput?.addEventListener?.('input', () => triggerDeployCheckIfVisible());
   dom.secretInput?.addEventListener?.('input', () => triggerDeployCheckIfVisible());
   dom.secretInput?.addEventListener?.('change', () => triggerDeployCheckIfVisible());
+
+  const onConversationRepoBound = () => {
+    repoMismatchGuard?.checkNow();
+  };
 
   bindMixAction({
     dom,
@@ -282,6 +309,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
         deployMonitor?.startTracking({ mergeCommitOid, expectedBump: bump });
       }
     },
+    onConversationRepoBound,
   });
 
   const queueActions = bindHudQueueActions({
@@ -292,7 +320,37 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     updateState: (partial) => updateState(partial),
     renderState,
     onApplyPatchCustom,
+    onConversationRepoBound,
   });
+
+  try {
+    repoMismatchGuard = initHudRepoMismatchGuard({
+      dom,
+      config,
+      onSwitchRepo: (detectedRepo) => {
+        const slashIdx = detectedRepo.indexOf('/');
+        const nextOwner = slashIdx > 0 ? detectedRepo.slice(0, slashIdx) : config.owner;
+        const nextRepo = formatFullRepoName(detectedRepo, nextOwner);
+        if (!nextRepo) return;
+        config.owner = nextOwner;
+        config.repo = nextRepo;
+        dom.ownerInput.value = config.owner;
+        dom.repoInput.value = config.repo;
+        const tip = `Repository: ${config.repo}`;
+        dom.repoInput.title = tip;
+        dom.inputCombo.title = tip;
+        const baseTitle = `Gemini Edge HUD (${config.repo}${config.branch ? ` @ ${config.branch}` : ''})`;
+        const waiting = dom.trigger.getAttribute?.('data-update-version')?.trim() || '';
+        dom.trigger.title = waiting ? `${baseTitle} — ⬆ Update v${waiting} available` : baseTitle;
+        saveHudConfig({ owner: config.owner, repo: config.repo });
+        resetPatchOidState(`Switched to "${config.repo}".`);
+        refreshRepoHistoryDropdown();
+        renderState();
+      },
+    });
+  } catch (mismatchErr) {
+    console.warn('[Gemini Edge HUD] Failed to initialize repo mismatch guard:', mismatchErr);
+  }
 
   const controller: ShadowHudController = {
     getState: () => ({ ...state }),
@@ -306,6 +364,9 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     ensureMounted,
     getHostElement: () => dom.host,
     addHarvestedPatch: queueActions.addHarvestedPatch,
+    checkRepoMismatch: () => {
+      repoMismatchGuard?.checkNow();
+    },
   };
 
   renderState();

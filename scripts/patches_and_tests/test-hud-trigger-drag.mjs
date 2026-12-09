@@ -940,7 +940,72 @@ console.log('PASS: clampTriggerPosition enforces viewport margins and handles na
   assert.equal(trigger.getAttribute('aria-hidden'), 'false', 'closing panel sets aria-hidden="false" on trigger');
   assert.equal(trigger.getAttribute('aria-expanded'), 'false', 'closing panel sets aria-expanded="false" on trigger');
 
-  console.log('PASS: mountShadowHud hides expanded trigger, minimizes via header click, syncs ARIA, and handles layered Escape close');
+  // 6.2: Pre-seeded stale hud_panel_pos is cleared on open from closed and anchors at trigger
+  panel._mockRect = { left: 824, top: 72, width: 440, height: 480 };
+  savePanelPosition({ left: 120, top: 260 });
+  assert.deepEqual(loadPanelPosition(), { left: 120, top: 260 }, 'pre-seeded hud_panel_pos stored');
+  controller.openPanel();
+  assert.equal(loadPanelPosition(), null, 'opening from closed clears stale hud_panel_pos');
+  assert.equal(panel.style.left, `${1228 + 36 - 440}px`, 'openPanel anchors horizontally at trigger corner');
+  assert.equal(panel.style.top, '72px', 'openPanel anchors vertically at trigger top');
+
+  // 6.3: Dragging open panel persists across ensureMounted() and redundant openPanel(), then closePanel() clears it
+  const dragOpenDown = new FakeEvent('pointerdown', { pointerId: 90, clientX: 900, clientY: 90 });
+  dragOpenDown.target = title;
+  header.dispatchEvent(dragOpenDown);
+  header.dispatchEvent(new FakeEvent('pointermove', { pointerId: 90, clientX: 500, clientY: 210 }));
+  header.dispatchEvent(new FakeEvent('pointerup', { pointerId: 90, clientX: 500, clientY: 210 }));
+  const draggedPos = loadPanelPosition();
+  assert.ok(draggedPos !== null, 'dragging open panel stores temporary hud_panel_pos');
+  assert.equal(panel.style.left, `${draggedPos.left}px`);
+  assert.equal(panel.style.top, `${draggedPos.top}px`);
+
+  // SPA ensureMounted() and already-open openPanel() keep dragged position without jumping back
+  controller.ensureMounted();
+  assert.equal(panel.style.left, `${draggedPos.left}px`, 'ensureMounted preserves in-session dragged panel left');
+  assert.equal(panel.style.top, `${draggedPos.top}px`, 'ensureMounted preserves in-session dragged panel top');
+  controller.openPanel();
+  assert.equal(panel.style.left, `${draggedPos.left}px`, 'calling openPanel while already open preserves dragged left');
+  assert.equal(panel.style.top, `${draggedPos.top}px`, 'calling openPanel while already open preserves dragged top');
+
+  // Closing clears temporary offset so reopening anchors at the minimised trigger
+  controller.closePanel();
+  assert.equal(loadPanelPosition(), null, 'closePanel clears temporary hud_panel_pos');
+  controller.openPanel();
+  assert.equal(panel.style.left, `${1228 + 36 - 440}px`, 'reopening after closePanel anchors at minimised trigger');
+  assert.equal(panel.style.top, '72px', 'reopening after closePanel restores trigger top anchor');
+  controller.closePanel();
+
+  // 6.4: positionPanelRelativeToTrigger prefers untransformed offsetWidth/offsetHeight over scaled getBoundingClientRect()
+  const scaledTrigger = new FakeElement('div');
+  scaledTrigger._mockRect = { left: 1200, top: 700, width: 36, height: 36 };
+  const scaledPanel = new FakeElement('div');
+  // Simulate scale(0.97) animation reporting shrunk rect while layout offsetWidth/offsetHeight remain 440x480
+  scaledPanel._mockRect = { left: 0, top: 0, width: 426.8, height: 465.6 };
+  scaledPanel.offsetWidth = 440;
+  scaledPanel.offsetHeight = 480;
+  positionPanelRelativeToTrigger(scaledTrigger, scaledPanel);
+  assert.equal(
+    scaledPanel.style.left,
+    `${1200 + 36 - 440}px`,
+    'positionPanelRelativeToTrigger uses untransformed offsetWidth instead of scaled getBoundingClientRect().width'
+  );
+  assert.equal(
+    scaledPanel.style.top,
+    `${700 + 36 - 480}px`,
+    'positionPanelRelativeToTrigger uses untransformed offsetHeight instead of scaled getBoundingClientRect().height'
+  );
+  assert.match(
+    HUD_STYLES,
+    /\.hud-trigger\.expanded\s*\{[^}]*transform:\s*none;/,
+    '.hud-trigger.expanded resets hover transform so trigger anchor rect is unshifted'
+  );
+  assert.ok(
+    HUD_STYLES.indexOf('.hud-trigger.expanded {') > HUD_STYLES.indexOf('.hud-trigger:hover {'),
+    '.hud-trigger.expanded must appear after .hud-trigger:hover so transform: none wins the CSS cascade'
+  );
+
+  console.log('PASS: mountShadowHud hides expanded trigger, anchors at trigger on open, preserves in-session drag, prefers offsetWidth/Height, and handles Escape close');
 }
 
 // ============================================================================

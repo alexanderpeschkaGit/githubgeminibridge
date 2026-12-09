@@ -11,6 +11,7 @@ import { removeHarvestedPatch, partitionQueueForHolisticCheck } from '../service
 import { resolvePatchPaths } from '../services/patchPaths';
 import { formatWrongRepoWarning } from '../services/preflightDiagnostics';
 import { recordFromConfig } from '../services/repoHistory';
+import { recordConversationRepo } from '../services/chatRepoContext';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
 import { buildHudReviewScope, markRevisionPending } from '../services/patchReviewStore';
 import {
@@ -29,6 +30,7 @@ export interface HudApplyPatchDeps {
   openPanel: () => void;
   updateState: (partial: Partial<HudState>) => void;
   onApplyPatchCustom?: (patch: HarvestedPatch) => Promise<boolean>;
+  onConversationRepoBound?: () => void;
 }
 
 async function ensureSourceHeadOid(
@@ -60,7 +62,7 @@ async function ensureSourceHeadOid(
 /** Applies one harvested patch through the worker, including OID recovery and self-healing. */
 export async function applyHudPatch(
   patch: HarvestedPatch,
-  { config, state, openPanel, updateState, onApplyPatchCustom }: HudApplyPatchDeps
+  { config, state, openPanel, updateState, onApplyPatchCustom, onConversationRepoBound }: HudApplyPatchDeps
 ): Promise<boolean> {
   if (onApplyPatchCustom) return onApplyPatchCustom(patch);
 
@@ -94,6 +96,8 @@ export async function applyHudPatch(
       if (res.status === 'COMMITTED') {
         try {
           recordFromConfig(config);
+          recordConversationRepo(config.repo, config.owner);
+          onConversationRepoBound?.();
           refreshRepoHistorySelectNow();
         } catch {}
         recordCommittedApplyInHistory(
@@ -156,6 +160,8 @@ export async function applyHudPatch(
       if (res.status === 'NO_CHANGES_NEEDED') {
         try {
           recordFromConfig(config);
+          recordConversationRepo(config.repo, config.owner);
+          onConversationRepoBound?.();
           refreshRepoHistorySelectNow();
         } catch {}
         state.harvestedPatches = removeHarvestedPatch(state.harvestedPatches, patch.id);
@@ -347,6 +353,8 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
     if (workerRes?.status === 'COMMITTED' || workerRes?.status === 'NO_CHANGES_NEEDED') {
       try {
         recordFromConfig(deps.config);
+        recordConversationRepo(deps.config.repo, deps.config.owner);
+        deps.onConversationRepoBound?.();
         refreshRepoHistorySelectNow();
       } catch {}
       if (workerRes.status === 'COMMITTED') {

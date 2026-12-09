@@ -7,6 +7,7 @@ import { findPromptInputElement } from '../dom/injector';
 import { requestRepoMix } from '../services/workerClient';
 import { clearTargetOidState, setSourceHeadOid } from '../services/patchOidStore';
 import { recordFromConfig } from '../services/repoHistory';
+import { recordConversationRepo } from '../services/chatRepoContext';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
 import type { HudDomElements } from './hudStylesAndDom';
 import {
@@ -23,10 +24,11 @@ export interface HudMixActionDeps {
   state: HudState;
   updateState: (partial: Partial<HudState>) => void;
   onMergeSucceeded?: (info: HudMergeSuccessInfo) => void;
+  onConversationRepoBound?: () => void;
 }
 
 /** Wires the "Load Repo Mix" button: stream the mix, persist the HEAD OID and inject the parts. */
-export function bindMixAction({ dom, config, state, updateState, onMergeSucceeded }: HudMixActionDeps): void {
+export function bindMixAction({ dom, config, state, updateState, onMergeSucceeded, onConversationRepoBound }: HudMixActionDeps): void {
   dom.mixBtn.onclick = async () => {
     try {
       dom.mixBtn.disabled = true;
@@ -57,6 +59,8 @@ export function bindMixAction({ dom, config, state, updateState, onMergeSucceede
         clearTargetOidState(state);
         try {
           recordFromConfig(config);
+          recordConversationRepo(config.repo, config.owner);
+          onConversationRepoBound?.();
           refreshRepoHistorySelectNow();
         } catch {
           // ignore history persistence errors
@@ -247,6 +251,14 @@ export function bindMixAction({ dom, config, state, updateState, onMergeSucceede
 
   dom.batchFormulaBtn.onclick = () => {
     const injected = injectPromptText(buildBatchFormulaPrompt(config, state), false);
+    if (injected) {
+      try {
+        recordConversationRepo(config.repo, config.owner);
+        onConversationRepoBound?.();
+      } catch {
+        // ignore conversation binding persistence errors
+      }
+    }
     updateState({
       statusMessage: injected
         ? '📋 Injected optimal V2 Batch Formula into chat prompt.'
@@ -254,5 +266,5 @@ export function bindMixAction({ dom, config, state, updateState, onMergeSucceede
     });
   };
 
-  bindMergeAction({ dom, config, state, updateState, onMergeSucceeded });
+  bindMergeAction({ dom, config, state, updateState, onMergeSucceeded, onConversationRepoBound });
 }

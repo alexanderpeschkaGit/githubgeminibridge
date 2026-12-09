@@ -33,14 +33,22 @@ function getPanelDimensions(
   margin = DEFAULT_MARGIN_PX
 ) {
   const rect = panel.getBoundingClientRect();
+  const rawWidth =
+    Number.isFinite(panel.offsetWidth) && panel.offsetWidth > 0
+      ? panel.offsetWidth
+      : rect.width;
+  const rawHeight =
+    Number.isFinite(panel.offsetHeight) && panel.offsetHeight > 0
+      ? panel.offsetHeight
+      : rect.height;
   return {
     width:
-      rect.width > 0
-        ? rect.width
+      Number.isFinite(rawWidth) && rawWidth > 0
+        ? rawWidth
         : Math.min(FALLBACK_PANEL_WIDTH, Math.max(200, viewportW - margin * 2)),
     height:
-      rect.height > 0
-        ? rect.height
+      Number.isFinite(rawHeight) && rawHeight > 0
+        ? rawHeight
         : Math.min(FALLBACK_PANEL_HEIGHT, Math.max(160, viewportH - margin * 2)),
   };
 }

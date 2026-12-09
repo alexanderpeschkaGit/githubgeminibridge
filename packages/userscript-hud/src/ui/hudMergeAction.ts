@@ -3,6 +3,7 @@ import { requestBranchMerge } from '../services/workerClient';
 import { clearTargetOidState, setSourceHeadOid } from '../services/patchOidStore';
 import { formatFullRepoName, saveHudConfig } from '../services/storage';
 import { recordFromConfig } from '../services/repoHistory';
+import { recordConversationRepo } from '../services/chatRepoContext';
 import { buildHistoryScopeKey, clearHistoryScope } from '../services/applyHistoryStore';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
 import type { HudDomElements } from './hudStylesAndDom';
@@ -22,6 +23,7 @@ export interface HudMergeActionDeps {
   state: HudState;
   updateState: (partial: Partial<HudState>) => void;
   onMergeSucceeded?: (info: HudMergeSuccessInfo) => void;
+  onConversationRepoBound?: () => void;
 }
 
 const VALID_BUMP_VALUES: readonly MergeBumpKind[] = ['auto', 'patch', 'minor', 'major', 'none'];
@@ -70,6 +72,7 @@ export function bindMergeAction({
   state,
   updateState,
   onMergeSucceeded,
+  onConversationRepoBound,
 }: HudMergeActionDeps): void {
   if (!dom.mergeBranchBtn) return;
 
@@ -185,6 +188,8 @@ export function bindMergeAction({
         }
         try {
           recordFromConfig(config);
+          recordConversationRepo(fullRepo, config.owner);
+          onConversationRepoBound?.();
           refreshRepoHistorySelectNow();
         } catch {
           // Ignore history persistence errors

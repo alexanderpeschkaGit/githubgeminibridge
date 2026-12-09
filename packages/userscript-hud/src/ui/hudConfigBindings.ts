@@ -24,11 +24,12 @@ export interface HudConfigBindingDeps {
   resetPatchOidState: (reason: string) => void;
   clearTargetOidState: (state: Pick<HudState, 'headOid' | 'targetHeadOid' | 'targetHeadBranch'>) => void;
   renderState: () => void;
+  onRepoConfigChanged?: () => void;
 }
 
 /** Persists every config input of the HUD panel and keeps `config` in sync. */
 export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
-  const { dom, config, state, resetPatchOidState, clearTargetOidState, renderState } = deps;
+  const { dom, config, state, resetPatchOidState, clearTargetOidState, renderState, onRepoConfigChanged } = deps;
 
   const recordCurrentHistory = () => {
     refreshRepoHistorySelect?.();
@@ -57,6 +58,7 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
       updateRepoTooltips();
       if (sanitized !== previousRepo) resetPatchOidState(`Repository changed to "${sanitized}".`);
       recordCurrentHistory();
+      onRepoConfigChanged?.();
     } catch (e: any) {
       alert(e.message);
       dom.repoInput.value = config.repo;
@@ -76,6 +78,7 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
       dom.ownerInput.value = sanitized;
       updateRepoTooltips();
       recordCurrentHistory();
+      onRepoConfigChanged?.();
     } catch (e: any) {
       alert(e.message);
       dom.ownerInput.value = config.owner;

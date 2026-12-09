@@ -1,3 +1,5 @@
+import { HUD_REPO_MISMATCH_STYLES } from './hudRepoMismatchPopup';
+
 export const HUD_HOST_CSS_TEXT =
   'all: initial !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; display: block !important; visibility: visible !important; opacity: 1 !important; pointer-events: none !important; z-index: 2147483647 !important;';
 
@@ -19,9 +21,6 @@ export const HUD_STYLES = `
   .hud-trigger.dragging {
     cursor: grabbing; transition: none;
   }
-  .hud-trigger.expanded {
-    opacity: 0; visibility: hidden; pointer-events: none;
-  }
   .hud-trigger:hover,
   .hud-trigger:focus-visible,
   .hud-trigger.active-state {
@@ -30,6 +29,12 @@ export const HUD_STYLES = `
   .hud-trigger:hover {
     transform: translateY(-2px); box-shadow: 0 10px 28px rgba(56, 189, 248, 0.4);
     background: #0284c7; color: #ffffff;
+  }
+  .hud-trigger.expanded {
+    opacity: 0; visibility: hidden; pointer-events: none; transform: none; transition: none;
+  }
+  .hud-trigger.expanded:hover {
+    transform: none;
   }
   .hud-trigger.has-update {
     border-color: #f59e0b;
@@ -365,6 +370,7 @@ export const HUD_STYLES = `
   .hud-deploy-pill.warn { background: #422006; border-color: #d97706; color: #fcd34d; }
   .hud-deploy-pill.error { background: #7f1d1d; border-color: #dc2626; color: #fca5a5; }
   .hud-deploy-msg { font-size: 10.5px; line-height: 1.35; color: #cbd5e1; word-break: break-word; }
+${HUD_REPO_MISMATCH_STYLES}
 `;
 
 export const HUD_SHADOW_STYLES = HUD_STYLES;

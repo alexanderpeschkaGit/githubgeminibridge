@@ -73,6 +73,11 @@ const LOCAL_SUITES = [
     finding: 'Compact hover-expanding trigger, Pointer-Event drag clamping, hud_trigger_pos persistence, and smart panel anchoring',
   },
   {
+    id: 'hud-repo-mismatch',
+    script: 'test-hud-repo-mismatch.mjs',
+    finding: 'Chat/AI Studio repo context detection, conversation binding LRU, and non-blocking offensive mismatch warning popup',
+  },
+  {
     id: 'hud-spa-mount-guard',
     script: 'test-hud-spa-mount-guard.mjs',
     finding: 'HUD mounts on documentElement, survives SPA navigations/hydration detachment, propagates CSP nonce/adoptedStyleSheets, and cancels stale route settle timers',

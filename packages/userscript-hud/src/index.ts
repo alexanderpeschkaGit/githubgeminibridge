@@ -79,6 +79,7 @@ export function initGeminiEdgeHud(): ShadowHudController | null {
       ensureMounted: () => controllerInstance?.ensureMounted?.() ?? false,
       onRouteSettled: () => {
         harvesterObserver.rescan?.();
+        controllerInstance?.checkRepoMismatch?.();
       },
     });
   } catch (error) {

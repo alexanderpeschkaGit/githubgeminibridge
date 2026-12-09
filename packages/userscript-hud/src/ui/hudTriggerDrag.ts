@@ -142,14 +142,22 @@ export function positionPanelRelativeToTrigger(
   const viewportH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800;
   const triggerRect = trigger.getBoundingClientRect();
   const panelRect = panel.getBoundingClientRect();
+  const rawPanelW =
+    Number.isFinite(panel.offsetWidth) && panel.offsetWidth > 0
+      ? panel.offsetWidth
+      : panelRect.width;
+  const rawPanelH =
+    Number.isFinite(panel.offsetHeight) && panel.offsetHeight > 0
+      ? panel.offsetHeight
+      : panelRect.height;
 
   const panelW =
-    panelRect.width > 0
-      ? panelRect.width
+    Number.isFinite(rawPanelW) && rawPanelW > 0
+      ? rawPanelW
       : Math.min(FALLBACK_PANEL_WIDTH, Math.max(200, viewportW - margin * 2));
   const panelH =
-    panelRect.height > 0
-      ? panelRect.height
+    Number.isFinite(rawPanelH) && rawPanelH > 0
+      ? rawPanelH
       : Math.min(FALLBACK_PANEL_HEIGHT, Math.max(160, viewportH - margin * 2));
 
   const pos = computePanelPosition(
