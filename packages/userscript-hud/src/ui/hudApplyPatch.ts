@@ -336,17 +336,14 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
           lastErrors: [],
           lastFileContexts: [],
           lastRepairMeta: undefined,
-        retryCount: 0,
-        repairPromptInserted: false,
-        nextBatchPromptInserted: false,
-      });
-      if (workerRes.status === 'COMMITTED') {
-        deps.onPatchCommitted?.({ branch: branchLabel, newHeadOid: workerRes.newHeadOid });
+          retryCount: 0,
+          repairPromptInserted: false,
+          nextBatchPromptInserted: false,
+        });
+        return true;
       }
-      return true;
-    }
 
-    deps.updateState({
+      deps.updateState({
         status: 'ERROR',
         statusMessage: workerRes
           ? `❌ Dry-run could not be validated: Unexpected worker response status: "${workerRes.status}"`
