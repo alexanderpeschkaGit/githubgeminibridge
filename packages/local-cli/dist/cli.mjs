@@ -202,7 +202,11 @@ function findClosestSearchMatch(fileContent, search) {
     }
   }
   const overlapPct = Math.max(0, Math.min(100, Math.round(bestScore * 100)));
-  if (overlapPct === 0) return { overlapPct: 0, matchHint: "No similar block found in current file." };
+  if (overlapPct === 0)
+    return {
+      overlapPct: 0,
+      matchHint: "No similar block found in current file."
+    };
   const actualLineStart = bestStart + 1;
   const actualLineEnd = bestStart + windowLen;
   let diffDetail = "";
@@ -260,14 +264,16 @@ function validateJson(filePath, content, getSnippet) {
         col = parseInt(lcMatch[2], 10);
       }
     }
-    return [{
-      file: filePath,
-      stage: "OXC_SYNTAX",
-      line,
-      column: col,
-      message: `JSON SyntaxError: ${msg}`,
-      codeSnippet: getSnippet(line)
-    }];
+    return [
+      {
+        file: filePath,
+        stage: "OXC_SYNTAX",
+        line,
+        column: col,
+        message: `JSON SyntaxError: ${msg}`,
+        codeSnippet: getSnippet(line)
+      }
+    ];
   }
 }
 async function runOxcWasm(filePath, content, getSnippet) {
@@ -286,14 +292,16 @@ async function runOxcWasm(filePath, content, getSnippet) {
     }
     return [];
   } catch (oxcErr) {
-    return [{
-      file: filePath,
-      stage: "OXC_SYNTAX",
-      line: 1,
-      column: 1,
-      message: `OXC Parser failure: ${oxcErr.message || String(oxcErr)}`,
-      codeSnippet: getSnippet(1)
-    }];
+    return [
+      {
+        file: filePath,
+        stage: "OXC_SYNTAX",
+        line: 1,
+        column: 1,
+        message: `OXC Parser failure: ${oxcErr.message || String(oxcErr)}`,
+        codeSnippet: getSnippet(1)
+      }
+    ];
   }
 }
 function collectEofAndBracketDiagnostics(filePath, state, stringStartLine, stringStartCol, bracketStack, getSnippet, targetErrors) {
@@ -707,7 +715,12 @@ async function validateSyntaxInWorker(filePath, content) {
     }
     if (ch === "(" || ch === "[" || ch === "{") {
       const isForHead = ch === "(" && !lastWordPrecededByDot && (lastWord === "for" || lastWord === "await" && previousWord === "for");
-      bracketStack.push({ char: ch, line: currentLine, col: currentCol, forHead: isForHead });
+      bracketStack.push({
+        char: ch,
+        line: currentLine,
+        col: currentCol,
+        forHead: isForHead
+      });
       if (isForHead) forHeadDepth++;
       lastTokenWasString = false;
       clearWordAndFlags(ch);
@@ -912,7 +925,10 @@ function runBuiltinPreflightRules(files, preflight) {
       });
     }
     const patterns = preflight.forbidPatterns.slice(0, MAX_FORBID_PATTERNS);
-    const fileLines = files.map((file) => ({ path: file.path, lines: file.content.split("\n") }));
+    const fileLines = files.map((file) => ({
+      path: file.path,
+      lines: file.content.split("\n")
+    }));
     for (const pat of patterns) {
       if (typeof pat !== "string" || pat.length === 0) {
         continue;
@@ -1180,7 +1196,10 @@ async function applyPatchesInMemory(patches, existingFiles, preflight, preflight
     }
   }
   const hasEffectiveChanges = additions.length > 0 || deletions.length > 0;
-  const resultingFileList = Array.from(resultingFiles, ([path3, content]) => ({ path: path3, content }));
+  const resultingFileList = Array.from(resultingFiles, ([path3, content]) => ({
+    path: path3,
+    content
+  }));
   const effectiveHook = preflightHook ?? runPreflightLinter;
   if (effectiveHook) {
     try {
@@ -1451,14 +1470,26 @@ ${userContent}` }]
 }
 function getLocalHeadOid(cwd) {
   try {
-    const branch = execFileSync("git", ["branch", "--show-current"], { cwd, stdio: "pipe" }).toString().trim();
-    const oid = execFileSync("git", ["rev-parse", "HEAD"], { cwd, stdio: "pipe" }).toString().trim();
+    const branch = execFileSync("git", ["branch", "--show-current"], {
+      cwd,
+      stdio: "pipe"
+    }).toString().trim();
+    const oid = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd,
+      stdio: "pipe"
+    }).toString().trim();
     if (!/^[0-9a-f]{40}$/i.test(oid)) {
       return { error: "Unable to resolve local HEAD OID" };
     }
-    return { oid: oid.toLowerCase(), branch: branch || void 0, isDetached: branch === "" };
+    return {
+      oid: oid.toLowerCase(),
+      branch: branch || void 0,
+      isDetached: branch === ""
+    };
   } catch (err) {
-    return { error: err.message || "Not a git repository or git not available" };
+    return {
+      error: err.message || "Not a git repository or git not available"
+    };
   }
 }
 async function runLocalHybridTask(input, options = {}) {
@@ -1505,10 +1536,17 @@ async function runLocalHybridTask(input, options = {}) {
     const absPath = path.resolve(cwd, normalizedRelPath);
     const resolvedCwd = path.resolve(cwd);
     if (!absPath.startsWith(resolvedCwd + path.sep) && absPath !== resolvedCwd) {
-      return { mode: "local", status: "ERROR", message: `Path traversal detected: "${relPath}" escapes repository root.` };
+      return {
+        mode: "local",
+        status: "ERROR",
+        message: `Path traversal detected: "${relPath}" escapes repository root.`
+      };
     }
     if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
-      originalFiles.push({ path: normalizedRelPath, content: fs.readFileSync(absPath, "utf-8") });
+      originalFiles.push({
+        path: normalizedRelPath,
+        content: fs.readFileSync(absPath, "utf-8")
+      });
     }
   }
   try {
@@ -1526,7 +1564,11 @@ async function runLocalHybridTask(input, options = {}) {
       const absPath = path.resolve(cwd, normalizedPatchPath);
       const resolvedCwd = path.resolve(cwd);
       if (!absPath.startsWith(resolvedCwd + path.sep) && absPath !== resolvedCwd) {
-        return { mode: "local", status: "ERROR", message: `Path traversal detected: "${patch.path}" escapes repository root.` };
+        return {
+          mode: "local",
+          status: "ERROR",
+          message: `Path traversal detected: "${patch.path}" escapes repository root.`
+        };
       }
       if (!(normalizedPatchPath in existingRecord)) {
         existingRecord[normalizedPatchPath] = fs.existsSync(absPath) ? fs.readFileSync(absPath, "utf-8") : null;
@@ -1559,7 +1601,11 @@ async function runLocalHybridTask(input, options = {}) {
       const absPath = path.resolve(cwd, normalized);
       const resolvedCwd = path.resolve(cwd);
       if (!absPath.startsWith(resolvedCwd + path.sep) && absPath !== resolvedCwd) {
-        return { mode: "local", status: "ERROR", message: `Path traversal detected: "${item.path}" escapes repository root.` };
+        return {
+          mode: "local",
+          status: "ERROR",
+          message: `Path traversal detected: "${item.path}" escapes repository root.`
+        };
       }
       if (fs.existsSync(absPath)) {
         fs.unlinkSync(absPath);
@@ -1575,7 +1621,11 @@ async function runLocalHybridTask(input, options = {}) {
       const absPath = path.resolve(cwd, normalized);
       const resolvedCwd = path.resolve(cwd);
       if (!absPath.startsWith(resolvedCwd + path.sep) && absPath !== resolvedCwd) {
-        return { mode: "local", status: "ERROR", message: `Path traversal detected: "${item.path}" escapes repository root.` };
+        return {
+          mode: "local",
+          status: "ERROR",
+          message: `Path traversal detected: "${item.path}" escapes repository root.`
+        };
       }
       fs.mkdirSync(path.dirname(absPath), { recursive: true });
       fs.writeFileSync(absPath, item.content, "utf-8");
@@ -1585,9 +1635,18 @@ async function runLocalHybridTask(input, options = {}) {
     if (!options.skipCommit && modifiedPaths.length > 0) {
       try {
         const commitMsg = patchPayload.commitMessage || `Gemini Bridge local patch for: ${input.prompt.slice(0, 50)}`;
-        execFileSync("git", ["add", "--", ...modifiedPaths], { cwd, stdio: "pipe" });
-        execFileSync("git", ["commit", "-m", commitMsg], { cwd, stdio: "pipe" });
-        commitSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd, stdio: "pipe" }).toString().trim();
+        execFileSync("git", ["add", "--", ...modifiedPaths], {
+          cwd,
+          stdio: "pipe"
+        });
+        execFileSync("git", ["commit", "-m", commitMsg], {
+          cwd,
+          stdio: "pipe"
+        });
+        commitSha = execFileSync("git", ["rev-parse", "HEAD"], {
+          cwd,
+          stdio: "pipe"
+        }).toString().trim();
       } catch (gitErr) {
         return {
           mode: "local",
@@ -1701,7 +1760,13 @@ async function runCli(argv = process.argv) {
   if (input.targetPaths && input.targetPaths.length > 0) {
     console.log(`[gemini-local] Target files: ${input.targetPaths.join(", ")}`);
   }
-  const result = await runLocalHybridTask(input, { model, skipCommit, allowHeadMismatch, strictHeadCheck, expectedHeadOid });
+  const result = await runLocalHybridTask(input, {
+    model,
+    skipCommit,
+    allowHeadMismatch,
+    strictHeadCheck,
+    expectedHeadOid
+  });
   if (result.status === "SUCCESS") {
     console.log(`[gemini-local] Status: SUCCESS`);
     if (result.commitSha) {

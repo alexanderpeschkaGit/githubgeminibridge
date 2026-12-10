@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.5.3
+// @version      3.5.4
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -927,12 +927,36 @@
       if (ariaLabel) btn.setAttribute("aria-label", ariaLabel);
       return btn;
     };
-    const toggleBtn = makeActionBtn("hud-ci-toggle-btn", "\u25B8", "Expand or collapse CI checks options", "Toggle CI checks details");
-    const runBtn = makeActionBtn("hud-btn hud-btn-primary hud-deploy-mini-btn", "\u25B6\uFE0F Run", "Trigger selected GitHub Actions checks (workflow_dispatch)", "Run selected GitHub Actions checks");
-    const checkBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "\u21BB", "Refresh latest GitHub Actions check status", "Refresh GitHub Actions status");
-    const openRunBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "Logs \u2197", "Open GitHub Actions workflow run in browser");
+    const toggleBtn = makeActionBtn(
+      "hud-ci-toggle-btn",
+      "\u25B8",
+      "Expand or collapse CI checks options",
+      "Toggle CI checks details"
+    );
+    const runBtn = makeActionBtn(
+      "hud-btn hud-btn-primary hud-deploy-mini-btn",
+      "\u25B6\uFE0F Run",
+      "Trigger selected GitHub Actions checks (workflow_dispatch)",
+      "Run selected GitHub Actions checks"
+    );
+    const checkBtn = makeActionBtn(
+      "hud-btn hud-btn-secondary hud-deploy-mini-btn",
+      "\u21BB",
+      "Refresh latest GitHub Actions check status",
+      "Refresh GitHub Actions status"
+    );
+    const openRunBtn = makeActionBtn(
+      "hud-btn hud-btn-secondary hud-deploy-mini-btn",
+      "Logs \u2197",
+      "Open GitHub Actions workflow run in browser"
+    );
     openRunBtn.style.display = "none";
-    const templateBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "\u{1F4CB} +Workflow", "Queue .github/workflows/bridge-checks.yml patch for this repository", "Add bridge-checks workflow template to patch queue");
+    const templateBtn = makeActionBtn(
+      "hud-btn hud-btn-secondary hud-deploy-mini-btn",
+      "\u{1F4CB} +Workflow",
+      "Queue .github/workflows/bridge-checks.yml patch for this repository",
+      "Add bridge-checks workflow template to patch queue"
+    );
     titleCluster.append(toggleBtn, titleEl);
     controls.append(ciPill, runBtn, checkBtn);
     topRow.append(titleCluster, controls);
@@ -946,9 +970,21 @@
       label.append(input, createEl("span", void 0, labelText));
       return { label, input };
     };
-    const { label: checkLabel, input: runCheckInput } = makeCheckboxToggle("check", "Run npm run check / typecheck / lint", config.ciRunCheck !== false);
-    const { label: testLabel, input: runTestInput } = makeCheckboxToggle("test", "Run npm test", config.ciRunTest !== false);
-    const { label: autoLabel, input: autoTriggerInput } = makeCheckboxToggle("Auto on Apply", "Automatically trigger selected checks after Apply / Apply All commits", config.ciAutoTriggerOnCommit === true);
+    const { label: checkLabel, input: runCheckInput } = makeCheckboxToggle(
+      "check",
+      "Run npm run check / typecheck / lint",
+      config.ciRunCheck !== false
+    );
+    const { label: testLabel, input: runTestInput } = makeCheckboxToggle(
+      "test",
+      "Run npm test",
+      config.ciRunTest !== false
+    );
+    const { label: autoLabel, input: autoTriggerInput } = makeCheckboxToggle(
+      "Auto on Apply",
+      "Automatically trigger selected checks after Apply / Apply All commits",
+      config.ciAutoTriggerOnCommit === true
+    );
     const prettierSelect = createEl("select", "hud-ci-prettier-select");
     prettierSelect.title = "Prettier mode: Off, Check (--check), or Write & Auto-Commit (--write)";
     prettierSelect.setAttribute("aria-label", "Prettier check mode");
@@ -967,7 +1003,11 @@
     const secondaryRow = createEl("div", "hud-ci-secondary-actions");
     secondaryRow.append(openRunBtn, templateBtn);
     const msgEl = createEl("div", "hud-deploy-msg", DEFAULT_CI_MSG);
-    const repairBtn = makeActionBtn("hud-btn hud-btn-primary hud-ci-repair-btn", "\u{1F527} Send CI Failure to Chat", "Insert #solve CI failure repair prompt into chat composer (manual send)");
+    const repairBtn = makeActionBtn(
+      "hud-btn hud-btn-primary hud-ci-repair-btn",
+      "\u{1F527} Send CI Failure to Chat",
+      "Insert #solve CI failure repair prompt into chat composer (manual send)"
+    );
     repairBtn.style.display = "none";
     const bodyEl = createEl("div", "hud-ci-checks-body collapsed");
     bodyEl.append(togglesRow, secondaryRow, msgEl, repairBtn);
@@ -1252,7 +1292,13 @@
     const key = slug.toLowerCase();
     const cur = buckets.get(key);
     if (!cur) {
-      buckets.set(key, { repo: slug, source, score: weight, matches: 1, lastIndex: index });
+      buckets.set(key, {
+        repo: slug,
+        source,
+        score: weight,
+        matches: 1,
+        lastIndex: index
+      });
       return;
     }
     cur.score += weight;
@@ -1311,13 +1357,17 @@
       new RegExp(`<repository_summary\\b[^>]*\\brepo=["']${SLUG_RE}["'][^>]*>`, "gi")
     ];
     for (const re of tier2Regexes) {
-      for (let m = re.exec(scanText); m !== null; m = re.exec(scanText)) recordMatch(m[1], m.index, m[0], "bridge_signature", 10, buckets);
+      for (let m = re.exec(scanText); m !== null; m = re.exec(scanText))
+        recordMatch(m[1], m.index, m[0], "bridge_signature", 10, buckets);
     }
     const { primaryOwner, knownOwners, knownFullRepos, bareCandidates } = collectKnownRepoSet(
       options?.knownOwner,
       options?.repoHistory
     );
-    const ghUrlRegex = new RegExp(`(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/${SLUG_RE}(?=$|[\\s/?#"'\\x60),.;:\\]>])`, "gi");
+    const ghUrlRegex = new RegExp(
+      `(?:https?:\\/\\/)?(?:www\\.)?github\\.com\\/${SLUG_RE}(?=$|[\\s/?#"'\\x60),.;:\\]>])`,
+      "gi"
+    );
     if (knownOwners.size > 0 || knownFullRepos.size > 0) {
       const resolveKnown = (slug) => {
         const [o] = slug.split("/");
@@ -1326,7 +1376,8 @@
       };
       const bareOwnerRepoRe = new RegExp(`(?<![A-Za-z0-9._/-])${SLUG_RE}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_-])`, "gi");
       for (const re of [new RegExp(ghUrlRegex.source, "gi"), bareOwnerRepoRe]) {
-        for (let m = re.exec(scanText); m !== null; m = re.exec(scanText)) recordMatch(m[1], m.index, m[0], "known_repo_mention", 6, buckets, resolveKnown);
+        for (let m = re.exec(scanText); m !== null; m = re.exec(scanText))
+          recordMatch(m[1], m.index, m[0], "known_repo_mention", 6, buckets, resolveKnown);
       }
       for (const [bareLower, fullSet] of bareCandidates.entries()) {
         const resolved = fullSet.size === 1 ? Array.from(fullSet)[0] : primaryOwner ? Array.from(fullSet).find((f) => f.toLowerCase().startsWith(`${primaryOwner}/`)) || "" : "";
@@ -1352,7 +1403,9 @@
       }
       for (const [k, v] of urlBuckets.entries()) if (v.matches >= 2) buckets.set(k, v);
     }
-    return Array.from(buckets.values()).sort((a, b) => b.score - a.score || SOURCE_RANK[b.source] - SOURCE_RANK[a.source] || b.lastIndex - a.lastIndex || b.matches - a.matches).map((b) => ({
+    return Array.from(buckets.values()).sort(
+      (a, b) => b.score - a.score || SOURCE_RANK[b.source] - SOURCE_RANK[a.source] || b.lastIndex - a.lastIndex || b.matches - a.matches
+    ).map((b) => ({
       repo: b.repo,
       source: b.source,
       confidence: b.source === "bridge_signature" || b.score >= 6 ? "high" : "medium",
@@ -1432,10 +1485,11 @@
       const validSet = new Set(valid);
       for (const container of valid) {
         let nested = false;
-        for (let cur = container.parentNode; cur; cur = cur.parentNode) if (validSet.has(cur)) {
-          nested = true;
-          break;
-        }
+        for (let cur = container.parentNode; cur; cur = cur.parentNode)
+          if (validSet.has(cur)) {
+            nested = true;
+            break;
+          }
         if (!nested && state.len < state.max) collectNodeText(container, chunks, state);
       }
       return chunks.join("");
@@ -1445,17 +1499,29 @@
   }
   function reposMatch(a, b) {
     const la = a.trim().toLowerCase(), lb = b.trim().toLowerCase();
-    return Boolean(la && lb && (la === lb || !la.includes("/") && lb.endsWith(`/${la}`) || !lb.includes("/") && la.endsWith(`/${lb}`)));
+    return Boolean(
+      la && lb && (la === lb || !la.includes("/") && lb.endsWith(`/${la}`) || !lb.includes("/") && la.endsWith(`/${lb}`))
+    );
   }
   function detectChatRepoContext(config, options) {
     const convoKey = extractStableConversationKey(options?.href);
     const boundRepo = convoKey ? getConversationRepo(convoKey, options?.nowMs) : "";
-    if (boundRepo) return { repo: boundRepo, source: "conversation_binding", confidence: "high", score: 100, matches: 1 };
+    if (boundRepo)
+      return {
+        repo: boundRepo,
+        source: "conversation_binding",
+        confidence: "high",
+        score: 100,
+        matches: 1
+      };
     const maxChars = options?.maxChars ?? DEFAULT_MAX_DOM_CHARS;
     const text = options?.text !== void 0 ? options.text.slice(0, maxChars) : collectConversationTextFromDom(options?.domRoot, maxChars);
     if (!text.trim()) return null;
     const repoHistory = options?.repoHistory ?? loadRepoHistory();
-    const candidates = extractRepoCandidatesFromText(text, { knownOwner: config.owner, repoHistory });
+    const candidates = extractRepoCandidatesFromText(text, {
+      knownOwner: config.owner,
+      repoHistory
+    });
     if (candidates.length === 0) return null;
     const top = candidates[0];
     const hudRepo = formatFullRepoName(config.repo, config.owner);
@@ -1474,7 +1540,12 @@
     const convoKey = extractStableConversationKey(options?.href);
     const hudRepo = formatFullRepoName(config.repo, config.owner);
     const detected = detectChatRepoContext(config, options);
-    return { hasMismatch: Boolean(detected && hudRepo && !reposMatch(detected.repo, hudRepo)), convoKey, hudRepo, detected };
+    return {
+      hasMismatch: Boolean(detected && hudRepo && !reposMatch(detected.repo, hudRepo)),
+      convoKey,
+      hudRepo,
+      detected
+    };
   }
 
   // src/ui/hudRepoMismatchPopup.ts
@@ -1733,7 +1804,12 @@
     };
     const checkNow = () => {
       if (destroyed) {
-        return activeResult ?? { hasMismatch: false, convoKey: "", hudRepo: "", detected: null };
+        return activeResult ?? {
+          hasMismatch: false,
+          convoKey: "",
+          hudRepo: "",
+          detected: null
+        };
       }
       const result = runEvaluation();
       applyResult(result);
@@ -3005,11 +3081,7 @@ ${HUD_REPO_MISMATCH_STYLES}
         const cachedState = evaluateUpdateState(runningVersion, cachedLatest);
         if (cachedState.hasUpdate) {
           const cachedSha = (getCachedLatestSha() || "").trim();
-          showAvailableUpdate(
-            cachedState.currentVersion,
-            cachedState.latestVersion,
-            cachedSha || void 0
-          );
+          showAvailableUpdate(cachedState.currentVersion, cachedState.latestVersion, cachedSha || void 0);
         } else {
           setCachedLatest("");
           setCachedLatestSha("");
@@ -3065,8 +3137,8 @@ ${HUD_REPO_MISMATCH_STYLES}
   async function gmRequestJson(url, method, secret, body, options) {
     const resolveV2Errors = options?.resolveV2Errors ?? true;
     const headers = {
-      "Accept": "application/json",
-      "Authorization": `Bearer ${secret}`,
+      Accept: "application/json",
+      Authorization: `Bearer ${secret}`,
       "x-bridge-secret": secret
     };
     let payloadString;
@@ -3158,7 +3230,9 @@ ${HUD_REPO_MISMATCH_STYLES}
   async function checkWorkerHealth(cfg, options) {
     const suffix = options?.bustCache ? `?t=${Date.now()}` : "";
     const url = `${cfg.workerUrl}/health${suffix}`;
-    return gmRequestJson(url, "GET", cfg.workerSecret, void 0, { resolveV2Errors: false });
+    return gmRequestJson(url, "GET", cfg.workerSecret, void 0, {
+      resolveV2Errors: false
+    });
   }
   async function requestRepoMix(cfg, req) {
     const url = `${cfg.workerUrl}/api/mix`;
@@ -3262,22 +3336,22 @@ ${HUD_REPO_MISMATCH_STYLES}
   }
   async function requestBranchHead(cfg, repo, branch) {
     const body = buildBranchHeadRequestBody(formatFullRepoName(repo, cfg.owner), branch);
-    const payload = await gmRequestJson(
-      `${cfg.workerUrl}/graphql`,
-      "POST",
-      cfg.workerSecret,
-      body,
-      { resolveV2Errors: false }
-    );
+    const payload = await gmRequestJson(`${cfg.workerUrl}/graphql`, "POST", cfg.workerSecret, body, {
+      resolveV2Errors: false
+    });
     const oid = extractBranchHeadOid(payload);
     if (!oid) {
-      throw new Error(`Branch "${body.variables.branch}" was not found in ${body.variables.owner}/${body.variables.repo}.`);
+      throw new Error(
+        `Branch "${body.variables.branch}" was not found in ${body.variables.owner}/${body.variables.repo}.`
+      );
     }
     return oid;
   }
   async function requestLegacyCommit(cfg, req) {
     const url = `${cfg.workerUrl}/push`;
-    return gmRequestJson(url, "POST", cfg.workerSecret, req, { resolveV2Errors: false });
+    return gmRequestJson(url, "POST", cfg.workerSecret, req, {
+      resolveV2Errors: false
+    });
   }
 
   // src/services/deployMonitor.ts
@@ -3375,15 +3449,9 @@ ${HUD_REPO_MISMATCH_STYLES}
     const workerAdvanced = isVersionHigher(liveVer, baseWorkerVer);
     const scriptAdvanced = isVersionHigher(pubVer, baseScriptVer);
     const hasNewPublishedScript = isVersionHigher(pubVer, runVer);
-    const scriptCaughtUpToWorker = Boolean(
-      pubVer && liveVer && compareVersions(pubVer, liveVer) >= 0
-    );
-    const workerAheadOfPublished = Boolean(
-      liveVer && pubVer && compareVersions(liveVer, pubVer) > 0
-    );
-    const scriptAheadOfWorker = Boolean(
-      liveVer && pubVer && compareVersions(pubVer, liveVer) > 0
-    );
+    const scriptCaughtUpToWorker = Boolean(pubVer && liveVer && compareVersions(pubVer, liveVer) >= 0);
+    const workerAheadOfPublished = Boolean(liveVer && pubVer && compareVersions(liveVer, pubVer) > 0);
+    const scriptAheadOfWorker = Boolean(liveVer && pubVer && compareVersions(pubVer, liveVer) > 0);
     const runMatchesMerge = Boolean(
       mergeCommitOid && ciRun?.headSha && ciRun.headSha.toLowerCase().startsWith(mergeCommitOid.slice(0, 7).toLowerCase())
     );
@@ -3735,10 +3803,7 @@ ${HUD_REPO_MISMATCH_STYLES}
       return true;
     };
     const syncVisibility = () => {
-      const visible = isSelfBridgeRepo(
-        dom.repoInput?.value || config.repo,
-        dom.ownerInput?.value || config.owner
-      );
+      const visible = isSelfBridgeRepo(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
       slot.style.display = visible ? "block" : "none";
       if (!visible) {
         if (polling) {
@@ -3835,10 +3900,7 @@ ${HUD_REPO_MISMATCH_STYLES}
           (polling || evalResult.phase === "watching") && ciRun && ciRun.status !== "completed" && liveWorkerVersion && publishedScriptVersion && compareVersions(publishedScriptVersion, liveWorkerVersion) > 0
         );
         if (evalResult.hasNewPublishedScript && publishedScriptVersion && !waitForWorkerDeploy) {
-          deps.onScriptUpdateDetected?.(
-            publishedScriptVersion,
-            publishedScriptCommitSha || void 0
-          );
+          deps.onScriptUpdateDetected?.(publishedScriptVersion, publishedScriptCommitSha || void 0);
         }
         if (polling) {
           if (evalResult.shouldStopPolling) {
@@ -4055,7 +4117,9 @@ ${HUD_REPO_MISMATCH_STYLES}
         const batch = parts.slice(i, i + safeBatchSize);
         const dataTransfer = new DataTransfer();
         for (const part of batch) {
-          const file = new File([part.xmlContent], part.fileName, { type: "text/plain" });
+          const file = new File([part.xmlContent], part.fileName, {
+            type: "text/plain"
+          });
           dataTransfer.items.add(file);
         }
         const pasteEvent = new ClipboardEvent("paste", {
@@ -4106,11 +4170,7 @@ ${promptText}` : promptText,
     inputEl.focus();
     const isTextArea = typeof HTMLTextAreaElement !== "undefined" && inputEl instanceof HTMLTextAreaElement || "value" in inputEl;
     const existingText = isTextArea ? inputEl.value : inputEl.textContent || "";
-    const { nextText, replaced } = replaceOrAppendPromptText(
-      existingText,
-      promptText,
-      options?.replacePrefix
-    );
+    const { nextText, replaced } = replaceOrAppendPromptText(existingText, promptText, options?.replacePrefix);
     const cleanPromptText = nextText.replace(/\u200B/g, "");
     if (replaced) {
       if (isTextArea) {
@@ -4167,7 +4227,11 @@ ${promptText}` : promptText,
         } else {
           inputEl.textContent = (inputEl.textContent || "") + cleanPromptText;
           inputEl.dispatchEvent(
-            new InputEvent("input", { bubbles: true, inputType: "insertText", data: cleanPromptText })
+            new InputEvent("input", {
+              bubbles: true,
+              inputType: "insertText",
+              data: cleanPromptText
+            })
           );
         }
       }
@@ -4449,6 +4513,34 @@ jobs:
             }
           '
 
+      - name: Run Prettier (Write)
+        if: \${{ inputs.prettier_mode == 'write' }}
+        run: |
+          IGNORE_ARGS=()
+          if [ ! -f .prettierignore ]; then
+            cat <<'EOF' > /tmp/.bridge-prettierignore
+          node_modules/
+          dist/
+          packages/*/dist/
+          build/
+          .wrangler/
+          .github/workflows/
+          coverage/
+          package-lock.json
+          *.min.*
+          *.jsonc
+          *.md
+          gemini-bridge.user.js
+          EOF
+            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
+          fi
+          if [ -x ./node_modules/.bin/prettier ]; then
+            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
+          else
+            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
+          fi
+          git checkout -- .github/workflows/ 2>/dev/null || true
+
       - name: Run Check / Typecheck
         if: \${{ inputs.run_check != false && inputs.run_check != 'false' }}
         run: |
@@ -4487,44 +4579,28 @@ jobs:
           packages/*/dist/
           build/
           .wrangler/
+          .github/workflows/
           coverage/
           package-lock.json
           *.min.*
+          *.jsonc
+          *.md
           gemini-bridge.user.js
           EOF
             IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
           fi
           if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --check .
+            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --check . '!.github/workflows/**'
           else
-            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --check .
+            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --check . '!.github/workflows/**'
           fi
 
-      - name: Run Prettier (Write & Commit)
+      - name: Commit & Push Prettier Changes
         if: \${{ inputs.prettier_mode == 'write' }}
         env:
           TARGET_BRANCH: \${{ github.ref_name }}
         run: |
-          IGNORE_ARGS=()
-          if [ ! -f .prettierignore ]; then
-            cat <<'EOF' > /tmp/.bridge-prettierignore
-          node_modules/
-          dist/
-          packages/*/dist/
-          build/
-          .wrangler/
-          coverage/
-          package-lock.json
-          *.min.*
-          gemini-bridge.user.js
-          EOF
-            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
-          fi
-          if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --write .
-          else
-            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --write .
-          fi
+          git checkout -- .github/workflows/ 2>/dev/null || true
           if ! git diff --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -4597,7 +4673,9 @@ jobs:
     toggleBtn.onclick = () => {
       const next = !isExpanded;
       applyExpandedUi(next);
-      config.ciChecksExpanded = saveHudConfig({ ciChecksExpanded: next }).ciChecksExpanded;
+      config.ciChecksExpanded = saveHudConfig({
+        ciChecksExpanded: next
+      }).ciChecksExpanded;
     };
     let polling = false;
     let pollTimer = null;
@@ -4651,17 +4729,25 @@ jobs:
       }
     };
     runCheckInput.onchange = () => {
-      config.ciRunCheck = saveHudConfig({ ciRunCheck: runCheckInput.checked }).ciRunCheck;
+      config.ciRunCheck = saveHudConfig({
+        ciRunCheck: runCheckInput.checked
+      }).ciRunCheck;
     };
     runTestInput.onchange = () => {
-      config.ciRunTest = saveHudConfig({ ciRunTest: runTestInput.checked }).ciRunTest;
+      config.ciRunTest = saveHudConfig({
+        ciRunTest: runTestInput.checked
+      }).ciRunTest;
     };
     prettierSelect.onchange = () => {
       const val = prettierSelect.value === "check" || prettierSelect.value === "write" ? prettierSelect.value : "off";
-      config.ciPrettierMode = saveHudConfig({ ciPrettierMode: val }).ciPrettierMode;
+      config.ciPrettierMode = saveHudConfig({
+        ciPrettierMode: val
+      }).ciPrettierMode;
     };
     autoTriggerInput.onchange = () => {
-      config.ciAutoTriggerOnCommit = saveHudConfig({ ciAutoTriggerOnCommit: autoTriggerInput.checked }).ciAutoTriggerOnCommit;
+      config.ciAutoTriggerOnCommit = saveHudConfig({
+        ciAutoTriggerOnCommit: autoTriggerInput.checked
+      }).ciAutoTriggerOnCommit;
     };
     const syncBranchOidIfMoved = (branch, newOid) => {
       const { baseBranch, targetBranch } = resolveBranchPair();
@@ -4888,8 +4974,12 @@ jobs:
         failureLogExcerpt: lastFailureLogExcerpt,
         runUrl: activeRunUrl || void 0
       });
-      if (injectFn(prompt, false, { replacePrefix: CI_FAILURE_PROMPT_HEADER_PREFIX }) === false) {
-        updateState({ statusMessage: "\u26A0\uFE0F Could not locate chat prompt input to insert CI repair prompt." });
+      if (injectFn(prompt, false, {
+        replacePrefix: CI_FAILURE_PROMPT_HEADER_PREFIX
+      }) === false) {
+        updateState({
+          statusMessage: "\u26A0\uFE0F Could not locate chat prompt input to insert CI repair prompt."
+        });
         return;
       }
       repairBtn.textContent = "\u2705 CI Repair Prompt Inserted";
@@ -4900,7 +4990,13 @@ jobs:
       if (info.newHeadOid) baselineBranchHeadOid = info.newHeadOid;
       if (config.ciAutoTriggerOnCommit) void dispatchChecksNow();
     };
-    return { dispatchChecksNow, checkStatusNow: () => runStatusCycle(false), notifyCommitLanded, stopPolling, isPolling: () => polling };
+    return {
+      dispatchChecksNow,
+      checkStatusNow: () => runStatusCycle(false),
+      notifyCommitLanded,
+      stopPolling,
+      isPolling: () => polling
+    };
   }
 
   // src/services/patchIdentity.ts
@@ -5206,7 +5302,10 @@ jobs:
     };
     if (config.onlyLastCommits) {
       applyIgnoreOverridesForOnlyMode(true);
-      savedNormalIgnoreState = { disableRepomixIgnore: false, disableRepomixIgnoreCf: false };
+      savedNormalIgnoreState = {
+        disableRepomixIgnore: false,
+        disableRepomixIgnoreCf: false
+      };
     }
     syncOnlyLastCommitsUi();
     dom.disableRepomixIgnoreCheck.onchange = () => {
@@ -5607,11 +5706,7 @@ LIVE FILE GROUND TRUTH (branch "${effectiveBranch}" @ ${effectiveHeadOid}, copy-
     const postHeader = `
 REJECTED POST-PATCH RESULT (uncommitted in-memory output where preflight failed \u2014 inspect to fix syntax/rule errors; NEVER copy "search" anchors from this section for existing files):
 `;
-    const postSection = renderContextList(
-      postPatchContexts,
-      postHeader,
-      remainingBudget - liveSection.length
-    );
+    const postSection = renderContextList(postPatchContexts, postHeader, remainingBudget - liveSection.length);
     return `${liveSection}${postSection}`;
   }
   function buildSelfHealingPrompt(errors, repo, branch, headOid, retryAttempt, options) {
@@ -5689,7 +5784,11 @@ Fix Instructions:
   }
   function injectManualRepairPrompt(errors, cfg, state, options) {
     if (!Array.isArray(errors) || errors.length === 0) {
-      return { injected: false, nextRepairCount: state.retryCount || 0, reason: "NO_ERRORS_REPORTED" };
+      return {
+        injected: false,
+        nextRepairCount: state.retryCount || 0,
+        reason: "NO_ERRORS_REPORTED"
+      };
     }
     const nextRepairCount = (state.retryCount || 0) + 1;
     const prompt = buildSelfHealingPrompt(errors, cfg.repo, cfg.branch, state.headOid, nextRepairCount, {
@@ -5701,10 +5800,22 @@ Fix Instructions:
       fileContexts: options?.fileContexts ?? state.lastFileContexts,
       maxPromptChars: options?.maxPromptChars
     });
-    if (injectPromptText(prompt, false, { replacePrefix: REPAIR_PROMPT_HEADER_PREFIX }) === false) {
-      return { injected: false, nextRepairCount: state.retryCount || 0, prompt, reason: "PROMPT_INPUT_NOT_FOUND" };
+    if (injectPromptText(prompt, false, {
+      replacePrefix: REPAIR_PROMPT_HEADER_PREFIX
+    }) === false) {
+      return {
+        injected: false,
+        nextRepairCount: state.retryCount || 0,
+        prompt,
+        reason: "PROMPT_INPUT_NOT_FOUND"
+      };
     }
-    return { injected: true, nextRepairCount, prompt, reason: "MANUAL_REPAIR_INJECTED" };
+    return {
+      injected: true,
+      nextRepairCount,
+      prompt,
+      reason: "MANUAL_REPAIR_INJECTED"
+    };
   }
 
   // src/services/patchReviewStore.ts
@@ -5762,7 +5873,10 @@ Fix Instructions:
     return "default";
   }
   function buildReviewScopeKey(parts) {
-    return normalizeScopeKeyParts({ ...parts, convoKey: parts.convoKey || buildConvoKey() });
+    return normalizeScopeKeyParts({
+      ...parts,
+      convoKey: parts.convoKey || buildConvoKey()
+    });
   }
   function buildHudReviewScope(config) {
     return {
@@ -6269,10 +6383,7 @@ Fix Instructions:
         dom.mergeBumpSelect.disabled = true;
       }
       try {
-        const fullRepo = formatFullRepoName(
-          dom.repoInput?.value || config.repo,
-          dom.ownerInput?.value || config.owner
-        );
+        const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
         const bumpLabel = selectedBump && selectedBump !== "auto" ? ` [${selectedBump === "none" ? "no-bump" : selectedBump}]` : "";
         updateState({
           status: "PATCHING",
@@ -6401,7 +6512,14 @@ Fix Instructions:
   }
 
   // src/ui/hudMixAction.ts
-  function bindMixAction({ dom, config, state, updateState, onMergeSucceeded, onConversationRepoBound }) {
+  function bindMixAction({
+    dom,
+    config,
+    state,
+    updateState,
+    onMergeSucceeded,
+    onConversationRepoBound
+  }) {
     dom.mixBtn.onclick = async () => {
       try {
         dom.mixBtn.disabled = true;
@@ -6448,7 +6566,10 @@ Fix Instructions:
           if (res.parts && res.parts.length > 1) {
             const partBreakdown = res.parts.map((p) => `P${p.partIndex}: ${(p.stats.charCount ?? p.xmlContent.length).toLocaleString()} chars`).join(", ");
             injected = await injectRepoMixParts(
-              res.parts.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent }))
+              res.parts.map((p) => ({
+                fileName: p.fileName,
+                xmlContent: p.xmlContent
+              }))
             );
             updateState({
               status: "IDLE",
@@ -6521,14 +6642,9 @@ Fix Instructions:
         });
         const promptText = ("value" in promptEl ? promptEl.value : promptEl.textContent) || "";
         if (promptText.trim().length === 0) {
-          injectPromptText(
-            `[RepoMix Continuation: Parts ${first}\u2013${last} for ${config.repo} (${config.branch})]`,
-            false
-          );
+          injectPromptText(`[RepoMix Continuation: Parts ${first}\u2013${last} for ${config.repo} (${config.branch})]`, false);
         }
-        const injected = await injectRepoMixParts(
-          batch.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent }))
-        );
+        const injected = await injectRepoMixParts(batch.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent })));
         if (state.continuationQueue !== queueSnapshot) {
           return;
         }
@@ -6578,7 +6694,14 @@ Fix Instructions:
         statusMessage: injected ? "\u{1F4CB} Injected optimal V2 Batch Formula into chat prompt." : "\u274C Could not find the chat prompt input to inject the Batch Formula."
       });
     };
-    bindMergeAction({ dom, config, state, updateState, onMergeSucceeded, onConversationRepoBound });
+    bindMergeAction({
+      dom,
+      config,
+      state,
+      updateState,
+      onMergeSucceeded,
+      onConversationRepoBound
+    });
   }
 
   // src/ui/hudHistoryAction.ts
@@ -6813,7 +6936,9 @@ Fix Instructions:
       nextBatchBtn.onclick = () => {
         if (isBusy) return;
         const prompt = buildNextBatchPrompt(config, state);
-        const ok = injectPromptText(prompt, false, { replacePrefix: NEXT_BATCH_PROMPT_PREFIX });
+        const ok = injectPromptText(prompt, false, {
+          replacePrefix: NEXT_BATCH_PROMPT_PREFIX
+        });
         if (ok === false) {
           updateState({
             statusMessage: `${state.statusMessage} (\u26A0\uFE0F Could not insert Next Batch prompt \u2014 focus chat input and try again.)`
@@ -6953,7 +7078,11 @@ Fix Instructions:
         meta.appendChild(itemTitle);
         meta.appendChild(itemSub);
         if (patch.reviewStatus === "revision-pending") {
-          const pendingNote = createHudElement("div", "hud-patch-item-pending-note", "\u23F8\uFE0F Revision pending \u2014 ignored after reload until restored or replaced");
+          const pendingNote = createHudElement(
+            "div",
+            "hud-patch-item-pending-note",
+            "\u23F8\uFE0F Revision pending \u2014 ignored after reload until restored or replaced"
+          );
           pendingNote.style.cssText = "color: #fbbf24; font-size: 10px; margin-top: 2px;";
           meta.appendChild(pendingNote);
         }
@@ -7070,7 +7199,10 @@ Fix Instructions:
       targetFiles: cleanFiles && cleanFiles.length > 0 ? cleanFiles : void 0,
       evaluatedBranch,
       evaluatedHeadOid,
-      ...analysis.isLikelyWrongRepo ? { likelyWrongRepoOrBranch: true, missingModifyCount: analysis.missingFileCount } : {}
+      ...analysis.isLikelyWrongRepo ? {
+        likelyWrongRepoOrBranch: true,
+        missingModifyCount: analysis.missingFileCount
+      } : {}
     };
   }
   function formatPreflightScopeHint(res, config, state) {
@@ -7138,7 +7270,15 @@ Fix Instructions:
       );
     }
   }
-  async function applyHudPatch(patch, { config, state, openPanel, updateState, onApplyPatchCustom, onConversationRepoBound, onPatchCommitted }) {
+  async function applyHudPatch(patch, {
+    config,
+    state,
+    openPanel,
+    updateState,
+    onApplyPatchCustom,
+    onConversationRepoBound,
+    onPatchCommitted
+  }) {
     if (onApplyPatchCustom) return onApplyPatchCustom(patch);
     openPanel();
     const resolvedPaths = resolvePatchPaths(patch.payload, (index, total) => {
@@ -7146,14 +7286,20 @@ Fix Instructions:
       return window.prompt(`File path for patch ${index}/${total} (repo-relative, e.g. src/App.tsx):`, "");
     });
     if (resolvedPaths.cancelled) {
-      updateState({ status: "ERROR", statusMessage: `\u274C ${resolvedPaths.reason}` });
+      updateState({
+        status: "ERROR",
+        statusMessage: `\u274C ${resolvedPaths.reason}`
+      });
       return false;
     }
     const effectivePayload = resolvedPaths.payload;
     state.harvestedPatches = state.harvestedPatches.map(
       (entry) => entry.id === patch.id ? { ...entry, payload: effectivePayload } : entry
     );
-    updateState({ status: "PATCHING", statusMessage: `\u23F3 Applying patch: "${patch.commitMessage}"...` });
+    updateState({
+      status: "PATCHING",
+      statusMessage: `\u23F3 Applying patch: "${patch.commitMessage}"...`
+    });
     try {
       await ensureSourceHeadOid(config, state, updateState, patch.commitMessage);
       if (state.headOid) {
@@ -7247,7 +7393,10 @@ Fix Instructions:
       }
       throw new Error(patchSnapshotRequiredMessage(config, patch.commitMessage));
     } catch (err) {
-      updateState({ status: "ERROR", statusMessage: `\u274C Patch error: ${err.message || String(err)}` });
+      updateState({
+        status: "ERROR",
+        statusMessage: `\u274C Patch error: ${err.message || String(err)}`
+      });
       return false;
     }
   }
@@ -7256,7 +7405,10 @@ Fix Instructions:
     const focusedPatch = deps.focusedPatch ?? (deps.isFocused && deps.focusedPatchId ? deps.state.harvestedPatches.find((entry) => entry.id === deps.focusedPatchId) ?? null : null);
     const queue = focusedPatch ? [focusedPatch] : deps.state.harvestedPatches;
     if (queue.length === 0) return false;
-    const partition = partitionQueueForHolisticCheck(queue, deps.isFocused ? { includeRevisionPending: true } : void 0);
+    const partition = partitionQueueForHolisticCheck(
+      queue,
+      deps.isFocused ? { includeRevisionPending: true } : void 0
+    );
     const totalSnippets = partition.totalSnippets;
     const targetFiles = partition.targetFiles;
     deps.updateState({
@@ -7284,10 +7436,20 @@ Fix Instructions:
         if (deps.dryRun && workerRes.status === "GIT_CONFLICT" && resolveConflictOidReset(workerRes, deps.config) === "source") {
           const previousOid = deps.state.headOid;
           const liveOid = workerRes.newHeadOid && /^[0-9a-f]{40}$/i.test(workerRes.newHeadOid) ? workerRes.newHeadOid : await requestBranchHead(deps.config, deps.config.repo, deps.config.branch);
-          const retryReq = buildWorkerPatchRequest(deps.config, { ...deps.state, headOid: liveOid }, partition.validBatch.payload, effectiveDryRun);
+          const retryReq = buildWorkerPatchRequest(
+            deps.config,
+            { ...deps.state, headOid: liveOid },
+            partition.validBatch.payload,
+            effectiveDryRun
+          );
           workerRes = await requestWorkerPatch(deps.config, retryReq);
           if (workerRes.status !== "GIT_CONFLICT" && workerRes.status !== "ERROR" && workerRes.status !== "LOCAL_HEAD_MISMATCH") {
-            workerRes = { ...workerRes, headMoved: true, previousHeadOid: previousOid, resolvedSourceHeadOid: workerRes.resolvedSourceHeadOid || liveOid };
+            workerRes = {
+              ...workerRes,
+              headMoved: true,
+              previousHeadOid: previousOid,
+              resolvedSourceHeadOid: workerRes.resolvedSourceHeadOid || liveOid
+            };
           }
         }
         if (workerRes.status === "GIT_CONFLICT" || workerRes.status === "ERROR" || workerRes.status === "LOCAL_HEAD_MISMATCH") {
@@ -7309,7 +7471,15 @@ Fix Instructions:
           }
           const moveHint2 = formatLiveHeadMoveHint(workerRes, deps.config, true);
           const scopeHint = formatPreflightScopeHint(workerRes, deps.config, deps.state);
-          const repairMeta = buildRepairMeta(workerRes, deps.config, deps.state, targetFiles, batchCommitMessage, allErrors, batchOps);
+          const repairMeta = buildRepairMeta(
+            workerRes,
+            deps.config,
+            deps.state,
+            targetFiles,
+            batchCommitMessage,
+            allErrors,
+            batchOps
+          );
           const defaultMsg = focusedPatch ? `\u26A0\uFE0F Check failed for this patch (${allErrors.length} error(s))${moveHint2}.${scopeHint} No commit was made; review errors below or click "\u{1F527} Send Repair Prompt to Chat".` : `\u26A0\uFE0F Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint2}.${scopeHint} Review errors below and click "\u{1F527} Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`;
           deps.updateState({
             status: "PREFLIGHT_FAILED",
@@ -7404,7 +7574,10 @@ Fix Instructions:
           nextBatchPromptInserted: false
         });
         if (workerRes.status === "COMMITTED") {
-          deps.onPatchCommitted?.({ branch: branchLabel, newHeadOid: workerRes.newHeadOid });
+          deps.onPatchCommitted?.({
+            branch: branchLabel,
+            newHeadOid: workerRes.newHeadOid
+          });
         }
         return true;
       }
@@ -7424,7 +7597,17 @@ Fix Instructions:
 
   // src/ui/hudQueueActions.ts
   function bindHudQueueActions(deps) {
-    const { dom, config, state, openPanel, updateState, renderState, onApplyPatchCustom, onConversationRepoBound, onPatchCommitted } = deps;
+    const {
+      dom,
+      config,
+      state,
+      openPanel,
+      updateState,
+      renderState,
+      onApplyPatchCustom,
+      onConversationRepoBound,
+      onPatchCommitted
+    } = deps;
     let supersededPatchIds = /* @__PURE__ */ new Set();
     const handleApplyPatch = (patch) => applyHudPatch(patch, {
       config,
@@ -7520,7 +7703,10 @@ Fix Instructions:
       }
       const scope = buildHudReviewScope(config);
       if (isRevisionPending(patch.id, scope)) {
-        const parkedPatch = { ...patch, reviewStatus: "revision-pending" };
+        const parkedPatch = {
+          ...patch,
+          reviewStatus: "revision-pending"
+        };
         const nextParked = enqueueHarvestedPatch(state.harvestedPatches, parkedPatch);
         if (nextParked === state.harvestedPatches) return;
         state.harvestedPatches = nextParked;
@@ -7618,10 +7804,7 @@ Fix Instructions:
       setStoredValue(HUD_TRIGGER_POS_KEY, "");
       return;
     }
-    setStoredValue(
-      HUD_TRIGGER_POS_KEY,
-      JSON.stringify({ left: Math.round(pos.left), top: Math.round(pos.top) })
-    );
+    setStoredValue(HUD_TRIGGER_POS_KEY, JSON.stringify({ left: Math.round(pos.left), top: Math.round(pos.top) }));
   }
   function applyTriggerPosition(trigger, pos) {
     if (!pos) {
@@ -7906,10 +8089,7 @@ Fix Instructions:
       setStoredValue(HUD_PANEL_POS_KEY, "");
       return;
     }
-    setStoredValue(
-      HUD_PANEL_POS_KEY,
-      JSON.stringify({ left: Math.round(pos.left), top: Math.round(pos.top) })
-    );
+    setStoredValue(HUD_PANEL_POS_KEY, JSON.stringify({ left: Math.round(pos.left), top: Math.round(pos.top) }));
   }
   function applyPanelPosition(panel, pos) {
     if (!pos) {
@@ -7932,15 +8112,7 @@ Fix Instructions:
     }
     const vp = getViewportSize();
     const size = getPanelDimensions(panel, vp.width, vp.height, margin);
-    const clamped = clampPanelPosition(
-      savedPos.left,
-      savedPos.top,
-      size.width,
-      size.height,
-      vp.width,
-      vp.height,
-      margin
-    );
+    const clamped = clampPanelPosition(savedPos.left, savedPos.top, size.width, size.height, vp.width, vp.height, margin);
     applyPanelPosition(panel, clamped);
     if (clamped.left !== Math.round(savedPos.left) || clamped.top !== Math.round(savedPos.top)) {
       savePanelPosition(clamped);
@@ -7960,12 +8132,7 @@ Fix Instructions:
     }
     return false;
   }
-  function bindHudPanelDrag({
-    header,
-    trigger,
-    panel,
-    onMinimize
-  }) {
+  function bindHudPanelDrag({ header, trigger, panel, onMinimize }) {
     const applyClamped = (x, y) => {
       const vp = getViewportSize();
       const size = getPanelDimensions(panel, vp.width, vp.height);
@@ -8434,13 +8601,7 @@ Fix Instructions:
   var MAX_HEADER_SIBLINGS = 3;
   var MAX_HEADER_TEXT_CHARS = 300;
   var CODE_BLOCK_TAGS = /* @__PURE__ */ new Set(["PRE", "CODE-BLOCK"]);
-  var HEADER_SEARCH_STOP_TAGS = /* @__PURE__ */ new Set([
-    "BODY",
-    "HTML",
-    "MESSAGE-CONTENT",
-    "MODEL-RESPONSE",
-    "USER-QUERY"
-  ]);
+  var HEADER_SEARCH_STOP_TAGS = /* @__PURE__ */ new Set(["BODY", "HTML", "MESSAGE-CONTENT", "MODEL-RESPONSE", "USER-QUERY"]);
   function stripHeaderDecoration(raw) {
     let text = raw.replace(/\s+/g, " ").trim();
     for (let i = 0; i < 3; i += 1) {
@@ -8657,9 +8818,7 @@ Fix Instructions:
       const headerMatch = trimmedLine.match(/^#{1,6}\s+(.+)$/);
       if (headerMatch && headerMatch[1]) {
         const cleaned = headerMatch[1].replace(/[`*]/g, "").trim();
-        const labeled = cleaned.match(
-          /(?:filepath|file|path)\s*[:=]\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)/i
-        );
+        const labeled = cleaned.match(/(?:filepath|file|path)\s*[:=]\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)/i);
         if (labeled && labeled[1]) return normalizeRepoPath(labeled[1]);
         const candidate = cleaned.replace(/[:;,]+$/, "").trim();
         if (/^[A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+$/.test(candidate)) {
@@ -8824,9 +8983,7 @@ Fix Instructions:
     return btn;
   }
   function processCanvasCards(onInlineApply) {
-    const containers = Array.from(
-      document.querySelectorAll(CANVAS_CONTAINER_SELECTOR)
-    );
+    const containers = Array.from(document.querySelectorAll(CANVAS_CONTAINER_SELECTOR));
     if (containers.length === 0) return;
     for (const container of containers) {
       const candidateButtons = Array.from(
@@ -9017,9 +9174,7 @@ Fix Instructions:
     for (const root of roots) {
       if (!root || typeof root.querySelectorAll !== "function") continue;
       const candidates = Array.from(
-        root.querySelectorAll(
-          '.code-block-decoration, .code-header, [class*="header"], header'
-        )
+        root.querySelectorAll('.code-block-decoration, .code-header, [class*="header"], header')
       );
       for (const el of candidates) {
         if (el === pre || el === codeEl || el === codeEl.parentElement) continue;
@@ -9276,7 +9431,10 @@ Fix Instructions:
         if (existingCodeText.length >= 15) {
           const existingPatch = buildPatchFromCode(pre, existingCodeText);
           if (existingPatch) {
-            harvestedBlocks.set(pre, { patch: existingPatch, codeText: existingCodeText });
+            harvestedBlocks.set(pre, {
+              patch: existingPatch,
+              codeText: existingCodeText
+            });
           }
         }
         markProcessed(pre);
@@ -9286,7 +9444,10 @@ Fix Instructions:
         const { codeEl: retrofitCodeEl, codeText: retrofitCodeText } = readCodeBlock(pre);
         const retrofitPatch = buildPatchFromCode(pre, retrofitCodeText);
         if (retrofitPatch) {
-          harvestedBlocks.set(pre, { patch: retrofitPatch, codeText: retrofitCodeText });
+          harvestedBlocks.set(pre, {
+            patch: retrofitPatch,
+            codeText: retrofitCodeText
+          });
           attachInlineButtonsToBlock({
             pre,
             codeEl: retrofitCodeEl,
@@ -9347,7 +9508,11 @@ Fix Instructions:
       scheduleScan();
     });
     if (typeof document !== "undefined") {
-      const obsOptions = { childList: true, subtree: true, characterData: true };
+      const obsOptions = {
+        childList: true,
+        subtree: true,
+        characterData: true
+      };
       if (document.documentElement || document.body) {
         observer.observe(document.documentElement || document.body, obsOptions);
       } else {
