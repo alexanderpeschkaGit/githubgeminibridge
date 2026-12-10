@@ -3,6 +3,7 @@ import { CANONICAL_V2_PATCH_EXAMPLE } from '../../../../shared/promptContracts';
 import type { HarvestedPatch } from '../types';
 
 export const REPAIR_PROMPT_HEADER_MARKER = '#solve Linter & Preflight Repair Prompt';
+export const CI_FAILURE_PROMPT_HEADER_MARKER = '#solve CI Workflow Failure Repair Prompt';
 
 // Simple/compound comma-separated selectors only (DOM-shim safe: no CSS `i` flags or descendant combinators).
 const USER_AUTHORED_SELECTOR = [
@@ -68,7 +69,8 @@ export function isInsideRepairPromptContainer(el: HTMLElement): boolean {
     const tag = (current.tagName || '').toUpperCase();
     if (tag === 'BODY' || tag === 'HTML') break;
     if (typeof current.matches === 'function' && current.matches(TURN_CONTAINER_SELECTOR)) {
-      if ((current.textContent || '').includes(REPAIR_PROMPT_HEADER_MARKER)) {
+      const trimmed = (current.textContent || '').trimStart();
+      if (trimmed.startsWith(REPAIR_PROMPT_HEADER_MARKER) || trimmed.startsWith(CI_FAILURE_PROMPT_HEADER_MARKER)) {
         return true;
       }
     }

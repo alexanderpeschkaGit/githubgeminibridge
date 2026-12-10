@@ -73,10 +73,13 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
   dom.ownerInput.onchange = () => {
     try {
       const sanitized = sanitizeNoGithubPat(dom.ownerInput.value.trim(), 'owner');
+      const prevFullRepo = formatFullRepoName(config.repo, config.owner);
+      const nextFullRepo = formatFullRepoName(config.repo, sanitized);
       saveHudConfig({ owner: sanitized });
       config.owner = sanitized;
       dom.ownerInput.value = sanitized;
       updateRepoTooltips();
+      if (nextFullRepo !== prevFullRepo) resetPatchOidState(`Repository changed to "${nextFullRepo}".`);
       recordCurrentHistory();
       onRepoConfigChanged?.();
     } catch (e: any) {

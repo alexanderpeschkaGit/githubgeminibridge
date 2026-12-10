@@ -1,0 +1,11 @@
+node_modules/
+dist/
+packages/*/dist/
+build/
+coverage/
+.wrangler/
+gemini-bridge.user.js
+package-lock.json
+*.min.js
+*.min.mjs
+*.min.css

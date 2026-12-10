@@ -230,4 +230,124 @@ await assert.rejects(
 
 globalThis.fetch = originalFetch;
 
-console.log('PASS: persisted patch OIDs are repo+branch scoped and foreign snapshots are never replayed');
+// 11. ownerInput change resets OID/CI when repo is bare (resolved slug changes), but NOT for explicit owner/repo
+{
+  const bindingsEntry = path.join(ROOT, 'packages/userscript-hud/src/ui/hudConfigBindings.ts');
+  const bindingsBuild = await esbuild.build({
+    entryPoints: [bindingsEntry],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node',
+  });
+  const bindingsUrl = `data:text/javascript;base64,${Buffer.from(bindingsBuild.outputFiles[0].text).toString('base64')}`;
+  const { bindHudConfigInputs } = await import(bindingsUrl);
+
+  const gmStore = new Map();
+  const prevGmGet = globalThis.GM_getValue;
+  const prevGmSet = globalThis.GM_setValue;
+  const prevAlert = globalThis.alert;
+  globalThis.GM_getValue = (k, fallback) => (gmStore.has(k) ? gmStore.get(k) : fallback);
+  globalThis.GM_setValue = (k, v) => gmStore.set(k, v);
+  globalThis.alert = (msg) => {
+    throw new Error(`Unexpected alert in ownerInput test: ${msg}`);
+  };
+
+  const makeInput = (value = '', checked = false) => ({
+    value,
+    checked,
+    disabled: false,
+    title: '',
+    onchange: null,
+    addEventListener() {},
+    getAttribute() {
+      return null;
+    },
+  });
+
+  try {
+    const dom = {
+      repoInput: makeInput('githubgeminibridge'),
+      inputCombo: makeInput(),
+      ownerInput: makeInput('alice'),
+      branchInput: makeInput('main'),
+      trigger: makeInput(),
+      targetBranchInput: makeInput(''),
+      includePathsInput: makeInput(''),
+      includeFilesInput: makeInput(''),
+      maxChunkCharsInput: makeInput('85000'),
+      workerUrlInput: makeInput('https://worker.test'),
+      secretInput: makeInput('secret'),
+      recentCommitsCheck: makeInput('', false),
+      onlyLastCommitsCheck: makeInput('', false),
+      lastCommitsCountInput: makeInput('30'),
+      includeDiffsCheck: makeInput('', true),
+      includeRelatedFilesCheck: makeInput('', false),
+      disableRepomixIgnoreCheck: makeInput('', false),
+      disableRepomixIgnoreCfCheck: makeInput('', false),
+    };
+    const cfgForBindings = {
+      ...configA,
+      owner: 'alice',
+      repo: 'githubgeminibridge',
+      branch: 'main',
+      targetBranch: '',
+      includePaths: [],
+      includeFiles: [],
+      onlyIncludePaths: true,
+      onlyIncludeFiles: false,
+      onlyLastCommits: false,
+      lastCommitsCount: 30,
+      includeDiffs: true,
+      includeRelatedFiles: false,
+      disableRepomixIgnore: false,
+      disableRepomixIgnoreCf: false,
+    };
+    const hudState = { headOid: OID_REPO_A, targetHeadOid: OID_TARGET, targetHeadBranch: 'feat' };
+    const resetReasons = [];
+    let repoConfigChangedCount = 0;
+
+    bindHudConfigInputs({
+      dom,
+      config: cfgForBindings,
+      state: hudState,
+      resetPatchOidState: (reason) => {
+        resetReasons.push(reason);
+        hudState.headOid = '';
+        hudState.targetHeadOid = '';
+        hudState.targetHeadBranch = '';
+      },
+      clearTargetOidState: () => {},
+      renderState: () => {},
+      onRepoConfigChanged: () => {
+        repoConfigChangedCount += 1;
+      },
+    });
+
+    // Bare repo: changing owner changes resolved slug (alice/githubgeminibridge -> bob/githubgeminibridge) => must reset OID/CI
+    dom.ownerInput.value = 'bob';
+    dom.ownerInput.onchange();
+    assert.equal(cfgForBindings.owner, 'bob');
+    assert.equal(resetReasons.length, 1, 'ownerInput change on bare repo must call resetPatchOidState');
+    assert.match(resetReasons[0], /bob\/githubgeminibridge/);
+    assert.equal(hudState.headOid, '');
+    assert.equal(repoConfigChangedCount, 1);
+
+    // Explicit owner/repo: changing default owner does NOT change resolved slug => must NOT reset OID/CI
+    cfgForBindings.repo = 'acme/explicit-app';
+    dom.repoInput.value = 'acme/explicit-app';
+    hudState.headOid = OID_REPO_B;
+    dom.ownerInput.value = 'charlie';
+    dom.ownerInput.onchange();
+    assert.equal(cfgForBindings.owner, 'charlie');
+    assert.equal(resetReasons.length, 1, 'ownerInput change on explicit owner/repo must NOT reset OID/CI');
+    assert.equal(hudState.headOid, OID_REPO_B);
+    assert.equal(repoConfigChangedCount, 2);
+  } finally {
+    globalThis.GM_getValue = prevGmGet;
+    globalThis.GM_setValue = prevGmSet;
+    globalThis.alert = prevAlert;
+  }
+}
+
+console.log('PASS: persisted patch OIDs are repo+branch scoped, ownerInput bare-repo changes reset OIDs, and foreign snapshots are never replayed');

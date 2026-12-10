@@ -11,7 +11,7 @@
  * Built strictly with safe DOM APIs (zero innerHTML) for Trusted-Types compliance.
  */
 
-import type { CiPrettierMode, GeminiPatchPayload, HudConfig, HudState, WorkflowRunSummary } from '../types';
+import type { GeminiPatchPayload, HudConfig, HudState, WorkflowRunSummary } from '../types';
 import { injectPromptText } from '../dom/injector';
 import { isSafeGithubRunUrl } from '../services/deployMonitor';
 import { setSourceHeadOid, setTargetHeadOid } from '../services/patchOidStore';
@@ -27,7 +27,8 @@ import {
   evaluateCiCheckRun,
   type CiCheckMonitorPhase,
 } from '../services/ciChecksMonitor';
-import { createHudElement, type HudDomElements } from './hudStylesAndDom';
+import { DEFAULT_CI_MSG, buildHudCiChecksDom } from './hudCiChecksDom';
+import type { HudDomElements } from './hudStylesAndDom';
 
 export interface HudCiChecksDeps {
   dom: HudDomElements;
@@ -70,68 +71,37 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     };
   }
 
-  const card = createHudElement('div', 'hud-deploy-monitor idle');
-  const topRow = createHudElement('div', 'hud-deploy-header');
-  const titleEl = createHudElement('span', 'hud-deploy-title', '🧪 GitHub Actions Checks');
-  const controls = createHudElement('div', 'hud-deploy-controls');
-  const ciPill = createHudElement('span', 'hud-deploy-pill idle', 'CI: idle');
+  const {
+    card,
+    titleEl,
+    ciPill,
+    toggleBtn,
+    runBtn,
+    checkBtn,
+    openRunBtn,
+    templateBtn,
+    runCheckInput,
+    runTestInput,
+    autoTriggerInput,
+    prettierSelect,
+    msgEl,
+    repairBtn,
+    bodyEl,
+  } = buildHudCiChecksDom(slot, config);
 
-  const makeActionBtn = (className: string, label: string, title: string, ariaLabel?: string) => {
-    const btn = createHudElement('button', className, label);
-    btn.type = 'button';
-    btn.title = title;
-    if (ariaLabel) btn.setAttribute('aria-label', ariaLabel);
-    return btn;
+  let isExpanded = config.ciChecksExpanded === true;
+  const applyExpandedUi = (expanded: boolean) => {
+    isExpanded = expanded;
+    bodyEl.className = expanded ? 'hud-ci-checks-body' : 'hud-ci-checks-body collapsed';
+    toggleBtn.textContent = expanded ? '▾' : '▸';
+    toggleBtn.setAttribute('aria-expanded', String(expanded));
   };
-
-  const runBtn = makeActionBtn('hud-btn hud-btn-primary hud-deploy-mini-btn', '▶️ Run', 'Trigger selected GitHub Actions checks (workflow_dispatch)', 'Run selected GitHub Actions checks');
-  const checkBtn = makeActionBtn('hud-btn hud-btn-secondary hud-deploy-mini-btn', '↻', 'Refresh latest GitHub Actions check status', 'Refresh GitHub Actions status');
-  const openRunBtn = makeActionBtn('hud-btn hud-btn-secondary hud-deploy-mini-btn', 'Logs ↗', 'Open GitHub Actions workflow run in browser');
-  openRunBtn.style.display = 'none';
-  const templateBtn = makeActionBtn('hud-btn hud-btn-secondary hud-deploy-mini-btn', '📋 +Workflow', 'Queue .github/workflows/bridge-checks.yml patch for this repository', 'Add bridge-checks workflow template to patch queue');
-
-  controls.append(ciPill, runBtn, checkBtn, openRunBtn, templateBtn);
-  topRow.append(titleEl, controls);
-
-  const togglesRow = createHudElement('div', 'hud-ci-checks-toggles');
-  const makeCheckboxToggle = (labelText: string, tooltip: string, initial: boolean) => {
-    const label = createHudElement('label', 'hud-inline-check');
-    label.title = tooltip;
-    const input = createHudElement('input');
-    input.type = 'checkbox';
-    input.checked = initial;
-    label.append(input, createHudElement('span', undefined, labelText));
-    return { label, input };
+  applyExpandedUi(isExpanded);
+  toggleBtn.onclick = () => {
+    const next = !isExpanded;
+    applyExpandedUi(next);
+    config.ciChecksExpanded = saveHudConfig({ ciChecksExpanded: next }).ciChecksExpanded;
   };
-
-  const { label: checkLabel, input: runCheckInput } = makeCheckboxToggle('check', 'Run npm run check / typecheck / lint', config.ciRunCheck !== false);
-  const { label: testLabel, input: runTestInput } = makeCheckboxToggle('test', 'Run npm test', config.ciRunTest !== false);
-  const { label: autoLabel, input: autoTriggerInput } = makeCheckboxToggle('Auto on Apply', 'Automatically trigger selected checks after Apply / Apply All commits', config.ciAutoTriggerOnCommit === true);
-
-  const prettierSelect = createHudElement('select', 'hud-ci-prettier-select');
-  prettierSelect.title = 'Prettier mode: Off, Check (--check), or Write & Auto-Commit (--write)';
-  prettierSelect.setAttribute('aria-label', 'Prettier check mode');
-  const prettierOptions: Array<{ value: CiPrettierMode; label: string }> = [
-    { value: 'off', label: 'Prettier: Off' },
-    { value: 'check', label: 'Prettier: Check' },
-    { value: 'write', label: 'Prettier: Write' },
-  ];
-  for (const opt of prettierOptions) {
-    const optEl = createHudElement('option', undefined, opt.label);
-    optEl.value = opt.value;
-    prettierSelect.appendChild(optEl);
-  }
-  prettierSelect.value = config.ciPrettierMode === 'check' || config.ciPrettierMode === 'write' ? config.ciPrettierMode : 'off';
-
-  togglesRow.append(checkLabel, testLabel, prettierSelect, autoLabel);
-
-  const msgEl = createHudElement('div', 'hud-deploy-msg', 'Select checks (check / test / prettier) and click ▶️ Run.');
-  const repairBtn = makeActionBtn('hud-btn hud-btn-primary hud-ci-repair-btn', '🔧 Send CI Failure to Chat', 'Insert #solve CI failure repair prompt into chat composer (manual send)');
-  repairBtn.style.display = 'none';
-
-  card.append(topRow, togglesRow, msgEl, repairBtn);
-  slot.textContent = '';
-  slot.appendChild(card);
 
   let polling = false;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -140,6 +110,8 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   let cycleToken = 0;
   let activeRunUrl = '';
   let baselineBranchHeadOid = '';
+  let baselineRunId: number | undefined;
+  let dispatchedAt = '';
   let trackedBranch = '';
   let lastFailedStepName = '';
   let lastFailureLogExcerpt = '';
@@ -176,7 +148,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   const applyPhaseStyle = (phase: CiCheckMonitorPhase) => {
     const mapped = phase === 'running' ? 'watching' : phase === 'passed' ? 'ready' : phase === 'failed' ? 'failed' : 'idle';
     card.className = `hud-deploy-monitor ${mapped}`;
-    titleEl.textContent = polling ? `🧪 GitHub Actions (${pollCount}/${maxPolls})` : '🧪 GitHub Actions Checks';
+    titleEl.textContent = polling ? `🧪 CI (${pollCount}/${maxPolls})` : '🧪 CI';
   };
 
   const setRunLink = (run: WorkflowRunSummary | null) => {
@@ -211,6 +183,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
       if (dom.oidBadge) dom.oidBadge.textContent = newOid;
     }
     baselineBranchHeadOid = newOid;
+    updateState({});
   };
 
   const stopPolling = (reason?: string) => {
@@ -218,11 +191,21 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     cycleToken += 1;
     polling = false;
     inFlight = false;
+    activeRunUrl = '';
+    openRunBtn.style.display = 'none';
+    repairBtn.style.display = 'none';
+    lastFailedStepName = '';
+    lastFailureLogExcerpt = '';
+    lastFailedHeadSha = '';
     baselineBranchHeadOid = '';
+    baselineRunId = undefined;
+    dispatchedAt = '';
     trackedBranch = '';
     runBtn.disabled = false;
     checkBtn.disabled = false;
-    if (reason) msgEl.textContent = reason;
+    ciPill.className = 'hud-deploy-pill idle';
+    ciPill.textContent = 'CI: idle';
+    msgEl.textContent = reason || DEFAULT_CI_MSG;
     applyPhaseStyle('idle');
   };
 
@@ -242,7 +225,14 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   };
 
   const runStatusCycle = async (fromPoll: boolean): Promise<void> => {
-    if (inFlight || !config.workerSecret) return;
+    if (inFlight) return;
+    if (!config.workerSecret) {
+      if (!fromPoll) {
+        msgEl.textContent = '⚠️ Set your Worker Secret before checking GitHub Actions status.';
+        applyExpandedUi(true);
+      }
+      return;
+    }
     const token = cycleToken;
     inFlight = true;
     checkBtn.disabled = true;
@@ -258,6 +248,8 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         branch,
         includeFailureLogs: true,
         ...(polling && baselineBranchHeadOid ? { headSha: baselineBranchHeadOid } : {}),
+        ...(polling && baselineRunId !== undefined ? { afterRunId: baselineRunId } : {}),
+        ...(polling && dispatchedAt ? { minCreatedAt: dispatchedAt } : {}),
       });
       if (token !== cycleToken) return;
 
@@ -294,8 +286,10 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         lastFailedHeadSha = run?.headSha || res.latestBranchHeadOid || '';
         repairBtn.textContent = '🔧 Send CI Failure to Chat';
         repairBtn.style.display = 'inline-flex';
+        applyExpandedUi(true);
       } else {
         repairBtn.style.display = 'none';
+        if (res.actionsAccess === 'unavailable' && res.errorMessage) applyExpandedUi(true);
       }
 
       if (polling) {
@@ -308,6 +302,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
           polling = false;
           applyPhaseStyle('idle');
           msgEl.textContent = `⏱️ CI check polling timed out after ${maxPolls} polls — click ↻ to refresh.`;
+          applyExpandedUi(true);
         } else {
           applyPhaseStyle('running');
           scheduleNextPoll(pollIntervalMs);
@@ -318,6 +313,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     } catch (err: any) {
       if (token !== cycleToken) return;
       msgEl.textContent = `⚠️ CI check error: ${err?.message || String(err)}`;
+      applyExpandedUi(true);
       if (polling && pollCount < maxPolls) {
         scheduleNextPoll(pollIntervalMs);
       } else {
@@ -336,6 +332,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   const dispatchChecksNow = async (): Promise<void> => {
     if (!config.workerSecret) {
       msgEl.textContent = '⚠️ Set your Worker Secret before triggering GitHub Actions checks.';
+      applyExpandedUi(true);
       return;
     }
     clearTimer();
@@ -369,11 +366,14 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         ciPill.textContent = 'CI: error';
         msgEl.textContent = `❌ ${res.errorMessage || 'Could not dispatch GitHub Actions checks.'}`;
         applyPhaseStyle('idle');
+        applyExpandedUi(true);
         return;
       }
 
       trackedBranch = branch;
       baselineBranchHeadOid = res.latestBranchHeadOid || resolveKnownBranchOid(branch);
+      baselineRunId = typeof res.baselineRunId === 'number' ? res.baselineRunId : undefined;
+      dispatchedAt = typeof res.dispatchedAt === 'string' ? res.dispatchedAt : '';
       polling = true;
       pollCount = 0;
       ciPill.className = 'hud-deploy-pill info';
@@ -387,6 +387,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
       ciPill.textContent = 'CI: error';
       msgEl.textContent = `❌ Dispatch error: ${err?.message || String(err)}`;
       applyPhaseStyle('idle');
+      applyExpandedUi(true);
     } finally {
       if (token === cycleToken) {
         inFlight = false;
@@ -401,6 +402,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   templateBtn.onclick = () => {
     deps.onQueueWorkflowPatch?.(buildBridgeChecksWorkflowPatchPayload());
     msgEl.textContent = '📋 Added .github/workflows/bridge-checks.yml to Harvested Patches — click "⚡ Apply All" to commit.';
+    applyExpandedUi(true);
   };
   repairBtn.onclick = () => {
     const prompt = buildCiFailureRepairPrompt({

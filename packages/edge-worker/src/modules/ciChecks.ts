@@ -25,6 +25,15 @@ import {
   extractGithubApiMessage,
 } from '../utils/githubRest';
 import { selectRelevantRun } from './releaseStatus';
+import {
+  MAX_FAILURE_LOG_CHARS,
+  isFailureConclusion,
+  sanitizeCiLogExcerpt,
+  readResponseTailText,
+  fetchFailedJobDetails,
+} from './ciChecksLogs';
+
+export { MAX_FAILURE_LOG_CHARS, sanitizeCiLogExcerpt, readResponseTailText };
 
 const SAFE_WORKFLOW_FILE_PATTERN = /^[a-zA-Z0-9._-]+\.ya?ml$/;
 const SAFE_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
@@ -32,7 +41,6 @@ const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 const DEFAULT_BRANCH = 'main';
 const RATE_LIMIT_MSG = 'GitHub Actions API rate limit reached — wait 30-60 seconds and retry.';
 export const DEFAULT_CI_WORKFLOW_FILE = 'bridge-checks.yml';
-export const MAX_FAILURE_LOG_CHARS = 4_000;
 
 interface RawWorkflowRun {
   id?: unknown;
@@ -42,13 +50,6 @@ interface RawWorkflowRun {
   html_url?: unknown;
   created_at?: unknown;
   updated_at?: unknown;
-}
-
-interface RawWorkflowJob {
-  id?: unknown;
-  name?: unknown;
-  conclusion?: unknown;
-  steps?: Array<{ name?: unknown; conclusion?: unknown }>;
 }
 
 function sanitizeGithubHtmlUrl(rawUrl: unknown): string {
@@ -61,10 +62,6 @@ function sanitizeGithubHtmlUrl(rawUrl: unknown): string {
   }
 }
 
-function isFailureConclusion(conclusion: string | null | undefined): boolean {
-  return conclusion === 'failure' || conclusion === 'timed_out' || conclusion === 'cancelled';
-}
-
 function isRateLimitedResponse(res: Response, bodyText: string): boolean {
   const rateRemaining = res.headers?.get?.('x-ratelimit-remaining');
   const detail = extractGithubApiMessage(bodyText);
@@ -73,35 +70,6 @@ function isRateLimitedResponse(res: Response, bodyText: string): boolean {
 
 export function normalizePrettierMode(mode: unknown): CiPrettierMode {
   return mode === 'check' || mode === 'write' ? mode : 'off';
-}
-
-/**
- * Strips ANSI escape sequences, leading ISO timestamps, and sensitive credentials
- * from raw GitHub Actions job logs, returning a bounded tail excerpt aligned on
- * line boundaries.
- */
-export function sanitizeCiLogExcerpt(rawLog: unknown, maxChars = MAX_FAILURE_LOG_CHARS): string {
-  if (typeof rawLog !== 'string' || !rawLog.trim()) return '';
-  const cleaned = rawLog
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '')
-    .replace(/\x1B\][^\x07]*\x07/g, '')
-    .replace(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s?/gm, '')
-    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{16,}\b/g, '[REDACTED_GITHUB_TOKEN]')
-    .replace(/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, '[REDACTED_GITHUB_PAT]')
-    .replace(/\bAIza[0-9A-Za-z_-]{25,}\b/g, '[REDACTED_API_KEY]')
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, '$1[REDACTED_TOKEN]')
-    .trim();
-
-  if (!cleaned) return '';
-  const cap = Number.isFinite(maxChars) && maxChars > 200 ? Math.floor(maxChars) : MAX_FAILURE_LOG_CHARS;
-  if (cleaned.length <= cap) return cleaned;
-
-  const tail = cleaned.slice(cleaned.length - cap);
-  const firstNewline = tail.indexOf('\n');
-  const aligned = firstNewline >= 0 && firstNewline < 240 ? tail.slice(firstNewline + 1) : tail;
-  return `...[truncated earlier CI log lines]\n${aligned}`;
 }
 
 async function fetchLatestBranchHeadOid(
@@ -128,62 +96,22 @@ async function fetchLatestBranchHeadOid(
   }
 }
 
-async function fetchFailedJobDetails(
+async function fetchBaselineRunId(
   repoApiBase: string,
-  runId: number,
-  headers: Record<string, string>,
-  includeLogs: boolean
-): Promise<{ failedStepName?: string; failureLogExcerpt?: string }> {
+  workflowFile: string,
+  branch: string,
+  githubToken: string
+): Promise<number | undefined> {
+  const url = `${repoApiBase}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?branch=${encodeURIComponent(branch)}&per_page=1`;
   try {
-    const res = await fetch(`${repoApiBase}/actions/runs/${runId}/jobs?per_page=10`, { method: 'GET', headers });
-    if (!res.ok) return {};
-    const data = (await res.json().catch(() => null)) as { jobs?: RawWorkflowJob[] } | null;
-    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
-    let failedStepName: string | undefined;
-    let failedJobId: number | undefined;
-
-    for (const job of jobs) {
-      const jobId = typeof job?.id === 'number' && Number.isInteger(job.id) && job.id > 0 ? job.id : undefined;
-      const steps = Array.isArray(job?.steps) ? job.steps : [];
-      const failedStep = steps.find(
-        (s) => typeof s?.conclusion === 'string' && isFailureConclusion(s.conclusion) && typeof s?.name === 'string' && s.name.trim()
-      );
-      if (failedStep && typeof failedStep.name === 'string') {
-        failedStepName = failedStep.name.trim().slice(0, 120);
-        failedJobId = jobId;
-        break;
-      }
-      if (typeof job?.conclusion === 'string' && isFailureConclusion(job.conclusion) && typeof job?.name === 'string' && job.name.trim()) {
-        failedStepName = job.name.trim().slice(0, 120);
-        failedJobId = jobId;
-        break;
-      }
-    }
-
-    let failureLogExcerpt: string | undefined;
-    if (includeLogs && failedJobId) {
-      try {
-        const logRes = await fetch(`${repoApiBase}/actions/jobs/${failedJobId}/logs`, {
-          method: 'GET',
-          headers,
-          redirect: 'follow',
-        });
-        if (logRes.ok) {
-          const rawLog = await logRes.text().catch(() => '');
-          const sanitized = sanitizeCiLogExcerpt(rawLog, MAX_FAILURE_LOG_CHARS);
-          if (sanitized) failureLogExcerpt = sanitized;
-        }
-      } catch {
-        // Best-effort log fetch
-      }
-    }
-
-    return {
-      ...(failedStepName ? { failedStepName } : {}),
-      ...(failureLogExcerpt ? { failureLogExcerpt } : {}),
-    };
+    const res = await fetch(url, { method: 'GET', headers: buildGithubRestHeaders(githubToken) });
+    if (!res.ok) return undefined;
+    const data = (await res.json().catch(() => null)) as { workflow_runs?: RawWorkflowRun[] } | null;
+    const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+    const id = runs[0]?.id;
+    return runs.length === 0 ? 0 : typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : 0;
   } catch {
-    return {};
+    return undefined;
   }
 }
 
@@ -260,6 +188,18 @@ export async function handleCiChecksRequest(
   const headSha = typeof req.headSha === 'string' && req.headSha.trim() ? req.headSha.trim() : undefined;
   if (headSha && !SAFE_SHA_PATTERN.test(headSha)) return { status: 'ERROR', errorMessage: 'Invalid headSha format.' };
 
+  const afterRunId = req.afterRunId;
+  if (afterRunId !== undefined && (typeof afterRunId !== 'number' || !Number.isSafeInteger(afterRunId) || afterRunId < 0)) {
+    return { status: 'ERROR', errorMessage: 'Invalid afterRunId.' };
+  }
+  let minCreatedAtMs: number | undefined;
+  if (req.minCreatedAt !== undefined && req.minCreatedAt !== '') {
+    if (typeof req.minCreatedAt !== 'string') return { status: 'ERROR', errorMessage: 'Invalid minCreatedAt format.' };
+    const parsed = req.minCreatedAt.trim() ? Date.parse(req.minCreatedAt.trim()) : NaN;
+    if (req.minCreatedAt.trim() && !Number.isFinite(parsed)) return { status: 'ERROR', errorMessage: 'Invalid minCreatedAt format.' };
+    if (Number.isFinite(parsed)) minCreatedAtMs = parsed;
+  }
+
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 
   if (action === 'dispatch') {
@@ -273,23 +213,27 @@ export async function handleCiChecksRequest(
 
     const dispatchUrl = `${repoApiBase}/actions/workflows/${encodeURIComponent(rawWorkflow)}/dispatches`;
     try {
-      const [dispatchRes, latestBranchHeadOid] = await Promise.all([
-        fetch(dispatchUrl, {
-          method: 'POST',
-          headers: { ...buildGithubRestHeaders(githubToken), 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            ref: branch,
-            inputs: { run_check: String(runCheck), run_test: String(runTest), prettier_mode: prettierMode },
-          }),
-        }),
+      const [baselineRunId, latestBranchHeadOid] = await Promise.all([
+        fetchBaselineRunId(repoApiBase, rawWorkflow, branch, githubToken),
         fetchLatestBranchHeadOid(repoApiBase, branch, githubToken),
       ]);
+      const dispatchedAt = new Date().toISOString();
+      const dispatchRes = await fetch(dispatchUrl, {
+        method: 'POST',
+        headers: { ...buildGithubRestHeaders(githubToken), 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ref: branch,
+          inputs: { run_check: String(runCheck), run_test: String(runTest), prettier_mode: prettierMode },
+        }),
+      });
 
       if (dispatchRes.status === 204 || dispatchRes.ok) {
         return {
           status: 'DISPATCHED',
           actionsAccess: 'ok',
           dispatched: true,
+          ...(baselineRunId !== undefined ? { baselineRunId } : {}),
+          dispatchedAt,
           workflowFile: rawWorkflow,
           branch,
           ...(latestBranchHeadOid ? { latestBranchHeadOid } : {}),
@@ -349,10 +293,17 @@ export async function handleCiChecksRequest(
       if (githubToken) {
         const publicHeaders = buildGithubRestHeaders();
         const publicRes = await fetch(workflowRunsUrl, { method: 'GET', headers: publicHeaders });
-        if (publicRes.ok || publicRes.status === 404) {
+        if (publicRes.ok) {
           res = publicRes;
           activeHeaders = publicHeaders;
           actionsAccess = 'public_fallback';
+        } else if (publicRes.status === 404 && !isAutoWorkflow) {
+          const publicFallbackRes = await fetch(fallbackRunsUrl, { method: 'GET', headers: publicHeaders });
+          if (publicFallbackRes.ok) {
+            res = publicFallbackRes;
+            activeHeaders = publicHeaders;
+            actionsAccess = 'public_fallback';
+          }
         } else if (publicRes.status === 403) {
           const publicErrBody = await publicRes.text().catch(() => '');
           if (isRateLimitedResponse(publicRes, publicErrBody)) {
@@ -379,7 +330,13 @@ export async function handleCiChecksRequest(
 
     const payload = (await res.json().catch(() => null)) as { workflow_runs?: RawWorkflowRun[] } | null;
     const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
-    const selected = selectRelevantRun(runs, headSha) || runs[0] || null;
+    const filteredRuns =
+      afterRunId !== undefined
+        ? runs.filter((r) => typeof r?.id === 'number' && Number.isInteger(r.id) && r.id > afterRunId)
+        : minCreatedAtMs !== undefined
+          ? runs.filter((r) => typeof r?.created_at === 'string' && Date.parse(r.created_at) >= minCreatedAtMs - 5_000)
+          : runs;
+    const selected = selectRelevantRun(filteredRuns, headSha);
     if (!selected) {
       const latestBranchHeadOid = await branchHeadPromise;
       return {

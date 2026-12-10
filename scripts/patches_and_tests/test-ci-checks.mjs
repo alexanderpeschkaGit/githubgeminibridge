@@ -82,11 +82,16 @@ function makeEl(tag) {
       if (typeof this.onclick === 'function') this.onclick();
     },
     querySelectorAll(selector) {
+      const isClass = selector.startsWith('.');
+      const targetClass = isClass ? selector.slice(1) : '';
       const targetTag = selector.toUpperCase();
       const out = [];
       const walk = (node) => {
         for (const c of node.children || []) {
-          if (c.tagName === targetTag) out.push(c);
+          const matched = isClass
+            ? String(c.className || '').split(/\s+/).includes(targetClass)
+            : c.tagName === targetTag;
+          if (matched) out.push(c);
           walk(c);
         }
       };
@@ -129,7 +134,9 @@ const ciChecksUrl = await bundleModule('packages/edge-worker/src/modules/ciCheck
 const {
   handleCiChecksRequest,
   sanitizeCiLogExcerpt,
+  readResponseTailText,
   DEFAULT_CI_WORKFLOW_FILE,
+  MAX_FAILURE_LOG_CHARS,
 } = await import(ciChecksUrl);
 
 const workerEntryUrl = await bundleModule('packages/edge-worker/src/index.ts');
@@ -146,6 +153,9 @@ const {
 
 const hudCiChecksUrl = await bundleModule('packages/userscript-hud/src/ui/hudCiChecks.ts');
 const { initHudCiChecks } = await import(hudCiChecksUrl);
+
+const storageUrl = await bundleModule('packages/userscript-hud/src/services/storage.ts');
+const { loadHudConfig } = await import(storageUrl);
 
 const originalFetch = globalThis.fetch;
 
@@ -220,6 +230,9 @@ try {
       { repo: 'acme/app', branch: 'main', action: 'unknown' },
       { repo: 'acme/app', branch: 'main', action: 'status', workflowFile: '../hack.yml' },
       { repo: 'acme/app', branch: 'main', action: 'status', headSha: 'not-a-sha!' },
+      { repo: 'acme/app', branch: 'main', action: 'status', afterRunId: -1 },
+      { repo: 'acme/app', branch: 'main', action: 'status', afterRunId: 1.5 },
+      { repo: 'acme/app', branch: 'main', action: 'status', minCreatedAt: 'not-a-date' },
       {
         repo: 'acme/app',
         branch: 'main',
@@ -237,16 +250,23 @@ try {
     console.log('PASS: handleCiChecksRequest validates inputs and rejects empty check selection with 0 fetches');
   }
 
-  // 4. handleCiChecksRequest action='dispatch' (204 success, 404 missing workflow, 403 rate-limit vs 403 permissions)
+  // 4. handleCiChecksRequest action='dispatch' (baselineRunId + dispatchedAt, 204 success, 404 missing workflow, 403 classification)
   {
     let dispatchedBody = null;
+    const callOrder = [];
     globalThis.fetch = async (url, init = {}) => {
       const u = String(url);
+      if (u.endsWith(`/actions/workflows/${DEFAULT_CI_WORKFLOW_FILE}/runs?branch=main&per_page=1`)) {
+        callOrder.push('baseline');
+        return makeJsonResponse(200, { workflow_runs: [{ id: 699 }] });
+      }
       if (u.endsWith(`/actions/workflows/${DEFAULT_CI_WORKFLOW_FILE}/dispatches`)) {
+        callOrder.push('dispatch');
         dispatchedBody = JSON.parse(init.body);
         return makeJsonResponse(204, '');
       }
       if (u.endsWith('/git/ref/heads/main')) {
+        callOrder.push('ref');
         return makeJsonResponse(200, { object: { sha: BASE_SHA } });
       }
       throw new Error(`Unexpected URL in dispatch success test: ${u}`);
@@ -264,6 +284,15 @@ try {
     assert.equal(dispatchRes.status, 'DISPATCHED');
     assert.equal(dispatchRes.actionsAccess, 'ok');
     assert.equal(dispatchRes.latestBranchHeadOid, BASE_SHA);
+    assert.equal(dispatchRes.baselineRunId, 699, 'dispatch must capture baselineRunId before POST dispatches');
+    assert.ok(
+      typeof dispatchRes.dispatchedAt === 'string' && Number.isFinite(Date.parse(dispatchRes.dispatchedAt)),
+      'dispatch must return valid ISO dispatchedAt timestamp'
+    );
+    assert.ok(
+      callOrder.indexOf('baseline') !== -1 && callOrder.indexOf('baseline') < callOrder.indexOf('dispatch'),
+      'baseline run lookup must execute before POST dispatches'
+    );
     assert.deepEqual(dispatchedBody, {
       ref: 'main',
       inputs: {
@@ -272,6 +301,27 @@ try {
         prettier_mode: 'write',
       },
     });
+
+    // 4a. Empty workflow_runs history yields baselineRunId === 0
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith(`/actions/workflows/${DEFAULT_CI_WORKFLOW_FILE}/runs?branch=main&per_page=1`)) {
+        return makeJsonResponse(200, { workflow_runs: [] });
+      }
+      if (u.endsWith('/git/ref/heads/main')) {
+        return makeJsonResponse(200, { object: { sha: BASE_SHA } });
+      }
+      if (u.endsWith(`/actions/workflows/${DEFAULT_CI_WORKFLOW_FILE}/dispatches`)) {
+        return makeJsonResponse(204, '');
+      }
+      throw new Error(`Unexpected URL in empty baseline dispatch test: ${u}`);
+    };
+    const emptyBaselineRes = await handleCiChecksRequest(
+      { repo: 'acme/app', branch: 'main', action: 'dispatch' },
+      'gh-pat'
+    );
+    assert.equal(emptyBaselineRes.status, 'DISPATCHED');
+    assert.equal(emptyBaselineRes.baselineRunId, 0);
 
     // 4b. 404 missing workflow file
     globalThis.fetch = async () => makeJsonResponse(404, { message: 'Not Found' });
@@ -406,7 +456,7 @@ try {
     assert.equal(fallbackRes.run?.id, 702);
     assert.equal(fallbackRes.run?.conclusion, 'success');
 
-    // 5c. Public fallback 403 rate-limit parity (F3) & headSha fallback when branch SHA moved (F1)
+    // 5c. Public fallback 403 rate-limit parity, private-repo 403->404 Actions: Read preservation, and strict run correlation
     globalThis.fetch = async (url, init = {}) => {
       const u = String(url);
       if (u.endsWith('/git/ref/heads/main')) {
@@ -430,6 +480,29 @@ try {
     assert.equal(publicRateLimitRes.actionsAccess, 'unavailable');
     assert.match(publicRateLimitRes.errorMessage, /rate limit/i);
 
+    // 5c-ii. Private-repo 403 -> unauthenticated 404 must preserve original authenticated 403 Actions: Read guidance
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.endsWith('/git/ref/heads/main')) {
+        return makeJsonResponse(200, { object: { sha: BASE_SHA } });
+      }
+      const hasAuth = Boolean(init?.headers?.Authorization);
+      if (hasAuth) {
+        return makeJsonResponse(403, { message: 'Resource not accessible by personal access token' });
+      }
+      return makeJsonResponse(404, { message: 'Not Found' });
+    };
+    const privateRepo403Res = await handleCiChecksRequest(
+      { repo: 'acme/private-app', branch: 'main', action: 'status' },
+      'gh-pat'
+    );
+    assert.equal(privateRepo403Res.status, 'OK');
+    assert.equal(privateRepo403Res.actionsAccess, 'unavailable');
+    assert.equal(privateRepo403Res.run, null);
+    assert.match(privateRepo403Res.errorMessage, /Actions: Read/);
+    assert.doesNotMatch(privateRepo403Res.errorMessage, /not found/i);
+
+    // 5c-iii. Strict run correlation: absent matching run returns run=null (no stale runs[0] fallback)
     globalThis.fetch = async (url) => {
       const u = String(url);
       if (u.endsWith('/git/ref/heads/main')) {
@@ -443,16 +516,104 @@ try {
             conclusion: 'success',
             head_sha: PRETTIER_SHA,
             html_url: 'https://github.com/acme/app/actions/runs/703',
+            created_at: '2026-12-09T18:00:00Z',
           },
         ],
       });
     };
-    const movedShaStatusRes = await handleCiChecksRequest(
+    const absentRunRes = await handleCiChecksRequest(
       { repo: 'acme/app', branch: 'main', action: 'status', headSha: BASE_SHA },
       'gh-pat'
     );
-    assert.equal(movedShaStatusRes.status, 'OK');
-    assert.equal(movedShaStatusRes.run?.id, 703, 'must fall back to latest branch run when headSha moved');
+    assert.equal(absentRunRes.status, 'OK');
+    assert.equal(absentRunRes.run, null, 'must return run=null when headSha does not match instead of stale runs[0]');
+    assert.equal(absentRunRes.latestBranchHeadOid, PRETTIER_SHA);
+
+    // 5c-iv. Same-SHA re-run ignores id <= afterRunId and selects id > afterRunId
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith('/git/ref/heads/main')) {
+        return makeJsonResponse(200, { object: { sha: BASE_SHA } });
+      }
+      return makeJsonResponse(200, {
+        workflow_runs: [
+          {
+            id: 700,
+            status: 'completed',
+            conclusion: 'failure',
+            head_sha: BASE_SHA,
+            html_url: 'https://github.com/acme/app/actions/runs/700',
+            created_at: '2026-12-09T18:00:00Z',
+          },
+        ],
+      });
+    };
+    const preNewRunRes = await handleCiChecksRequest(
+      { repo: 'acme/app', branch: 'main', action: 'status', headSha: BASE_SHA, afterRunId: 700 },
+      'gh-pat'
+    );
+    assert.equal(preNewRunRes.status, 'OK');
+    assert.equal(preNewRunRes.run, null, 'same-SHA run with id <= afterRunId must be ignored');
+
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith('/git/ref/heads/main')) {
+        return makeJsonResponse(200, { object: { sha: BASE_SHA } });
+      }
+      return makeJsonResponse(200, {
+        workflow_runs: [
+          {
+            id: 705,
+            status: 'in_progress',
+            conclusion: null,
+            head_sha: BASE_SHA,
+            html_url: 'https://github.com/acme/app/actions/runs/705',
+            created_at: '2026-12-09T18:05:02Z',
+          },
+          {
+            id: 700,
+            status: 'completed',
+            conclusion: 'failure',
+            head_sha: BASE_SHA,
+            html_url: 'https://github.com/acme/app/actions/runs/700',
+            created_at: '2026-12-09T18:00:00Z',
+          },
+        ],
+      });
+    };
+    const rerunSelectedRes = await handleCiChecksRequest(
+      { repo: 'acme/app', branch: 'main', action: 'status', headSha: BASE_SHA, afterRunId: 700 },
+      'gh-pat'
+    );
+    assert.equal(rerunSelectedRes.status, 'OK');
+    assert.equal(rerunSelectedRes.run?.id, 705, 'must select strictly newer run with id > afterRunId');
+    assert.equal(rerunSelectedRes.run?.status, 'in_progress');
+
+    // 5c-v. minCreatedAt correlation ignores older runs and picks runs created after dispatch
+    const minCreatedMatchRes = await handleCiChecksRequest(
+      {
+        repo: 'acme/app',
+        branch: 'main',
+        action: 'status',
+        headSha: BASE_SHA,
+        minCreatedAt: '2026-12-09T18:05:00Z',
+      },
+      'gh-pat'
+    );
+    assert.equal(minCreatedMatchRes.status, 'OK');
+    assert.equal(minCreatedMatchRes.run?.id, 705);
+    const minCreatedFutureRes = await handleCiChecksRequest(
+      {
+        repo: 'acme/app',
+        branch: 'main',
+        action: 'status',
+        headSha: BASE_SHA,
+        minCreatedAt: '2026-12-09T18:10:00Z',
+      },
+      'gh-pat'
+    );
+    assert.equal(minCreatedFutureRes.status, 'OK');
+    assert.equal(minCreatedFutureRes.run, null);
 
     // 5d. POST /api/ci-checks route auth gate in index.ts
     const env = { WORKER_SECRET: 'sec-123', BRIDGE_SECRET: '', GITHUB_PAT: 'gh-pat', GITHUB_TOKEN: '' };
@@ -478,7 +639,86 @@ try {
     const authJson = await authRes.json();
     assert.equal(authJson.status, 'OK');
 
-    console.log('PASS: handleCiChecksRequest action=status extracts sanitized failure logs, falls back on 404/headSha move, classifies public 403 rate-limit, and enforces auth');
+    // 5e. Bounded streaming job log reader (`readResponseTailText` cap + end-to-end streaming tail extraction)
+    let chunksPulled = 0;
+    let streamCancelled = false;
+    const encoder = new TextEncoder();
+    const cappedStream = new ReadableStream(
+      {
+        pull(controller) {
+          chunksPulled += 1;
+          const marker = `CHUNK_${String(chunksPulled).padStart(2, '0')}_`;
+          const payload = marker + 'x'.repeat(256 - marker.length);
+          controller.enqueue(encoder.encode(payload));
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const cappedTail = await readResponseTailText(new Response(cappedStream, { status: 200 }), 128, 512);
+    assert.equal(streamCancelled, true, 'readResponseTailText must cancel stream once maxReadBytes is reached');
+    assert.equal(chunksPulled, 2, 'readResponseTailText must stop pulling chunks after hitting maxReadBytes');
+    assert.equal(cappedTail.length, 128, 'readResponseTailText must keep bounded maxTailBytes rolling tail');
+    assert.ok(cappedTail.endsWith('x'.repeat(128)), 'rolling tail must contain the final chunk bytes');
+
+    const streamLogChunks = [];
+    const noiseLine = '2026-12-09T18:00:00.0000000Z ' + 'a'.repeat(1000) + '\n';
+    for (let i = 0; i < 80; i += 1) streamLogChunks.push(encoder.encode(noiseLine));
+    streamLogChunks.push(
+      encoder.encode(
+        '2026-12-09T18:00:59.0000000Z \u001b[31mFAIL: streaming tail error\u001b[0m ghp_streamsecret1234567890abcd\n'
+      )
+    );
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith('/git/ref/heads/main')) return makeJsonResponse(200, { object: { sha: BASE_SHA } });
+      if (u.includes(`/actions/workflows/${DEFAULT_CI_WORKFLOW_FILE}/runs`)) {
+        return makeJsonResponse(200, {
+          workflow_runs: [
+            {
+              id: 709,
+              status: 'completed',
+              conclusion: 'failure',
+              head_sha: BASE_SHA,
+              html_url: 'https://github.com/acme/app/actions/runs/709',
+            },
+          ],
+        });
+      }
+      if (u.endsWith('/actions/runs/709/jobs?per_page=10')) {
+        return makeJsonResponse(200, {
+          jobs: [{ id: 809, name: 'Quality Checks', conclusion: 'failure', steps: [{ name: 'Run Tests', conclusion: 'failure' }] }],
+        });
+      }
+      if (u.endsWith('/actions/jobs/809/logs')) {
+        let idx = 0;
+        const bodyStream = new ReadableStream({
+          pull(controller) {
+            if (idx < streamLogChunks.length) controller.enqueue(streamLogChunks[idx++]);
+            else controller.close();
+          },
+        });
+        return new Response(bodyStream, { status: 200 });
+      }
+      throw new Error(`Unexpected URL in streaming log test: ${u}`);
+    };
+    const streamStatusRes = await handleCiChecksRequest(
+      { repo: 'acme/app', branch: 'main', action: 'status', headSha: BASE_SHA, includeFailureLogs: true },
+      'gh-pat'
+    );
+    assert.equal(streamStatusRes.status, 'OK');
+    assert.match(streamStatusRes.failureLogExcerpt, /FAIL: streaming tail error/);
+    assert.doesNotMatch(streamStatusRes.failureLogExcerpt, /ghp_streamsecret/);
+    assert.match(streamStatusRes.failureLogExcerpt, /\[REDACTED_GITHUB_TOKEN\]/);
+    assert.doesNotMatch(streamStatusRes.failureLogExcerpt, /\u001b\[/);
+    assert.ok(
+      streamStatusRes.failureLogExcerpt.length <= MAX_FAILURE_LOG_CHARS + 64,
+      'streamed failureLogExcerpt must stay bounded to MAX_FAILURE_LOG_CHARS'
+    );
+
+    console.log('PASS: handleCiChecksRequest action=status enforces strict correlation, preserves private-repo 403->404, caps streaming logs, and enforces auth');
   }
 
   // 6. Pure HUD monitor evaluation & #solve repair prompt builder
@@ -558,6 +798,7 @@ try {
       ciRunTest: true,
       ciPrettierMode: 'write',
       ciAutoTriggerOnCommit: true,
+      ciChecksExpanded: false,
     };
 
     const state = {
@@ -579,12 +820,16 @@ try {
       oidBadge,
     };
 
+    const updateStateCalls = [];
+    const sentRequests = [];
     let apiCallIndex = 0;
     const apiResponses = [
       // 1st call: dispatch
       {
         status: 'DISPATCHED',
         actionsAccess: 'ok',
+        baselineRunId: 999,
+        dispatchedAt: '2026-12-09T18:00:00.000Z',
         latestBranchHeadOid: BASE_SHA,
         run: null,
       },
@@ -624,10 +869,12 @@ try {
       config,
       state,
       updateState: (partial) => {
+        updateStateCalls.push(partial);
         Object.assign(state, partial);
       },
       onQueueWorkflowPatch: (payload) => queuedWorkflows.push(payload),
-      fetchCiChecks: async () => {
+      fetchCiChecks: async (_cfg, req) => {
+        sentRequests.push(req);
         const next = apiResponses[apiCallIndex] || apiResponses[apiResponses.length - 1];
         apiCallIndex += 1;
         return next;
@@ -640,26 +887,65 @@ try {
       initialDelayMs: 60_000,
     });
 
-    // Verify 1-click "+Workflow" button queues .github/workflows/bridge-checks.yml
+    const toggleBtn = slot.querySelectorAll('.hud-ci-toggle-btn')[0];
+    const bodyEl = slot.querySelectorAll('.hud-ci-checks-body')[0];
+    const ciPill = slot.querySelectorAll('.hud-deploy-pill')[0];
+    const msgEl = slot.querySelectorAll('.hud-deploy-msg')[0];
     const buttons = Array.from(slot.querySelectorAll('button'));
     const addWfBtn = buttons.find((b) => b.textContent.includes('+Workflow'));
+    const openRunBtn = buttons.find((b) => b.textContent.includes('Logs'));
+    const repairBtn = buttons.find((b) => b.textContent.includes('Send CI Failure to Chat'));
+
+    // Verify collapsible CI bar defaults collapsed and persists toggle state via ci_checks_expanded
+    assert.ok(toggleBtn && bodyEl && ciPill && msgEl && openRunBtn && repairBtn, 'collapsible CI bar elements must exist');
+    assert.equal(bodyEl.className, 'hud-ci-checks-body collapsed');
+    assert.equal(toggleBtn.textContent, '▸');
+    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
+
+    toggleBtn.click();
+    assert.equal(bodyEl.className, 'hud-ci-checks-body');
+    assert.equal(toggleBtn.textContent, '▾');
+    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true');
+    assert.equal(config.ciChecksExpanded, true);
+    assert.equal(loadHudConfig().ciChecksExpanded, true, 'expanding CI bar must persist ci_checks_expanded=true');
+
+    toggleBtn.click();
+    assert.equal(bodyEl.className, 'hud-ci-checks-body collapsed');
+    assert.equal(toggleBtn.textContent, '▸');
+    assert.equal(config.ciChecksExpanded, false);
+    assert.equal(loadHudConfig().ciChecksExpanded, false, 'collapsing CI bar must persist ci_checks_expanded=false');
+
+    // Verify 1-click "+Workflow" button queues .github/workflows/bridge-checks.yml and auto-expands in-memory only
     assert.ok(addWfBtn, '+Workflow button must be rendered');
     addWfBtn.click();
     assert.equal(queuedWorkflows.length, 1);
     assert.equal(queuedWorkflows[0].patches[0].path, '.github/workflows/bridge-checks.yml');
+    assert.equal(bodyEl.className, 'hud-ci-checks-body');
+    assert.equal(config.ciChecksExpanded, false, 'auto-expand on +Workflow must not overwrite saved preference');
+    toggleBtn.click();
+    assert.equal(bodyEl.className, 'hud-ci-checks-body collapsed');
 
-    // Verify dispatchChecksNow + checkStatusNow syncs new HEAD when prettier --write commits
+    // Verify dispatchChecksNow + checkStatusNow forwards afterRunId/minCreatedAt and syncs HEAD via updateState
+    const updateCallsBeforeMove = updateStateCalls.length;
     await controller.dispatchChecksNow();
     await controller.checkStatusNow();
+    assert.equal(sentRequests[1].afterRunId, 999, 'active poll must forward baselineRunId as afterRunId');
+    assert.equal(sentRequests[1].minCreatedAt, '2026-12-09T18:00:00.000Z', 'active poll must forward dispatchedAt as minCreatedAt');
     assert.equal(state.headOid, PRETTIER_SHA, 'prettier --write SHA change must auto-sync state.headOid');
     assert.equal(oidBadge.textContent, PRETTIER_SHA, 'oidBadge must update to new prettier commit SHA');
-
-    // Verify failure state reveals "🔧 Send CI Failure to Chat" and injects with autoSubmit=false
-    await controller.checkStatusNow();
-    const repairBtn = Array.from(slot.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Send CI Failure to Chat')
+    assert.ok(
+      updateStateCalls.length > updateCallsBeforeMove,
+      'syncBranchOidIfMoved must call updateState so oidBadge styling and Next Batch stay in sync'
     );
-    assert.ok(repairBtn, 'repair button must exist');
+
+    // Verify failure state auto-expands body (without mutating saved preference), reveals repair button, and injects safely
+    assert.equal(bodyEl.className, 'hud-ci-checks-body collapsed');
+    await controller.checkStatusNow();
+    assert.equal(sentRequests[2].afterRunId, undefined, 'manual refresh after polling stops must not send stale afterRunId');
+    assert.equal(bodyEl.className, 'hud-ci-checks-body', 'CI failure must auto-expand collapsible body');
+    assert.equal(config.ciChecksExpanded, false, 'CI failure auto-expand must preserve user collapsed preference');
+    assert.equal(loadHudConfig().ciChecksExpanded, false);
+    assert.equal(openRunBtn.style.display, 'inline-flex', 'Logs link button must be visible on CI run');
     assert.equal(repairBtn.style.display, 'inline-flex', 'repair button must be visible on CI failure');
     repairBtn.click();
 
@@ -673,7 +959,20 @@ try {
     assert.match(injectedPrompts[0].promptText, /Cannot find name foo/);
     assert.equal(repairBtn.textContent, '✅ CI Repair Prompt Inserted');
 
+    // Verify stopPolling() resets repairBtn, openRunBtn, ciPill, default message, and cached failure details
     controller.stopPolling();
+    assert.equal(controller.isPolling(), false);
+    assert.equal(repairBtn.style.display, 'none', 'stopPolling must hide repairBtn');
+    assert.equal(openRunBtn.style.display, 'none', 'stopPolling must hide openRunBtn');
+    assert.equal(ciPill.className, 'hud-deploy-pill idle', 'stopPolling must reset ciPill tone');
+    assert.equal(ciPill.textContent, 'CI: idle', 'stopPolling must reset ciPill text');
+    assert.match(msgEl.textContent, /Select checks/);
+    repairBtn.click();
+    assert.doesNotMatch(
+      injectedPrompts[1].promptText,
+      /Cannot find name foo|Run Check \(Typecheck \/ Lint\)|runs\/1002/,
+      'stopPolling must clear cached failure step, log excerpt, and run URL'
+    );
 
     // 7b. Manual checkStatusNow() (↻ without prior dispatchChecksNow) syncs OID & target-branch isolation (F1 & F2)
     state.headOid = BASE_SHA;
@@ -737,7 +1036,32 @@ try {
     manualController.stopPolling();
     assert.equal(manualController.isPolling(), false);
 
-    console.log('PASS: initHudCiChecks dispatches, auto-syncs prettier --write OIDs (including manual ↻), isolates targetBranch baselines, queues workflow template, and injects #solve prompt');
+    // 7c. Manual ↻ without workerSecret displays warning, auto-expands body, and skips fetch
+    const noSecretSlot = makeEl('div');
+    const noSecretConfig = { ...config, workerSecret: '', ciChecksExpanded: false };
+    let noSecretFetchCount = 0;
+    const noSecretController = initHudCiChecks({
+      dom: { ciChecksSlot: noSecretSlot, oidBadge: makeEl('span') },
+      config: noSecretConfig,
+      state,
+      updateState: () => {},
+      fetchCiChecks: async () => {
+        noSecretFetchCount += 1;
+        return { status: 'OK' };
+      },
+      pollIntervalMs: 60_000,
+      initialDelayMs: 60_000,
+    });
+    const noSecretBody = noSecretSlot.querySelectorAll('.hud-ci-checks-body')[0];
+    const noSecretMsg = noSecretSlot.querySelectorAll('.hud-deploy-msg')[0];
+    assert.equal(noSecretBody.className, 'hud-ci-checks-body collapsed');
+    await noSecretController.checkStatusNow();
+    assert.equal(noSecretFetchCount, 0, 'manual ↻ without workerSecret must not call worker');
+    assert.match(noSecretMsg.textContent, /Set your Worker Secret/i);
+    assert.equal(noSecretBody.className, 'hud-ci-checks-body', 'missing-secret warning must auto-expand body');
+    assert.equal(noSecretConfig.ciChecksExpanded, false, 'missing-secret auto-expand must not mutate saved preference');
+
+    console.log('PASS: initHudCiChecks handles collapsible toggle, strict polling correlation, updateState OID sync, stopPolling reset, missing-secret warning, and #solve prompt injection');
   }
 
   // 8. Verify <= 440 line-count headroom for ciChecks.ts and hudCiChecks.ts (F5)

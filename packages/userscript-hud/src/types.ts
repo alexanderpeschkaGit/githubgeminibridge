@@ -32,6 +32,7 @@ export interface HudConfig {
   ciRunTest?: boolean;
   ciPrettierMode?: CiPrettierMode;
   ciAutoTriggerOnCommit?: boolean;
+  ciChecksExpanded?: boolean;
 }
 
 export interface HarvestedPatch {

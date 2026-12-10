@@ -55,6 +55,30 @@ jobs:
           elif [ -f package.json ]; then
             npm install --no-package-lock
           fi
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const { execFileSync } = require("child_process");
+            if (!fs.existsSync("package.json")) process.exit(0);
+            const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (rootPkg && rootPkg.workspaces) process.exit(0);
+            if (!fs.existsSync("packages")) process.exit(0);
+            for (const entry of fs.readdirSync("packages", { withFileTypes: true })) {
+              if (!entry.isDirectory()) continue;
+              const pkgDir = path.join("packages", entry.name);
+              const pkgPath = path.join(pkgDir, "package.json");
+              if (!fs.existsSync(pkgPath)) continue;
+              const subPkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+              const hasDeps =
+                (subPkg.dependencies && Object.keys(subPkg.dependencies).length > 0) ||
+                (subPkg.devDependencies && Object.keys(subPkg.devDependencies).length > 0);
+              if (!hasDeps) continue;
+              execFileSync("npm", ["install", "--no-package-lock", "--no-audit", "--no-fund"], {
+                cwd: pkgDir,
+                stdio: "inherit",
+              });
+            }
+          '
 
       - name: Run Check / Typecheck
         if: ${{ inputs.run_check != false && inputs.run_check != 'false' }}
@@ -85,14 +109,53 @@ jobs:
 
       - name: Run Prettier (Check)
         if: ${{ inputs.prettier_mode == 'check' }}
-        run: npx --yes prettier --check .
+        run: |
+          IGNORE_ARGS=()
+          if [ ! -f .prettierignore ]; then
+            cat <<'EOF' > /tmp/.bridge-prettierignore
+          node_modules/
+          dist/
+          packages/*/dist/
+          build/
+          .wrangler/
+          coverage/
+          package-lock.json
+          *.min.*
+          gemini-bridge.user.js
+          EOF
+            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
+          fi
+          if [ -x ./node_modules/.bin/prettier ]; then
+            ./node_modules/.bin/prettier "${IGNORE_ARGS[@]}" --check .
+          else
+            npx --yes prettier@3.4.2 "${IGNORE_ARGS[@]}" --check .
+          fi
 
       - name: Run Prettier (Write & Commit)
         if: ${{ inputs.prettier_mode == 'write' }}
         env:
           TARGET_BRANCH: ${{ github.ref_name }}
         run: |
-          npx --yes prettier --write .
+          IGNORE_ARGS=()
+          if [ ! -f .prettierignore ]; then
+            cat <<'EOF' > /tmp/.bridge-prettierignore
+          node_modules/
+          dist/
+          packages/*/dist/
+          build/
+          .wrangler/
+          coverage/
+          package-lock.json
+          *.min.*
+          gemini-bridge.user.js
+          EOF
+            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
+          fi
+          if [ -x ./node_modules/.bin/prettier ]; then
+            ./node_modules/.bin/prettier "${IGNORE_ARGS[@]}" --write .
+          else
+            npx --yes prettier@3.4.2 "${IGNORE_ARGS[@]}" --write .
+          fi
           if ! git diff --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

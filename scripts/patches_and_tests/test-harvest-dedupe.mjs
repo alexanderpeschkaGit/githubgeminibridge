@@ -1005,6 +1005,51 @@ const {
   assert.equal(repairTurn.querySelectorAll('.ggb-inline-btn').length, 0, 'repair turn receives zero inline buttons');
   assert.equal(assistantTurn.querySelectorAll('.ggb-inline-btn').length, 2, 'assistant turn receives both apply and check buttons');
 
+  // 13b. CI repair prompt turn container is NEVER harvested, while a sibling assistant turn mentioning the marker inside JSON IS harvested
+  const ciRepairTurnEnv = mountHarvester(startDomHarvester);
+  const ciRepairTurn = ciRepairTurnEnv.document.createElement('ms-chat-turn');
+  const ciRepairHeader = ciRepairTurnEnv.document.createElement('p');
+  ciRepairHeader.textContent = '#solve CI Workflow Failure Repair Prompt — acme/app@main';
+  ciRepairTurn.appendChild(ciRepairHeader);
+  const ciRepairBlock = ciRepairTurnEnv.document.createElement('ms-code-block');
+  const ciRepairBlockHeader = ciRepairTurnEnv.document.createElement('div');
+  ciRepairBlockHeader.className = 'code-header';
+  const ciRepairPre = ciRepairTurnEnv.document.createElement('pre');
+  const ciRepairCode = ciRepairTurnEnv.document.createElement('code');
+  ciRepairCode.textContent = payloadJson({ commitMessage: 'ci-repair: embedded snippet', pathName: 'src/fromCiRepair.ts' });
+  ciRepairPre.appendChild(ciRepairCode);
+  ciRepairBlock.appendChild(ciRepairBlockHeader);
+  ciRepairBlock.appendChild(ciRepairPre);
+  ciRepairTurn.appendChild(ciRepairBlock);
+  ciRepairTurnEnv.document.body.appendChild(ciRepairTurn);
+
+  const ciAssistantTurn = ciRepairTurnEnv.document.createElement('ms-chat-turn');
+  ciAssistantTurn.setAttribute('data-turn-role', 'Model');
+  const ciAssistantBlock = ciRepairTurnEnv.document.createElement('ms-code-block');
+  const ciAssistantHeader = ciRepairTurnEnv.document.createElement('div');
+  ciAssistantHeader.className = 'code-header';
+  const ciAssistantPre = ciRepairTurnEnv.document.createElement('pre');
+  const ciAssistantCode = ciRepairTurnEnv.document.createElement('code');
+  ciAssistantCode.textContent = payloadJson({
+    commitMessage: 'fix: handle #solve CI Workflow Failure Repair Prompt marker safely',
+    pathName: 'src/realCiFix.ts',
+  });
+  ciAssistantPre.appendChild(ciAssistantCode);
+  ciAssistantBlock.appendChild(ciAssistantHeader);
+  ciAssistantBlock.appendChild(ciAssistantPre);
+  ciAssistantTurn.appendChild(ciAssistantBlock);
+  ciRepairTurnEnv.document.body.appendChild(ciAssistantTurn);
+
+  ciRepairTurnEnv.observer.callback();
+  assert.equal(
+    ciRepairTurnEnv.harvested.length,
+    1,
+    'harvests only the assistant turn (even when its patch mentions the marker) and skips the CI repair prompt turn'
+  );
+  assert.equal(ciRepairTurnEnv.harvested[0].payload.patches[0].path, 'src/realCiFix.ts');
+  assert.equal(ciRepairTurn.querySelectorAll('.ggb-inline-btn').length, 0, 'CI repair turn receives zero inline buttons');
+  assert.equal(ciAssistantTurn.querySelectorAll('.ggb-inline-btn').length, 2, 'assistant turn receives both apply and check buttons');
+
   // 14. Canonical V2 example payload is rejected while a legitimate real edit to src/example.ts IS harvested
   const canonicalEnv = mountHarvester(startDomHarvester);
   addCodeBlock(

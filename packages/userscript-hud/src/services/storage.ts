@@ -128,6 +128,7 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   ciRunTest: true,
   ciPrettierMode: 'off',
   ciAutoTriggerOnCommit: false,
+  ciChecksExpanded: false,
 };
 
 const RECENT_COMMITS_MIGRATION_KEY = 'recent_commits_opt_in_migration_v1';
@@ -193,6 +194,7 @@ export function loadHudConfig(): HudConfig {
   const ciRunTestStr = getStoredValue('ci_run_test', 'true');
   const ciPrettierModeStr = getStoredValue('ci_prettier_mode', 'off');
   const ciAutoTriggerStr = getStoredValue('ci_auto_trigger_on_commit', 'false');
+  const ciChecksExpandedStr = getStoredValue('ci_checks_expanded', 'false');
 
   let includePaths: string[] = [];
   if (includePathsStr) {
@@ -255,6 +257,7 @@ export function loadHudConfig(): HudConfig {
     ciRunTest: ciRunTestStr !== 'false',
     ciPrettierMode,
     ciAutoTriggerOnCommit: ciAutoTriggerStr === 'true',
+    ciChecksExpanded: ciChecksExpandedStr === 'true',
   };
 }
 
@@ -343,6 +346,9 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
   }
   if (cfg.ciAutoTriggerOnCommit !== undefined) {
     setStoredValue('ci_auto_trigger_on_commit', updated.ciAutoTriggerOnCommit ? 'true' : 'false');
+  }
+  if (cfg.ciChecksExpanded !== undefined) {
+    setStoredValue('ci_checks_expanded', updated.ciChecksExpanded ? 'true' : 'false');
   }
 
   return updated;

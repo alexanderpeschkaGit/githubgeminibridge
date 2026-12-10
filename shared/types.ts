@@ -295,6 +295,8 @@ export interface WorkerCiChecksRequest {
   branch?: string;            // Default: 'main'
   workflowFile?: string;      // Default: 'bridge-checks.yml' (or 'auto' on status)
   headSha?: string;           // Optional 7..40-char commit SHA to correlate run
+  afterRunId?: number;        // Optional baseline run ID; only correlate runs with id > afterRunId
+  minCreatedAt?: string;      // Optional ISO timestamp; only correlate runs created >= minCreatedAt - 5s
   checks?: Partial<CiCheckSelection>;
   includeFailureLogs?: boolean; // When true on failed run, extracts sanitized log tail
 }
@@ -303,6 +305,8 @@ export interface WorkerCiChecksResponse {
   status: 'OK' | 'DISPATCHED' | 'ERROR';
   actionsAccess?: 'ok' | 'public_fallback' | 'unavailable';
   dispatched?: boolean;
+  baselineRunId?: number;
+  dispatchedAt?: string;
   workflowFile?: string;
   branch?: string;
   latestBranchHeadOid?: string;
