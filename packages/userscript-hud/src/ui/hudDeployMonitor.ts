@@ -5,17 +5,11 @@
  * (zero innerHTML) for Gemini/AI Studio Trusted-Types compliance.
  */
 
-import type { HudConfig, MergeBumpKind, WorkflowRunSummary } from "../types";
-import { getRunningScriptVersion } from "../services/runtimeInfo";
-import { formatFullRepoName } from "../services/storage";
-import {
-  checkWorkerHealth,
-  requestReleaseStatus,
-} from "../services/workerClient";
-import {
-  compareVersions,
-  fetchLatestScriptVersion,
-} from "../services/updateChecker";
+import type { HudConfig, MergeBumpKind, WorkflowRunSummary } from '../types';
+import { getRunningScriptVersion } from '../services/runtimeInfo';
+import { formatFullRepoName } from '../services/storage';
+import { checkWorkerHealth, requestReleaseStatus } from '../services/workerClient';
+import { compareVersions, fetchLatestScriptVersion } from '../services/updateChecker';
 import {
   DEPLOY_INITIAL_DELAY_MS,
   DEPLOY_MAX_POLLS,
@@ -27,16 +21,13 @@ import {
   loadDeployTrackingSession,
   saveDeployTrackingSession,
   type DeployMonitorPhase,
-} from "../services/deployMonitor";
-import { createHudElement, type HudDomElements } from "./hudStylesAndDom";
+} from '../services/deployMonitor';
+import { createHudElement, type HudDomElements } from './hudStylesAndDom';
 
 export interface HudDeployMonitorDeps {
   dom: HudDomElements;
   config: HudConfig;
-  onScriptUpdateDetected?: (
-    publishedVersion: string,
-    commitSha?: string,
-  ) => void;
+  onScriptUpdateDetected?: (publishedVersion: string, commitSha?: string) => void;
   /** Optional overrides for deterministic Node regression tests. */
   fetchReleaseStatus?: typeof requestReleaseStatus;
   fetchWorkerHealth?: typeof checkWorkerHealth;
@@ -49,18 +40,13 @@ export interface HudDeployMonitorDeps {
 
 export interface HudDeployMonitorController {
   syncVisibility: () => boolean;
-  startTracking: (options?: {
-    mergeCommitOid?: string;
-    expectedBump?: MergeBumpKind;
-  }) => void;
+  startTracking: (options?: { mergeCommitOid?: string; expectedBump?: MergeBumpKind }) => void;
   stopPolling: (reason?: string) => void;
   checkNow: () => Promise<void>;
   isPolling: () => boolean;
 }
 
-export function initHudDeployMonitor(
-  deps: HudDeployMonitorDeps,
-): HudDeployMonitorController {
+export function initHudDeployMonitor(deps: HudDeployMonitorDeps): HudDeployMonitorController {
   const { dom, config } = deps;
   const fetchRelease = deps.fetchReleaseStatus ?? requestReleaseStatus;
   const fetchHealth = deps.fetchWorkerHealth ?? checkWorkerHealth;
@@ -81,43 +67,26 @@ export function initHudDeployMonitor(
     };
   }
 
-  const card = createHudElement("div", "hud-deploy-monitor idle");
-  const topRow = createHudElement("div", "hud-deploy-header");
-  const titleEl = createHudElement(
-    "span",
-    "hud-deploy-title",
-    "🛰️ Self-Deploy Monitor",
-  );
-  const controls = createHudElement("div", "hud-deploy-controls");
+  const card = createHudElement('div', 'hud-deploy-monitor idle');
+  const topRow = createHudElement('div', 'hud-deploy-header');
+  const titleEl = createHudElement('span', 'hud-deploy-title', '🛰️ Self-Deploy Monitor');
+  const controls = createHudElement('div', 'hud-deploy-controls');
 
-  const openRunBtn = createHudElement(
-    "button",
-    "hud-btn hud-btn-secondary hud-deploy-mini-btn",
-    "Logs ↗",
-  );
-  openRunBtn.type = "button";
-  openRunBtn.style.display = "none";
-  openRunBtn.title = "Open GitHub Actions workflow run";
+  const openRunBtn = createHudElement('button', 'hud-btn hud-btn-secondary hud-deploy-mini-btn', 'Logs ↗');
+  openRunBtn.type = 'button';
+  openRunBtn.style.display = 'none';
+  openRunBtn.title = 'Open GitHub Actions workflow run';
 
-  const checkBtn = createHudElement(
-    "button",
-    "hud-btn hud-btn-secondary hud-deploy-mini-btn",
-    "↻",
-  );
-  checkBtn.type = "button";
-  checkBtn.title =
-    "Check GitHub Actions, live Worker /health, and published userscript";
-  checkBtn.setAttribute("aria-label", "Check deploy status now");
+  const checkBtn = createHudElement('button', 'hud-btn hud-btn-secondary hud-deploy-mini-btn', '↻');
+  checkBtn.type = 'button';
+  checkBtn.title = 'Check GitHub Actions, live Worker /health, and published userscript';
+  checkBtn.setAttribute('aria-label', 'Check deploy status now');
 
-  const stopBtn = createHudElement(
-    "button",
-    "hud-btn hud-btn-secondary hud-deploy-mini-btn",
-    "■",
-  );
-  stopBtn.type = "button";
-  stopBtn.style.display = "none";
-  stopBtn.title = "Stop auto-polling deploy status";
-  stopBtn.setAttribute("aria-label", "Stop deploy polling");
+  const stopBtn = createHudElement('button', 'hud-btn hud-btn-secondary hud-deploy-mini-btn', '■');
+  stopBtn.type = 'button';
+  stopBtn.style.display = 'none';
+  stopBtn.title = 'Stop auto-polling deploy status';
+  stopBtn.setAttribute('aria-label', 'Stop deploy polling');
 
   controls.appendChild(openRunBtn);
   controls.appendChild(checkBtn);
@@ -125,28 +94,24 @@ export function initHudDeployMonitor(
   topRow.appendChild(titleEl);
   topRow.appendChild(controls);
 
-  const pillsRow = createHudElement("div", "hud-deploy-pills");
-  const ciPill = createHudElement("span", "hud-deploy-pill idle", "CI: idle");
-  const workerPill = createHudElement(
-    "span",
-    "hud-deploy-pill idle",
-    "Worker: —",
-  );
-  const hudPill = createHudElement("span", "hud-deploy-pill idle", "HUD: —");
+  const pillsRow = createHudElement('div', 'hud-deploy-pills');
+  const ciPill = createHudElement('span', 'hud-deploy-pill idle', 'CI: idle');
+  const workerPill = createHudElement('span', 'hud-deploy-pill idle', 'Worker: —');
+  const hudPill = createHudElement('span', 'hud-deploy-pill idle', 'HUD: —');
   pillsRow.appendChild(ciPill);
   pillsRow.appendChild(workerPill);
   pillsRow.appendChild(hudPill);
 
   const msgEl = createHudElement(
-    "div",
-    "hud-deploy-msg",
-    "Self-dev monitor active (auto-tracks after Merge into main).",
+    'div',
+    'hud-deploy-msg',
+    'Self-dev monitor active (auto-tracks after Merge into main).',
   );
 
   card.appendChild(topRow);
   card.appendChild(pillsRow);
   card.appendChild(msgEl);
-  slot.textContent = "";
+  slot.textContent = '';
   slot.appendChild(card);
 
   let polling = false;
@@ -154,15 +119,15 @@ export function initHudDeployMonitor(
   let pollCount = 0;
   let inFlight = false;
   let cycleToken = 0;
-  let activeRunUrl = "";
-  let mergeCommitOid = "";
+  let activeRunUrl = '';
+  let mergeCommitOid = '';
   let expectedBump: MergeBumpKind | undefined;
   let postCiStablePolls = 0;
-  let baselineWorkerVersion = "";
-  let baselineScriptVersion = "";
-  let lastLiveWorkerVersion = "";
-  let lastPublishedScriptVersion = "";
-  let lastPhase: DeployMonitorPhase = "idle";
+  let baselineWorkerVersion = '';
+  let baselineScriptVersion = '';
+  let lastLiveWorkerVersion = '';
+  let lastPublishedScriptVersion = '';
+  let lastPhase: DeployMonitorPhase = 'idle';
 
   const clearTimer = () => {
     if (pollTimer !== null) {
@@ -174,38 +139,32 @@ export function initHudDeployMonitor(
   const applyCardAppearance = (phase: DeployMonitorPhase) => {
     lastPhase = phase;
     card.className = `hud-deploy-monitor ${phase}`;
-    stopBtn.style.display = polling ? "inline-flex" : "none";
-    titleEl.textContent = polling
-      ? `🛰️ Self-Deploy (${pollCount}/${maxPolls})`
-      : "🛰️ Self-Deploy Monitor";
+    stopBtn.style.display = polling ? 'inline-flex' : 'none';
+    titleEl.textContent = polling ? `🛰️ Self-Deploy (${pollCount}/${maxPolls})` : '🛰️ Self-Deploy Monitor';
   };
 
   const setRunLink = (run: WorkflowRunSummary | null) => {
-    const safeUrl =
-      run?.htmlUrl && isSafeGithubRunUrl(run.htmlUrl) ? run.htmlUrl : "";
+    const safeUrl = run?.htmlUrl && isSafeGithubRunUrl(run.htmlUrl) ? run.htmlUrl : '';
     activeRunUrl = safeUrl;
-    openRunBtn.style.display = safeUrl ? "inline-flex" : "none";
+    openRunBtn.style.display = safeUrl ? 'inline-flex' : 'none';
   };
 
   openRunBtn.onclick = () => {
     if (!activeRunUrl || !isSafeGithubRunUrl(activeRunUrl)) return;
-    if (typeof window !== "undefined" && typeof window.open === "function") {
-      window.open(activeRunUrl, "_blank", "noopener,noreferrer");
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(activeRunUrl, '_blank', 'noopener,noreferrer');
     }
   };
 
   const resetTrackingState = () => {
-    mergeCommitOid = "";
+    mergeCommitOid = '';
     expectedBump = undefined;
     postCiStablePolls = 0;
-    baselineWorkerVersion = "";
-    baselineScriptVersion = "";
+    baselineWorkerVersion = '';
+    baselineScriptVersion = '';
   };
 
-  const stopPolling = (
-    reason?: string,
-    options?: { preserveSession?: boolean },
-  ) => {
+  const stopPolling = (reason?: string, options?: { preserveSession?: boolean }) => {
     clearTimer();
     if (!options?.preserveSession) {
       clearDeployTrackingSession();
@@ -218,14 +177,11 @@ export function initHudDeployMonitor(
     if (reason) {
       msgEl.textContent = reason;
     }
-    applyCardAppearance(lastPhase === "watching" ? "idle" : lastPhase);
+    applyCardAppearance(lastPhase === 'watching' ? 'idle' : lastPhase);
   };
 
   const getActiveFullRepo = () =>
-    formatFullRepoName(
-      dom.repoInput?.value || config.repo,
-      dom.ownerInput?.value || config.owner,
-    );
+    formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
 
   const scheduleNextPoll = (delayMs: number) => {
     clearTimer();
@@ -233,7 +189,7 @@ export function initHudDeployMonitor(
     pollTimer = setTimeout(() => {
       if (!polling) return;
       pollCount += 1;
-      applyCardAppearance("watching");
+      applyCardAppearance('watching');
       void runCheckCycle(true);
     }, delayMs);
   };
@@ -242,7 +198,7 @@ export function initHudDeployMonitor(
     if (polling) return true;
     const persisted = loadDeployTrackingSession();
     if (!persisted) return false;
-    const runningVer = (getRunning() || "").trim();
+    const runningVer = (getRunning() || '').trim();
     mergeCommitOid = persisted.mergeCommitOid;
     expectedBump = persisted.expectedBump;
     postCiStablePolls = 0;
@@ -250,26 +206,21 @@ export function initHudDeployMonitor(
     baselineScriptVersion = persisted.baselineScriptVersion || runningVer;
     pollCount = 0;
     polling = true;
-    ciPill.className = "hud-deploy-pill info";
-    ciPill.textContent = "CI: checking";
-    workerPill.className = "hud-deploy-pill info";
-    workerPill.textContent = baselineWorkerVersion
-      ? `Worker: v${baselineWorkerVersion} ⏳`
-      : "Worker: checking";
-    hudPill.className = "hud-deploy-pill info";
-    hudPill.textContent = runningVer ? `HUD: v${runningVer}` : "HUD: checking";
-    msgEl.textContent = "⏳ Resuming self-deploy monitor after reload…";
-    applyCardAppearance("watching");
+    ciPill.className = 'hud-deploy-pill info';
+    ciPill.textContent = 'CI: checking';
+    workerPill.className = 'hud-deploy-pill info';
+    workerPill.textContent = baselineWorkerVersion ? `Worker: v${baselineWorkerVersion} ⏳` : 'Worker: checking';
+    hudPill.className = 'hud-deploy-pill info';
+    hudPill.textContent = runningVer ? `HUD: v${runningVer}` : 'HUD: checking';
+    msgEl.textContent = '⏳ Resuming self-deploy monitor after reload…';
+    applyCardAppearance('watching');
     scheduleNextPoll(initialDelayMs);
     return true;
   };
 
   const syncVisibility = (): boolean => {
-    const visible = isSelfBridgeRepo(
-      dom.repoInput?.value || config.repo,
-      dom.ownerInput?.value || config.owner,
-    );
-    slot.style.display = visible ? "block" : "none";
+    const visible = isSelfBridgeRepo(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+    slot.style.display = visible ? 'block' : 'none';
     if (!visible) {
       if (polling) {
         stopPolling(undefined, { preserveSession: true });
@@ -292,14 +243,14 @@ export function initHudDeployMonitor(
 
     try {
       const fullRepo = getActiveFullRepo();
-      const runningVer = (getRunning() || "").trim();
+      const runningVer = (getRunning() || '').trim();
 
       const [releaseRes, healthRes, scriptRes] = await Promise.allSettled([
         config.workerSecret
           ? fetchRelease(config, {
               repo: fullRepo,
-              branch: "main",
-              workflowFile: "release-and-deploy.yml",
+              branch: 'main',
+              workflowFile: 'release-and-deploy.yml',
               includePublishedScript: true,
               ...(mergeCommitOid ? { headSha: mergeCommitOid } : {}),
             })
@@ -310,41 +261,24 @@ export function initHudDeployMonitor(
 
       if (token !== cycleToken || !syncVisibility()) return;
 
-      const releaseData =
-        releaseRes.status === "fulfilled" ? releaseRes.value : null;
-      const healthData =
-        healthRes.status === "fulfilled" ? healthRes.value : null;
+      const releaseData = releaseRes.status === 'fulfilled' ? releaseRes.value : null;
+      const healthData = healthRes.status === 'fulfilled' ? healthRes.value : null;
       const cdnScriptVersion =
-        scriptRes.status === "fulfilled" && typeof scriptRes.value === "string"
-          ? scriptRes.value.trim()
-          : "";
-      const apiScriptVersion = (
-        releaseData?.publishedScriptVersion || ""
-      ).trim();
-      const apiScriptCommitSha = (
-        releaseData?.publishedScriptCommitSha || ""
-      ).trim();
+        scriptRes.status === 'fulfilled' && typeof scriptRes.value === 'string' ? scriptRes.value.trim() : '';
+      const apiScriptVersion = (releaseData?.publishedScriptVersion || '').trim();
+      const apiScriptCommitSha = (releaseData?.publishedScriptCommitSha || '').trim();
       const useApiScript = Boolean(
-        apiScriptVersion &&
-          (!cdnScriptVersion ||
-            compareVersions(apiScriptVersion, cdnScriptVersion) > 0),
+        apiScriptVersion && (!cdnScriptVersion || compareVersions(apiScriptVersion, cdnScriptVersion) > 0),
       );
-      const publishedScriptVersion = useApiScript
-        ? apiScriptVersion
-        : cdnScriptVersion;
+      const publishedScriptVersion = useApiScript ? apiScriptVersion : cdnScriptVersion;
       const publishedScriptCommitSha =
         apiScriptVersion &&
         apiScriptCommitSha &&
-        (!publishedScriptVersion ||
-          compareVersions(apiScriptVersion, publishedScriptVersion) >= 0)
+        (!publishedScriptVersion || compareVersions(apiScriptVersion, publishedScriptVersion) >= 0)
           ? apiScriptCommitSha
-          : "";
+          : '';
 
-      const liveWorkerVersion = (
-        healthData?.version ||
-        releaseData?.workerVersion ||
-        ""
-      ).trim();
+      const liveWorkerVersion = (healthData?.version || releaseData?.workerVersion || '').trim();
 
       if (liveWorkerVersion) {
         lastLiveWorkerVersion = liveWorkerVersion;
@@ -353,15 +287,12 @@ export function initHudDeployMonitor(
         lastPublishedScriptVersion = publishedScriptVersion;
       }
 
-      const ciRun =
-        releaseData?.status === "OK" ? (releaseData.run ?? null) : null;
+      const ciRun = releaseData?.status === 'OK' ? (releaseData.run ?? null) : null;
       setRunLink(ciRun);
 
       const effectiveBaseScript = baselineScriptVersion || runningVer;
       const liveAdvanced = Boolean(
-        liveWorkerVersion &&
-          baselineWorkerVersion &&
-          compareVersions(liveWorkerVersion, baselineWorkerVersion) > 0,
+        liveWorkerVersion && baselineWorkerVersion && compareVersions(liveWorkerVersion, baselineWorkerVersion) > 0,
       );
       const scriptAdvanced = Boolean(
         publishedScriptVersion &&
@@ -370,20 +301,16 @@ export function initHudDeployMonitor(
       );
       const ciSucceededForMerge = Boolean(
         polling &&
-          ciRun?.status === "completed" &&
-          ciRun?.conclusion === "success" &&
+          ciRun?.status === 'completed' &&
+          ciRun?.conclusion === 'success' &&
           mergeCommitOid &&
           ciRun.headSha &&
-          ciRun.headSha
-            .toLowerCase()
-            .startsWith(mergeCommitOid.slice(0, 7).toLowerCase()) &&
+          ciRun.headSha.toLowerCase().startsWith(mergeCommitOid.slice(0, 7).toLowerCase()) &&
           !liveAdvanced &&
           !scriptAdvanced,
       );
 
-      const currentPostCiStablePolls = ciSucceededForMerge
-        ? postCiStablePolls
-        : 0;
+      const currentPostCiStablePolls = ciSucceededForMerge ? postCiStablePolls : 0;
       if (ciSucceededForMerge) {
         if (fromPoll) {
           postCiStablePolls += 1;
@@ -416,22 +343,15 @@ export function initHudDeployMonitor(
       msgEl.textContent = evalResult.summaryMessage;
 
       const waitForWorkerDeploy = Boolean(
-        (polling || evalResult.phase === "watching") &&
+        (polling || evalResult.phase === 'watching') &&
           ciRun &&
-          ciRun.status !== "completed" &&
+          ciRun.status !== 'completed' &&
           liveWorkerVersion &&
           publishedScriptVersion &&
           compareVersions(publishedScriptVersion, liveWorkerVersion) > 0,
       );
-      if (
-        evalResult.hasNewPublishedScript &&
-        publishedScriptVersion &&
-        !waitForWorkerDeploy
-      ) {
-        deps.onScriptUpdateDetected?.(
-          publishedScriptVersion,
-          publishedScriptCommitSha || undefined,
-        );
+      if (evalResult.hasNewPublishedScript && publishedScriptVersion && !waitForWorkerDeploy) {
+        deps.onScriptUpdateDetected?.(publishedScriptVersion, publishedScriptCommitSha || undefined);
       }
 
       if (polling) {
@@ -446,16 +366,13 @@ export function initHudDeployMonitor(
           clearDeployTrackingSession();
           resetTrackingState();
           polling = false;
-          applyCardAppearance("timeout");
+          applyCardAppearance('timeout');
           msgEl.textContent = `⏱️ Deploy check timed out after ${maxPolls} polls — click ↻ to re-check or open Logs.`;
         } else {
-          applyCardAppearance("watching");
+          applyCardAppearance('watching');
           scheduleNextPoll(pollIntervalMs);
         }
-      } else if (
-        evalResult.phase === "watching" &&
-        !evalResult.shouldStopPolling
-      ) {
+      } else if (evalResult.phase === 'watching' && !evalResult.shouldStopPolling) {
         polling = true;
         pollCount = 0;
         if (!baselineWorkerVersion && liveWorkerVersion) {
@@ -467,11 +384,9 @@ export function initHudDeployMonitor(
               publishedScriptVersion &&
               compareVersions(publishedScriptVersion, liveWorkerVersion) > 0,
           );
-          baselineScriptVersion = scriptAheadDuringCi
-            ? liveWorkerVersion
-            : publishedScriptVersion || runningVer;
+          baselineScriptVersion = scriptAheadDuringCi ? liveWorkerVersion : publishedScriptVersion || runningVer;
         }
-        applyCardAppearance("watching");
+        applyCardAppearance('watching');
         scheduleNextPoll(pollIntervalMs);
       } else {
         applyCardAppearance(evalResult.phase);
@@ -492,17 +407,14 @@ export function initHudDeployMonitor(
     }
   };
 
-  const startTracking = (options?: {
-    mergeCommitOid?: string;
-    expectedBump?: MergeBumpKind;
-  }) => {
+  const startTracking = (options?: { mergeCommitOid?: string; expectedBump?: MergeBumpKind }) => {
     if (!syncVisibility()) return;
     clearTimer();
     cycleToken += 1;
     inFlight = false;
     checkBtn.disabled = false;
-    const runningVer = (getRunning() || "").trim();
-    mergeCommitOid = (options?.mergeCommitOid || "").trim();
+    const runningVer = (getRunning() || '').trim();
+    mergeCommitOid = (options?.mergeCommitOid || '').trim();
     expectedBump = options?.expectedBump;
     postCiStablePolls = 0;
     baselineScriptVersion = lastPublishedScriptVersion || runningVer;
@@ -518,19 +430,14 @@ export function initHudDeployMonitor(
       startedAt: Date.now(),
     });
 
-    ciPill.className = "hud-deploy-pill info";
-    ciPill.textContent = "CI: waiting";
-    workerPill.className = "hud-deploy-pill info";
-    workerPill.textContent = baselineWorkerVersion
-      ? `Worker: v${baselineWorkerVersion}`
-      : "Worker: checking";
-    hudPill.className = "hud-deploy-pill info";
-    hudPill.textContent = baselineScriptVersion
-      ? `HUD: v${baselineScriptVersion}`
-      : "HUD: checking";
-    msgEl.textContent =
-      "⏳ Merge landed — watching GitHub Actions, Worker /health & userscript…";
-    applyCardAppearance("watching");
+    ciPill.className = 'hud-deploy-pill info';
+    ciPill.textContent = 'CI: waiting';
+    workerPill.className = 'hud-deploy-pill info';
+    workerPill.textContent = baselineWorkerVersion ? `Worker: v${baselineWorkerVersion}` : 'Worker: checking';
+    hudPill.className = 'hud-deploy-pill info';
+    hudPill.textContent = baselineScriptVersion ? `HUD: v${baselineScriptVersion}` : 'HUD: checking';
+    msgEl.textContent = '⏳ Merge landed — watching GitHub Actions, Worker /health & userscript…';
+    applyCardAppearance('watching');
 
     scheduleNextPoll(initialDelayMs);
   };
@@ -540,7 +447,7 @@ export function initHudDeployMonitor(
   };
 
   stopBtn.onclick = () => {
-    stopPolling("⏹️ Deploy polling paused — click ↻ anytime to re-check.");
+    stopPolling('⏹️ Deploy polling paused — click ↻ anytime to re-check.');
   };
 
   syncVisibility();

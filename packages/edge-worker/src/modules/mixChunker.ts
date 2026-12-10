@@ -1,10 +1,6 @@
-import {
-  getPlatformMixLimits,
-  PLATFORM_MIX_LIMITS,
-  type ClientPlatform,
-} from "../types";
-import type { MixOmittedFile, MixPart, MixTruncation } from "../types";
-import { buildDefaultMixInstructions } from "../../../../shared/promptContracts";
+import { getPlatformMixLimits, PLATFORM_MIX_LIMITS, type ClientPlatform } from '../types';
+import type { MixOmittedFile, MixPart, MixTruncation } from '../types';
+import { buildDefaultMixInstructions } from '../../../../shared/promptContracts';
 import {
   buildMixTruncation,
   buildOmittedManifest,
@@ -12,7 +8,7 @@ import {
   capFileTree,
   rankFilesForOmission,
   selectFilesWithinPartLimit,
-} from "./mixSelection";
+} from './mixSelection';
 import {
   buildPartXml,
   canFileFitContinuationPart,
@@ -20,16 +16,16 @@ import {
   fitPartXml,
   formatFileXml,
   packFilesIntoBuckets,
-} from "./mixSerializer";
-import { buildContinuationParts } from "./mixContinuation";
-import { appendMixInstructions } from "./mixDiff";
+} from './mixSerializer';
+import { buildContinuationParts } from './mixContinuation';
+import { appendMixInstructions } from './mixDiff';
 import {
   type SerializedMixFile,
   filterFilesWithinPartBudget,
   packBucketsWithBudgetLadder,
   buildContinuationOutcome,
   resolvePart1OmittedManifest,
-} from "./mixChunkerHelpers";
+} from './mixChunkerHelpers';
 
 export { CONTINUATION_MIX_INSTRUCTIONS };
 
@@ -40,24 +36,20 @@ export const DEFAULT_MAX_CHUNK_BYTES = 512 * 1024; // Legacy byte ceiling
 export const DEFAULT_MAX_CHUNK_TOKENS = 125_000; // Legacy token ceiling
 export const MAX_RECENT_COMMITS_CHARS = 8_000; // Metadata cap before partitioning (Part 1 only)
 export const ONLY_LAST_COMMITS_METADATA_CHARS = 24_000;
-export const RECENT_COMMITS_TRUNCATION_MARKER =
-  "... [recent_commits truncated to preserve character budget]";
+export const RECENT_COMMITS_TRUNCATION_MARKER = '... [recent_commits truncated to preserve character budget]';
 
 /**
  * Deterministically caps recent-commit metadata so it can never inflate a part.
  * Keeps complete leading lines and appends a visible truncation marker.
  */
-export function capRecentCommitsText(
-  text?: string,
-  maxChars: number = MAX_RECENT_COMMITS_CHARS,
-): string {
-  if (!text || text.trim().length === 0) return "";
+export function capRecentCommitsText(text?: string, maxChars: number = MAX_RECENT_COMMITS_CHARS): string {
+  if (!text || text.trim().length === 0) return '';
   const limit = Math.max(0, Math.floor(maxChars));
   if (text.length <= limit) return text;
   const sliceBudget = limit - RECENT_COMMITS_TRUNCATION_MARKER.length - 1;
   if (sliceBudget <= 0) return RECENT_COMMITS_TRUNCATION_MARKER.slice(0, limit);
   const head = text.slice(0, sliceBudget);
-  const lastNewline = head.lastIndexOf("\n");
+  const lastNewline = head.lastIndexOf('\n');
   const kept = lastNewline > 0 ? head.slice(0, lastNewline) : head;
   return `${kept}\n${RECENT_COMMITS_TRUNCATION_MARKER}`;
 }
@@ -111,10 +103,7 @@ export interface ChunkMixResult {
  */
 export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   const limits = getPlatformMixLimits(input.clientPlatform);
-  const part1Instructions = appendMixInstructions(
-    DEFAULT_MIX_INSTRUCTIONS,
-    input.extraInstructions,
-  );
+  const part1Instructions = appendMixInstructions(DEFAULT_MIX_INSTRUCTIONS, input.extraInstructions);
   let part1DiffText = input.diffText || undefined;
   let prePackDiffDropped = false;
   const {
@@ -131,21 +120,13 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   } = input;
 
   const canEscalateBudget =
-    (input.maxChunkChars === undefined ||
-      input.maxChunkChars === limits.defaultChars) &&
+    (input.maxChunkChars === undefined || input.maxChunkChars === limits.defaultChars) &&
     input.maxChunkBytes === undefined &&
     input.maxChunkTokens === undefined;
 
-  const effectiveMaxChars = Math.min(
-    maxChunkChars,
-    maxChunkBytes,
-    maxChunkTokens * 4,
-    limits.hardLimit,
-  );
+  const effectiveMaxChars = Math.min(maxChunkChars, maxChunkBytes, maxChunkTokens * 4, limits.hardLimit);
   // Absolute ceiling: a user budget may tighten but never raise the platform hard limit.
-  const maxPackBudget = canEscalateBudget
-    ? limits.hardLimit
-    : effectiveMaxChars;
+  const maxPackBudget = canEscalateBudget ? limits.hardLimit : effectiveMaxChars;
 
   // 1. Serialize every file. Files that cannot fit one part on their own are
   // omitted explicitly and reported; they never block an otherwise usable mix.
@@ -161,10 +142,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   });
 
   // 2. Full Tree with budget cap (<= limits.maxTreeChars)
-  const maxTreeChars = Math.min(
-    Math.floor(effectiveMaxChars * 0.45),
-    limits.maxTreeChars,
-  );
+  const maxTreeChars = Math.min(Math.floor(effectiveMaxChars * 0.45), limits.maxTreeChars);
   let fullTreeXml = capFileTree(treeEntries, maxTreeChars);
 
   // 2b. Cap metadata before partitioning: instructions + tree + metadata must stay inside Part 1.
@@ -181,18 +159,13 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
       treeText: tree,
       fileXmlList: [],
     }).length;
-  const rawFilesChars = validFiles.reduce(
-    (sum, f) => sum + f.fileXml.length + 1,
-    0,
-  );
+  const rawFilesChars = validFiles.reduce((sum, f) => sum + f.fileXml.length + 1, 0);
   let part1OverheadChars = measurePart1Overhead(part1DiffText);
   if (
     part1DiffText &&
     (splitOutput === true ||
       omitted.length > 0 ||
-      (splitOutput !== false &&
-        validFiles.length > 1 &&
-        part1OverheadChars + rawFilesChars > effectiveMaxChars)) &&
+      (splitOutput !== false && validFiles.length > 1 && part1OverheadChars + rawFilesChars > effectiveMaxChars)) &&
     part1OverheadChars > Math.floor(maxPackBudget * 0.65)
   ) {
     part1DiffText = undefined;
@@ -201,15 +174,9 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   }
   const metadataBudget = Math.max(
     0,
-    Math.min(
-      input.recentCommitsMaxChars ?? MAX_RECENT_COMMITS_CHARS,
-      maxPackBudget - part1OverheadChars,
-    ),
+    Math.min(input.recentCommitsMaxChars ?? MAX_RECENT_COMMITS_CHARS, maxPackBudget - part1OverheadChars),
   );
-  const cappedRecentCommitsText = capRecentCommitsText(
-    input.recentCommitsText,
-    metadataBudget,
-  );
+  const cappedRecentCommitsText = capRecentCommitsText(input.recentCommitsText, metadataBudget);
 
   // 2c. Builds a part and measures the final serialized size against the absolute ceiling.
   function fitPart(params: {
@@ -248,11 +215,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   }
 
   // 3. Single-part fast path
-  if (
-    splitOutput !== true &&
-    omitted.length === 0 &&
-    part1OverheadChars + rawFilesChars <= limits.hardLimit
-  ) {
+  if (splitOutput !== true && omitted.length === 0 && part1OverheadChars + rawFilesChars <= limits.hardLimit) {
     const singleRawXml = buildPartXml({
       owner,
       repo,
@@ -274,21 +237,17 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
     });
 
     const shouldSplit =
-      (limits.platform === "gemini"
+      (limits.platform === 'gemini'
         ? single.xml.length > HARD_GEMINI_CHAR_LIMIT
         : single.xml.length > limits.hardLimit) ||
       single.xml.length > maxPackBudget ||
-      (splitOutput !== false &&
-        validFiles.length > 1 &&
-        singleRawXml.length > effectiveMaxChars);
+      (splitOutput !== false && validFiles.length > 1 && singleRawXml.length > effectiveMaxChars);
 
     if (!shouldSplit) {
       return {
         xmlContent: single.xml,
         isChunked: false,
-        ...(prePackDiffDropped || single.diffDropped
-          ? { diffDropped: true }
-          : {}),
+        ...(prePackDiffDropped || single.diffDropped ? { diffDropped: true } : {}),
         stats: {
           fileCount: single.entries.length,
           totalFileCount: files.length,
@@ -302,15 +261,11 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   // 4. Partition by complete serialized size, including each part's tree and XML envelope.
   type FsEntry = { path: string; content: string; fileXml: string };
   let part1Extras: { notice: string; manifest: string } = {
-    notice: "",
-    manifest: "",
+    notice: '',
+    manifest: '',
   };
 
-  function partitionFiles(
-    budgetChars: number,
-    source: FsEntry[] = validFiles,
-    part1ReserveChars = 0,
-  ) {
+  function partitionFiles(budgetChars: number, source: FsEntry[] = validFiles, part1ReserveChars = 0) {
     const partBudget = Math.min(budgetChars, maxPackBudget, limits.hardLimit);
     return packFilesIntoBuckets({
       owner,
@@ -337,11 +292,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   };
 
   let initialPack = partitionFiles(maxPackBudget, validFiles);
-  if (
-    part1DiffText &&
-    (!initialPack.allWithinBudget ||
-      part1OverheadChars > Math.floor(maxPackBudget * 0.65))
-  ) {
+  if (part1DiffText && (!initialPack.allWithinBudget || part1OverheadChars > Math.floor(maxPackBudget * 0.65))) {
     dropPart1DiffForPacking();
     initialPack = partitionFiles(maxPackBudget, validFiles);
   }
@@ -355,29 +306,16 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   let manifestMaxChars = 0;
   let part1ReserveChars = 0;
 
-  if (
-    !initialPack.allWithinBudget ||
-    requiredParts > limits.maxParts ||
-    omitted.length > 0
-  ) {
+  if (!initialPack.allWithinBudget || requiredParts > limits.maxParts || omitted.length > 0) {
     const runPartLimitSelection = () => {
       const part1WithMetaChars =
-        part1OverheadChars +
-        (cappedRecentCommitsText ? cappedRecentCommitsText.length + 1 : 0);
-      manifestMaxChars = Math.max(
-        0,
-        Math.min(
-          8_000,
-          Math.floor((maxPackBudget - part1WithMetaChars - 1_500) * 0.5),
-        ),
-      );
+        part1OverheadChars + (cappedRecentCommitsText ? cappedRecentCommitsText.length + 1 : 0);
+      manifestMaxChars = Math.max(0, Math.min(8_000, Math.floor((maxPackBudget - part1WithMetaChars - 1_500) * 0.5)));
       const expectsUnrecoverable =
         input.enableContinuation !== true ||
         omitted.length > 0 ||
         requiredParts > limits.maxParts + limits.maxContinuationParts;
-      part1ReserveChars = expectsUnrecoverable
-        ? manifestMaxChars + 1_200
-        : 1_200;
+      part1ReserveChars = expectsUnrecoverable ? manifestMaxChars + 1_200 : 1_200;
       return selectFilesWithinPartLimit(
         validFiles,
         (subset) => {
@@ -451,9 +389,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
       input.enableContinuation === true && continuationCoveredPaths.length > 0
         ? new Set(continuationCoveredPaths)
         : undefined;
-    const unrecoverableOmitted = coveredPaths
-      ? omitted.filter((entry) => !coveredPaths.has(entry.path))
-      : omitted;
+    const unrecoverableOmitted = coveredPaths ? omitted.filter((entry) => !coveredPaths.has(entry.path)) : omitted;
     const notice = buildTruncationNotice({
       includedFiles: keptFiles.length,
       totalFiles: files.length,
@@ -462,9 +398,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
       availableParts: limits.maxParts,
       firstContinuationPart: chunkBuckets.length + 1,
       platformLabel: limits.label,
-      ...(input.enableContinuation === true
-        ? { continuationPartsCount, continuationFilesCount }
-        : {}),
+      ...(input.enableContinuation === true ? { continuationPartsCount, continuationFilesCount } : {}),
     });
     const manifest = resolvePart1OmittedManifest({
       unrecoverableOmitted,
@@ -495,23 +429,18 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   for (let i = 0; i < totalParts; i++) {
     const bucket = chunkBuckets[i];
     const partNum = i + 1;
-    const partTreeText = i === 0 ? fullTreeXml : "";
-    const partInstructions =
-      partNum === 1
-        ? part1Instructions
-        : CONTINUATION_MIX_INSTRUCTIONS(partNum, totalParts);
+    const partTreeText = i === 0 ? fullTreeXml : '';
+    const partInstructions = partNum === 1 ? part1Instructions : CONTINUATION_MIX_INSTRUCTIONS(partNum, totalParts);
 
     const fitted = fitPart({
       partNum,
       totalParts,
       instructionsText: partInstructions,
-      truncationNoticeText:
-        partNum === 1 ? part1Extras.notice || undefined : undefined,
-      metadata: partNum === 1 ? cappedRecentCommitsText : "",
+      truncationNoticeText: partNum === 1 ? part1Extras.notice || undefined : undefined,
+      metadata: partNum === 1 ? cappedRecentCommitsText : '',
       diffText: partNum === 1 ? part1DiffText : undefined,
       treeText: partTreeText,
-      omittedManifestText:
-        partNum === 1 ? part1Extras.manifest || undefined : undefined,
+      omittedManifestText: partNum === 1 ? part1Extras.manifest || undefined : undefined,
       fileEntries: bucket,
     });
     if (partNum === 1) {
@@ -519,10 +448,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
     }
 
     const partXml = fitted.xml;
-    if (
-      limits.platform === "gemini" &&
-      partXml.length > HARD_GEMINI_CHAR_LIMIT
-    ) {
+    if (limits.platform === 'gemini' && partXml.length > HARD_GEMINI_CHAR_LIMIT) {
       throw new Error(
         `RepoMix part ${partNum} serialized to ${partXml.length} characters, exceeding the ${HARD_GEMINI_CHAR_LIMIT}-character limit.`,
       );
@@ -543,8 +469,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
     parts.push({
       partIndex: partNum,
       totalParts,
-      fileName:
-        totalParts === 1 ? "repo-mix.txt" : `repo-mix.part${partNum}.txt`,
+      fileName: totalParts === 1 ? 'repo-mix.txt' : `repo-mix.part${partNum}.txt`,
       xmlContent: partXml,
       stats: {
         fileCount: fitted.entries.length,
@@ -554,10 +479,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
     });
   }
 
-  if (
-    parts.length > limits.maxParts ||
-    emittedFileCount + omitted.length !== files.length
-  ) {
+  if (parts.length > limits.maxParts || emittedFileCount + omitted.length !== files.length) {
     throw new Error(
       `RepoMix output could not preserve the file accounting within ${limits.maxParts} conforming parts.`,
     );
@@ -575,7 +497,7 @@ export function buildChunkedMixXml(input: ChunkMixInput): ChunkMixResult {
   });
 
   return {
-    xmlContent: parts[0]?.xmlContent ?? "",
+    xmlContent: parts[0]?.xmlContent ?? '',
     parts,
     ...(continuationParts.length > 0 ? { continuationParts } : {}),
     isChunked: true,

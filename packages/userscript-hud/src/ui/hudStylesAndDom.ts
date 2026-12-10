@@ -1,8 +1,8 @@
-import { HUD_CI_CHECKS_STYLES } from "./hudCiChecksDom";
-import { HUD_REPO_MISMATCH_STYLES } from "./hudRepoMismatchPopup";
+import { HUD_CI_CHECKS_STYLES } from './hudCiChecksDom';
+import { HUD_REPO_MISMATCH_STYLES } from './hudRepoMismatchPopup';
 
 export const HUD_HOST_CSS_TEXT =
-  "all: initial !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; display: block !important; visibility: visible !important; opacity: 1 !important; pointer-events: none !important; z-index: 2147483647 !important;";
+  'all: initial !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; overflow: visible !important; display: block !important; visibility: visible !important; opacity: 1 !important; pointer-events: none !important; z-index: 2147483647 !important;';
 
 export const HUD_STYLES = `
   :host {

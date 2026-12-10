@@ -1,9 +1,9 @@
-import type { WorkerEnv } from "./types";
+import type { WorkerEnv } from './types';
 
 // ==========================================
 // 1. EXECUTION MODE & HYBRID ROUTING
 // ==========================================
-export type ExecutionMode = "local" | "worker";
+export type ExecutionMode = 'local' | 'worker';
 
 export interface HybridTaskInput {
   prompt: string;
@@ -15,7 +15,7 @@ export interface HybridTaskInput {
 
 export interface HybridTaskResult {
   mode: ExecutionMode;
-  status: "SUCCESS" | "PREFLIGHT_FAILED" | "ERROR" | "LOCAL_HEAD_MISMATCH";
+  status: 'SUCCESS' | 'PREFLIGHT_FAILED' | 'ERROR' | 'LOCAL_HEAD_MISMATCH';
   commitSha?: string;
   errors?: any[];
   message?: string;

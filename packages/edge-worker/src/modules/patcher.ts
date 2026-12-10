@@ -4,24 +4,18 @@ import type {
   WorkerPatchRequest,
   LinterError,
   WorkerPatchResponse,
-} from "../types";
-import { utf8ToBase64 } from "../utils/encoding";
-import {
-  normalizeRepoPath,
-  findRepoPathIssue,
-} from "../../../../shared/repoPaths";
-import { parseRepoOwner } from "../utils/github";
-import { normalizeBranch } from "./branchResolver";
-import {
-  executeGitPatchPipeline,
-  type GitPipelineOutcome,
-} from "./gitOrchestrator";
-import { runPreflightLinter } from "./linter";
-import { buildFailedFileContexts } from "./patchDiagnostics";
+} from '../types';
+import { utf8ToBase64 } from '../utils/encoding';
+import { normalizeRepoPath, findRepoPathIssue } from '../../../../shared/repoPaths';
+import { parseRepoOwner } from '../utils/github';
+import { normalizeBranch } from './branchResolver';
+import { executeGitPatchPipeline, type GitPipelineOutcome } from './gitOrchestrator';
+import { runPreflightLinter } from './linter';
+import { buildFailedFileContexts } from './patchDiagnostics';
 import {
   type PreflightLinterHook as PreflightLinterHookType,
   applyPatchesInMemory as applyPatchesInMemoryImpl,
-} from "./patchInMemory";
+} from './patchInMemory';
 
 export {
   LLM_PLACEHOLDER_PATTERNS,
@@ -29,16 +23,9 @@ export {
   checkPlaceholderErrors,
   parseSearchReplaceBlocks,
   applySearchReplace,
-} from "./searchReplace";
-export {
-  ClientValidationError,
-  UpstreamRequestError,
-} from "../utils/githubError";
-export {
-  resolveFileContent,
-  handleCommitRequest,
-  type LegacyCommitHttpResult,
-} from "./commitLegacy";
+} from './searchReplace';
+export { ClientValidationError, UpstreamRequestError } from '../utils/githubError';
+export { resolveFileContent, handleCommitRequest, type LegacyCommitHttpResult } from './commitLegacy';
 
 /**
  * Stage 4 Linter Hook type: enables modules/linter.ts to inject AST/syntax checks
@@ -53,7 +40,7 @@ export type PreflightLinterHook = PreflightLinterHookType;
 export async function applyPatchesInMemory(
   patches: FilePatchOperation[],
   existingFiles: Record<string, string | null>,
-  preflight?: GeminiPatchPayload["preflight"],
+  preflight?: GeminiPatchPayload['preflight'],
   preflightHook: PreflightLinterHook = runPreflightLinter,
 ): Promise<{
   additions: { path: string; content: string }[];
@@ -62,23 +49,16 @@ export async function applyPatchesInMemory(
   hasEffectiveChanges: boolean;
   resultingFiles: Record<string, string>;
 }> {
-  return applyPatchesInMemoryImpl(
-    patches,
-    existingFiles,
-    preflight,
-    preflightHook,
-  );
+  return applyPatchesInMemoryImpl(patches, existingFiles, preflight, preflightHook);
 }
 
-function mapPipelineOutcome(
-  outcome: GitPipelineOutcome<WorkerPatchResponse>,
-): WorkerPatchResponse {
+function mapPipelineOutcome(outcome: GitPipelineOutcome<WorkerPatchResponse>): WorkerPatchResponse {
   switch (outcome.kind) {
-    case "EARLY_RETURN":
+    case 'EARLY_RETURN':
       return outcome.response;
-    case "COMMITTED":
+    case 'COMMITTED':
       return {
-        status: "COMMITTED",
+        status: 'COMMITTED',
         previousHeadOid: outcome.previousHeadOid,
         newHeadOid: outcome.newHeadOid,
         commitUrl: outcome.commitUrl,
@@ -86,25 +66,25 @@ function mapPipelineOutcome(
         createdBranch: outcome.createdBranch,
         pullRequestUrl: outcome.pullRequestUrl,
       };
-    case "GIT_CONFLICT":
+    case 'GIT_CONFLICT':
       return {
-        status: "GIT_CONFLICT",
-        errorCode: "GIT_CONFLICT",
+        status: 'GIT_CONFLICT',
+        errorCode: 'GIT_CONFLICT',
         retryable: true,
         ...(outcome.newHeadOid ? { newHeadOid: outcome.newHeadOid } : {}),
         ...(outcome.targetBranch ? { targetBranch: outcome.targetBranch } : {}),
         errorMessage: outcome.errorMessage,
       };
-    case "BRANCH_NOT_FOUND_DISALLOWED":
+    case 'BRANCH_NOT_FOUND_DISALLOWED':
       return {
-        status: "ERROR",
-        errorCode: "BRANCH_NOT_FOUND",
+        status: 'ERROR',
+        errorCode: 'BRANCH_NOT_FOUND',
         retryable: false,
         errorMessage: outcome.errorMessage,
       };
-    case "UPSTREAM_ERROR":
+    case 'UPSTREAM_ERROR':
       return {
-        status: "ERROR",
+        status: 'ERROR',
         errorCode: outcome.errorCode,
         retryable: outcome.retryable,
         ...(outcome.targetBranch ? { targetBranch: outcome.targetBranch } : {}),
@@ -122,27 +102,22 @@ export async function handlePatchRequest(
   githubToken: string,
   preflightHook: PreflightLinterHook = runPreflightLinter,
 ): Promise<WorkerPatchResponse> {
-  if (
-    !req.repo ||
-    !req.branch ||
-    !req.expectedHeadOid ||
-    !req.payload?.patches
-  ) {
+  if (!req.repo || !req.branch || !req.expectedHeadOid || !req.payload?.patches) {
     return {
-      status: "ERROR",
+      status: 'ERROR',
       errorMessage:
         'Missing required fields: "repo", "branch", "expectedHeadOid", and "payload.patches" must be specified.',
     };
   }
 
-  let owner = "";
-  let repo = "";
+  let owner = '';
+  let repo = '';
   try {
     ({ owner, repo } = parseRepoOwner(req.repo));
   } catch (err: any) {
     return {
-      status: "ERROR",
-      errorMessage: err.message || "Invalid repository format",
+      status: 'ERROR',
+      errorMessage: err.message || 'Invalid repository format',
     };
   }
 
@@ -150,13 +125,11 @@ export async function handlePatchRequest(
   const effectiveTargetBranch = (req.targetBranch || req.branch).trim();
   if (
     req.expectedTargetHeadOid !== undefined &&
-    (typeof req.expectedTargetHeadOid !== "string" ||
-      !/^[0-9a-f]{40}$/i.test(req.expectedTargetHeadOid))
+    (typeof req.expectedTargetHeadOid !== 'string' || !/^[0-9a-f]{40}$/i.test(req.expectedTargetHeadOid))
   ) {
     return {
-      status: "ERROR",
-      errorMessage:
-        "expectedTargetHeadOid must be a 40-character Git commit OID.",
+      status: 'ERROR',
+      errorMessage: 'expectedTargetHeadOid must be a 40-character Git commit OID.',
     };
   }
 
@@ -167,8 +140,8 @@ export async function handlePatchRequest(
     const issue = findRepoPathIssue(patch.path);
     if (issue) {
       pathErrors.push({
-        file: patch.path || "(missing path)",
-        stage: "SEARCH_REPLACE",
+        file: patch.path || '(missing path)',
+        stage: 'SEARCH_REPLACE',
         message: issue,
       });
       continue;
@@ -176,18 +149,17 @@ export async function handlePatchRequest(
     patches.push({ ...patch, path: normalizeRepoPath(patch.path) });
   }
   if (pathErrors.length > 0) {
-    return { status: "PREFLIGHT_FAILED", errors: pathErrors };
+    return { status: 'PREFLIGHT_FAILED', errors: pathErrors };
   }
 
-  if (req.localHeadOid && typeof req.localHeadOid === "string") {
+  if (req.localHeadOid && typeof req.localHeadOid === 'string') {
     const local = req.localHeadOid.trim().toLowerCase();
     const expected = req.expectedHeadOid.trim().toLowerCase();
     if (/^[0-9a-f]{40}$/.test(local) && local !== expected) {
-      const isDistinctTarget =
-        normalizeBranch(effectiveTargetBranch) !== normalizeBranch(baseBranch);
+      const isDistinctTarget = normalizeBranch(effectiveTargetBranch) !== normalizeBranch(baseBranch);
       return {
-        status: "LOCAL_HEAD_MISMATCH",
-        errorCode: "GIT_CONFLICT",
+        status: 'LOCAL_HEAD_MISMATCH',
+        errorCode: 'GIT_CONFLICT',
         retryable: true,
         localHeadOid: req.localHeadOid.trim(),
         expectedHeadOid: req.expectedHeadOid,
@@ -221,32 +193,21 @@ export async function handlePatchRequest(
             ...(ctx.headMoved
               ? {
                   headMoved: true,
-                  ...(ctx.headMovedBranch
-                    ? { headMovedBranch: ctx.headMovedBranch }
-                    : {}),
+                  ...(ctx.headMovedBranch ? { headMovedBranch: ctx.headMovedBranch } : {}),
                   previousHeadOid: ctx.previousHeadOid,
                 }
               : {}),
-            ...(ctx.targetBranchPendingCreate
-              ? { targetBranchPendingCreate: true }
-              : {}),
+            ...(ctx.targetBranchPendingCreate ? { targetBranchPendingCreate: true } : {}),
           }
         : {};
-      const patchResult = await applyPatchesInMemory(
-        patches,
-        ctx.existingFiles,
-        req.payload.preflight,
-        preflightHook,
-      );
+      const patchResult = await applyPatchesInMemory(patches, ctx.existingFiles, req.payload.preflight, preflightHook);
       if (patchResult.errors.length > 0) {
         const effectiveSourceHead = ctx.sourceInfo.headOid;
         const targetDiverged =
-          ctx.isDistinctTarget &&
-          !ctx.createdBranch &&
-          ctx.commitExpectedHeadOid !== effectiveSourceHead;
+          ctx.isDistinctTarget && !ctx.createdBranch && ctx.commitExpectedHeadOid !== effectiveSourceHead;
         const errors = targetDiverged
           ? patchResult.errors.map((err) =>
-              err.stage === "SEARCH_REPLACE"
+              err.stage === 'SEARCH_REPLACE'
                 ? {
                     ...err,
                     message: `${err.message} (Note: target branch "${ctx.commitBranch}" is at ${ctx.commitExpectedHeadOid.slice(0, 7)} while source "${baseBranch}" is at ${effectiveSourceHead.slice(0, 7)}; "${ctx.commitBranch}" may be stale relative to "${baseBranch}".)`,
@@ -254,15 +215,11 @@ export async function handlePatchRequest(
                 : err,
             )
           : patchResult.errors;
-        const fileContexts = buildFailedFileContexts(
-          errors,
-          ctx.existingFiles,
-          patchResult.resultingFiles,
-        );
+        const fileContexts = buildFailedFileContexts(errors, ctx.existingFiles, patchResult.resultingFiles);
         return {
-          kind: "EARLY_RETURN",
+          kind: 'EARLY_RETURN',
           response: {
-            status: "PREFLIGHT_FAILED",
+            status: 'PREFLIGHT_FAILED',
             errors,
             evaluatedBranch: ctx.commitBranch,
             evaluatedHeadOid: ctx.commitExpectedHeadOid,
@@ -274,9 +231,9 @@ export async function handlePatchRequest(
       }
       if (!patchResult.hasEffectiveChanges) {
         return {
-          kind: "EARLY_RETURN",
+          kind: 'EARLY_RETURN',
           response: {
-            status: "NO_CHANGES_NEEDED",
+            status: 'NO_CHANGES_NEEDED',
             newHeadOid: ctx.commitExpectedHeadOid,
             targetBranch: ctx.commitBranch,
             createdBranch: req.dryRun ? false : ctx.createdBranch,
@@ -292,9 +249,9 @@ export async function handlePatchRequest(
       }
       if (req.dryRun) {
         return {
-          kind: "EARLY_RETURN",
+          kind: 'EARLY_RETURN',
           response: {
-            status: "VALIDATED",
+            status: 'VALIDATED',
             newHeadOid: ctx.commitExpectedHeadOid,
             targetBranch: ctx.commitBranch,
             createdBranch: false,
@@ -305,15 +262,13 @@ export async function handlePatchRequest(
         };
       }
       return {
-        kind: "COMMIT",
+        kind: 'COMMIT',
         additions: patchResult.additions.map((a) => ({
           path: a.path,
           contents: utf8ToBase64(a.content),
         })),
         deletions: patchResult.deletions,
-        commitMessage:
-          req.payload.commitMessage ||
-          "chore: apply patches via gemini-git-bridge",
+        commitMessage: req.payload.commitMessage || 'chore: apply patches via gemini-git-bridge',
       };
     },
   });

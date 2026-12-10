@@ -1,6 +1,6 @@
-import { parseAsciiString, parseOctal } from "../utils/tarUtils";
-import { normalizeRepoPath } from "../../../../shared/repoPaths";
-import { MAX_RELATED_TEST_FILES } from "./mixRelated";
+import { parseAsciiString, parseOctal } from '../utils/tarUtils';
+import { normalizeRepoPath } from '../../../../shared/repoPaths';
+import { MAX_RELATED_TEST_FILES } from './mixRelated';
 
 export interface TarStreamReader {
   eof: boolean;
@@ -12,9 +12,7 @@ export interface TarStreamReader {
   readEntryBytes(size: number, paddedSize: number): Promise<Uint8Array>;
 }
 
-export function createTarStreamReader(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-): TarStreamReader {
+export function createTarStreamReader(reader: ReadableStreamDefaultReader<Uint8Array>): TarStreamReader {
   const chunks: Uint8Array[] = [];
   let headIdx = 0;
   let headOffset = 0;
@@ -113,10 +111,7 @@ export function createTarStreamReader(
     }
   }
 
-  async function readEntryBytes(
-    size: number,
-    paddedSize: number,
-  ): Promise<Uint8Array> {
+  async function readEntryBytes(size: number, paddedSize: number): Promise<Uint8Array> {
     await fillTo(size);
     const data = takeBytes(size);
     if (paddedSize > size) await discardBytes(paddedSize - size);
@@ -159,10 +154,7 @@ export function parseTarHeader(header: Uint8Array): ParsedTarHeader {
   const name = parseAsciiString(header, 0, 100);
   const size = parseOctal(header, 124, 12);
   const typeflagRaw = header[156];
-  const typeflag =
-    typeflagRaw === 0 || typeflagRaw === 32
-      ? "0"
-      : String.fromCharCode(typeflagRaw);
+  const typeflag = typeflagRaw === 0 || typeflagRaw === 32 ? '0' : String.fromCharCode(typeflagRaw);
   const prefix = parseAsciiString(header, 345, 155);
   const paddedSize = Math.ceil(size / 512) * 512;
   return { name, size, typeflag, prefix, paddedSize };
@@ -174,17 +166,12 @@ export interface RelatedTestCandidate {
   bytes: number;
 }
 
-export function findLowestRelatedCandidateIndex(
-  candidates: readonly RelatedTestCandidate[],
-): number {
+export function findLowestRelatedCandidateIndex(candidates: readonly RelatedTestCandidate[]): number {
   let lowestIdx = 0;
   for (let i = 1; i < candidates.length; i++) {
     const cur = candidates[i];
     const low = candidates[lowestIdx];
-    if (
-      cur.score < low.score ||
-      (cur.score === low.score && cur.path > low.path)
-    ) {
+    if (cur.score < low.score || (cur.score === low.score && cur.path > low.path)) {
       lowestIdx = i;
     }
   }
@@ -197,22 +184,13 @@ export function pruneRelatedTestCandidates(
   fileTreeEntries: string[],
 ): string[] | undefined {
   if (relatedTestCandidates.length === 0) return undefined;
-  const survivingFilePaths = new Set(
-    files.map((f) => normalizeRepoPath(f.path)),
-  );
+  const survivingFilePaths = new Set(files.map((f) => normalizeRepoPath(f.path)));
   const survivingCandidates = [...relatedTestCandidates]
     .filter((c) => survivingFilePaths.has(normalizeRepoPath(c.path)))
-    .sort(
-      (a, b) =>
-        b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
-    );
+    .sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
   const kept = survivingCandidates.slice(0, MAX_RELATED_TEST_FILES);
-  const prunedSet = new Set(
-    survivingCandidates
-      .slice(MAX_RELATED_TEST_FILES)
-      .map((c) => normalizeRepoPath(c.path)),
-  );
+  const prunedSet = new Set(survivingCandidates.slice(MAX_RELATED_TEST_FILES).map((c) => normalizeRepoPath(c.path)));
 
   if (prunedSet.size > 0) {
     for (let i = files.length - 1; i >= 0; i--) {
@@ -221,7 +199,7 @@ export function pruneRelatedTestCandidates(
       }
     }
     for (let i = fileTreeEntries.length - 1; i >= 0; i--) {
-      const entryPath = fileTreeEntries[i].replace(/\s+\[SKIPPED:.*\]$/, "");
+      const entryPath = fileTreeEntries[i].replace(/\s+\[SKIPPED:.*\]$/, '');
       if (prunedSet.has(normalizeRepoPath(entryPath))) {
         fileTreeEntries.splice(i, 1);
       }

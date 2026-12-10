@@ -16,15 +16,12 @@
  *    paste and aborts cleanly if `state.continuationQueue` is cleared mid-paste.
  */
 
-import assert from "node:assert/strict";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { resolveEsbuild } from "./ts-loader.mjs";
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolveEsbuild } from './ts-loader.mjs';
 
-const ROOT = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../..",
-);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const esbuild = resolveEsbuild(ROOT);
 
 async function bundleModule(entryRelativePath) {
@@ -32,17 +29,17 @@ async function bundleModule(entryRelativePath) {
     entryPoints: [path.join(ROOT, entryRelativePath)],
     bundle: true,
     write: false,
-    format: "esm",
-    platform: "node",
+    format: 'esm',
+    platform: 'node',
   });
-  return `data:text/javascript;base64,${Buffer.from(build.outputFiles[0].text).toString("base64")}`;
+  return `data:text/javascript;base64,${Buffer.from(build.outputFiles[0].text).toString('base64')}`;
 }
 
 class FakeFile {
   constructor(parts, name, options = {}) {
     this.parts = parts;
     this.name = name;
-    this.type = options.type || "";
+    this.type = options.type || '';
   }
 }
 
@@ -85,7 +82,7 @@ class FakeClipboardEvent extends FakeEvent {
 
 class FakeHTMLTextAreaElement {
   constructor() {
-    this.value = "";
+    this.value = '';
     this.selectionStart = 0;
     this.selectionEnd = 0;
     this.offsetParent = {};
@@ -105,8 +102,8 @@ class FakeHTMLTextAreaElement {
 function setupFakeEnvironment(options = {}) {
   const textarea = new FakeHTMLTextAreaElement();
   const selectorMap = new Map(options.selectorMap || []);
-  if (!selectorMap.has("ms-autosize-textarea textarea")) {
-    selectorMap.set("ms-autosize-textarea textarea", textarea);
+  if (!selectorMap.has('ms-autosize-textarea textarea')) {
+    selectorMap.set('ms-autosize-textarea textarea', textarea);
   }
 
   let rafCalls = 0;
@@ -127,7 +124,7 @@ function setupFakeEnvironment(options = {}) {
   };
 
   globalThis.window = {
-    location: { hostname: options.hostname ?? "gemini.google.com" },
+    location: { hostname: options.hostname ?? 'gemini.google.com' },
   };
   globalThis.location = globalThis.window.location;
   globalThis.document = documentMock;
@@ -171,20 +168,11 @@ function setupFakeEnvironment(options = {}) {
   };
 }
 
-const injectorUrl = await bundleModule(
-  "packages/userscript-hud/src/dom/injector.ts",
-);
-const {
-  DEFAULT_PASTE_BATCH_SIZE,
-  findPromptInputElement,
-  injectRepoMixParts,
-  injectRepoMixFile,
-  injectPromptText,
-} = await import(injectorUrl);
+const injectorUrl = await bundleModule('packages/userscript-hud/src/dom/injector.ts');
+const { DEFAULT_PASTE_BATCH_SIZE, findPromptInputElement, injectRepoMixParts, injectRepoMixFile, injectPromptText } =
+  await import(injectorUrl);
 
-const hudMixActionUrl = await bundleModule(
-  "packages/userscript-hud/src/ui/hudMixAction.ts",
-);
+const hudMixActionUrl = await bundleModule('packages/userscript-hud/src/ui/hudMixAction.ts');
 const { bindMixAction } = await import(hudMixActionUrl);
 
 function makeParts(count) {
@@ -199,42 +187,32 @@ function makeParts(count) {
 // ============================================================================
 {
   const { textarea } = setupFakeEnvironment();
-  assert.equal(
-    DEFAULT_PASTE_BATCH_SIZE,
-    5,
-    "DEFAULT_PASTE_BATCH_SIZE must be 5",
-  );
+  assert.equal(DEFAULT_PASTE_BATCH_SIZE, 5, 'DEFAULT_PASTE_BATCH_SIZE must be 5');
 
   const parts = makeParts(12);
   const ok = await injectRepoMixParts(parts);
-  assert.equal(ok, true, "12-part batched paste should return true");
+  assert.equal(ok, true, '12-part batched paste should return true');
 
-  const pasteEvents = textarea.dispatched.filter((ev) => ev.type === "paste");
-  assert.equal(
-    pasteEvents.length,
-    3,
-    "12 parts at batchSize 5 must dispatch 3 paste events",
-  );
+  const pasteEvents = textarea.dispatched.filter((ev) => ev.type === 'paste');
+  assert.equal(pasteEvents.length, 3, '12 parts at batchSize 5 must dispatch 3 paste events');
   assert.deepEqual(
     pasteEvents.map((ev) => ev.clipboardData.files.length),
     [5, 5, 2],
-    "Batch sizes must be 5 + 5 + 2",
+    'Batch sizes must be 5 + 5 + 2',
   );
 
   const pastedFiles = pasteEvents.flatMap((ev) => ev.clipboardData.files);
   assert.deepEqual(
     pastedFiles.map((f) => f.name),
     parts.map((p) => p.fileName),
-    "Pasted filenames and order must be preserved",
+    'Pasted filenames and order must be preserved',
   );
   assert.ok(
-    pastedFiles.every((f) => f.type === "text/plain"),
-    "Every pasted File must use text/plain MIME type",
+    pastedFiles.every((f) => f.type === 'text/plain'),
+    'Every pasted File must use text/plain MIME type',
   );
 
-  console.log(
-    "PASS: Case 1 — 12 parts batched into 3 paste events (5 + 5 + 2) with text/plain MIME",
-  );
+  console.log('PASS: Case 1 — 12 parts batched into 3 paste events (5 + 5 + 2) with text/plain MIME');
 }
 
 // ============================================================================
@@ -245,12 +223,8 @@ function makeParts(count) {
     const { textarea } = setupFakeEnvironment();
     const parts = makeParts(6);
     const ok = await injectRepoMixParts(parts, invalidBatchSize);
-    assert.equal(
-      ok,
-      true,
-      `Invalid batchSize (${invalidBatchSize}) should still resolve true`,
-    );
-    const pasteEvents = textarea.dispatched.filter((ev) => ev.type === "paste");
+    assert.equal(ok, true, `Invalid batchSize (${invalidBatchSize}) should still resolve true`);
+    const pasteEvents = textarea.dispatched.filter((ev) => ev.type === 'paste');
     assert.deepEqual(
       pasteEvents.map((ev) => ev.clipboardData.files.length),
       [5, 1],
@@ -258,9 +232,7 @@ function makeParts(count) {
     );
   }
 
-  console.log(
-    "PASS: Case 2 — invalid batchSize (0, -3, NaN) defaults cleanly to 5",
-  );
+  console.log('PASS: Case 2 — invalid batchSize (0, -3, NaN) defaults cleanly to 5');
 }
 
 // ============================================================================
@@ -269,38 +241,24 @@ function makeParts(count) {
 {
   const hiddenEnv = setupFakeEnvironment({ hidden: true, manualRaf: true });
   const hiddenOk = await injectRepoMixParts(makeParts(6));
+  assert.equal(hiddenOk, true, 'Hidden tab should resolve via setTimeout fallback without rAF');
+  assert.equal(hiddenEnv.getRafCalls(), 0, 'Hidden tab must not wait on requestAnimationFrame');
   assert.equal(
-    hiddenOk,
-    true,
-    "Hidden tab should resolve via setTimeout fallback without rAF",
-  );
-  assert.equal(
-    hiddenEnv.getRafCalls(),
-    0,
-    "Hidden tab must not wait on requestAnimationFrame",
-  );
-  assert.equal(
-    hiddenEnv.textarea.dispatched.filter((ev) => ev.type === "paste").length,
+    hiddenEnv.textarea.dispatched.filter((ev) => ev.type === 'paste').length,
     2,
-    "Hidden tab must still dispatch all batches",
+    'Hidden tab must still dispatch all batches',
   );
 
   const noRafEnv = setupFakeEnvironment({ disableRaf: true });
   const noRafOk = await injectRepoMixParts(makeParts(6));
+  assert.equal(noRafOk, true, 'Missing requestAnimationFrame must resolve via setTimeout fallback');
   assert.equal(
-    noRafOk,
-    true,
-    "Missing requestAnimationFrame must resolve via setTimeout fallback",
-  );
-  assert.equal(
-    noRafEnv.textarea.dispatched.filter((ev) => ev.type === "paste").length,
+    noRafEnv.textarea.dispatched.filter((ev) => ev.type === 'paste').length,
     2,
-    "No-rAF environment must still dispatch all batches",
+    'No-rAF environment must still dispatch all batches',
   );
 
-  console.log(
-    "PASS: Case 3 — hidden tab and missing requestAnimationFrame resolve cleanly",
-  );
+  console.log('PASS: Case 3 — hidden tab and missing requestAnimationFrame resolve cleanly');
 }
 
 // ============================================================================
@@ -308,20 +266,15 @@ function makeParts(count) {
 // ============================================================================
 {
   const { textarea } = setupFakeEnvironment();
-  const ok = await injectRepoMixFile(
-    "<repository>single</repository>",
-    "custom-mix.txt",
-  );
-  assert.equal(ok, true, "injectRepoMixFile should resolve true");
-  const pasteEvents = textarea.dispatched.filter((ev) => ev.type === "paste");
+  const ok = await injectRepoMixFile('<repository>single</repository>', 'custom-mix.txt');
+  assert.equal(ok, true, 'injectRepoMixFile should resolve true');
+  const pasteEvents = textarea.dispatched.filter((ev) => ev.type === 'paste');
   assert.equal(pasteEvents.length, 1);
   assert.equal(pasteEvents[0].clipboardData.files.length, 1);
-  assert.equal(pasteEvents[0].clipboardData.files[0].name, "custom-mix.txt");
-  assert.equal(pasteEvents[0].clipboardData.files[0].type, "text/plain");
+  assert.equal(pasteEvents[0].clipboardData.files[0].name, 'custom-mix.txt');
+  assert.equal(pasteEvents[0].clipboardData.files[0].type, 'text/plain');
 
-  console.log(
-    "PASS: Case 4 — injectRepoMixFile resolves true and dispatches 1 file",
-  );
+  console.log('PASS: Case 4 — injectRepoMixFile resolves true and dispatches 1 file');
 }
 
 // ============================================================================
@@ -345,11 +298,11 @@ function makeParts(count) {
 
   const selectorMap = new Map([
     ['button[aria-label*="Run" i]', runSettingsBtn],
-    ["ms-run-button button", msRunButton],
+    ['ms-run-button button', msRunButton],
   ]);
   const { textarea } = setupFakeEnvironment({
     selectorMap,
-    hostname: "aistudio.google.com",
+    hostname: 'aistudio.google.com',
   });
 
   const scheduled = [];
@@ -363,29 +316,19 @@ function makeParts(count) {
   };
 
   try {
-    const inserted = injectPromptText("Hello AI Studio", true);
+    const inserted = injectPromptText('Hello AI Studio', true);
     assert.equal(inserted, true);
-    assert.equal(textarea.value, "Hello AI Studio");
-    assert.equal(
-      scheduled.length,
-      1,
-      "autoSubmit should schedule the submit click",
-    );
+    assert.equal(textarea.value, 'Hello AI Studio');
+    assert.equal(scheduled.length, 1, 'autoSubmit should schedule the submit click');
     scheduled[0]();
   } finally {
     globalThis.setTimeout = origSetTimeout;
   }
 
-  assert.equal(
-    settingsClicks,
-    0,
-    'Must never click button[aria-label="Run settings"]',
-  );
-  assert.equal(runClicks, 1, "Must click ms-run-button button");
+  assert.equal(settingsClicks, 0, 'Must never click button[aria-label="Run settings"]');
+  assert.equal(runClicks, 1, 'Must click ms-run-button button');
 
-  console.log(
-    "PASS: Case 5 — injectPromptText autoSubmit ignores Run settings and clicks ms-run-button",
-  );
+  console.log('PASS: Case 5 — injectPromptText autoSubmit ignores Run settings and clicks ms-run-button');
 }
 
 // ============================================================================
@@ -395,13 +338,13 @@ function makeParts(count) {
   function createHudHarness(queueParts, envOptions = {}) {
     const env = setupFakeEnvironment({
       ...envOptions,
-      hostname: "gemini.google.com",
+      hostname: 'gemini.google.com',
     });
-    env.textarea.value = "Existing prompt text";
+    env.textarea.value = 'Existing prompt text';
 
     const makeBtn = () => ({
       disabled: false,
-      style: { opacity: "1" },
+      style: { opacity: '1' },
       onclick: null,
     });
     const dom = {
@@ -410,20 +353,20 @@ function makeParts(count) {
       batchFormulaBtn: makeBtn(),
     };
     const config = {
-      workerUrl: "https://worker.example.com",
-      workerSecret: "secret",
-      repo: "owner/repo",
-      branch: "main",
-      targetBranch: "",
-      includePaths: "",
+      workerUrl: 'https://worker.example.com',
+      workerSecret: 'secret',
+      repo: 'owner/repo',
+      branch: 'main',
+      targetBranch: '',
+      includePaths: '',
       persistToGithub: false,
       maxChunkChars: 85_000,
       includeRecentCommits: false,
     };
     const state = {
-      status: "IDLE",
-      statusMessage: "",
-      headOid: "a".repeat(40),
+      status: 'IDLE',
+      statusMessage: '',
+      headOid: 'a'.repeat(40),
       targetHeadOid: null,
       targetHeadBranch: null,
       retryCount: 0,
@@ -455,16 +398,8 @@ function makeParts(count) {
     const firstClick = dom.continueMixBtn.onclick();
     // Yield once so batch 1 (5 files) is pasted and yieldToMainThread awaits rAF
     await Promise.resolve();
-    assert.equal(
-      dom.continueMixBtn.disabled,
-      true,
-      "continueMixBtn must be disabled while continuing",
-    );
-    assert.equal(
-      state.status,
-      "MIXING",
-      "state.status must transition to MIXING",
-    );
+    assert.equal(dom.continueMixBtn.disabled, true, 'continueMixBtn must be disabled while continuing');
+    assert.equal(state.status, 'MIXING', 'state.status must transition to MIXING');
 
     // Second click during active yield must be ignored
     const secondClick = dom.continueMixBtn.onclick();
@@ -476,32 +411,26 @@ function makeParts(count) {
     env.flushRaf();
     await firstClick;
 
-    const pasteEvents = env.textarea.dispatched.filter(
-      (ev) => ev.type === "paste",
-    );
+    const pasteEvents = env.textarea.dispatched.filter((ev) => ev.type === 'paste');
     assert.equal(
       pasteEvents.length,
       2,
-      "10 continuation parts (Gemini maxParts) -> 2 paste events (5 + 5), never duplicated",
+      '10 continuation parts (Gemini maxParts) -> 2 paste events (5 + 5), never duplicated',
     );
     assert.equal(
       pasteEvents.reduce((sum, ev) => sum + ev.clipboardData.files.length, 0),
       10,
-      "Must inject 10 parts once, never 20 from double-click",
+      'Must inject 10 parts once, never 20 from double-click',
     );
-    assert.equal(
-      state.continuationQueue.length,
-      2,
-      "Queue must be sliced once (12 - 10 = 2 remaining)",
-    );
+    assert.equal(state.continuationQueue.length, 2, 'Queue must be sliced once (12 - 10 = 2 remaining)');
     assert.deepEqual(
       state.continuationQueue.map((p) => p.partIndex),
       [21, 22],
-      "Remaining queue items must be parts 21 and 22",
+      'Remaining queue items must be parts 21 and 22',
     );
-    assert.equal(state.status, "IDLE");
+    assert.equal(state.status, 'IDLE');
     assert.equal(dom.continueMixBtn.disabled, false);
-    assert.deepEqual(statusHistory, ["MIXING", "IDLE"]);
+    assert.deepEqual(statusHistory, ['MIXING', 'IDLE']);
   }
 
   // 6b: Mid-paste queue reset (e.g. repo/account switch) aborts without restoring stale queue
@@ -518,38 +447,24 @@ function makeParts(count) {
 
     const runPromise = dom.continueMixBtn.onclick();
     await Promise.resolve();
-    assert.equal(state.status, "MIXING");
+    assert.equal(state.status, 'MIXING');
 
     // Simulate repo/account switch clearing continuationQueue and resetting status mid-paste
     const replacementQueue = [];
     state.continuationQueue = replacementQueue;
-    state.status = "IDLE";
-    state.statusMessage = "Reset by repo switch";
+    state.status = 'IDLE';
+    state.statusMessage = 'Reset by repo switch';
 
     env.flushRaf();
     await runPromise;
 
-    assert.equal(
-      state.continuationQueue,
-      replacementQueue,
-      "Stale snapshot must not overwrite cleared queue",
-    );
+    assert.equal(state.continuationQueue, replacementQueue, 'Stale snapshot must not overwrite cleared queue');
     assert.equal(state.continuationQueue.length, 0);
-    assert.equal(
-      state.statusMessage,
-      "Reset by repo switch",
-      "Aborted continuation must not overwrite reset status",
-    );
-    assert.equal(
-      dom.continueMixBtn.disabled,
-      false,
-      "Button must re-enable in finally block",
-    );
+    assert.equal(state.statusMessage, 'Reset by repo switch', 'Aborted continuation must not overwrite reset status');
+    assert.equal(dom.continueMixBtn.disabled, false, 'Button must re-enable in finally block');
   }
 
-  console.log(
-    "PASS: Case 6 — continueMixBtn blocks concurrent double-clicks and aborts cleanly on queue reset",
-  );
+  console.log('PASS: Case 6 — continueMixBtn blocks concurrent double-clicks and aborts cleanly on queue reset');
 }
 
 // ============================================================================
@@ -565,16 +480,16 @@ function makeParts(count) {
     },
   };
   const appsTextbox = {
-    tagName: "DIV",
-    textContent: "",
+    tagName: 'DIV',
+    textContent: '',
     offsetParent: {},
     isConnected: true,
     isContentEditable: true,
     focused: false,
     dispatched: [],
     getAttribute(name) {
-      if (name === "contenteditable") return "plaintext-only";
-      if (name === "role") return "textbox";
+      if (name === 'contenteditable') return 'plaintext-only';
+      if (name === 'role') return 'textbox';
       return null;
     },
     focus() {
@@ -586,7 +501,7 @@ function makeParts(count) {
     },
   };
 
-  globalThis.window = { location: { hostname: "aistudio.google.com" } };
+  globalThis.window = { location: { hostname: 'aistudio.google.com' } };
   globalThis.location = globalThis.window.location;
   globalThis.document = {
     hidden: false,
@@ -594,39 +509,22 @@ function makeParts(count) {
     body: bodyStub,
     documentElement: {},
     querySelector(sel) {
-      return sel === 'ms-autocomplete-textarea div[role="textbox"]'
-        ? appsTextbox
-        : null;
+      return sel === 'ms-autocomplete-textarea div[role="textbox"]' ? appsTextbox : null;
     },
     execCommand() {
       return false;
     },
   };
 
-  assert.equal(
-    findPromptInputElement(),
-    appsTextbox,
-    "Must find AI Studio /apps plaintext-only textbox",
-  );
+  assert.equal(findPromptInputElement(), appsTextbox, 'Must find AI Studio /apps plaintext-only textbox');
   const injectedFiles = await injectRepoMixParts(makeParts(2));
-  assert.equal(
-    injectedFiles,
-    true,
-    "injectRepoMixParts must succeed on /apps textbox",
-  );
-  assert.equal(
-    appsTextbox.dispatched.filter((ev) => ev.type === "paste").length,
-    1,
-  );
-  assert.equal(
-    bodyDispatched.length,
-    0,
-    "Must never dispatch paste to document.body when /apps textbox exists",
-  );
+  assert.equal(injectedFiles, true, 'injectRepoMixParts must succeed on /apps textbox');
+  assert.equal(appsTextbox.dispatched.filter((ev) => ev.type === 'paste').length, 1);
+  assert.equal(bodyDispatched.length, 0, 'Must never dispatch paste to document.body when /apps textbox exists');
 
-  const injectedText = injectPromptText("Build an app");
+  const injectedText = injectPromptText('Build an app');
   assert.equal(injectedText, true);
-  assert.equal(appsTextbox.textContent, "Build an app");
+  assert.equal(appsTextbox.textContent, 'Build an app');
 
   console.log(
     'PASS: Case 7 — AI Studio /apps contenteditable="plaintext-only" textbox receives mix files and prompt text',
@@ -641,7 +539,7 @@ function makeParts(count) {
   hiddenMonaco.offsetParent = null;
   const appChatTextarea = new FakeHTMLTextAreaElement();
 
-  globalThis.window = { location: { hostname: "aistudio.google.com" } };
+  globalThis.window = { location: { hostname: 'aistudio.google.com' } };
   globalThis.location = globalThis.window.location;
   globalThis.document = {
     hidden: false,
@@ -649,24 +547,20 @@ function makeParts(count) {
     body: {},
     documentElement: {},
     querySelectorAll(sel) {
-      if (sel === "textarea[msfilecopypaste]") return [appChatTextarea];
-      if (sel === "textarea") return [hiddenMonaco, appChatTextarea];
+      if (sel === 'textarea[msfilecopypaste]') return [appChatTextarea];
+      if (sel === 'textarea') return [hiddenMonaco, appChatTextarea];
       return [];
     },
     querySelector(sel) {
-      if (sel === "textarea[msfilecopypaste]") return appChatTextarea;
-      if (sel === "textarea") return hiddenMonaco;
+      if (sel === 'textarea[msfilecopypaste]') return appChatTextarea;
+      if (sel === 'textarea') return hiddenMonaco;
       return null;
     },
   };
 
-  assert.equal(
-    findPromptInputElement(),
-    appChatTextarea,
-    "Must pick visible textarea[msfilecopypaste]",
-  );
+  assert.equal(findPromptInputElement(), appChatTextarea, 'Must pick visible textarea[msfilecopypaste]');
   console.log(
-    "PASS: Case 8 — AI Studio /apps/<id> picks visible textarea[msfilecopypaste] over hidden Monaco textarea",
+    'PASS: Case 8 — AI Studio /apps/<id> picks visible textarea[msfilecopypaste] over hidden Monaco textarea',
   );
 }
 
@@ -682,7 +576,7 @@ function makeParts(count) {
     },
   };
 
-  globalThis.window = { location: { hostname: "aistudio.google.com" } };
+  globalThis.window = { location: { hostname: 'aistudio.google.com' } };
   globalThis.location = globalThis.window.location;
   globalThis.document = {
     hidden: false,
@@ -698,84 +592,64 @@ function makeParts(count) {
   };
 
   const ok = await injectRepoMixParts(makeParts(1));
-  assert.equal(
-    ok,
-    false,
-    "injectRepoMixParts must return false when no editable prompt target exists",
-  );
-  assert.equal(
-    bodyDispatched.length,
-    0,
-    "Must never dispatch paste onto document.body",
-  );
+  assert.equal(ok, false, 'injectRepoMixParts must return false when no editable prompt target exists');
+  assert.equal(bodyDispatched.length, 0, 'Must never dispatch paste onto document.body');
 
-  console.log(
-    "PASS: Case 9 — missing prompt input returns false without falling back to document.body",
-  );
+  console.log('PASS: Case 9 — missing prompt input returns false without falling back to document.body');
 }
 
 // ============================================================================
 // Case 10: injectPromptText(..., false, { replacePrefix }) replaces in-place without concatenation
 // ============================================================================
 {
-  const REPAIR_PREFIX = "#solve Linter & Preflight Repair Prompt";
+  const REPAIR_PREFIX = '#solve Linter & Preflight Repair Prompt';
   const repair1 = `${REPAIR_PREFIX} (Repair #1)\nFix src/a.ts`;
   const repair2 = `${REPAIR_PREFIX} (Repair #2)\nFix src/a.ts and src/b.ts`;
 
   // 10a: HTMLTextAreaElement replace-in-place + user preface preservation + append without replacePrefix
   {
     const { textarea } = setupFakeEnvironment();
-    textarea.value = "User notes before repair:";
+    textarea.value = 'User notes before repair:';
     textarea.selectionStart = textarea.value.length;
     textarea.selectionEnd = textarea.value.length;
 
-    assert.equal(
-      injectPromptText(repair1, false, { replacePrefix: REPAIR_PREFIX }),
-      true,
-    );
+    assert.equal(injectPromptText(repair1, false, { replacePrefix: REPAIR_PREFIX }), true);
     assert.equal(
       textarea.value,
       `User notes before repair:\n\n${repair1}`,
-      "First repair injection appends below user preface",
+      'First repair injection appends below user preface',
     );
 
-    assert.equal(
-      injectPromptText(repair2, false, { replacePrefix: REPAIR_PREFIX }),
-      true,
-    );
+    assert.equal(injectPromptText(repair2, false, { replacePrefix: REPAIR_PREFIX }), true);
     assert.equal(
       textarea.value,
       `User notes before repair:\n\n${repair2}`,
-      "Second repair injection with replacePrefix replaces Repair #1 in-place while preserving user preface",
+      'Second repair injection with replacePrefix replaces Repair #1 in-place while preserving user preface',
     );
-    assert.equal(
-      textarea.value.includes("Repair #1"),
-      false,
-      "Replaced textarea content must not retain Repair #1",
-    );
+    assert.equal(textarea.value.includes('Repair #1'), false, 'Replaced textarea content must not retain Repair #1');
 
     // Without replacePrefix: preserves existing append behavior
-    assert.equal(injectPromptText("Extra trailing note", false), true);
+    assert.equal(injectPromptText('Extra trailing note', false), true);
     assert.equal(
       textarea.value,
       `User notes before repair:\n\n${repair2}\n\nExtra trailing note`,
-      "Calling injectPromptText without replacePrefix preserves standard append behavior",
+      'Calling injectPromptText without replacePrefix preserves standard append behavior',
     );
   }
 
   // 10b: AI Studio contenteditable="plaintext-only" replace-in-place with InputEvent dispatch
   {
     const appsTextbox = {
-      tagName: "DIV",
-      textContent: "Initial note",
+      tagName: 'DIV',
+      textContent: 'Initial note',
       offsetParent: {},
       isConnected: true,
       isContentEditable: true,
       focused: false,
       dispatched: [],
       getAttribute(name) {
-        if (name === "contenteditable") return "plaintext-only";
-        if (name === "role") return "textbox";
+        if (name === 'contenteditable') return 'plaintext-only';
+        if (name === 'role') return 'textbox';
         return null;
       },
       focus() {
@@ -787,7 +661,7 @@ function makeParts(count) {
       },
     };
 
-    globalThis.window = { location: { hostname: "aistudio.google.com" } };
+    globalThis.window = { location: { hostname: 'aistudio.google.com' } };
     globalThis.location = globalThis.window.location;
     globalThis.document = {
       hidden: false,
@@ -795,46 +669,32 @@ function makeParts(count) {
       body: {},
       documentElement: {},
       querySelector(sel) {
-        return sel === 'ms-autocomplete-textarea div[role="textbox"]'
-          ? appsTextbox
-          : null;
+        return sel === 'ms-autocomplete-textarea div[role="textbox"]' ? appsTextbox : null;
       },
       execCommand() {
         return false;
       },
     };
 
-    assert.equal(
-      injectPromptText(repair1, false, { replacePrefix: REPAIR_PREFIX }),
-      true,
-    );
+    assert.equal(injectPromptText(repair1, false, { replacePrefix: REPAIR_PREFIX }), true);
     assert.equal(appsTextbox.textContent, `Initial note\n\n${repair1}`);
 
     appsTextbox.dispatched = [];
-    assert.equal(
-      injectPromptText(repair2, false, { replacePrefix: REPAIR_PREFIX }),
-      true,
-    );
+    assert.equal(injectPromptText(repair2, false, { replacePrefix: REPAIR_PREFIX }), true);
     assert.equal(
       appsTextbox.textContent,
       `Initial note\n\n${repair2}`,
-      "Contenteditable replacePrefix replaces Repair #1 in-place while preserving preface",
+      'Contenteditable replacePrefix replaces Repair #1 in-place while preserving preface',
     );
-    assert.equal(appsTextbox.textContent.includes("Repair #1"), false);
-    const inputEvents = appsTextbox.dispatched.filter(
-      (ev) => ev.type === "input",
-    );
-    assert.equal(
-      inputEvents.length,
-      1,
-      "Contenteditable fallback must dispatch an InputEvent on replacement",
-    );
-    assert.equal(inputEvents[0].inputType, "insertReplacementText");
+    assert.equal(appsTextbox.textContent.includes('Repair #1'), false);
+    const inputEvents = appsTextbox.dispatched.filter((ev) => ev.type === 'input');
+    assert.equal(inputEvents.length, 1, 'Contenteditable fallback must dispatch an InputEvent on replacement');
+    assert.equal(inputEvents[0].inputType, 'insertReplacementText');
   }
 
   console.log(
-    "PASS: Case 10 — injectPromptText replacePrefix replaces existing prompt in-place on textarea & contenteditable",
+    'PASS: Case 10 — injectPromptText replacePrefix replaces existing prompt in-place on textarea & contenteditable',
   );
 }
 
-console.log("\nAll HUD mix-injector regression assertions passed.");
+console.log('\nAll HUD mix-injector regression assertions passed.');

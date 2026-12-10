@@ -10,17 +10,9 @@
  * Pure Web APIs only — zero Node.js imports (Cloudflare Edge Worker invariant).
  */
 
-import type {
-  WorkerHistoryDirection,
-  WorkerHistoryRequest,
-  WorkerHistoryResponse,
-} from "../types";
-import { parseRepoOwner, classifyGitHubError } from "../utils/github";
-import {
-  isRateLimitBody,
-  isAuthFailureBody,
-  isWorkflowAuthFailure,
-} from "../utils/githubError";
+import type { WorkerHistoryDirection, WorkerHistoryRequest, WorkerHistoryResponse } from '../types';
+import { parseRepoOwner, classifyGitHubError } from '../utils/github';
+import { isRateLimitBody, isAuthFailureBody, isWorkflowAuthFailure } from '../utils/githubError';
 import {
   SAFE_REPO_SEGMENT_PATTERN,
   normalizeBranchName,
@@ -28,7 +20,7 @@ import {
   encodeBranchPath,
   buildGithubRestHeaders,
   extractGithubApiMessage,
-} from "../utils/githubRest";
+} from '../utils/githubRest';
 
 const OID_REGEX = /^[0-9a-f]{40}$/i;
 
@@ -36,17 +28,10 @@ export const normalizeHistoryBranch = normalizeBranchName;
 
 function isAuthOrRateLimitDetail(status: number, detail: string): boolean {
   if (status === 401) return true;
-  return (
-    isRateLimitBody(detail) ||
-    isAuthFailureBody(detail) ||
-    isWorkflowAuthFailure(detail)
-  );
+  return isRateLimitBody(detail) || isAuthFailureBody(detail) || isWorkflowAuthFailure(detail);
 }
 
-function shouldFallbackToForwardCommit(
-  status: number,
-  detail: string,
-): boolean {
+function shouldFallbackToForwardCommit(status: number, detail: string): boolean {
   if (status === 422) return true;
   if (status === 403 && !isAuthOrRateLimitDetail(status, detail)) return true;
   return false;
@@ -58,14 +43,13 @@ function buildFallbackCommitMessage(
   targetOid: string,
   rawMessage?: string,
 ): string {
-  const singleLine = (rawMessage || "")
-    .replace(/[\r\n]+/g, " ")
-    .replace(/\s+/g, " ")
+  const singleLine = (rawMessage || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
-  const clipped =
-    singleLine.length > 72 ? `${singleLine.slice(0, 69)}...` : singleLine;
+  const clipped = singleLine.length > 72 ? `${singleLine.slice(0, 69)}...` : singleLine;
   const headline =
-    direction === "undo"
+    direction === 'undo'
       ? clipped
         ? `Revert "${clipped}"`
         : `Revert ${expectedHeadOid.slice(0, 7)} to ${targetOid.slice(0, 7)}`
@@ -80,13 +64,11 @@ async function fetchLiveBranchRefOid(
   repoApiBase: string,
   branch: string,
   headers: Record<string, string>,
-): Promise<
-  { ok: true; oid: string } | { ok: false; status: number; detail: string }
-> {
+): Promise<{ ok: true; oid: string } | { ok: false; status: number; detail: string }> {
   const refUrl = `${repoApiBase}/git/ref/heads/${encodeBranchPath(branch)}`;
-  const res = await fetch(refUrl, { method: "GET", headers });
+  const res = await fetch(refUrl, { method: 'GET', headers });
   if (!res.ok) {
-    const bodyText = await res.text().catch(() => "");
+    const bodyText = await res.text().catch(() => '');
     return {
       ok: false,
       status: res.status,
@@ -96,13 +78,12 @@ async function fetchLiveBranchRefOid(
   const data = (await res.json().catch(() => null)) as {
     object?: { sha?: unknown };
   } | null;
-  const oid =
-    typeof data?.object?.sha === "string" ? data.object.sha.trim() : "";
+  const oid = typeof data?.object?.sha === 'string' ? data.object.sha.trim() : '';
   if (!OID_REGEX.test(oid)) {
     return {
       ok: false,
       status: 502,
-      detail: "GitHub ref response did not contain a valid 40-char commit SHA.",
+      detail: 'GitHub ref response did not contain a valid 40-char commit SHA.',
     };
   }
   return { ok: true, oid };
@@ -112,42 +93,39 @@ export async function handleHistoryRequest(
   req: WorkerHistoryRequest,
   githubToken: string,
 ): Promise<WorkerHistoryResponse> {
-  if (!req || typeof req !== "object") {
+  if (!req || typeof req !== 'object') {
     return {
-      status: "ERROR",
-      errorCode: "VALIDATION_FAILED",
-      errorMessage: "Missing history request body.",
+      status: 'ERROR',
+      errorCode: 'VALIDATION_FAILED',
+      errorMessage: 'Missing history request body.',
     };
   }
 
-  const rawRepo = typeof req.repo === "string" ? req.repo.trim() : "";
+  const rawRepo = typeof req.repo === 'string' ? req.repo.trim() : '';
   if (!rawRepo) {
     return {
-      status: "ERROR",
-      errorCode: "VALIDATION_FAILED",
+      status: 'ERROR',
+      errorCode: 'VALIDATION_FAILED',
       errorMessage: 'Missing required field: "repo".',
     };
   }
 
-  let owner = "";
-  let repo = "";
+  let owner = '';
+  let repo = '';
   try {
     ({ owner, repo } = parseRepoOwner(rawRepo));
   } catch (err: any) {
     return {
-      status: "ERROR",
-      errorCode: "VALIDATION_FAILED",
-      errorMessage: err?.message || "Invalid repository format.",
+      status: 'ERROR',
+      errorCode: 'VALIDATION_FAILED',
+      errorMessage: err?.message || 'Invalid repository format.',
     };
   }
 
-  if (
-    !SAFE_REPO_SEGMENT_PATTERN.test(owner) ||
-    !SAFE_REPO_SEGMENT_PATTERN.test(repo)
-  ) {
+  if (!SAFE_REPO_SEGMENT_PATTERN.test(owner) || !SAFE_REPO_SEGMENT_PATTERN.test(repo)) {
     return {
-      status: "ERROR",
-      errorCode: "VALIDATION_FAILED",
+      status: 'ERROR',
+      errorCode: 'VALIDATION_FAILED',
       errorMessage: `Invalid repository format "${rawRepo}". Expected "owner/repo".`,
     };
   }
@@ -155,39 +133,34 @@ export async function handleHistoryRequest(
   const branch = normalizeHistoryBranch(req.branch);
   if (!branch || !isValidBranchName(branch)) {
     return {
-      status: "ERROR",
-      errorCode: "VALIDATION_FAILED",
+      status: 'ERROR',
+      errorCode: 'VALIDATION_FAILED',
       errorMessage: 'Missing or invalid required field: "branch".',
     };
   }
 
   const direction = req.direction;
-  if (direction !== "undo" && direction !== "redo") {
+  if (direction !== 'undo' && direction !== 'redo') {
     return {
-      status: "ERROR",
-      errorCode: "VALIDATION_FAILED",
+      status: 'ERROR',
+      errorCode: 'VALIDATION_FAILED',
       errorMessage: 'Invalid "direction": expected "undo" or "redo".',
     };
   }
 
-  const expectedHeadOid =
-    typeof req.expectedHeadOid === "string"
-      ? req.expectedHeadOid.trim().toLowerCase()
-      : "";
-  const targetOid =
-    typeof req.targetOid === "string" ? req.targetOid.trim().toLowerCase() : "";
+  const expectedHeadOid = typeof req.expectedHeadOid === 'string' ? req.expectedHeadOid.trim().toLowerCase() : '';
+  const targetOid = typeof req.targetOid === 'string' ? req.targetOid.trim().toLowerCase() : '';
   if (!OID_REGEX.test(expectedHeadOid) || !OID_REGEX.test(targetOid)) {
     return {
-      status: "ERROR",
-      errorCode: "VALIDATION_FAILED",
-      errorMessage:
-        'Both "expectedHeadOid" and "targetOid" must be 40-character hexadecimal Git commit SHAs.',
+      status: 'ERROR',
+      errorCode: 'VALIDATION_FAILED',
+      errorMessage: 'Both "expectedHeadOid" and "targetOid" must be 40-character hexadecimal Git commit SHAs.',
     };
   }
 
   if (expectedHeadOid === targetOid) {
     return {
-      status: "NO_CHANGES_NEEDED",
+      status: 'NO_CHANGES_NEEDED',
       branch,
       previousHeadOid: expectedHeadOid,
       newHeadOid: targetOid,
@@ -202,29 +175,23 @@ export async function handleHistoryRequest(
 
   try {
     // 1. Optimistic concurrency check against live branch HEAD
-    const liveRef = await fetchLiveBranchRefOid(
-      repoApiBase,
-      branch,
-      readHeaders,
-    );
+    const liveRef = await fetchLiveBranchRefOid(repoApiBase, branch, readHeaders);
     if (!liveRef.ok) {
       if (liveRef.status === 404) {
         return {
-          status: "ERROR",
+          status: 'ERROR',
           branch,
-          errorCode: "BRANCH_NOT_FOUND",
+          errorCode: 'BRANCH_NOT_FOUND',
           retryable: false,
           errorMessage: `Branch "${branch}" was not found in ${repoSlug}.`,
         };
       }
       const classified = classifyGitHubError(
-        new Error(
-          `GitHub REST ref lookup HTTP error ${liveRef.status}: ${liveRef.detail}`,
-        ),
+        new Error(`GitHub REST ref lookup HTTP error ${liveRef.status}: ${liveRef.detail}`),
         { repo: repoSlug, branch },
       );
       return {
-        status: "ERROR",
+        status: 'ERROR',
         branch,
         errorCode: classified.code,
         retryable: classified.retryable,
@@ -235,9 +202,9 @@ export async function handleHistoryRequest(
     const liveHeadOid = liveRef.oid.toLowerCase();
     if (liveHeadOid !== expectedHeadOid) {
       return {
-        status: "GIT_CONFLICT",
+        status: 'GIT_CONFLICT',
         branch,
-        errorCode: "GIT_CONFLICT",
+        errorCode: 'GIT_CONFLICT',
         retryable: false,
         previousHeadOid: expectedHeadOid,
         newHeadOid: liveHeadOid,
@@ -247,18 +214,18 @@ export async function handleHistoryRequest(
 
     // 2. Primary strategy: clean ref pointer move (force only on undo; fast-forward on redo)
     const primaryRes = await fetch(refUpdateUrl, {
-      method: "PATCH",
+      method: 'PATCH',
       headers: writeHeaders,
       body: JSON.stringify({
         sha: targetOid,
-        force: direction === "undo",
+        force: direction === 'undo',
       }),
     });
 
     if (primaryRes.ok) {
       return {
-        status: "UPDATED",
-        mode: "ref_move",
+        status: 'UPDATED',
+        mode: 'ref_move',
         branch,
         previousHeadOid: expectedHeadOid,
         newHeadOid: targetOid,
@@ -266,19 +233,16 @@ export async function handleHistoryRequest(
       };
     }
 
-    const primaryErrBody = await primaryRes.text().catch(() => "");
-    const primaryDetail =
-      extractGithubApiMessage(primaryErrBody) || primaryRes.statusText;
+    const primaryErrBody = await primaryRes.text().catch(() => '');
+    const primaryDetail = extractGithubApiMessage(primaryErrBody) || primaryRes.statusText;
 
     if (!shouldFallbackToForwardCommit(primaryRes.status, primaryDetail)) {
       const classified = classifyGitHubError(
-        new Error(
-          `GitHub REST ref update HTTP error ${primaryRes.status}: ${primaryDetail}`,
-        ),
+        new Error(`GitHub REST ref update HTTP error ${primaryRes.status}: ${primaryDetail}`),
         { repo: repoSlug, branch },
       );
       return {
-        status: "ERROR",
+        status: 'ERROR',
         branch,
         errorCode: classified.code,
         retryable: classified.retryable,
@@ -287,57 +251,40 @@ export async function handleHistoryRequest(
     }
 
     // 3. Fallback strategy: create a forward tree-snapshot commit on top of expectedHeadOid
-    const targetCommitRes = await fetch(
-      `${repoApiBase}/git/commits/${encodeURIComponent(targetOid)}`,
-      {
-        method: "GET",
-        headers: readHeaders,
-      },
-    );
+    const targetCommitRes = await fetch(`${repoApiBase}/git/commits/${encodeURIComponent(targetOid)}`, {
+      method: 'GET',
+      headers: readHeaders,
+    });
     if (!targetCommitRes.ok) {
-      const errBody = await targetCommitRes.text().catch(() => "");
-      const detail =
-        extractGithubApiMessage(errBody) || targetCommitRes.statusText;
+      const errBody = await targetCommitRes.text().catch(() => '');
+      const detail = extractGithubApiMessage(errBody) || targetCommitRes.statusText;
       return {
-        status: "ERROR",
+        status: 'ERROR',
         branch,
-        errorCode:
-          targetCommitRes.status === 404
-            ? "VALIDATION_FAILED"
-            : "UPSTREAM_ERROR",
+        errorCode: targetCommitRes.status === 404 ? 'VALIDATION_FAILED' : 'UPSTREAM_ERROR',
         retryable: targetCommitRes.status >= 500,
         errorMessage: `Unable to read target commit ${targetOid.slice(0, 7)} for fallback commit: ${detail}`,
       };
     }
 
-    const targetCommitData = (await targetCommitRes
-      .json()
-      .catch(() => null)) as {
+    const targetCommitData = (await targetCommitRes.json().catch(() => null)) as {
       tree?: { sha?: unknown };
     } | null;
-    const targetTreeSha =
-      typeof targetCommitData?.tree?.sha === "string"
-        ? targetCommitData.tree.sha.trim()
-        : "";
+    const targetTreeSha = typeof targetCommitData?.tree?.sha === 'string' ? targetCommitData.tree.sha.trim() : '';
     if (!OID_REGEX.test(targetTreeSha)) {
       return {
-        status: "ERROR",
+        status: 'ERROR',
         branch,
-        errorCode: "UPSTREAM_ERROR",
+        errorCode: 'UPSTREAM_ERROR',
         retryable: false,
         errorMessage: `Target commit ${targetOid.slice(0, 7)} did not return a valid Git tree SHA.`,
       };
     }
 
-    const commitMessage = buildFallbackCommitMessage(
-      direction,
-      expectedHeadOid,
-      targetOid,
-      req.commitMessage,
-    );
+    const commitMessage = buildFallbackCommitMessage(direction, expectedHeadOid, targetOid, req.commitMessage);
 
     const createCommitRes = await fetch(`${repoApiBase}/git/commits`, {
-      method: "POST",
+      method: 'POST',
       headers: writeHeaders,
       body: JSON.stringify({
         message: commitMessage,
@@ -347,17 +294,14 @@ export async function handleHistoryRequest(
     });
 
     if (!createCommitRes.ok) {
-      const errBody = await createCommitRes.text().catch(() => "");
-      const detail =
-        extractGithubApiMessage(errBody) || createCommitRes.statusText;
+      const errBody = await createCommitRes.text().catch(() => '');
+      const detail = extractGithubApiMessage(errBody) || createCommitRes.statusText;
       const classified = classifyGitHubError(
-        new Error(
-          `GitHub REST create commit HTTP error ${createCommitRes.status}: ${detail}`,
-        ),
+        new Error(`GitHub REST create commit HTTP error ${createCommitRes.status}: ${detail}`),
         { repo: repoSlug, branch },
       );
       return {
-        status: "ERROR",
+        status: 'ERROR',
         branch,
         errorCode: classified.code,
         retryable: classified.retryable,
@@ -369,24 +313,20 @@ export async function handleHistoryRequest(
       sha?: unknown;
       html_url?: unknown;
     } | null;
-    const newCommitOid =
-      typeof createdCommit?.sha === "string"
-        ? createdCommit.sha.trim().toLowerCase()
-        : "";
+    const newCommitOid = typeof createdCommit?.sha === 'string' ? createdCommit.sha.trim().toLowerCase() : '';
     if (!OID_REGEX.test(newCommitOid)) {
       return {
-        status: "ERROR",
+        status: 'ERROR',
         branch,
-        errorCode: "UPSTREAM_ERROR",
+        errorCode: 'UPSTREAM_ERROR',
         retryable: false,
-        errorMessage:
-          "GitHub commit creation did not return a valid 40-char commit SHA.",
+        errorMessage: 'GitHub commit creation did not return a valid 40-char commit SHA.',
       };
     }
 
     // Strict fast-forward update to the newly created fallback commit
     const ffRes = await fetch(refUpdateUrl, {
-      method: "PATCH",
+      method: 'PATCH',
       headers: writeHeaders,
       body: JSON.stringify({
         sha: newCommitOid,
@@ -396,13 +336,12 @@ export async function handleHistoryRequest(
 
     if (ffRes.ok) {
       const commitUrl =
-        typeof createdCommit?.html_url === "string" &&
-        createdCommit.html_url.trim()
+        typeof createdCommit?.html_url === 'string' && createdCommit.html_url.trim()
           ? createdCommit.html_url.trim()
           : `https://github.com/${repoSlug}/commit/${newCommitOid}`;
       return {
-        status: "UPDATED",
-        mode: "revert_commit",
+        status: 'UPDATED',
+        mode: 'revert_commit',
         branch,
         previousHeadOid: expectedHeadOid,
         newHeadOid: newCommitOid,
@@ -410,22 +349,16 @@ export async function handleHistoryRequest(
       };
     }
 
-    const ffErrBody = await ffRes.text().catch(() => "");
+    const ffErrBody = await ffRes.text().catch(() => '');
     const ffDetail = extractGithubApiMessage(ffErrBody) || ffRes.statusText;
 
     if (ffRes.status === 422 && /not a fast forward/i.test(ffDetail)) {
-      const latestCheck = await fetchLiveBranchRefOid(
-        repoApiBase,
-        branch,
-        readHeaders,
-      );
-      const conflictHead = latestCheck.ok
-        ? latestCheck.oid.toLowerCase()
-        : undefined;
+      const latestCheck = await fetchLiveBranchRefOid(repoApiBase, branch, readHeaders);
+      const conflictHead = latestCheck.ok ? latestCheck.oid.toLowerCase() : undefined;
       return {
-        status: "GIT_CONFLICT",
+        status: 'GIT_CONFLICT',
         branch,
-        errorCode: "GIT_CONFLICT",
+        errorCode: 'GIT_CONFLICT',
         retryable: false,
         previousHeadOid: expectedHeadOid,
         ...(conflictHead ? { newHeadOid: conflictHead } : {}),
@@ -434,28 +367,24 @@ export async function handleHistoryRequest(
     }
 
     if (
-      (ffRes.status === 403 &&
-        !isAuthOrRateLimitDetail(ffRes.status, ffDetail)) ||
-      (ffRes.status === 422 &&
-        /protect|rule|pull request|required status/i.test(ffDetail))
+      (ffRes.status === 403 && !isAuthOrRateLimitDetail(ffRes.status, ffDetail)) ||
+      (ffRes.status === 422 && /protect|rule|pull request|required status/i.test(ffDetail))
     ) {
       return {
-        status: "ERROR",
+        status: 'ERROR',
         branch,
-        errorCode: "BRANCH_PROTECTED",
+        errorCode: 'BRANCH_PROTECTED',
         retryable: false,
         errorMessage: `Direct commits and force-pushes are blocked by branch protection on "${branch}" (${ffDetail}).`,
       };
     }
 
     const classified = classifyGitHubError(
-      new Error(
-        `GitHub REST fast-forward ref HTTP error ${ffRes.status}: ${ffDetail}`,
-      ),
+      new Error(`GitHub REST fast-forward ref HTTP error ${ffRes.status}: ${ffDetail}`),
       { repo: repoSlug, branch },
     );
     return {
-      status: "ERROR",
+      status: 'ERROR',
       branch,
       errorCode: classified.code,
       retryable: classified.retryable,
@@ -464,12 +393,11 @@ export async function handleHistoryRequest(
   } catch (err: any) {
     const classified = classifyGitHubError(err, { repo: repoSlug, branch });
     return {
-      status: "ERROR",
+      status: 'ERROR',
       branch,
       errorCode: classified.code,
       retryable: classified.retryable,
-      errorMessage:
-        classified.message || `Unexpected error during ${direction}.`,
+      errorMessage: classified.message || `Unexpected error during ${direction}.`,
     };
   }
 }

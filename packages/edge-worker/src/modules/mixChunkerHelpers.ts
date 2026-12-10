@@ -1,7 +1,7 @@
-import type { MixOmittedFile } from "../types";
-import { buildOmittedManifest, rankFilesForOmission } from "./mixSelection";
-import { canFileFitContinuationPart, formatFileXml } from "./mixSerializer";
-import { buildContinuationParts } from "./mixContinuation";
+import type { MixOmittedFile } from '../types';
+import { buildOmittedManifest, rankFilesForOmission } from './mixSelection';
+import { canFileFitContinuationPart, formatFileXml } from './mixSerializer';
+import { buildContinuationParts } from './mixContinuation';
 
 export type SerializedMixFile = {
   path: string;
@@ -18,8 +18,7 @@ export function filterFilesWithinPartBudget(params: {
   maxPackBudget: number;
   files: Array<{ path: string; content: string }>;
 }): { validFiles: SerializedMixFile[]; omitted: MixOmittedFile[] } {
-  const { owner, repo, branch, headOid, maxParts, maxPackBudget, files } =
-    params;
+  const { owner, repo, branch, headOid, maxParts, maxPackBudget, files } = params;
   const validFiles: SerializedMixFile[] = [];
   const omitted: MixOmittedFile[] = [];
 
@@ -37,7 +36,7 @@ export function filterFilesWithinPartBudget(params: {
     if (!fits) {
       omitted.push({
         path: f.path,
-        reason: "file_over_hard_limit",
+        reason: 'file_over_hard_limit',
         chars: f.content.length,
       });
       continue;
@@ -49,8 +48,8 @@ export function filterFilesWithinPartBudget(params: {
     const sample = omitted
       .slice(0, 5)
       .map((entry) => entry.path)
-      .join(", ");
-    const suffix = omitted.length > 5 ? ` and ${omitted.length - 5} more` : "";
+      .join(', ');
+    const suffix = omitted.length > 5 ? ` and ${omitted.length - 5} more` : '';
     throw new Error(
       `RepoMix cannot include any file: all ${files.length} file(s) exceed the ${maxPackBudget}-character limit (${sample}${suffix}).`,
     );
@@ -70,17 +69,10 @@ export function packBucketsWithBudgetLadder(params: {
     allWithinBudget: boolean;
   };
 }): { chunkBuckets: SerializedMixFile[][]; budgetUsed: number } {
-  const {
-    effectiveMaxChars,
-    escalateChars,
-    hardLimit,
-    canEscalateBudget,
-    partition,
-  } = params;
+  const { effectiveMaxChars, escalateChars, hardLimit, canEscalateBudget, partition } = params;
   const budgetLadder = canEscalateBudget
     ? [effectiveMaxChars, Math.min(escalateChars, hardLimit), hardLimit].filter(
-        (step, idx, arr) =>
-          step >= effectiveMaxChars && arr.indexOf(step) === idx,
+        (step, idx, arr) => step >= effectiveMaxChars && arr.indexOf(step) === idx,
       )
     : [effectiveMaxChars];
   const triedBudgets: number[] = [];
@@ -160,23 +152,14 @@ export function resolvePart1OmittedManifest(params: {
   maxPackBudget: number;
   measureBasePart1Length: () => number;
 }): string {
-  const {
-    unrecoverableOmitted,
-    manifestMaxChars,
-    part1ReserveChars,
-    maxPackBudget,
-    measureBasePart1Length,
-  } = params;
-  if (unrecoverableOmitted.length === 0) return "";
+  const { unrecoverableOmitted, manifestMaxChars, part1ReserveChars, maxPackBudget, measureBasePart1Length } = params;
+  if (unrecoverableOmitted.length === 0) return '';
   let manifestBudget = manifestMaxChars;
   if (part1ReserveChars < manifestMaxChars + 1_200) {
     const baseLen = measureBasePart1Length();
-    manifestBudget = Math.max(
-      0,
-      Math.min(manifestMaxChars, maxPackBudget - baseLen - 1),
-    );
+    manifestBudget = Math.max(0, Math.min(manifestMaxChars, maxPackBudget - baseLen - 1));
   }
   return manifestBudget >= 120 || part1ReserveChars >= manifestMaxChars + 1_200
     ? buildOmittedManifest(unrecoverableOmitted, manifestBudget)
-    : "";
+    : '';
 }

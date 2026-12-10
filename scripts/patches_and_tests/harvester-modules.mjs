@@ -1,19 +1,16 @@
-import { loadTsModule } from "./ts-loader.mjs";
+import { loadTsModule } from './ts-loader.mjs';
 
-const PATCH_IDENTITY_SOURCE =
-  "packages/userscript-hud/src/services/patchIdentity.ts";
-const HARVESTER_SOURCE = "packages/userscript-hud/src/dom/harvester.ts";
-const PATCH_QUEUE_SOURCE = "packages/userscript-hud/src/services/patchQueue.ts";
-const BATCH_FORMULA_SOURCE =
-  "packages/userscript-hud/src/services/batchFormula.ts";
-const SELF_HEALING_SOURCE =
-  "packages/userscript-hud/src/services/selfHealing.ts";
+const PATCH_IDENTITY_SOURCE = 'packages/userscript-hud/src/services/patchIdentity.ts';
+const HARVESTER_SOURCE = 'packages/userscript-hud/src/dom/harvester.ts';
+const PATCH_QUEUE_SOURCE = 'packages/userscript-hud/src/services/patchQueue.ts';
+const BATCH_FORMULA_SOURCE = 'packages/userscript-hud/src/services/batchFormula.ts';
+const SELF_HEALING_SOURCE = 'packages/userscript-hud/src/services/selfHealing.ts';
 
 const INJECTOR_STUB = [
-  "export function injectPromptText() {}",
-  "export function injectTextIntoGemini() {}",
-  "export async function injectRepoMixParts() { return true; }",
-].join("\n");
+  'export function injectPromptText() {}',
+  'export function injectTextIntoGemini() {}',
+  'export async function injectRepoMixParts() { return true; }',
+].join('\n');
 
 /** Loads the DOM harvester together with the identity helpers it depends on. */
 export async function loadHarvesterModules(rootDir) {
@@ -48,7 +45,7 @@ export async function loadBatchFormulaModule(rootDir) {
 export async function loadSelfHealingModule(rootDir) {
   return loadTsModule(rootDir, SELF_HEALING_SOURCE, {
     stubs: {
-      "../dom/injector": INJECTOR_STUB,
+      '../dom/injector': INJECTOR_STUB,
     },
   });
 }

@@ -1,4 +1,4 @@
-import type { LinterError } from "../types";
+import type { LinterError } from '../types';
 
 /**
  * Optional pluggable OXC WASM parser interface.
@@ -22,66 +22,54 @@ export function registerOxcWasmParser(parser: OxcWasmParser | null): void {
 /**
  * Supported file extensions for syntax validation.
  */
-export const SUPPORTED_EXTENSIONS = [
-  ".ts",
-  ".tsx",
-  ".js",
-  ".jsx",
-  ".mjs",
-  ".cjs",
-  ".json",
-];
+export const SUPPORTED_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json'];
 
 export const REGEX_PRECEDING_KEYWORDS = new Set([
-  "return",
-  "throw",
-  "case",
-  "in",
-  "typeof",
-  "void",
-  "delete",
-  "await",
-  "yield",
-  "else",
-  "do",
-  "new",
+  'return',
+  'throw',
+  'case',
+  'in',
+  'typeof',
+  'void',
+  'delete',
+  'await',
+  'yield',
+  'else',
+  'do',
+  'new',
 ]);
 
 export interface BracketEntry {
-  char: "(" | "[" | "{" | "${";
+  char: '(' | '[' | '{' | '${';
   line: number;
   col: number;
   forHead?: boolean;
 }
 
 export type SyntaxLexerState =
-  | "CODE"
-  | "SINGLE_QUOTE"
-  | "DOUBLE_QUOTE"
-  | "TEMPLATE"
-  | "BLOCK_COMMENT"
-  | "LINE_COMMENT"
-  | "REGEX";
+  | 'CODE'
+  | 'SINGLE_QUOTE'
+  | 'DOUBLE_QUOTE'
+  | 'TEMPLATE'
+  | 'BLOCK_COMMENT'
+  | 'LINE_COMMENT'
+  | 'REGEX';
 
 /**
  * Validates JSON files via JSON.parse.
  */
-export function validateJson(
-  filePath: string,
-  content: string,
-  getSnippet: (l: number) => string,
-): LinterError[] {
+export function validateJson(filePath: string, content: string, getSnippet: (l: number) => string): LinterError[] {
   try {
     JSON.parse(content);
     return [];
   } catch (err: any) {
-    const msg = err.message || "Invalid JSON";
+    const msg = err.message || 'Invalid JSON';
     let line = 1;
     let col = 1;
     const posMatch = msg.match(/at position (\d+)/i);
     if (posMatch) {
       const pos = parseInt(posMatch[1], 10);
-      const prefixLines = content.slice(0, pos).split("\n");
+      const prefixLines = content.slice(0, pos).split('\n');
       line = prefixLines.length;
       col = prefixLines[prefixLines.length - 1].length + 1;
     } else {
@@ -94,7 +82,7 @@ export function validateJson(
     return [
       {
         file: filePath,
-        stage: "OXC_SYNTAX",
+        stage: 'OXC_SYNTAX',
         line,
         column: col,
         message: `JSON SyntaxError: ${msg}`,
@@ -118,7 +106,7 @@ export async function runOxcWasm(
     if (res && Array.isArray(res.errors) && res.errors.length > 0) {
       return res.errors.map((err: any) => ({
         file: filePath,
-        stage: "OXC_SYNTAX",
+        stage: 'OXC_SYNTAX',
         line: err.line || 1,
         column: err.column || 1,
         message: `OXC SyntaxError: ${err.message || String(err)}`,
@@ -130,7 +118,7 @@ export async function runOxcWasm(
     return [
       {
         file: filePath,
-        stage: "OXC_SYNTAX",
+        stage: 'OXC_SYNTAX',
         line: 1,
         column: 1,
         message: `OXC Parser failure: ${oxcErr.message || String(oxcErr)}`,
@@ -153,31 +141,31 @@ export function collectEofAndBracketDiagnostics(
   targetErrors?: LinterError[],
 ): LinterError[] {
   const errors = targetErrors ?? [];
-  if (state === "BLOCK_COMMENT") {
+  if (state === 'BLOCK_COMMENT') {
     errors.push({
       file: filePath,
-      stage: "OXC_SYNTAX",
+      stage: 'OXC_SYNTAX',
       line: stringStartLine,
       column: stringStartCol,
       message: 'Unterminated multi-line comment ("/* ... */").',
       codeSnippet: getSnippet(stringStartLine),
     });
-  } else if (state === "TEMPLATE") {
+  } else if (state === 'TEMPLATE') {
     errors.push({
       file: filePath,
-      stage: "OXC_SYNTAX",
+      stage: 'OXC_SYNTAX',
       line: stringStartLine,
       column: stringStartCol,
       message: 'Unterminated template literal ("`...`").',
       codeSnippet: getSnippet(stringStartLine),
     });
-  } else if (state === "SINGLE_QUOTE" || state === "DOUBLE_QUOTE") {
+  } else if (state === 'SINGLE_QUOTE' || state === 'DOUBLE_QUOTE') {
     errors.push({
       file: filePath,
-      stage: "OXC_SYNTAX",
+      stage: 'OXC_SYNTAX',
       line: stringStartLine,
       column: stringStartCol,
-      message: `Unterminated string literal (${state === "SINGLE_QUOTE" ? "'" : '"'}).`,
+      message: `Unterminated string literal (${state === 'SINGLE_QUOTE' ? "'" : '"'}).`,
       codeSnippet: getSnippet(stringStartLine),
     });
   }
@@ -185,16 +173,16 @@ export function collectEofAndBracketDiagnostics(
   while (bracketStack.length > 0) {
     const unclosed = bracketStack.pop()!;
     const name =
-      unclosed.char === "("
+      unclosed.char === '('
         ? "parenthesis '('"
-        : unclosed.char === "["
+        : unclosed.char === '['
           ? "bracket '['"
-          : unclosed.char === "${"
+          : unclosed.char === '${'
             ? "template expression '${'"
             : "brace '{'";
     errors.push({
       file: filePath,
-      stage: "OXC_SYNTAX",
+      stage: 'OXC_SYNTAX',
       line: unclosed.line,
       column: unclosed.col,
       message: `Unclosed ${name} opened at line ${unclosed.line}, column ${unclosed.col}.`,
@@ -205,7 +193,7 @@ export function collectEofAndBracketDiagnostics(
 }
 
 export function handleClosingBracket(
-  ch: ")" | "]" | "}",
+  ch: ')' | ']' | '}',
   filePath: string,
   currentLine: number,
   currentCol: number,
@@ -216,44 +204,44 @@ export function handleClosingBracket(
   errors: LinterError[],
 ): { forHeadDepth: number; state: SyntaxLexerState } {
   const top = bracketStack.pop();
-  if (ch === ")") {
+  if (ch === ')') {
     if (top && top.forHead && forHeadDepth > 0) forHeadDepth--;
     if (!top) {
       errors.push({
         file: filePath,
-        stage: "OXC_SYNTAX",
+        stage: 'OXC_SYNTAX',
         line: currentLine,
         column: currentCol,
         message: "Unexpected closing parenthesis ')' with no matching '('.",
         codeSnippet: getSnippet(currentLine),
       });
-    } else if (top.char !== "(") {
+    } else if (top.char !== '(') {
       errors.push({
         file: filePath,
-        stage: "OXC_SYNTAX",
+        stage: 'OXC_SYNTAX',
         line: currentLine,
         column: currentCol,
-        message: `Mismatched bracket: expected '${top.char === "{" ? "}" : top.char === "[" ? "]" : "}"}' but found ')'. (Opened at line ${top.line}, col ${top.col})`,
+        message: `Mismatched bracket: expected '${top.char === '{' ? '}' : top.char === '[' ? ']' : '}'}' but found ')'. (Opened at line ${top.line}, col ${top.col})`,
         codeSnippet: getSnippet(currentLine),
       });
     }
-  } else if (ch === "]") {
+  } else if (ch === ']') {
     if (!top) {
       errors.push({
         file: filePath,
-        stage: "OXC_SYNTAX",
+        stage: 'OXC_SYNTAX',
         line: currentLine,
         column: currentCol,
         message: "Unexpected closing bracket ']' with no matching '['.",
         codeSnippet: getSnippet(currentLine),
       });
-    } else if (top.char !== "[") {
+    } else if (top.char !== '[') {
       errors.push({
         file: filePath,
-        stage: "OXC_SYNTAX",
+        stage: 'OXC_SYNTAX',
         line: currentLine,
         column: currentCol,
-        message: `Mismatched bracket: expected '${top.char === "{" ? "}" : top.char === "(" ? ")" : "}"}' but found ']'. (Opened at line ${top.line}, col ${top.col})`,
+        message: `Mismatched bracket: expected '${top.char === '{' ? '}' : top.char === '(' ? ')' : '}'}' but found ']'. (Opened at line ${top.line}, col ${top.col})`,
         codeSnippet: getSnippet(currentLine),
       });
     }
@@ -261,21 +249,21 @@ export function handleClosingBracket(
     if (!top) {
       errors.push({
         file: filePath,
-        stage: "OXC_SYNTAX",
+        stage: 'OXC_SYNTAX',
         line: currentLine,
         column: currentCol,
         message: "Unexpected closing brace '}' with no matching '{'.",
         codeSnippet: getSnippet(currentLine),
       });
-    } else if (top.char === "${") {
-      state = "TEMPLATE";
-    } else if (top.char !== "{") {
+    } else if (top.char === '${') {
+      state = 'TEMPLATE';
+    } else if (top.char !== '{') {
       errors.push({
         file: filePath,
-        stage: "OXC_SYNTAX",
+        stage: 'OXC_SYNTAX',
         line: currentLine,
         column: currentCol,
-        message: `Mismatched bracket: expected '${top.char === "(" ? ")" : "]"}' but found '}'. (Opened at line ${top.line}, col ${top.col})`,
+        message: `Mismatched bracket: expected '${top.char === '(' ? ')' : ']'}' but found '}'. (Opened at line ${top.line}, col ${top.col})`,
         codeSnippet: getSnippet(currentLine),
       });
     }

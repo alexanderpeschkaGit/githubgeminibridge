@@ -1,58 +1,38 @@
-import type {
-  GeminiPatchPayload,
-  FilePatchOperation,
-  PatchBlock,
-  CommitRequest,
-} from "../types";
-import { normalizeRepoPath } from "../../../../shared/repoPaths";
-import {
-  extractBalancedJsonObject,
-  parseV2PatchPayloadFromCode,
-} from "../../../../shared/patchPayloadParser";
-import { extractPathFromCode } from "./pathHints";
+import type { GeminiPatchPayload, FilePatchOperation, PatchBlock, CommitRequest } from '../types';
+import { normalizeRepoPath } from '../../../../shared/repoPaths';
+import { extractBalancedJsonObject, parseV2PatchPayloadFromCode } from '../../../../shared/patchPayloadParser';
+import { extractPathFromCode } from './pathHints';
 
 export { extractBalancedJsonObject, parseV2PatchPayloadFromCode };
 
 export function isSearchReplace(text: string): boolean {
-  return (
-    text.includes("<<<<<<<") &&
-    text.includes("=======") &&
-    text.includes(">>>>>>>")
-  );
+  return text.includes('<<<<<<<') && text.includes('=======') && text.includes('>>>>>>>');
 }
 
 export function extractSectionPath(sectionText: string): string {
-  if (!sectionText || !sectionText.trim()) return "";
+  if (!sectionText || !sectionText.trim()) return '';
 
   const lines = sectionText.split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i--) {
     const trimmedLine = lines[i].trim();
     if (!trimmedLine) continue;
 
-    const inlineMatch = trimmedLine.match(
-      /(?:\/\/|#|\/\*)\s*(?:filepath|file|path):\s*([^\r\n*]+)/i,
-    );
+    const inlineMatch = trimmedLine.match(/(?:\/\/|#|\/\*)\s*(?:filepath|file|path):\s*([^\r\n*]+)/i);
     if (inlineMatch && inlineMatch[1]) {
-      return normalizeRepoPath(
-        inlineMatch[1].trim().replace(/^["']|["']$/g, ""),
-      );
+      return normalizeRepoPath(inlineMatch[1].trim().replace(/^["']|["']$/g, ''));
     }
 
-    const bareComment = trimmedLine.match(
-      /^(?:\/\/|#|\/\*+)\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)\s*\*?\/?$/,
-    );
+    const bareComment = trimmedLine.match(/^(?:\/\/|#|\/\*+)\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)\s*\*?\/?$/);
     if (bareComment && bareComment[1]) {
       return normalizeRepoPath(bareComment[1]);
     }
 
     const headerMatch = trimmedLine.match(/^#{1,6}\s+(.+)$/);
     if (headerMatch && headerMatch[1]) {
-      const cleaned = headerMatch[1].replace(/[`*]/g, "").trim();
-      const labeled = cleaned.match(
-        /(?:filepath|file|path)\s*[:=]\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)/i,
-      );
+      const cleaned = headerMatch[1].replace(/[`*]/g, '').trim();
+      const labeled = cleaned.match(/(?:filepath|file|path)\s*[:=]\s*([A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+)/i);
       if (labeled && labeled[1]) return normalizeRepoPath(labeled[1]);
-      const candidate = cleaned.replace(/[:;,]+$/, "").trim();
+      const candidate = cleaned.replace(/[:;,]+$/, '').trim();
       if (/^[A-Za-z0-9_\-./\\]+\.[A-Za-z0-9]+$/.test(candidate)) {
         return normalizeRepoPath(candidate);
       }
@@ -61,7 +41,7 @@ export function extractSectionPath(sectionText: string): string {
 
   const fromCode = extractPathFromCode(sectionText);
   if (fromCode) return normalizeRepoPath(fromCode);
-  return "";
+  return '';
 }
 
 /**
@@ -74,16 +54,12 @@ export function convertLegacyBlocksToV2Payload(
   if (!codeText || codeText.trim().length === 0) return null;
 
   // Never convert an incomplete/streaming V2 JSON payload into a raw file creation
-  if (
-    /^\s*(?:```(?:json|md|markdown)?\s*)?\{\s*"(?:commitMessage|patches)"/.test(
-      codeText,
-    )
-  ) {
+  if (/^\s*(?:```(?:json|md|markdown)?\s*)?\{\s*"(?:commitMessage|patches)"/.test(codeText)) {
     return null;
   }
 
   // If diff open markers are present, require balanced open/close markers (prevents premature harvest during streaming)
-  if (codeText.includes("<<<<<<<")) {
+  if (codeText.includes('<<<<<<<')) {
     const openCount = (codeText.match(/^<{7}/gm) || []).length;
     const closeCount = (codeText.match(/^>{7}/gm) || []).length;
     if (openCount === 0 || openCount !== closeCount) {
@@ -91,17 +67,14 @@ export function convertLegacyBlocksToV2Payload(
     }
   }
 
-  const detectedPath = normalizeRepoPath(
-    extractPathFromCode(codeText) || defaultPath || "",
-  );
+  const detectedPath = normalizeRepoPath(extractPathFromCode(codeText) || defaultPath || '');
   const hasDiffBlocks = isSearchReplace(codeText);
-  const describePath = detectedPath || "no path detected";
+  const describePath = detectedPath || 'no path detected';
 
   if (hasDiffBlocks) {
     const fileOpsMap = new Map<string, PatchBlock[]>();
     const fileOrder: string[] = [];
-    const regex =
-      /<{7}[^\r\n]*\r?\n([\s\S]*?)\r?\n={7}\r?\n([\s\S]*?)\r?\n>{7}[^\r\n]*/g;
+    const regex = /<{7}[^\r\n]*\r?\n([\s\S]*?)\r?\n={7}\r?\n([\s\S]*?)\r?\n>{7}[^\r\n]*/g;
     let match: RegExpExecArray | null;
     let lastIndex = 0;
     let currentPath = detectedPath;
@@ -128,13 +101,13 @@ export function convertLegacyBlocksToV2Payload(
     if (fileOrder.length > 0) {
       const patches: FilePatchOperation[] = fileOrder.map((path) => ({
         path,
-        action: "modify",
+        action: 'modify',
         blocks: fileOpsMap.get(path)!,
       }));
 
       const commitMessage =
         patches.length === 1
-          ? `refactor(${patches[0].path || "no path detected"}): apply search/replace patch`
+          ? `refactor(${patches[0].path || 'no path detected'}): apply search/replace patch`
           : `refactor(multi-file): apply search/replace across ${patches.length} files`;
 
       const payload: GeminiPatchPayload = {
@@ -143,7 +116,7 @@ export function convertLegacyBlocksToV2Payload(
       };
 
       const legacyPayload: CommitRequest = {
-        repo: "",
+        repo: '',
         message: payload.commitMessage,
         files: patches.map((p) => ({
           path: p.path,
@@ -159,7 +132,7 @@ export function convertLegacyBlocksToV2Payload(
   // Not search/replace: Treat as full file update
   const fileOp: FilePatchOperation = {
     path: detectedPath,
-    action: "create",
+    action: 'create',
     fullContent: codeText,
   };
 
@@ -169,7 +142,7 @@ export function convertLegacyBlocksToV2Payload(
   };
 
   const legacyPayload: CommitRequest = {
-    repo: "",
+    repo: '',
     message: payload.commitMessage,
     files: [
       {

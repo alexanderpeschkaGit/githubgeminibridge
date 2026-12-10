@@ -1,29 +1,21 @@
-import { PLATFORM_MIX_LIMITS, type HudConfig } from "../types";
+import { PLATFORM_MIX_LIMITS, type HudConfig } from '../types';
 import {
   DEFAULT_LAST_COMMITS_COUNT,
   MIN_LAST_COMMITS_COUNT,
   MAX_LAST_COMMITS_COUNT,
   clampLastCommitsCount,
-} from "../../../../shared/mixLimits";
-import {
-  detectClientPlatform,
-  getActivePlatformLimits,
-  getMaxChunkCharsStorageKey,
-} from "./platform";
-import { normalizeIncludeFileList } from "../../../../shared/repoPaths";
+} from '../../../../shared/mixLimits';
+import { detectClientPlatform, getActivePlatformLimits, getMaxChunkCharsStorageKey } from './platform';
+import { normalizeIncludeFileList } from '../../../../shared/repoPaths';
 
-const PAT_REGEX =
-  /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{30,}|gho_[a-zA-Z0-9]{20,}|ghs_[a-zA-Z0-9]{20,})/;
+const PAT_REGEX = /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{30,}|gho_[a-zA-Z0-9]{20,}|ghs_[a-zA-Z0-9]{20,})/;
 
 /**
  * Hard Guardrail (P1 Komponente 5):
  * Never allow storing a GitHub Personal Access Token in browser storage!
  */
-export function sanitizeNoGithubPat(
-  value: string,
-  fieldName = "value",
-): string {
-  if (!value) return "";
+export function sanitizeNoGithubPat(value: string, fieldName = 'value'): string {
+  if (!value) return '';
   if (PAT_REGEX.test(value)) {
     throw new Error(
       `[Security Guardrail] Storing a GitHub Personal Access Token in browser storage (${fieldName}) is strictly forbidden!`,
@@ -32,11 +24,11 @@ export function sanitizeNoGithubPat(
   return value.trim();
 }
 
-export function getStoredValue(key: string, defaultValue = ""): string {
+export function getStoredValue(key: string, defaultValue = ''): string {
   try {
-    if (typeof GM_getValue === "function") {
+    if (typeof GM_getValue === 'function') {
       const val = GM_getValue<string>(key);
-      if (val !== undefined && val !== null && val !== "") {
+      if (val !== undefined && val !== null && val !== '') {
         return sanitizeNoGithubPat(String(val), key);
       }
     }
@@ -45,29 +37,26 @@ export function getStoredValue(key: string, defaultValue = ""): string {
   }
 
   try {
-    if (typeof localStorage !== "undefined") {
-      const local = localStorage.getItem("gemini_bridge_" + key);
-      if (local !== null && local !== undefined && local !== "") {
+    if (typeof localStorage !== 'undefined') {
+      const local = localStorage.getItem('gemini_bridge_' + key);
+      if (local !== null && local !== undefined && local !== '') {
         return sanitizeNoGithubPat(local, key);
       }
     }
   } catch (err) {
-    console.warn(
-      `[Gemini Bridge Storage] localStorage.getItem error for ${key}:`,
-      err,
-    );
+    console.warn(`[Gemini Bridge Storage] localStorage.getItem error for ${key}:`, err);
   }
 
   return defaultValue;
 }
 
 export function sanitizeRepo(repoStr: string): string {
-  let cleaned = (repoStr || "").trim();
-  cleaned = cleaned.replace(/^https?:\/\/github\.com\//i, "");
-  cleaned = cleaned.replace(/^git@github\.com:/i, "");
-  cleaned = cleaned.replace(/https?:?$/i, "");
-  cleaned = cleaned.replace(/\.git$/i, "");
-  cleaned = cleaned.replace(/\/+$/, "");
+  let cleaned = (repoStr || '').trim();
+  cleaned = cleaned.replace(/^https?:\/\/github\.com\//i, '');
+  cleaned = cleaned.replace(/^git@github\.com:/i, '');
+  cleaned = cleaned.replace(/https?:?$/i, '');
+  cleaned = cleaned.replace(/\.git$/i, '');
+  cleaned = cleaned.replace(/\/+$/, '');
   return cleaned.trim();
 }
 
@@ -75,17 +64,17 @@ export function sanitizeRepo(repoStr: string): string {
  * Formats a repository name into owner/repo format if owner is known.
  */
 export function formatFullRepoName(repo: string, owner?: string): string {
-  const cleanRepo = sanitizeRepo(repo || "");
-  const cleanOwner = (owner || "").trim();
-  if (!cleanRepo) return "";
-  if (cleanRepo.includes("/")) return cleanRepo;
+  const cleanRepo = sanitizeRepo(repo || '');
+  const cleanOwner = (owner || '').trim();
+  if (!cleanRepo) return '';
+  if (cleanRepo.includes('/')) return cleanRepo;
   return cleanOwner ? `${cleanOwner}/${cleanRepo}` : cleanRepo;
 }
 
 export function setStoredValue(key: string, value: string): void {
   const safeVal = sanitizeNoGithubPat(value, key);
   try {
-    if (typeof GM_setValue === "function") {
+    if (typeof GM_setValue === 'function') {
       GM_setValue(key, safeVal);
     }
   } catch (err) {
@@ -93,33 +82,25 @@ export function setStoredValue(key: string, value: string): void {
   }
 
   try {
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem("gemini_bridge_" + key, safeVal);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('gemini_bridge_' + key, safeVal);
     }
   } catch (err) {
-    console.warn(
-      `[Gemini Bridge Storage] localStorage.setItem error for ${key}:`,
-      err,
-    );
+    console.warn(`[Gemini Bridge Storage] localStorage.setItem error for ${key}:`, err);
   }
 }
 
-export {
-  DEFAULT_LAST_COMMITS_COUNT,
-  MIN_LAST_COMMITS_COUNT,
-  MAX_LAST_COMMITS_COUNT,
-  clampLastCommitsCount,
-};
+export { DEFAULT_LAST_COMMITS_COUNT, MIN_LAST_COMMITS_COUNT, MAX_LAST_COMMITS_COUNT, clampLastCommitsCount };
 
 export const DEFAULT_HUD_CONFIG: HudConfig = {
-  workerUrl: "https://gemini-git-bridge.sikanda.workers.dev",
+  workerUrl: 'https://gemini-git-bridge.sikanda.workers.dev',
   // No bundled credential: the WORKER_SECRET is entered once in the HUD panel and kept
   // in GM storage. Shipping it in the userscript would publish it with every release.
-  workerSecret: "",
-  owner: "alexanderpeschkaGit",
-  repo: "alexanderpeschkaGit/Portfolio_VJ_Brave_V2_0",
-  branch: "main",
-  targetBranch: "",
+  workerSecret: '',
+  owner: 'alexanderpeschkaGit',
+  repo: 'alexanderpeschkaGit/Portfolio_VJ_Brave_V2_0',
+  branch: 'main',
+  targetBranch: '',
   includePaths: [],
   onlyIncludePaths: true,
   includeFiles: [],
@@ -136,12 +117,12 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   disableRepomixIgnoreCf: false,
   ciRunCheck: true,
   ciRunTest: true,
-  ciPrettierMode: "off",
+  ciPrettierMode: 'off',
   ciAutoTriggerOnCommit: false,
   ciChecksExpanded: false,
 };
 
-const RECENT_COMMITS_MIGRATION_KEY = "recent_commits_opt_in_migration_v1";
+const RECENT_COMMITS_MIGRATION_KEY = 'recent_commits_opt_in_migration_v1';
 
 /**
  * One-time migration from the former default-on behavior.
@@ -149,24 +130,24 @@ const RECENT_COMMITS_MIGRATION_KEY = "recent_commits_opt_in_migration_v1";
  * user opt-in is preserved because the migration marker is already set.
  */
 function migrateRecentCommitsOptIn(): void {
-  if (getStoredValue(RECENT_COMMITS_MIGRATION_KEY, "") === "true") {
+  if (getStoredValue(RECENT_COMMITS_MIGRATION_KEY, '') === 'true') {
     return;
   }
 
-  if (getStoredValue("include_recent_commits", "") === "true") {
-    setStoredValue("include_recent_commits", "false");
-    if (getStoredValue("include_recent_commits", "") === "true") {
+  if (getStoredValue('include_recent_commits', '') === 'true') {
+    setStoredValue('include_recent_commits', 'false');
+    if (getStoredValue('include_recent_commits', '') === 'true') {
       console.warn(
-        "[Gemini Bridge Storage] Could not migrate legacy include_recent_commits=true to false; retrying on next load.",
+        '[Gemini Bridge Storage] Could not migrate legacy include_recent_commits=true to false; retrying on next load.',
       );
       return;
     }
   }
 
-  setStoredValue(RECENT_COMMITS_MIGRATION_KEY, "true");
-  if (getStoredValue(RECENT_COMMITS_MIGRATION_KEY, "") !== "true") {
+  setStoredValue(RECENT_COMMITS_MIGRATION_KEY, 'true');
+  if (getStoredValue(RECENT_COMMITS_MIGRATION_KEY, '') !== 'true') {
     console.warn(
-      "[Gemini Bridge Storage] Could not persist the recent-commits migration marker; migration will retry on next load.",
+      '[Gemini Bridge Storage] Could not persist the recent-commits migration marker; migration will retry on next load.',
     );
   }
 }
@@ -175,57 +156,36 @@ export function loadHudConfig(): HudConfig {
   migrateRecentCommitsOptIn();
 
   const readFlat = (key: string, fallback: string): string => {
-    const flat = getStoredValue(key, "");
+    const flat = getStoredValue(key, '');
     if (flat) return flat;
-    const legacy = getStoredValue(`account1_${key}`, "");
+    const legacy = getStoredValue(`account1_${key}`, '');
     if (legacy) return legacy;
     return fallback;
   };
 
-  const workerUrl = readFlat("worker_url", DEFAULT_HUD_CONFIG.workerUrl);
-  const workerSecret = readFlat(
-    "worker_secret",
-    DEFAULT_HUD_CONFIG.workerSecret,
-  );
-  const owner = readFlat("owner", DEFAULT_HUD_CONFIG.owner);
-  const repo = sanitizeRepo(readFlat("owner_repo", DEFAULT_HUD_CONFIG.repo));
-  const branch = readFlat("branch", DEFAULT_HUD_CONFIG.branch);
-  const targetBranch = readFlat(
-    "target_branch",
-    DEFAULT_HUD_CONFIG.targetBranch ?? "",
-  );
-  const persistStr = getStoredValue("persist_to_github", "false");
-  const includePathsStr = getStoredValue("include_paths", "");
-  const onlyIncludePathsStr = getStoredValue("only_include_paths", "true");
-  const includeFilesStr = getStoredValue("include_files", "");
-  const onlyIncludeFilesStr = getStoredValue("only_include_files", "false");
-  const includeRecentCommitsStr = getStoredValue(
-    "include_recent_commits",
-    "false",
-  );
-  const onlyLastCommitsStr = getStoredValue("only_last_commits", "false");
-  const lastCommitsCountStr = getStoredValue(
-    "last_commits_count",
-    String(DEFAULT_LAST_COMMITS_COUNT),
-  );
-  const includeDiffsStr = getStoredValue("include_diffs", "true");
-  const includeRelatedFilesStr = getStoredValue(
-    "include_related_files",
-    "false",
-  );
-  const disableRepomixIgnoreStr = getStoredValue(
-    "disable_repomixignore",
-    "false",
-  );
-  const disableRepomixIgnoreCfStr = getStoredValue(
-    "disable_repomixignore_cf",
-    "false",
-  );
-  const ciRunCheckStr = getStoredValue("ci_run_check", "true");
-  const ciRunTestStr = getStoredValue("ci_run_test", "true");
-  const ciPrettierModeStr = getStoredValue("ci_prettier_mode", "off");
-  const ciAutoTriggerStr = getStoredValue("ci_auto_trigger_on_commit", "false");
-  const ciChecksExpandedStr = getStoredValue("ci_checks_expanded", "false");
+  const workerUrl = readFlat('worker_url', DEFAULT_HUD_CONFIG.workerUrl);
+  const workerSecret = readFlat('worker_secret', DEFAULT_HUD_CONFIG.workerSecret);
+  const owner = readFlat('owner', DEFAULT_HUD_CONFIG.owner);
+  const repo = sanitizeRepo(readFlat('owner_repo', DEFAULT_HUD_CONFIG.repo));
+  const branch = readFlat('branch', DEFAULT_HUD_CONFIG.branch);
+  const targetBranch = readFlat('target_branch', DEFAULT_HUD_CONFIG.targetBranch ?? '');
+  const persistStr = getStoredValue('persist_to_github', 'false');
+  const includePathsStr = getStoredValue('include_paths', '');
+  const onlyIncludePathsStr = getStoredValue('only_include_paths', 'true');
+  const includeFilesStr = getStoredValue('include_files', '');
+  const onlyIncludeFilesStr = getStoredValue('only_include_files', 'false');
+  const includeRecentCommitsStr = getStoredValue('include_recent_commits', 'false');
+  const onlyLastCommitsStr = getStoredValue('only_last_commits', 'false');
+  const lastCommitsCountStr = getStoredValue('last_commits_count', String(DEFAULT_LAST_COMMITS_COUNT));
+  const includeDiffsStr = getStoredValue('include_diffs', 'true');
+  const includeRelatedFilesStr = getStoredValue('include_related_files', 'false');
+  const disableRepomixIgnoreStr = getStoredValue('disable_repomixignore', 'false');
+  const disableRepomixIgnoreCfStr = getStoredValue('disable_repomixignore_cf', 'false');
+  const ciRunCheckStr = getStoredValue('ci_run_check', 'true');
+  const ciRunTestStr = getStoredValue('ci_run_test', 'true');
+  const ciPrettierModeStr = getStoredValue('ci_prettier_mode', 'off');
+  const ciAutoTriggerStr = getStoredValue('ci_auto_trigger_on_commit', 'false');
+  const ciChecksExpandedStr = getStoredValue('ci_checks_expanded', 'false');
 
   let includePaths: string[] = [];
   if (includePathsStr) {
@@ -234,7 +194,7 @@ export function loadHudConfig(): HudConfig {
       if (!Array.isArray(includePaths)) includePaths = [];
     } catch {
       includePaths = includePathsStr
-        .split(",")
+        .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
     }
@@ -244,9 +204,7 @@ export function loadHudConfig(): HudConfig {
   if (includeFilesStr) {
     try {
       const parsed = JSON.parse(includeFilesStr);
-      includeFiles = normalizeIncludeFileList(
-        Array.isArray(parsed) ? parsed : [],
-      );
+      includeFiles = normalizeIncludeFileList(Array.isArray(parsed) ? parsed : []);
     } catch {
       includeFiles = normalizeIncludeFileList(includeFilesStr);
     }
@@ -254,54 +212,45 @@ export function loadHudConfig(): HudConfig {
 
   const limits = getActivePlatformLimits();
   const maxChunkKey = getMaxChunkCharsStorageKey(limits.platform);
-  const maxChunkCharsStr = getStoredValue(
-    maxChunkKey,
-    String(limits.defaultChars),
-  );
+  const maxChunkCharsStr = getStoredValue(maxChunkKey, String(limits.defaultChars));
   const parsedChars = parseInt(maxChunkCharsStr, 10);
   const maxAllowedChars = Math.min(2000000, limits.hardLimit);
   const maxChunkChars =
-    Number.isFinite(parsedChars) &&
-    parsedChars >= 10_000 &&
-    parsedChars <= maxAllowedChars
+    Number.isFinite(parsedChars) && parsedChars >= 10_000 && parsedChars <= maxAllowedChars
       ? parsedChars
       : limits.defaultChars;
-  const onlyLastCommits = onlyLastCommitsStr === "true";
-  const includeRecentCommits =
-    includeRecentCommitsStr === "true" && !onlyLastCommits;
+  const onlyLastCommits = onlyLastCommitsStr === 'true';
+  const includeRecentCommits = includeRecentCommitsStr === 'true' && !onlyLastCommits;
   const lastCommitsCount = clampLastCommitsCount(lastCommitsCountStr);
-  const includeDiffs = includeDiffsStr !== "false";
-  const includeRelatedFiles = includeRelatedFilesStr === "true";
-  const ciPrettierMode =
-    ciPrettierModeStr === "check" || ciPrettierModeStr === "write"
-      ? ciPrettierModeStr
-      : "off";
+  const includeDiffs = includeDiffsStr !== 'false';
+  const includeRelatedFiles = includeRelatedFilesStr === 'true';
+  const ciPrettierMode = ciPrettierModeStr === 'check' || ciPrettierModeStr === 'write' ? ciPrettierModeStr : 'off';
 
   return {
-    workerUrl: workerUrl.replace(/\/+$/, ""),
+    workerUrl: workerUrl.replace(/\/+$/, ''),
     workerSecret,
     owner,
     repo,
     branch,
     targetBranch,
     includePaths,
-    onlyIncludePaths: onlyIncludePathsStr !== "false",
+    onlyIncludePaths: onlyIncludePathsStr !== 'false',
     includeFiles,
-    onlyIncludeFiles: onlyIncludeFilesStr === "true",
-    persistToGitHub: persistStr === "true",
+    onlyIncludeFiles: onlyIncludeFilesStr === 'true',
+    persistToGitHub: persistStr === 'true',
     maxChunkChars,
     includeRecentCommits,
     onlyLastCommits,
     lastCommitsCount,
     includeDiffs,
     includeRelatedFiles,
-    disableRepomixIgnore: disableRepomixIgnoreStr === "true",
-    disableRepomixIgnoreCf: disableRepomixIgnoreCfStr === "true",
-    ciRunCheck: ciRunCheckStr !== "false",
-    ciRunTest: ciRunTestStr !== "false",
+    disableRepomixIgnore: disableRepomixIgnoreStr === 'true',
+    disableRepomixIgnoreCf: disableRepomixIgnoreCfStr === 'true',
+    ciRunCheck: ciRunCheckStr !== 'false',
+    ciRunTest: ciRunTestStr !== 'false',
     ciPrettierMode,
-    ciAutoTriggerOnCommit: ciAutoTriggerStr === "true",
-    ciChecksExpanded: ciChecksExpandedStr === "true",
+    ciAutoTriggerOnCommit: ciAutoTriggerStr === 'true',
+    ciChecksExpanded: ciChecksExpandedStr === 'true',
   };
 }
 
@@ -310,140 +259,85 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
   const updated: HudConfig = { ...current, ...cfg };
 
   if (cfg.workerUrl !== undefined) {
-    setStoredValue(
-      "worker_url",
-      sanitizeNoGithubPat(updated.workerUrl, "workerUrl"),
-    );
+    setStoredValue('worker_url', sanitizeNoGithubPat(updated.workerUrl, 'workerUrl'));
   }
   if (cfg.workerSecret !== undefined) {
-    setStoredValue(
-      "worker_secret",
-      sanitizeNoGithubPat(updated.workerSecret, "workerSecret"),
-    );
+    setStoredValue('worker_secret', sanitizeNoGithubPat(updated.workerSecret, 'workerSecret'));
   }
   if (cfg.owner !== undefined) {
-    setStoredValue("owner", sanitizeNoGithubPat(updated.owner, "owner"));
+    setStoredValue('owner', sanitizeNoGithubPat(updated.owner, 'owner'));
   }
   if (cfg.repo !== undefined) {
-    setStoredValue(
-      "owner_repo",
-      sanitizeRepo(sanitizeNoGithubPat(updated.repo, "repo")),
-    );
+    setStoredValue('owner_repo', sanitizeRepo(sanitizeNoGithubPat(updated.repo, 'repo')));
   }
   if (cfg.branch !== undefined) {
-    setStoredValue("branch", sanitizeNoGithubPat(updated.branch, "branch"));
+    setStoredValue('branch', sanitizeNoGithubPat(updated.branch, 'branch'));
   }
   if (cfg.targetBranch !== undefined) {
-    setStoredValue(
-      "target_branch",
-      sanitizeNoGithubPat(updated.targetBranch || "", "targetBranch"),
-    );
+    setStoredValue('target_branch', sanitizeNoGithubPat(updated.targetBranch || '', 'targetBranch'));
   }
   if (cfg.persistToGitHub !== undefined) {
-    setStoredValue(
-      "persist_to_github",
-      updated.persistToGitHub ? "true" : "false",
-    );
+    setStoredValue('persist_to_github', updated.persistToGitHub ? 'true' : 'false');
   }
   if (cfg.includePaths !== undefined) {
-    setStoredValue("include_paths", JSON.stringify(updated.includePaths));
+    setStoredValue('include_paths', JSON.stringify(updated.includePaths));
   }
   if (cfg.onlyIncludePaths !== undefined) {
-    setStoredValue(
-      "only_include_paths",
-      updated.onlyIncludePaths ? "true" : "false",
-    );
+    setStoredValue('only_include_paths', updated.onlyIncludePaths ? 'true' : 'false');
   }
   if (cfg.includeFiles !== undefined) {
     const normalized = normalizeIncludeFileList(updated.includeFiles);
-    setStoredValue("include_files", JSON.stringify(normalized));
+    setStoredValue('include_files', JSON.stringify(normalized));
     updated.includeFiles = normalized;
   }
   if (cfg.onlyIncludeFiles !== undefined) {
-    setStoredValue(
-      "only_include_files",
-      updated.onlyIncludeFiles ? "true" : "false",
-    );
+    setStoredValue('only_include_files', updated.onlyIncludeFiles ? 'true' : 'false');
   }
   if (cfg.maxChunkChars !== undefined) {
-    setStoredValue(
-      getMaxChunkCharsStorageKey(detectClientPlatform()),
-      String(updated.maxChunkChars),
-    );
+    setStoredValue(getMaxChunkCharsStorageKey(detectClientPlatform()), String(updated.maxChunkChars));
   }
-  if (
-    cfg.includeRecentCommits !== undefined ||
-    cfg.onlyLastCommits !== undefined
-  ) {
+  if (cfg.includeRecentCommits !== undefined || cfg.onlyLastCommits !== undefined) {
     const onlyLastCommits = cfg.onlyLastCommits ?? current.onlyLastCommits;
-    const includeRecentCommits = onlyLastCommits
-      ? false
-      : (cfg.includeRecentCommits ?? current.includeRecentCommits);
+    const includeRecentCommits = onlyLastCommits ? false : (cfg.includeRecentCommits ?? current.includeRecentCommits);
     updated.onlyLastCommits = onlyLastCommits;
     updated.includeRecentCommits = includeRecentCommits;
-    setStoredValue(
-      "include_recent_commits",
-      includeRecentCommits ? "true" : "false",
-    );
-    setStoredValue("only_last_commits", onlyLastCommits ? "true" : "false");
+    setStoredValue('include_recent_commits', includeRecentCommits ? 'true' : 'false');
+    setStoredValue('only_last_commits', onlyLastCommits ? 'true' : 'false');
   }
   if (cfg.lastCommitsCount !== undefined) {
     const lastCommitsCount = clampLastCommitsCount(cfg.lastCommitsCount);
     updated.lastCommitsCount = lastCommitsCount;
-    setStoredValue("last_commits_count", String(lastCommitsCount));
+    setStoredValue('last_commits_count', String(lastCommitsCount));
   }
   if (cfg.includeDiffs !== undefined) {
-    setStoredValue("include_diffs", updated.includeDiffs ? "true" : "false");
+    setStoredValue('include_diffs', updated.includeDiffs ? 'true' : 'false');
   }
   if (cfg.includeRelatedFiles !== undefined) {
-    setStoredValue(
-      "include_related_files",
-      updated.includeRelatedFiles ? "true" : "false",
-    );
+    setStoredValue('include_related_files', updated.includeRelatedFiles ? 'true' : 'false');
   }
   if (cfg.disableRepomixIgnore !== undefined) {
-    setStoredValue(
-      "disable_repomixignore",
-      updated.disableRepomixIgnore ? "true" : "false",
-    );
+    setStoredValue('disable_repomixignore', updated.disableRepomixIgnore ? 'true' : 'false');
   }
   if (cfg.disableRepomixIgnoreCf !== undefined) {
-    setStoredValue(
-      "disable_repomixignore_cf",
-      updated.disableRepomixIgnoreCf ? "true" : "false",
-    );
+    setStoredValue('disable_repomixignore_cf', updated.disableRepomixIgnoreCf ? 'true' : 'false');
   }
   if (cfg.ciRunCheck !== undefined) {
-    setStoredValue(
-      "ci_run_check",
-      updated.ciRunCheck !== false ? "true" : "false",
-    );
+    setStoredValue('ci_run_check', updated.ciRunCheck !== false ? 'true' : 'false');
   }
   if (cfg.ciRunTest !== undefined) {
-    setStoredValue(
-      "ci_run_test",
-      updated.ciRunTest !== false ? "true" : "false",
-    );
+    setStoredValue('ci_run_test', updated.ciRunTest !== false ? 'true' : 'false');
   }
   if (cfg.ciPrettierMode !== undefined) {
     const mode =
-      updated.ciPrettierMode === "check" || updated.ciPrettierMode === "write"
-        ? updated.ciPrettierMode
-        : "off";
+      updated.ciPrettierMode === 'check' || updated.ciPrettierMode === 'write' ? updated.ciPrettierMode : 'off';
     updated.ciPrettierMode = mode;
-    setStoredValue("ci_prettier_mode", mode);
+    setStoredValue('ci_prettier_mode', mode);
   }
   if (cfg.ciAutoTriggerOnCommit !== undefined) {
-    setStoredValue(
-      "ci_auto_trigger_on_commit",
-      updated.ciAutoTriggerOnCommit ? "true" : "false",
-    );
+    setStoredValue('ci_auto_trigger_on_commit', updated.ciAutoTriggerOnCommit ? 'true' : 'false');
   }
   if (cfg.ciChecksExpanded !== undefined) {
-    setStoredValue(
-      "ci_checks_expanded",
-      updated.ciChecksExpanded ? "true" : "false",
-    );
+    setStoredValue('ci_checks_expanded', updated.ciChecksExpanded ? 'true' : 'false');
   }
 
   return updated;

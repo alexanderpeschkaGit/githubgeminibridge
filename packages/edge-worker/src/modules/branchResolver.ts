@@ -1,9 +1,5 @@
-import {
-  BranchNotFoundError,
-  getBranchHeadOid,
-  createBranchRef,
-} from "../utils/github";
-import { classifyGitHubError } from "../utils/githubError";
+import { BranchNotFoundError, getBranchHeadOid, createBranchRef } from '../utils/github';
+import { classifyGitHubError } from '../utils/githubError';
 
 export interface BranchHeadInfo {
   headOid: string;
@@ -38,37 +34,22 @@ export interface ResolveOrCreateTargetResult {
   simulatedMissingTarget?: boolean;
 }
 
-export const normalizeBranch = (branch: string) =>
-  branch.replace(/^refs\/heads\//, "");
+export const normalizeBranch = (branch: string) => branch.replace(/^refs\/heads\//, '');
 
-export async function resolveSourceHead(
-  params: ResolveSourceHeadParams,
-): Promise<BranchHeadInfo> {
+export async function resolveSourceHead(params: ResolveSourceHeadParams): Promise<BranchHeadInfo> {
   try {
-    return await getBranchHeadOid(
-      params.owner,
-      params.repo,
-      params.branch,
-      params.githubToken,
-    );
+    return await getBranchHeadOid(params.owner, params.repo, params.branch, params.githubToken);
   } catch (err: any) {
     throw err;
   }
 }
 
-export async function resolveOrCreateTarget(
-  params: ResolveOrCreateTargetParams,
-): Promise<ResolveOrCreateTargetResult> {
+export async function resolveOrCreateTarget(params: ResolveOrCreateTargetParams): Promise<ResolveOrCreateTargetResult> {
   let targetInfo: BranchHeadInfo = params.sourceInfo;
   let createdBranch = false;
 
   try {
-    targetInfo = await getBranchHeadOid(
-      params.owner,
-      params.repo,
-      params.effectiveTargetBranch,
-      params.githubToken,
-    );
+    targetInfo = await getBranchHeadOid(params.owner, params.repo, params.effectiveTargetBranch, params.githubToken);
     return { targetInfo, createdBranch };
   } catch (err: any) {
     if (!(err instanceof BranchNotFoundError)) {
@@ -120,5 +101,5 @@ export async function resolveOrCreateTarget(
   }
 }
 
-export { BranchNotFoundError } from "../utils/github";
-export { classifyGitHubError } from "../utils/githubError";
+export { BranchNotFoundError } from '../utils/github';
+export { classifyGitHubError } from '../utils/githubError';

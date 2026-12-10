@@ -8,12 +8,12 @@
  * missing file and surfaces as a misleading "Target file does not exist on branch".
  */
 export function normalizeRepoPath(input: string | null | undefined): string {
-  return (input || "")
+  return (input || '')
     .trim()
-    .replace(/\\/g, "/")
-    .replace(/^(?:\.\/|\/)+/, "")
-    .replace(/\/{2,}/g, "/")
-    .replace(/\/+$/, "");
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/|\/)+/, '')
+    .replace(/\/{2,}/g, '/')
+    .replace(/\/+$/, '');
 }
 
 /**
@@ -21,10 +21,8 @@ export function normalizeRepoPath(input: string | null | undefined): string {
  * Callers aggregate the string into a `LinterError` so the HUD can show an
  * actionable message instead of a bogus "file does not exist".
  */
-export function findRepoPathIssue(
-  input: string | null | undefined,
-): string | null {
-  const raw = (input || "").trim();
+export function findRepoPathIssue(input: string | null | undefined): string | null {
+  const raw = (input || '').trim();
   if (!raw) {
     return 'Patch has no file path. Add a "// filepath: <repo/relative/path>" hint above the code block.';
   }
@@ -36,9 +34,7 @@ export function findRepoPathIssue(
   if (/^[a-zA-Z]:\//.test(normalized)) {
     return `Patch path "${raw}" must be repo-relative (absolute drive paths are not allowed).`;
   }
-  if (
-    normalized.split("/").some((segment) => segment === ".." || segment === ".")
-  ) {
+  if (normalized.split('/').some((segment) => segment === '..' || segment === '.')) {
     return `Patch path "${raw}" must be repo-relative and must not contain "." or ".." segments.`;
   }
   return null;
@@ -52,9 +48,9 @@ export function findRepoPathIssue(
 export function normalizeIncludeFileList(input: unknown): string[] {
   let rawList: string[] = [];
   if (Array.isArray(input)) {
-    rawList = input.map((item) => String(item ?? ""));
-  } else if (typeof input === "string") {
-    rawList = input.split(",");
+    rawList = input.map((item) => String(item ?? ''));
+  } else if (typeof input === 'string') {
+    rawList = input.split(',');
   }
 
   const results: string[] = [];

@@ -1,22 +1,18 @@
-import type { MixResponse, SkippedFile } from "../types";
-import {
-  hasRepoPathIgnoreCase,
-  normalizeIncludeFileList,
-  normalizeRepoPath,
-} from "../../../../shared/repoPaths";
-import type { ChunkMixResult } from "./mixChunker";
+import type { MixResponse, SkippedFile } from '../types';
+import { hasRepoPathIgnoreCase, normalizeIncludeFileList, normalizeRepoPath } from '../../../../shared/repoPaths';
+import type { ChunkMixResult } from './mixChunker';
 
 const FULL_SHA_RE = /^[0-9a-fA-F]{40}$/;
 
 export function isFullHexOid(value?: string | null): value is string {
-  return typeof value === "string" && FULL_SHA_RE.test(value);
+  return typeof value === 'string' && FULL_SHA_RE.test(value);
 }
 
 /**
  * Strips any `refs/heads/` prefix from a branch input and falls back to `'main'`.
  */
 export function normalizeMixBranch(branch?: string): string {
-  return (branch || "").trim().replace(/^refs\/heads\//, "") || "main";
+  return (branch || '').trim().replace(/^refs\/heads\//, '') || 'main';
 }
 
 /**
@@ -28,36 +24,25 @@ export function buildIncludeFileScope(includeFiles?: string[]): {
 } {
   const requestedIncludeFiles = normalizeIncludeFileList(includeFiles);
   const includeFileSet =
-    requestedIncludeFiles.length > 0
-      ? new Set(requestedIncludeFiles.map((p) => p.toLowerCase()))
-      : undefined;
+    requestedIncludeFiles.length > 0 ? new Set(requestedIncludeFiles.map((p) => p.toLowerCase())) : undefined;
   return { requestedIncludeFiles, includeFileSet };
 }
 
 /**
  * Pins the tarball ref to the exact 40-char commit SHA in only-last-commits mode when available.
  */
-export function resolveTarballRef(
-  onlyLastCommits: boolean,
-  diffNewestOid: string,
-  resolvedBranch: string,
-): string {
-  return onlyLastCommits && isFullHexOid(diffNewestOid)
-    ? diffNewestOid
-    : resolvedBranch;
+export function resolveTarballRef(onlyLastCommits: boolean, diffNewestOid: string, resolvedBranch: string): string {
+  return onlyLastCommits && isFullHexOid(diffNewestOid) ? diffNewestOid : resolvedBranch;
 }
 
 /**
  * Returns true if a file counts as an includable source/data file (excluding `.repomixignore*`
  * unless explicitly requested via `includeFiles`).
  */
-export function isIncludableMixFile(
-  filePath: string,
-  includeFileSet?: ReadonlySet<string>,
-): boolean {
+export function isIncludableMixFile(filePath: string, includeFileSet?: ReadonlySet<string>): boolean {
   const canonical = normalizeRepoPath(filePath);
   return (
-    (canonical !== ".repomixignore" && canonical !== ".repomixignore.cf") ||
+    (canonical !== '.repomixignore' && canonical !== '.repomixignore.cf') ||
     hasRepoPathIgnoreCase(includeFileSet, canonical)
   );
 }
@@ -73,12 +58,8 @@ export function computeMissingIncludeFiles(
   if (requestedIncludeFiles.length === 0) {
     return [];
   }
-  const includedPaths = new Set(
-    files.map((f) => normalizeRepoPath(f.path).toLowerCase()),
-  );
-  const skippedPaths = new Set(
-    (skippedFiles || []).map((s) => normalizeRepoPath(s.path).toLowerCase()),
-  );
+  const includedPaths = new Set(files.map((f) => normalizeRepoPath(f.path).toLowerCase()));
+  const skippedPaths = new Set((skippedFiles || []).map((s) => normalizeRepoPath(s.path).toLowerCase()));
   return requestedIncludeFiles.filter((p) => {
     const lower = p.toLowerCase();
     return !includedPaths.has(lower) && !skippedPaths.has(lower);
@@ -100,9 +81,7 @@ export function countSurvivingChangedFiles(
       Boolean(
         additiveIncludePrefixes &&
           additiveIncludePrefixes.length > 0 &&
-          additiveIncludePrefixes.some((prefix) =>
-            canonical.startsWith(prefix),
-          ),
+          additiveIncludePrefixes.some((prefix) => canonical.startsWith(prefix)),
       )
     );
   }).length;
@@ -122,13 +101,8 @@ export function countSurvivingRelatedFiles(
   }).length;
 }
 
-export function estimateFilesTotalChars(
-  files: ReadonlyArray<{ path: string; content: string }>,
-): number {
-  return files.reduce(
-    (sum, f) => sum + f.content.length + f.path.length + 32,
-    0,
-  );
+export function estimateFilesTotalChars(files: ReadonlyArray<{ path: string; content: string }>): number {
+  return files.reduce((sum, f) => sum + f.content.length + f.path.length + 32, 0);
 }
 
 export interface MixErrorResponseExtras {
@@ -138,14 +112,11 @@ export interface MixErrorResponseExtras {
   skippedFiles?: SkippedFile[];
 }
 
-export function buildMixErrorResponse(
-  errorMessage: string,
-  extras?: MixErrorResponseExtras,
-): MixResponse {
+export function buildMixErrorResponse(errorMessage: string, extras?: MixErrorResponseExtras): MixResponse {
   return {
-    status: "ERROR",
-    headOid: extras?.headOid ?? "",
-    xmlContent: "",
+    status: 'ERROR',
+    headOid: extras?.headOid ?? '',
+    xmlContent: '',
     stats: { fileCount: 0, estimatedTokens: 0 },
     errorMessage,
     ...(extras?.missingIncludePaths && extras.missingIncludePaths.length > 0
@@ -154,9 +125,7 @@ export function buildMixErrorResponse(
     ...(extras?.missingIncludeFiles && extras.missingIncludeFiles.length > 0
       ? { missingIncludeFiles: extras.missingIncludeFiles }
       : {}),
-    ...(extras?.skippedFiles && extras.skippedFiles.length > 0
-      ? { skippedFiles: extras.skippedFiles }
-      : {}),
+    ...(extras?.skippedFiles && extras.skippedFiles.length > 0 ? { skippedFiles: extras.skippedFiles } : {}),
   };
 }
 
@@ -169,23 +138,13 @@ export function buildZeroFilesErrorResponse(params: {
   missingIncludeFiles: string[];
   skippedFiles?: SkippedFile[];
 }): MixResponse {
-  const {
-    owner,
-    repo,
-    resolvedBranch,
-    headOid,
-    missingIncludePaths,
-    missingIncludeFiles,
-    skippedFiles,
-  } = params;
+  const { owner, repo, resolvedBranch, headOid, missingIncludePaths, missingIncludeFiles, skippedFiles } = params;
   const missingIncludesClause =
     missingIncludePaths && missingIncludePaths.length > 0
-      ? ` Include path(s) not found in ${owner}/${repo}@${resolvedBranch}: ${missingIncludePaths.join(", ")}.`
-      : "";
+      ? ` Include path(s) not found in ${owner}/${repo}@${resolvedBranch}: ${missingIncludePaths.join(', ')}.`
+      : '';
   const missingFilesClause =
-    missingIncludeFiles.length > 0
-      ? ` Additional file(s) not included: ${missingIncludeFiles.join(", ")}.`
-      : "";
+    missingIncludeFiles.length > 0 ? ` Additional file(s) not included: ${missingIncludeFiles.join(', ')}.` : '';
   return buildMixErrorResponse(
     `RepoMix produced 0 includable files for ${owner}/${repo}@${resolvedBranch}.${missingIncludesClause}${missingFilesClause} The repository may be empty, or all matching files are filtered out by built-in noise rules, .repomixignore, the 512 KB/file limit, or binary detection. Adjust Include Paths, .repomixignore, or choose another branch.`,
     {
@@ -244,35 +203,26 @@ export function buildMixBaseResponse(params: BuildMixBaseResponseParams) {
             ? {
                 diffFileCount: mixResult.diffDropped ? 0 : diffResult.fileCount,
                 diffChars: mixResult.diffDropped ? 0 : diffResult.xml.length,
-                diffTruncated: mixResult.diffDropped
-                  ? true
-                  : diffResult.truncated,
+                diffTruncated: mixResult.diffDropped ? true : diffResult.truncated,
               }
             : {}),
         }
       : {};
 
-  const nonEmptySkippedFiles =
-    skippedFiles && skippedFiles.length > 0 ? skippedFiles : undefined;
+  const nonEmptySkippedFiles = skippedFiles && skippedFiles.length > 0 ? skippedFiles : undefined;
 
   return {
     xmlContent: mixResult.xmlContent,
     parts: mixResult.parts,
-    ...(mixResult.continuationParts?.length
-      ? { continuationParts: mixResult.continuationParts }
-      : {}),
+    ...(mixResult.continuationParts?.length ? { continuationParts: mixResult.continuationParts } : {}),
     isChunked: mixResult.isChunked,
     ...(mixResult.truncation ? { truncation: mixResult.truncation } : {}),
     stats: {
       ...mixResult.stats,
-      ...(recentCommitsCount > 0
-        ? { recentCommitsCount, volatileFilesCount }
-        : {}),
+      ...(recentCommitsCount > 0 ? { recentCommitsCount, volatileFilesCount } : {}),
       ...onlyModeStats,
     },
-    ...(missingIncludePaths && missingIncludePaths.length > 0
-      ? { missingIncludePaths }
-      : {}),
+    ...(missingIncludePaths && missingIncludePaths.length > 0 ? { missingIncludePaths } : {}),
     ...(missingIncludeFiles.length > 0 ? { missingIncludeFiles } : {}),
     ...(nonEmptySkippedFiles ? { skippedFiles: nonEmptySkippedFiles } : {}),
   };

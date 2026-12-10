@@ -1,10 +1,7 @@
-import { escapeCdata } from "./mixerTarScan";
-import { escapeXml } from "./mixDiff";
+import { escapeCdata } from './mixerTarScan';
+import { escapeXml } from './mixDiff';
 
-export const CONTINUATION_MIX_INSTRUCTIONS = (
-  partNum: number,
-  totalParts: number,
-): string =>
+export const CONTINUATION_MIX_INSTRUCTIONS = (partNum: number, totalParts: number): string =>
   `<instructions>\n# Part ${partNum}/${totalParts} Continuation: Refer to Part 1 for master file_tree and modification protocol.\n</instructions>`;
 
 export interface PackableMixFile {
@@ -55,14 +52,14 @@ export function buildPartXml(params: {
     sections.push(params.diffText);
   }
   if (params.treeText) {
-    sections.push("<file_tree>", params.treeText, "</file_tree>");
+    sections.push('<file_tree>', params.treeText, '</file_tree>');
   }
   if (params.omittedManifestText) {
     sections.push(params.omittedManifestText);
   }
-  sections.push("<files>", ...params.fileXmlList, "</files>", "</repository>");
+  sections.push('<files>', ...params.fileXmlList, '</files>', '</repository>');
 
-  return sections.join("\n");
+  return sections.join('\n');
 }
 
 export function fitPartXml<
@@ -107,28 +104,25 @@ export function fitPartXml<
         (e) =>
           e.fileXml ??
           formatFileXml({
-            path: e.relativePath ?? e.path ?? "",
+            path: e.relativePath ?? e.path ?? '',
             content: e.content,
           }),
       ),
     });
 
-  let metadata = params.metadata ?? "";
-  let diffText = params.diffText ?? "";
+  let metadata = params.metadata ?? '';
+  let diffText = params.diffText ?? '';
   let xml = build(metadata, diffText);
   if (xml.length > params.hardLimit && metadata && params.capMetadataFn) {
-    metadata = params.capMetadataFn(
-      metadata,
-      Math.max(0, metadata.length - (xml.length - params.hardLimit) - 1),
-    );
+    metadata = params.capMetadataFn(metadata, Math.max(0, metadata.length - (xml.length - params.hardLimit) - 1));
     xml = build(metadata, diffText);
   }
   if (xml.length > params.hardLimit && metadata) {
-    metadata = "";
+    metadata = '';
     xml = build(metadata, diffText);
   }
   if (xml.length > params.hardLimit && diffText) {
-    diffText = "";
+    diffText = '';
     xml = build(metadata, diffText);
   }
   return {
@@ -155,11 +149,8 @@ export function canFileFitContinuationPart(params: {
     headOid: params.headOid,
     partNum: params.maxParts,
     totalParts: params.maxParts,
-    instructionsText: CONTINUATION_MIX_INSTRUCTIONS(
-      params.maxParts,
-      params.maxParts,
-    ),
-    treeText: "",
+    instructionsText: CONTINUATION_MIX_INSTRUCTIONS(params.maxParts, params.maxParts),
+    treeText: '',
     fileXmlList: [params.file.fileXml],
   });
   return xml.length <= params.maxPartChars;
@@ -226,7 +217,7 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
       partNum,
       totalParts: maxParts,
       instructionsText: CONTINUATION_MIX_INSTRUCTIONS(partNum, maxParts),
-      treeText: "",
+      treeText: '',
       fileXmlList: [],
     });
     const len = xml.length;
@@ -234,14 +225,9 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
     return len;
   }
 
-  function candidateBucketSize(
-    bucketIndex: number,
-    current: BucketState<T>,
-    addedFile?: T,
-  ): number {
+  function candidateBucketSize(bucketIndex: number, current: BucketState<T>, addedFile?: T): number {
     const newCount = current.entries.length + (addedFile ? 1 : 0);
-    const newFilesXmlChars =
-      current.filesXmlChars + (addedFile ? addedFile.fileXml.length : 0);
+    const newFilesXmlChars = current.filesXmlChars + (addedFile ? addedFile.fileXml.length : 0);
 
     if (bucketIndex === 0) {
       return part1EmptyLen + newFilesXmlChars + newCount;
@@ -252,8 +238,7 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
   }
 
   const packList = [...params.files].sort(
-    (a, b) =>
-      b.fileXml.length - a.fileXml.length || a.path.localeCompare(b.path),
+    (a, b) => b.fileXml.length - a.fileXml.length || a.path.localeCompare(b.path),
   );
 
   const buckets: BucketState<T>[] = [];
@@ -279,12 +264,8 @@ export function packFilesIntoBuckets<T extends PackableMixFile>(params: {
       // If no buckets exist yet (nextIdx === 0) and the single largest file overflows Part 1
       // due to Part 1's overhead, check if the file fits a continuation part (index 1).
       // If so, reserve bucket 0 as empty so smaller files can backfill it later.
-      if (
-        nextIdx === 0 &&
-        candidateBucketSize(0, emptyState, file) > partBudget
-      ) {
-        const fitsContinuation =
-          candidateBucketSize(1, emptyState, file) <= partBudget;
+      if (nextIdx === 0 && candidateBucketSize(0, emptyState, file) > partBudget) {
+        const fitsContinuation = candidateBucketSize(1, emptyState, file) <= partBudget;
         if (fitsContinuation && part1EmptyLen <= partBudget) {
           buckets.push({ entries: [], filesXmlChars: 0 }); // Part 1 empty for now
           buckets.push({

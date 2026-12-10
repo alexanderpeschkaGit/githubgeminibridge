@@ -1,72 +1,39 @@
-import type { HudState, HarvestedPatch } from "../types";
-import {
-  formatFullRepoName,
-  loadHudConfig,
-  saveHudConfig,
-} from "../services/storage";
-import { getRunningScriptVersion } from "../services/runtimeInfo";
-import {
-  clearPatchOidState,
-  clearTargetOidState,
-  loadPatchOidState,
-} from "../services/patchOidStore";
-import { createHudHostMountEnsurer } from "../dom/spaMountGuard";
+import type { HudState, HarvestedPatch } from '../types';
+import { formatFullRepoName, loadHudConfig, saveHudConfig } from '../services/storage';
+import { getRunningScriptVersion } from '../services/runtimeInfo';
+import { clearPatchOidState, clearTargetOidState, loadPatchOidState } from '../services/patchOidStore';
+import { createHudHostMountEnsurer } from '../dom/spaMountGuard';
 import {
   HUD_HOST_CSS_TEXT,
   HUD_STYLES,
   HUD_SHADOW_STYLES,
   createHudElement,
   type HudDomElements,
-} from "./hudStylesAndDom";
-import { buildHudDomTree } from "./hudDomTree";
-import {
-  initHudUpdateBanner,
-  type HudUpdateBannerHandle,
-} from "./updateBanner";
-import {
-  initHudDeployMonitor,
-  type HudDeployMonitorController,
-} from "./hudDeployMonitor";
-import { initHudCiChecks, type HudCiChecksController } from "./hudCiChecks";
-import { createStablePatchId } from "../services/patchIdentity";
-import { SELF_BRIDGE_REPO_SLUG } from "../services/deployMonitor";
+} from './hudStylesAndDom';
+import { buildHudDomTree } from './hudDomTree';
+import { initHudUpdateBanner, type HudUpdateBannerHandle } from './updateBanner';
+import { initHudDeployMonitor, type HudDeployMonitorController } from './hudDeployMonitor';
+import { initHudCiChecks, type HudCiChecksController } from './hudCiChecks';
+import { createStablePatchId } from '../services/patchIdentity';
+import { SELF_BRIDGE_REPO_SLUG } from '../services/deployMonitor';
 import {
   checkForScriptUpdate,
   compareVersions,
   evaluateUpdateState,
   setCachedLatestCommitSha,
   setCachedLatestVersion,
-} from "../services/updateChecker";
-import { requestReleaseStatus } from "../services/workerClient";
-import {
-  bindHudConfigInputs,
-  setRepoHistorySelectRefresher,
-} from "./hudConfigBindings";
-import { bindRepoHistoryDropdown } from "./hudRepoHistoryDropdown";
-import { renderHudState } from "./hudRender";
-import { bindMixAction } from "./hudMixAction";
-import { bindHudQueueActions } from "./hudQueueActions";
-import {
-  bindHudTriggerDrag,
-  positionPanelRelativeToTrigger,
-} from "./hudTriggerDrag";
-import {
-  bindHudPanelDrag,
-  savePanelPosition,
-  syncPanelPosition,
-} from "./hudPanelDrag";
-import {
-  initHudRepoMismatchGuard,
-  type HudRepoMismatchGuardHandle,
-} from "./hudRepoMismatchPopup";
+} from '../services/updateChecker';
+import { requestReleaseStatus } from '../services/workerClient';
+import { bindHudConfigInputs, setRepoHistorySelectRefresher } from './hudConfigBindings';
+import { bindRepoHistoryDropdown } from './hudRepoHistoryDropdown';
+import { renderHudState } from './hudRender';
+import { bindMixAction } from './hudMixAction';
+import { bindHudQueueActions } from './hudQueueActions';
+import { bindHudTriggerDrag, positionPanelRelativeToTrigger } from './hudTriggerDrag';
+import { bindHudPanelDrag, savePanelPosition, syncPanelPosition } from './hudPanelDrag';
+import { initHudRepoMismatchGuard, type HudRepoMismatchGuardHandle } from './hudRepoMismatchPopup';
 
-export {
-  HUD_STYLES,
-  HUD_SHADOW_STYLES,
-  createHudElement,
-  buildHudDomTree,
-  type HudDomElements,
-};
+export { HUD_STYLES, HUD_SHADOW_STYLES, createHudElement, buildHudDomTree, type HudDomElements };
 
 export interface ShadowHudController {
   getState: () => HudState;
@@ -83,21 +50,19 @@ export interface ShadowHudController {
 
 let activePanelEscapeHandler: ((event: Event) => void) | null = null;
 
-export function mountShadowHud(
-  onApplyPatchCustom?: (patch: HarvestedPatch) => Promise<boolean>,
-): ShadowHudController {
-  if (typeof document === "undefined") {
-    throw new Error("mountShadowHud requires a DOM environment");
+export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => Promise<boolean>): ShadowHudController {
+  if (typeof document === 'undefined') {
+    throw new Error('mountShadowHud requires a DOM environment');
   }
 
   const config = loadHudConfig();
   const state: HudState = {
     ...loadPatchOidState(config),
     lastMixStats: null,
-    status: "IDLE",
+    status: 'IDLE',
     statusMessage: config.workerSecret
-      ? "Ready. Load Repo Mix or commit patches."
-      : "Set your Worker Secret (WORKER_SECRET) in the panel before using the bridge.",
+      ? 'Ready. Load Repo Mix or commit patches.'
+      : 'Set your Worker Secret (WORKER_SECRET) in the panel before using the bridge.',
     retryCount: 0,
     lastErrors: [],
     lastFileContexts: [],
@@ -110,7 +75,7 @@ export function mountShadowHud(
     host: dom.host,
     hostCssText: HUD_HOST_CSS_TEXT,
     onAfterEnsure: () => {
-      if (dom.panel.classList?.contains("open")) {
+      if (dom.panel.classList?.contains('open')) {
         syncPanelPosition(dom.trigger, dom.panel);
       }
     },
@@ -131,20 +96,15 @@ export function mountShadowHud(
           try {
             const rel = await requestReleaseStatus(config, {
               repo: SELF_BRIDGE_REPO_SLUG,
-              branch: "main",
+              branch: 'main',
               includePublishedScript: true,
             });
-            const apiVer = (rel.publishedScriptVersion || "").trim();
+            const apiVer = (rel.publishedScriptVersion || '').trim();
             if (apiVer && runningVersion) {
               const evalApi = evaluateUpdateState(runningVersion, apiVer);
-              if (
-                evalApi.hasUpdate &&
-                (!info?.latestVersion ||
-                  compareVersions(apiVer, info.latestVersion) > 0)
-              ) {
+              if (evalApi.hasUpdate && (!info?.latestVersion || compareVersions(apiVer, info.latestVersion) > 0)) {
                 setCachedLatestVersion(apiVer);
-                if (rel.publishedScriptCommitSha)
-                  setCachedLatestCommitSha(rel.publishedScriptCommitSha);
+                if (rel.publishedScriptCommitSha) setCachedLatestCommitSha(rel.publishedScriptCommitSha);
                 return { ...evalApi, commitSha: rel.publishedScriptCommitSha };
               }
             }
@@ -156,10 +116,7 @@ export function mountShadowHud(
       },
     });
   } catch (bannerErr) {
-    console.warn(
-      "[Gemini Edge HUD] Failed to initialize update banner:",
-      bannerErr,
-    );
+    console.warn('[Gemini Edge HUD] Failed to initialize update banner:', bannerErr);
   }
 
   let deployMonitor: HudDeployMonitorController | null = null;
@@ -172,10 +129,7 @@ export function mountShadowHud(
       },
     });
   } catch (monitorErr) {
-    console.warn(
-      "[Gemini Edge HUD] Failed to initialize deploy monitor:",
-      monitorErr,
-    );
+    console.warn('[Gemini Edge HUD] Failed to initialize deploy monitor:', monitorErr);
   }
 
   let ciChecks: HudCiChecksController | null = null;
@@ -192,7 +146,7 @@ export function mountShadowHud(
     state.continuationQueue = [];
     ciChecks?.stopPolling();
     updateState({
-      status: "IDLE",
+      status: 'IDLE',
       statusMessage: `🔄 ${reason} Snapshot OID reset — click "Load Repo Mix" before applying patches.`,
       retryCount: 0,
       lastErrors: [],
@@ -234,7 +188,7 @@ export function mountShadowHud(
       return;
     }
     if (
-      dom.panel.classList?.contains("open") &&
+      dom.panel.classList?.contains('open') &&
       !hasInitialDeployCheckRun &&
       config.workerSecret &&
       !deployMonitor.isPolling()
@@ -247,11 +201,11 @@ export function mountShadowHud(
   let repoMismatchGuard: HudRepoMismatchGuardHandle | null = null;
 
   const openPanel = () => {
-    const wasOpen = dom.panel.classList.contains("open");
-    dom.panel.classList.add("open");
-    dom.trigger.classList.add("expanded");
-    dom.trigger.setAttribute("aria-hidden", "true");
-    dom.trigger.setAttribute("aria-expanded", "true");
+    const wasOpen = dom.panel.classList.contains('open');
+    dom.panel.classList.add('open');
+    dom.trigger.classList.add('expanded');
+    dom.trigger.setAttribute('aria-hidden', 'true');
+    dom.trigger.setAttribute('aria-expanded', 'true');
     triggerDeployCheckIfVisible();
     repoMismatchGuard?.checkNow();
     if (!wasOpen) {
@@ -262,37 +216,34 @@ export function mountShadowHud(
     }
   };
   const closePanel = () => {
-    dom.panel.classList.remove("open");
-    dom.trigger.classList.remove("expanded");
-    dom.trigger.setAttribute("aria-hidden", "false");
-    dom.trigger.setAttribute("aria-expanded", "false");
+    dom.panel.classList.remove('open');
+    dom.trigger.classList.remove('expanded');
+    dom.trigger.setAttribute('aria-hidden', 'false');
+    dom.trigger.setAttribute('aria-expanded', 'false');
     savePanelPosition(null);
   };
 
-  if (
-    activePanelEscapeHandler &&
-    typeof document.removeEventListener === "function"
-  ) {
-    document.removeEventListener("keydown", activePanelEscapeHandler);
+  if (activePanelEscapeHandler && typeof document.removeEventListener === 'function') {
+    document.removeEventListener('keydown', activePanelEscapeHandler);
     activePanelEscapeHandler = null;
   }
   const handlePanelEscape = (event: Event) => {
-    if ((event as KeyboardEvent).key !== "Escape") return;
-    if (!dom.panel.classList.contains("open")) return;
-    if (dom.repoHistoryMenu.style.display !== "none") return;
+    if ((event as KeyboardEvent).key !== 'Escape') return;
+    if (!dom.panel.classList.contains('open')) return;
+    if (dom.repoHistoryMenu.style.display !== 'none') return;
     closePanel();
   };
-  dom.shadowRoot.addEventListener?.("keydown", handlePanelEscape);
-  if (typeof document.addEventListener === "function") {
+  dom.shadowRoot.addEventListener?.('keydown', handlePanelEscape);
+  if (typeof document.addEventListener === 'function') {
     activePanelEscapeHandler = handlePanelEscape;
-    document.addEventListener("keydown", handlePanelEscape);
+    document.addEventListener('keydown', handlePanelEscape);
   }
 
   bindHudTriggerDrag({
     trigger: dom.trigger,
     panel: dom.panel,
     onToggle: () => {
-      if (dom.panel.classList.contains("open")) {
+      if (dom.panel.classList.contains('open')) {
         closePanel();
       } else {
         openPanel();
@@ -309,9 +260,7 @@ export function mountShadowHud(
   });
   dom.closeBtn.onclick = closePanel;
 
-  const resetTargetOidAndCiState = (
-    st: Parameters<typeof clearTargetOidState>[0],
-  ) => {
+  const resetTargetOidAndCiState = (st: Parameters<typeof clearTargetOidState>[0]) => {
     clearTargetOidState(st);
     ciChecks?.stopPolling();
   };
@@ -342,18 +291,10 @@ export function mountShadowHud(
 
   setRepoHistorySelectRefresher(refreshRepoHistoryDropdown);
 
-  dom.repoInput?.addEventListener?.("input", () =>
-    triggerDeployCheckIfVisible(),
-  );
-  dom.ownerInput?.addEventListener?.("input", () =>
-    triggerDeployCheckIfVisible(),
-  );
-  dom.secretInput?.addEventListener?.("input", () =>
-    triggerDeployCheckIfVisible(),
-  );
-  dom.secretInput?.addEventListener?.("change", () =>
-    triggerDeployCheckIfVisible(),
-  );
+  dom.repoInput?.addEventListener?.('input', () => triggerDeployCheckIfVisible());
+  dom.ownerInput?.addEventListener?.('input', () => triggerDeployCheckIfVisible());
+  dom.secretInput?.addEventListener?.('input', () => triggerDeployCheckIfVisible());
+  dom.secretInput?.addEventListener?.('change', () => triggerDeployCheckIfVisible());
 
   const onConversationRepoBound = () => {
     repoMismatchGuard?.checkNow();
@@ -365,7 +306,7 @@ export function mountShadowHud(
     state,
     updateState: (partial) => updateState(partial),
     onMergeSucceeded: ({ baseBranch, mergeCommitOid, bump }) => {
-      if (baseBranch === "main") {
+      if (baseBranch === 'main') {
         deployMonitor?.startTracking({ mergeCommitOid, expectedBump: bump });
       }
     },
@@ -394,8 +335,8 @@ export function mountShadowHud(
       updateState: (partial) => updateState(partial),
       onQueueWorkflowPatch: (payload) => {
         queueActions.addHarvestedPatch({
-          id: createStablePatchId("v2_json", payload),
-          mode: "v2_json",
+          id: createStablePatchId('v2_json', payload),
+          mode: 'v2_json',
           commitMessage: payload.commitMessage,
           payload,
           timestamp: new Date().toLocaleTimeString(),
@@ -403,10 +344,7 @@ export function mountShadowHud(
       },
     });
   } catch (ciErr) {
-    console.warn(
-      "[Gemini Edge HUD] Failed to initialize CI checks monitor:",
-      ciErr,
-    );
+    console.warn('[Gemini Edge HUD] Failed to initialize CI checks monitor:', ciErr);
   }
 
   try {
@@ -414,9 +352,8 @@ export function mountShadowHud(
       dom,
       config,
       onSwitchRepo: (detectedRepo) => {
-        const slashIdx = detectedRepo.indexOf("/");
-        const nextOwner =
-          slashIdx > 0 ? detectedRepo.slice(0, slashIdx) : config.owner;
+        const slashIdx = detectedRepo.indexOf('/');
+        const nextOwner = slashIdx > 0 ? detectedRepo.slice(0, slashIdx) : config.owner;
         const nextRepo = formatFullRepoName(detectedRepo, nextOwner);
         if (!nextRepo) return;
         config.owner = nextOwner;
@@ -426,12 +363,9 @@ export function mountShadowHud(
         const tip = `Repository: ${config.repo}`;
         dom.repoInput.title = tip;
         dom.inputCombo.title = tip;
-        const baseTitle = `Gemini Edge HUD (${config.repo}${config.branch ? ` @ ${config.branch}` : ""})`;
-        const waiting =
-          dom.trigger.getAttribute?.("data-update-version")?.trim() || "";
-        dom.trigger.title = waiting
-          ? `${baseTitle} — ⬆ Update v${waiting} available`
-          : baseTitle;
+        const baseTitle = `Gemini Edge HUD (${config.repo}${config.branch ? ` @ ${config.branch}` : ''})`;
+        const waiting = dom.trigger.getAttribute?.('data-update-version')?.trim() || '';
+        dom.trigger.title = waiting ? `${baseTitle} — ⬆ Update v${waiting} available` : baseTitle;
         saveHudConfig({ owner: config.owner, repo: config.repo });
         resetPatchOidState(`Switched to "${config.repo}".`);
         refreshRepoHistoryDropdown();
@@ -439,10 +373,7 @@ export function mountShadowHud(
       },
     });
   } catch (mismatchErr) {
-    console.warn(
-      "[Gemini Edge HUD] Failed to initialize repo mismatch guard:",
-      mismatchErr,
-    );
+    console.warn('[Gemini Edge HUD] Failed to initialize repo mismatch guard:', mismatchErr);
   }
 
   const controller: ShadowHudController = {

@@ -6,54 +6,50 @@
  * the raw URL already serves a higher `@version`. The HUD therefore reads the
  * published metadata block itself and can show an explicit, clickable update.
  */
-import { getRunningScriptVersion } from "./runtimeInfo";
-import { getStoredValue, setStoredValue } from "./storage";
+import { getRunningScriptVersion } from './runtimeInfo';
+import { getStoredValue, setStoredValue } from './storage';
 
-export const SCRIPT_RAW_BASE_URL =
-  "https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge";
+export const SCRIPT_RAW_BASE_URL = 'https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge';
 export const SCRIPT_SOURCE_URL = `${SCRIPT_RAW_BASE_URL}/main/gemini-bridge.user.js`;
 
-export const LAST_EXECUTED_VERSION_KEY = "last_executed_version";
-export const LAST_KNOWN_LATEST_VERSION_KEY = "script_update_latest_version";
-export const LAST_KNOWN_LATEST_SHA_KEY = "script_update_latest_sha";
-const LAST_CHECK_KEY = "script_update_last_check";
+export const LAST_EXECUTED_VERSION_KEY = 'last_executed_version';
+export const LAST_KNOWN_LATEST_VERSION_KEY = 'script_update_latest_version';
+export const LAST_KNOWN_LATEST_SHA_KEY = 'script_update_latest_sha';
+const LAST_CHECK_KEY = 'script_update_last_check';
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const CHECK_TIMEOUT_MS = 15_000;
 const FULL_SHA_RX = /^[0-9a-f]{40}$/i;
 
 /** Reads the last executed userscript version from persistent storage. */
 export function getLastExecutedVersion(): string {
-  return getStoredValue(LAST_EXECUTED_VERSION_KEY, "");
+  return getStoredValue(LAST_EXECUTED_VERSION_KEY, '');
 }
 
 /** Persists the currently running userscript version. */
 export function setLastExecutedVersion(version: string): void {
-  setStoredValue(LAST_EXECUTED_VERSION_KEY, (version || "").trim());
+  setStoredValue(LAST_EXECUTED_VERSION_KEY, (version || '').trim());
 }
 
 /** Reads the most recently discovered published userscript version from storage. */
 export function getCachedLatestVersion(): string {
-  return getStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, "").trim();
+  return getStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, '').trim();
 }
 
 /** Persists the most recently discovered published userscript version. */
 export function setCachedLatestVersion(version: string): void {
-  setStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, (version || "").trim());
+  setStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, (version || '').trim());
 }
 
 /** Reads the cached immutable commit SHA for the latest published userscript, if known. */
 export function getCachedLatestCommitSha(): string {
-  const sha = getStoredValue(LAST_KNOWN_LATEST_SHA_KEY, "").trim();
-  return FULL_SHA_RX.test(sha) ? sha : "";
+  const sha = getStoredValue(LAST_KNOWN_LATEST_SHA_KEY, '').trim();
+  return FULL_SHA_RX.test(sha) ? sha : '';
 }
 
 /** Persists the immutable commit SHA for the latest published userscript. */
 export function setCachedLatestCommitSha(commitSha: string): void {
-  const trimmed = (commitSha || "").trim();
-  setStoredValue(
-    LAST_KNOWN_LATEST_SHA_KEY,
-    FULL_SHA_RX.test(trimmed) ? trimmed : "",
-  );
+  const trimmed = (commitSha || '').trim();
+  setStoredValue(LAST_KNOWN_LATEST_SHA_KEY, FULL_SHA_RX.test(trimmed) ? trimmed : '');
 }
 
 export interface ScriptUpdateInfo {
@@ -65,18 +61,16 @@ export interface ScriptUpdateInfo {
 
 /** Reads `@version` from the `==UserScript==` metadata block. */
 export function parseUserscriptVersion(source: string): string {
-  const block = (source || "").match(
-    /\/\/\s*==UserScript==\r?\n([\s\S]*?)\/\/\s*==\/UserScript==/,
-  );
-  if (!block) return "";
+  const block = (source || '').match(/\/\/\s*==UserScript==\r?\n([\s\S]*?)\/\/\s*==\/UserScript==/);
+  if (!block) return '';
   const version = block[1].match(/^\/\/\s*@version\s+(\S+)\s*$/m);
-  return version ? version[1].trim() : "";
+  return version ? version[1].trim() : '';
 }
 
 /** Numeric segment comparison; > 0 means `a` is newer than `b`. */
 export function compareVersions(a: string, b: string): number {
   const toParts = (value: string) =>
-    (value || "")
+    (value || '')
       .trim()
       .split(/[.+-]/)
       .map((part) => {
@@ -100,85 +94,66 @@ export function compareVersions(a: string, b: string): number {
  * falls back to the `main` URL with a version query otherwise.
  */
 export function buildUpdateUrl(version: string, commitSha?: string): string {
-  const ref = (commitSha || "").trim();
-  const base = FULL_SHA_RX.test(ref)
-    ? `${SCRIPT_RAW_BASE_URL}/${ref}/gemini-bridge.user.js`
-    : SCRIPT_SOURCE_URL;
-  const suffix = version ? `?v=${encodeURIComponent(version)}` : "";
+  const ref = (commitSha || '').trim();
+  const base = FULL_SHA_RX.test(ref) ? `${SCRIPT_RAW_BASE_URL}/${ref}/gemini-bridge.user.js` : SCRIPT_SOURCE_URL;
+  const suffix = version ? `?v=${encodeURIComponent(version)}` : '';
   return `${base}${suffix}`;
 }
 
 export function isUpdateCheckDue(nowMs: number = Date.now()): boolean {
-  const last = parseInt(getStoredValue(LAST_CHECK_KEY, "0"), 10);
+  const last = parseInt(getStoredValue(LAST_CHECK_KEY, '0'), 10);
   if (!Number.isFinite(last) || last <= 0) return true;
   return nowMs - last >= CHECK_INTERVAL_MS;
 }
 
 function readText(url: string): Promise<string> {
-  if (typeof GM_xmlhttpRequest === "function") {
+  if (typeof GM_xmlhttpRequest === 'function') {
     return new Promise<string>((resolve, reject) => {
       GM_xmlhttpRequest({
-        method: "GET",
+        method: 'GET',
         url,
         timeout: CHECK_TIMEOUT_MS,
-        headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
+        headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
         onload: (res) => {
           if (res.status >= 200 && res.status < 300) {
             resolve(res.responseText);
           } else {
-            reject(
-              new Error(
-                `HTTP ${res.status} while fetching the published userscript`,
-              ),
-            );
+            reject(new Error(`HTTP ${res.status} while fetching the published userscript`));
           }
         },
-        onerror: () =>
-          reject(
-            new Error("Network error while checking the published userscript"),
-          ),
-        ontimeout: () => reject(new Error("Update check timed out")),
+        onerror: () => reject(new Error('Network error while checking the published userscript')),
+        ontimeout: () => reject(new Error('Update check timed out')),
       });
     });
   }
 
-  if (typeof GM !== "undefined" && typeof GM.xmlHttpRequest === "function") {
+  if (typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function') {
     return GM.xmlHttpRequest({
-      method: "GET",
+      method: 'GET',
       url,
       timeout: CHECK_TIMEOUT_MS,
-      headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
+      headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
     }).then((res) => {
       if (res.status >= 200 && res.status < 300) return res.responseText;
-      throw new Error(
-        `HTTP ${res.status} while fetching the published userscript`,
-      );
+      throw new Error(`HTTP ${res.status} while fetching the published userscript`);
     });
   }
 
-  if (typeof fetch === "function") {
-    return fetch(url, { cache: "no-store" }).then((res) => {
-      if (!res.ok)
-        throw new Error(
-          `HTTP ${res.status} while fetching the published userscript`,
-        );
+  if (typeof fetch === 'function') {
+    return fetch(url, { cache: 'no-store' }).then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status} while fetching the published userscript`);
       return res.text();
     });
   }
 
-  return Promise.reject(
-    new Error("No supported HTTP client found for the update check"),
-  );
+  return Promise.reject(new Error('No supported HTTP client found for the update check'));
 }
 
 export async function fetchLatestScriptVersion(): Promise<string> {
   // raw.githubusercontent.com caches for ~5 minutes; the timestamp busts that.
   const source = await readText(`${SCRIPT_SOURCE_URL}?t=${Date.now()}`);
   const version = parseUserscriptVersion(source);
-  if (!version)
-    throw new Error(
-      "Published userscript has no valid @version metadata block",
-    );
+  if (!version) throw new Error('Published userscript has no valid @version metadata block');
   return version;
 }
 
@@ -194,16 +169,10 @@ export function isLegacyV2Running(running: string, latest: string): boolean {
  * An unknown running version (`''`, e.g. no `GM_info`) must never report an
  * update — comparing against an empty string would always look "newer".
  */
-export function evaluateUpdateState(
-  currentVersion: string,
-  latestVersion: string,
-): ScriptUpdateInfo {
-  const running = (currentVersion || "").trim();
-  const latest = (latestVersion || "").trim();
-  const hasUpdate =
-    Boolean(running) &&
-    (isLegacyV2Running(running, latest) ||
-      compareVersions(latest, running) > 0);
+export function evaluateUpdateState(currentVersion: string, latestVersion: string): ScriptUpdateInfo {
+  const running = (currentVersion || '').trim();
+  const latest = (latestVersion || '').trim();
+  const hasUpdate = Boolean(running) && (isLegacyV2Running(running, latest) || compareVersions(latest, running) > 0);
   return {
     currentVersion: running,
     latestVersion: latest,
@@ -212,9 +181,7 @@ export function evaluateUpdateState(
 }
 
 /** Evaluates whether a cached published version is already ahead of the running script. */
-export function getCachedUpdateInfo(
-  currentVersion: string = getRunningScriptVersion(),
-): ScriptUpdateInfo | null {
+export function getCachedUpdateInfo(currentVersion: string = getRunningScriptVersion()): ScriptUpdateInfo | null {
   const cachedLatest = getCachedLatestVersion();
   if (!cachedLatest) return null;
   return evaluateUpdateState(currentVersion, cachedLatest);

@@ -1,52 +1,30 @@
-import type {
-  HybridWorkerEnv,
-  HybridTaskResult,
-  GitHubWebhookPayload,
-  GeminiPatchPayload,
-} from "../types";
-import { handleMixRequest } from "./mixer";
-import { handlePatchRequest } from "./patcher";
-import {
-  parseV2PatchPayloadFromCode,
-  extractJsonFromResponse,
-} from "../../../../shared/patchPayloadParser";
+import type { HybridWorkerEnv, HybridTaskResult, GitHubWebhookPayload, GeminiPatchPayload } from '../types';
+import { handleMixRequest } from './mixer';
+import { handlePatchRequest } from './patcher';
+import { parseV2PatchPayloadFromCode, extractJsonFromResponse } from '../../../../shared/patchPayloadParser';
 import {
   formatWebhookErrorComment,
   formatWebhookPatchResultComment,
   isSafeGithubCommentsUrl,
   resolveSafeGithubCommentsUrl,
   sanitizePublicErrorMessage,
-} from "./webhookFormat";
+} from './webhookFormat';
 
-export {
-  isSafeGithubCommentsUrl,
-  resolveSafeGithubCommentsUrl,
-  sanitizePublicErrorMessage,
-};
+export { isSafeGithubCommentsUrl, resolveSafeGithubCommentsUrl, sanitizePublicErrorMessage };
 
 /**
  * Computes an HMAC-SHA256 signature in GitHub format ("sha256=<hex>").
  * Uses pure Web Crypto API (SubtleCrypto).
  */
-export async function computeGithubWebhookSignature(
-  rawBody: string | ArrayBuffer,
-  secret: string,
-): Promise<string> {
+export async function computeGithubWebhookSignature(rawBody: string | ArrayBuffer, secret: string): Promise<string> {
   const enc = new TextEncoder();
   const keyData = enc.encode(secret);
-  const key = await crypto.subtle.importKey(
-    "raw",
-    keyData,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const data =
-    typeof rawBody === "string" ? enc.encode(rawBody) : new Uint8Array(rawBody);
-  const signature = await crypto.subtle.sign("HMAC", key, data);
+  const key = await crypto.subtle.importKey('raw', keyData, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const data = typeof rawBody === 'string' ? enc.encode(rawBody) : new Uint8Array(rawBody);
+  const signature = await crypto.subtle.sign('HMAC', key, data);
   const hex = Array.from(new Uint8Array(signature))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
   return `sha256=${hex}`;
 }
 
@@ -59,7 +37,7 @@ export async function verifyGithubWebhookSignature(
   signatureHeader: string | null | undefined,
   secret: string,
 ): Promise<boolean> {
-  if (!signatureHeader || !secret || !signatureHeader.startsWith("sha256=")) {
+  if (!signatureHeader || !secret || !signatureHeader.startsWith('sha256=')) {
     return false;
   }
   const hex = signatureHeader.slice(7).trim();
@@ -74,40 +52,27 @@ export async function verifyGithubWebhookSignature(
 
   const enc = new TextEncoder();
   const keyData = enc.encode(secret);
-  const key = await crypto.subtle.importKey(
-    "raw",
-    keyData,
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["verify"],
-  );
+  const key = await crypto.subtle.importKey('raw', keyData, { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
 
-  const data =
-    typeof rawBody === "string" ? enc.encode(rawBody) : new Uint8Array(rawBody);
-  return await crypto.subtle.verify("HMAC", key, sigBytes, data);
+  const data = typeof rawBody === 'string' ? enc.encode(rawBody) : new Uint8Array(rawBody);
+  return await crypto.subtle.verify('HMAC', key, sigBytes, data);
 }
 
 /**
  * Helper to post feedback comments back to GitHub PR/Issue.
  */
-export async function postGithubComment(
-  commentsUrl: string,
-  body: string,
-  token: string,
-): Promise<boolean> {
+export async function postGithubComment(commentsUrl: string, body: string, token: string): Promise<boolean> {
   if (!isSafeGithubCommentsUrl(commentsUrl)) {
-    console.warn(
-      "[webhookHandler] Refused to post GitHub comment to disallowed comments_url",
-    );
+    console.warn('[webhookHandler] Refused to post GitHub comment to disallowed comments_url');
     return false;
   }
   try {
     const res = await fetch(commentsUrl, {
-      method: "POST",
+      method: 'POST',
       headers: {
-        "Content-Type": "application/json",
+        'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
-        "User-Agent": "gemini-git-bridge/3.1",
+        'User-Agent': 'gemini-git-bridge/3.1',
       },
       body: JSON.stringify({ body }),
     });
@@ -136,25 +101,15 @@ export interface WebhookTriggerEntity {
  * Reads comment, issue, and pull_request in strict precedence order so a comment
  * event never inherits body or author_association from its parent issue or PR.
  */
-export function resolveWebhookTriggerEntity(
-  payload: GitHubWebhookPayload,
-): WebhookTriggerEntity | undefined {
+export function resolveWebhookTriggerEntity(payload: GitHubWebhookPayload): WebhookTriggerEntity | undefined {
   const raw = payload as unknown as Record<string, unknown>;
-  if (
-    raw.comment &&
-    typeof raw.comment === "object" &&
-    !Array.isArray(raw.comment)
-  ) {
+  if (raw.comment && typeof raw.comment === 'object' && !Array.isArray(raw.comment)) {
     return raw.comment as WebhookTriggerEntity;
   }
-  if (raw.issue && typeof raw.issue === "object" && !Array.isArray(raw.issue)) {
+  if (raw.issue && typeof raw.issue === 'object' && !Array.isArray(raw.issue)) {
     return raw.issue as WebhookTriggerEntity;
   }
-  if (
-    raw.pull_request &&
-    typeof raw.pull_request === "object" &&
-    !Array.isArray(raw.pull_request)
-  ) {
+  if (raw.pull_request && typeof raw.pull_request === 'object' && !Array.isArray(raw.pull_request)) {
     return raw.pull_request as WebhookTriggerEntity;
   }
   return undefined;
@@ -174,89 +129,73 @@ export async function executeWorkerWorkflow(
   const repo = payload.repository?.full_name;
   if (!repo) {
     return {
-      mode: "worker",
-      status: "ERROR",
-      message: "Missing repository in payload",
+      mode: 'worker',
+      status: 'ERROR',
+      message: 'Missing repository in payload',
     };
   }
 
-  const branch =
-    payload.pull_request?.head?.ref ||
-    payload.repository?.default_branch ||
-    "main";
+  const branch = payload.pull_request?.head?.ref || payload.repository?.default_branch || 'main';
 
   const triggerEntity = resolveWebhookTriggerEntity(payload);
-  const rawComment =
-    typeof triggerEntity?.body === "string" ? triggerEntity.body : "";
+  const rawComment = typeof triggerEntity?.body === 'string' ? triggerEntity.body : '';
 
   // Strip @gemini mention
-  const prompt = rawComment.replace(/@gemini\b/gi, "").trim();
+  const prompt = rawComment.replace(/@gemini\b/gi, '').trim();
   if (!prompt) {
     return {
-      mode: "worker",
-      status: "ERROR",
-      message: "No instruction prompt found after @gemini mention",
+      mode: 'worker',
+      status: 'ERROR',
+      message: 'No instruction prompt found after @gemini mention',
     };
   }
 
   const githubToken = env.GITHUB_PAT || env.GITHUB_TOKEN;
   if (!githubToken) {
     return {
-      mode: "worker",
-      status: "ERROR",
-      message: "GITHUB_PAT / GITHUB_TOKEN not configured in Worker environment",
+      mode: 'worker',
+      status: 'ERROR',
+      message: 'GITHUB_PAT / GITHUB_TOKEN not configured in Worker environment',
     };
   }
 
   const commentsUrl = resolveSafeGithubCommentsUrl(payload, repo);
 
-  const rawModel = (env.GEMINI_MODEL || "").trim();
+  const rawModel = (env.GEMINI_MODEL || '').trim();
   if (rawModel && !/^[a-zA-Z0-9._-]+$/.test(rawModel)) {
-    const err = "Invalid GEMINI_MODEL configuration";
+    const err = 'Invalid GEMINI_MODEL configuration';
     if (commentsUrl) {
-      await postGithubComment(
-        commentsUrl,
-        `❌ **Gemini Bridge Error:** ${err}`,
-        githubToken,
-      );
+      await postGithubComment(commentsUrl, `❌ **Gemini Bridge Error:** ${err}`, githubToken);
     }
-    return { mode: "worker", status: "ERROR", message: err };
+    return { mode: 'worker', status: 'ERROR', message: err };
   }
-  const model = rawModel || "gemini-2.0-flash";
+  const model = rawModel || 'gemini-2.0-flash';
 
   try {
     // 1. Repo Mix
     const mixResult = await handleMixRequest({ repo, branch }, githubToken);
-    if (mixResult.status !== "OK") {
-      const rawErr =
-        mixResult.errorMessage || "Failed to assemble repository context";
-      console.error("[webhookHandler] Repo mix failed:", rawErr);
+    if (mixResult.status !== 'OK') {
+      const rawErr = mixResult.errorMessage || 'Failed to assemble repository context';
+      console.error('[webhookHandler] Repo mix failed:', rawErr);
       const safeErr = sanitizePublicErrorMessage(rawErr);
       if (commentsUrl) {
         await postGithubComment(
           commentsUrl,
-          formatWebhookErrorComment(
-            "❌ **Gemini Bridge Error:** Failed to mix repository context: ",
-            rawErr,
-          ),
+          formatWebhookErrorComment('❌ **Gemini Bridge Error:** Failed to mix repository context: ', rawErr),
           githubToken,
         );
       }
-      return { mode: "worker", status: "ERROR", message: safeErr };
+      return { mode: 'worker', status: 'ERROR', message: safeErr };
     }
 
     // 2. Query Gemini REST API
     const geminiApiKey = env.GEMINI_API_KEY;
     if (!geminiApiKey) {
-      const err = "GEMINI_API_KEY not configured in Worker environment";
+      const err = 'GEMINI_API_KEY not configured in Worker environment';
       if (commentsUrl) {
-        await postGithubComment(
-          commentsUrl,
-          `❌ **Gemini Bridge Error:** ${err}`,
-          githubToken,
-        );
+        await postGithubComment(commentsUrl, `❌ **Gemini Bridge Error:** ${err}`, githubToken);
       }
-      return { mode: "worker", status: "ERROR", message: err };
+      return { mode: 'worker', status: 'ERROR', message: err };
     }
 
     const systemPrompt = `You are an automated Git patch assistant.
@@ -265,23 +204,23 @@ Do NOT output markdown fences or additional text.`;
 
     const contextText =
       Array.isArray(mixResult.parts) && mixResult.parts.length > 0
-        ? mixResult.parts.map((p: any) => p.xmlContent || "").join("\n\n")
-        : mixResult.xmlContent || "";
+        ? mixResult.parts.map((p: any) => p.xmlContent || '').join('\n\n')
+        : mixResult.xmlContent || '';
 
     const userQuery = `Task Instruction:\n${prompt}\n\nRepository Context:\n${contextText}`;
 
     const geminiRes = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
-        method: "POST",
+        method: 'POST',
         headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": geminiApiKey,
+          'Content-Type': 'application/json',
+          'x-goog-api-key': geminiApiKey,
         },
         body: JSON.stringify({
           contents: [
             {
-              role: "user",
+              role: 'user',
               parts: [{ text: `${systemPrompt}\n\n${userQuery}` }],
             },
           ],
@@ -291,25 +230,17 @@ Do NOT output markdown fences or additional text.`;
 
     if (!geminiRes.ok) {
       const statusText = await geminiRes.text();
-      console.error(
-        `[webhookHandler] Gemini API call failed (${geminiRes.status}):`,
-        statusText,
-      );
+      console.error(`[webhookHandler] Gemini API call failed (${geminiRes.status}):`, statusText);
       const safeSummary = sanitizePublicErrorMessage(statusText);
       const err = `Gemini API call failed (${geminiRes.status}): ${safeSummary}`;
       if (commentsUrl) {
-        await postGithubComment(
-          commentsUrl,
-          `❌ **Gemini Bridge Error:** ${err}`,
-          githubToken,
-        );
+        await postGithubComment(commentsUrl, `❌ **Gemini Bridge Error:** ${err}`, githubToken);
       }
-      return { mode: "worker", status: "ERROR", message: err };
+      return { mode: 'worker', status: 'ERROR', message: err };
     }
 
     const geminiData: any = await geminiRes.json();
-    const candidateText =
-      geminiData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+    const candidateText = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     const patchPayload = extractPatchPayload(candidateText);
 
     // 3. Apply Patch via Patcher Engine
@@ -323,50 +254,41 @@ Do NOT output markdown fences or additional text.`;
       githubToken,
     );
 
-    if (patchResponse.status !== "COMMITTED" && patchResponse.errorMessage) {
-      console.error(
-        `[webhookHandler] Patch result (${patchResponse.status}):`,
-        patchResponse.errorMessage,
-      );
+    if (patchResponse.status !== 'COMMITTED' && patchResponse.errorMessage) {
+      console.error(`[webhookHandler] Patch result (${patchResponse.status}):`, patchResponse.errorMessage);
     }
 
     // 4. Post Feedback Comment
     if (commentsUrl) {
-      const msg = formatWebhookPatchResultComment(
-        patchResponse,
-        patchPayload.commitMessage,
-      );
+      const msg = formatWebhookPatchResultComment(patchResponse, patchPayload.commitMessage);
       await postGithubComment(commentsUrl, msg, githubToken);
     }
 
     return {
-      mode: "worker",
+      mode: 'worker',
       status:
-        patchResponse.status === "COMMITTED"
-          ? "SUCCESS"
-          : patchResponse.status === "PREFLIGHT_FAILED"
-            ? "PREFLIGHT_FAILED"
-            : "ERROR",
+        patchResponse.status === 'COMMITTED'
+          ? 'SUCCESS'
+          : patchResponse.status === 'PREFLIGHT_FAILED'
+            ? 'PREFLIGHT_FAILED'
+            : 'ERROR',
       commitSha: patchResponse.newHeadOid,
       errors: patchResponse.errors,
       message: patchResponse.errorMessage,
     };
   } catch (err: any) {
-    console.error("[webhookHandler] Execution exception:", err);
+    console.error('[webhookHandler] Execution exception:', err);
     const safeSummary = sanitizePublicErrorMessage(err);
     if (commentsUrl) {
       await postGithubComment(
         commentsUrl,
-        formatWebhookErrorComment(
-          "💥 **Gemini Bridge Execution Exception:** ",
-          err,
-        ),
+        formatWebhookErrorComment('💥 **Gemini Bridge Execution Exception:** ', err),
         githubToken,
       );
     }
     return {
-      mode: "worker",
-      status: "ERROR",
+      mode: 'worker',
+      status: 'ERROR',
       message: safeSummary,
       errors: [err],
     };
@@ -383,38 +305,34 @@ export async function handleGithubWebhookRequest(
   env: HybridWorkerEnv,
   ctx?: { waitUntil: (p: Promise<any>) => void },
 ): Promise<Response> {
-  if (request.method !== "POST") {
-    return new Response(JSON.stringify({ error: "Method Not Allowed" }), {
+  if (request.method !== 'POST') {
+    return new Response(JSON.stringify({ error: 'Method Not Allowed' }), {
       status: 405,
-      headers: { "Content-Type": "application/json" },
+      headers: { 'Content-Type': 'application/json' },
     });
   }
 
   const rawBody = await request.text();
-  const signatureHeader = request.headers.get("x-hub-signature-256");
-  const secret = env.GITHUB_WEBHOOK_SECRET || "";
+  const signatureHeader = request.headers.get('x-hub-signature-256');
+  const secret = env.GITHUB_WEBHOOK_SECRET || '';
   if (!secret) {
     return new Response(
       JSON.stringify({
         success: false,
-        error: "Unauthorized: GITHUB_WEBHOOK_SECRET not configured",
+        error: 'Unauthorized: GITHUB_WEBHOOK_SECRET not configured',
       }),
-      { status: 401, headers: { "Content-Type": "application/json" } },
+      { status: 401, headers: { 'Content-Type': 'application/json' } },
     );
   }
 
-  const isValid = await verifyGithubWebhookSignature(
-    rawBody,
-    signatureHeader,
-    secret,
-  );
+  const isValid = await verifyGithubWebhookSignature(rawBody, signatureHeader, secret);
   if (!isValid) {
     return new Response(
       JSON.stringify({
         success: false,
-        error: "Unauthorized: Invalid GitHub webhook HMAC signature",
+        error: 'Unauthorized: Invalid GitHub webhook HMAC signature',
       }),
-      { status: 401, headers: { "Content-Type": "application/json" } },
+      { status: 401, headers: { 'Content-Type': 'application/json' } },
     );
   }
 
@@ -422,67 +340,64 @@ export async function handleGithubWebhookRequest(
   try {
     payload = JSON.parse(rawBody) as GitHubWebhookPayload;
   } catch {
-    return new Response(
-      JSON.stringify({ success: false, error: "Malformed JSON payload" }),
-      { status: 400, headers: { "Content-Type": "application/json" } },
-    );
+    return new Response(JSON.stringify({ success: false, error: 'Malformed JSON payload' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 
   const triggerEntity = resolveWebhookTriggerEntity(payload);
-  const commentText =
-    typeof triggerEntity?.body === "string" ? triggerEntity.body : "";
+  const commentText = typeof triggerEntity?.body === 'string' ? triggerEntity.body : '';
 
   const hasGeminiMention = /@gemini\b/i.test(commentText);
   if (!hasGeminiMention) {
     return new Response(
       JSON.stringify({
-        status: "IGNORED",
-        message: "No @gemini trigger found in payload",
+        status: 'IGNORED',
+        message: 'No @gemini trigger found in payload',
       }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
     );
   }
 
   const action = payload.action;
-  if (action && action !== "created" && action !== "opened") {
+  if (action && action !== 'created' && action !== 'opened') {
     return new Response(
       JSON.stringify({
-        status: "IGNORED",
-        message: "Webhook action not eligible for processing",
+        status: 'IGNORED',
+        message: 'Webhook action not eligible for processing',
       }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
     );
   }
 
   const authorAssociation =
-    typeof triggerEntity?.author_association === "string"
-      ? triggerEntity.author_association
-      : "";
-  const allowed = ["OWNER", "MEMBER", "COLLABORATOR"];
+    typeof triggerEntity?.author_association === 'string' ? triggerEntity.author_association : '';
+  const allowed = ['OWNER', 'MEMBER', 'COLLABORATOR'];
   if (!authorAssociation || !allowed.includes(authorAssociation)) {
     return new Response(
       JSON.stringify({
-        status: "IGNORED",
-        message: "Unauthorized sender association",
+        status: 'IGNORED',
+        message: 'Unauthorized sender association',
       }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
     );
   }
   // P1: Respond immediately with 202 Accepted to prevent GitHub 10s webhook timeout.
   // Execution runs in background via ctx.waitUntil.
   const workflowPromise = executeWorkerWorkflow(payload, env).catch((err) => {
-    console.error("[webhookHandler] Background workflow unhandled error:", err);
+    console.error('[webhookHandler] Background workflow unhandled error:', err);
   });
 
-  if (ctx && typeof ctx.waitUntil === "function") {
+  if (ctx && typeof ctx.waitUntil === 'function') {
     ctx.waitUntil(workflowPromise);
   }
 
   return new Response(
     JSON.stringify({
-      status: "ACCEPTED",
-      message: "Webhook received, signature verified, and execution scheduled.",
+      status: 'ACCEPTED',
+      message: 'Webhook received, signature verified, and execution scheduled.',
     }),
-    { status: 202, headers: { "Content-Type": "application/json" } },
+    { status: 202, headers: { 'Content-Type': 'application/json' } },
   );
 }

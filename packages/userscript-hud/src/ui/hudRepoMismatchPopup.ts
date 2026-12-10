@@ -1,11 +1,11 @@
-import type { HudConfig } from "../types";
-import type { HudDomElements } from "./hudStylesAndDom";
+import type { HudConfig } from '../types';
+import type { HudDomElements } from './hudStylesAndDom';
 import {
   evaluateRepoMismatch,
   recordConversationRepo,
   type RepoDetectionSource,
   type RepoMismatchResult,
-} from "../services/chatRepoContext";
+} from '../services/chatRepoContext';
 
 export const HUD_REPO_MISMATCH_STYLES = `
   .hud-mismatch-popup {
@@ -157,104 +157,74 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
 
 function formatDetectionSource(source: RepoDetectionSource): string {
   switch (source) {
-    case "conversation_binding":
-      return "Source: Previously bound to this conversation / app";
-    case "bridge_signature":
-      return "Source: Bridge prompt / RepoMix signature in this chat";
-    case "known_repo_mention":
-      return "Source: Known repository mention in this chat";
-    case "github_url":
-      return "Source: Repeated GitHub repository links in this chat";
+    case 'conversation_binding':
+      return 'Source: Previously bound to this conversation / app';
+    case 'bridge_signature':
+      return 'Source: Bridge prompt / RepoMix signature in this chat';
+    case 'known_repo_mention':
+      return 'Source: Known repository mention in this chat';
+    case 'github_url':
+      return 'Source: Repeated GitHub repository links in this chat';
   }
 }
 
 function buildDismissTupleKey(result: RepoMismatchResult): string {
-  const detected = result.detected?.repo?.toLowerCase() || "";
-  return `${result.convoKey || "__dom__"}|${detected}|${result.hudRepo.toLowerCase()}`;
+  const detected = result.detected?.repo?.toLowerCase() || '';
+  return `${result.convoKey || '__dom__'}|${detected}|${result.hudRepo.toLowerCase()}`;
 }
 
 function resolvePanelBody(panel: HTMLElement): HTMLElement {
-  const queried =
-    typeof panel.querySelector === "function"
-      ? panel.querySelector(".hud-body")
-      : null;
+  const queried = typeof panel.querySelector === 'function' ? panel.querySelector('.hud-body') : null;
   if (queried) return queried as HTMLElement;
   const secondChild = panel.children?.[1] as HTMLElement | undefined;
   return secondChild || panel;
 }
 
-export function initHudRepoMismatchGuard(
-  deps: HudRepoMismatchGuardDeps,
-): HudRepoMismatchGuardHandle {
+export function initHudRepoMismatchGuard(deps: HudRepoMismatchGuardDeps): HudRepoMismatchGuardHandle {
   const { dom, config, onSwitchRepo } = deps;
-  const runEvaluation =
-    deps.evaluateMismatch ?? (() => evaluateRepoMismatch(config));
+  const runEvaluation = deps.evaluateMismatch ?? (() => evaluateRepoMismatch(config));
   const hydrationDelays = deps.hydrationDelaysMs ?? DEFAULT_HYDRATION_DELAYS_MS;
 
   // Floating top-center hazard popup inside Shadow DOM (never blocks host page or HUD actions)
-  const popup = createEl("div", "hud-mismatch-popup");
-  popup.setAttribute("role", "status");
-  popup.setAttribute("aria-live", "polite");
+  const popup = createEl('div', 'hud-mismatch-popup');
+  popup.setAttribute('role', 'status');
+  popup.setAttribute('aria-live', 'polite');
 
-  const header = createEl("div", "hud-mismatch-header");
-  const title = createEl(
-    "div",
-    "hud-mismatch-title",
-    "🚨 WRONG REPOSITORY SELECTED!",
-  );
-  const closeBtn = createEl("button", "hud-mismatch-close", "×");
-  closeBtn.type = "button";
-  closeBtn.title = "Dismiss popup warning (keeps inline HUD indicator)";
-  closeBtn.setAttribute("aria-label", "Dismiss repository mismatch popup");
+  const header = createEl('div', 'hud-mismatch-header');
+  const title = createEl('div', 'hud-mismatch-title', '🚨 WRONG REPOSITORY SELECTED!');
+  const closeBtn = createEl('button', 'hud-mismatch-close', '×');
+  closeBtn.type = 'button';
+  closeBtn.title = 'Dismiss popup warning (keeps inline HUD indicator)';
+  closeBtn.setAttribute('aria-label', 'Dismiss repository mismatch popup');
   header.appendChild(title);
   header.appendChild(closeBtn);
 
-  const grid = createEl("div", "hud-mismatch-grid");
-  const chatRow = createEl("div", "hud-mismatch-row");
-  chatRow.appendChild(
-    createEl("span", "hud-mismatch-row-label", "This Chat / App"),
-  );
-  const chatRepoChip = createEl("span", "hud-mismatch-repo-chip detected", "");
+  const grid = createEl('div', 'hud-mismatch-grid');
+  const chatRow = createEl('div', 'hud-mismatch-row');
+  chatRow.appendChild(createEl('span', 'hud-mismatch-row-label', 'This Chat / App'));
+  const chatRepoChip = createEl('span', 'hud-mismatch-repo-chip detected', '');
   chatRow.appendChild(chatRepoChip);
 
-  const hudRow = createEl("div", "hud-mismatch-row");
-  hudRow.appendChild(
-    createEl("span", "hud-mismatch-row-label", "HUD Selected"),
-  );
-  const hudRepoChip = createEl("span", "hud-mismatch-repo-chip selected", "");
+  const hudRow = createEl('div', 'hud-mismatch-row');
+  hudRow.appendChild(createEl('span', 'hud-mismatch-row-label', 'HUD Selected'));
+  const hudRepoChip = createEl('span', 'hud-mismatch-repo-chip selected', '');
   hudRow.appendChild(hudRepoChip);
   grid.appendChild(chatRow);
   grid.appendChild(hudRow);
 
-  const meta = createEl("div", "hud-mismatch-meta");
-  const sourceHint = createEl("div", "hud-mismatch-source", "");
-  const nonBlockingNote = createEl(
-    "div",
-    "hud-mismatch-note",
-    "Warning only — actions are NOT blocked.",
-  );
+  const meta = createEl('div', 'hud-mismatch-meta');
+  const sourceHint = createEl('div', 'hud-mismatch-source', '');
+  const nonBlockingNote = createEl('div', 'hud-mismatch-note', 'Warning only — actions are NOT blocked.');
   meta.appendChild(sourceHint);
   meta.appendChild(nonBlockingNote);
 
-  const actions = createEl("div", "hud-mismatch-actions");
-  const switchBtn = createEl(
-    "button",
-    "hud-mismatch-switch-btn",
-    "🔄 Switch HUD",
-  );
-  switchBtn.type = "button";
-  const bindBtn = createEl(
-    "button",
-    "hud-mismatch-bind-btn",
-    "📌 Always use here",
-  );
-  bindBtn.type = "button";
-  const dismissBtn = createEl(
-    "button",
-    "hud-mismatch-dismiss-btn",
-    "✓ Keep Current (Dismiss)",
-  );
-  dismissBtn.type = "button";
+  const actions = createEl('div', 'hud-mismatch-actions');
+  const switchBtn = createEl('button', 'hud-mismatch-switch-btn', '🔄 Switch HUD');
+  switchBtn.type = 'button';
+  const bindBtn = createEl('button', 'hud-mismatch-bind-btn', '📌 Always use here');
+  bindBtn.type = 'button';
+  const dismissBtn = createEl('button', 'hud-mismatch-dismiss-btn', '✓ Keep Current (Dismiss)');
+  dismissBtn.type = 'button';
   actions.appendChild(switchBtn);
   actions.appendChild(bindBtn);
   actions.appendChild(dismissBtn);
@@ -266,40 +236,36 @@ export function initHudRepoMismatchGuard(
   dom.shadowRoot.appendChild(popup);
 
   // Compact inline warning strip mounted at the top of the HUD panel body
-  const banner = createEl("div", "hud-mismatch-banner");
-  const bannerText = createEl("span", "hud-mismatch-banner-text", "");
-  const bannerSwitchBtn = createEl(
-    "button",
-    "hud-mismatch-banner-btn",
-    "🔄 Switch",
-  );
-  bannerSwitchBtn.type = "button";
+  const banner = createEl('div', 'hud-mismatch-banner');
+  const bannerText = createEl('span', 'hud-mismatch-banner-text', '');
+  const bannerSwitchBtn = createEl('button', 'hud-mismatch-banner-btn', '🔄 Switch');
+  bannerSwitchBtn.type = 'button';
   banner.appendChild(bannerText);
   banner.appendChild(bannerSwitchBtn);
 
   const panelBody = resolvePanelBody(dom.panel);
-  if (typeof panelBody.insertBefore === "function" && panelBody.firstChild) {
+  if (typeof panelBody.insertBefore === 'function' && panelBody.firstChild) {
     panelBody.insertBefore(banner, panelBody.firstChild);
   } else {
     panelBody.appendChild(banner);
   }
 
   let activeResult: RepoMismatchResult | null = null;
-  let dismissedTupleKey = "";
+  let dismissedTupleKey = '';
   let destroyed = false;
   const pendingTimers: Array<ReturnType<typeof setTimeout>> = [];
 
   const clearUi = () => {
-    popup.classList.remove("open");
-    banner.classList.remove("open");
-    dom.trigger.classList.remove("repo-mismatch");
-    dom.trigger.removeAttribute?.("data-repo-mismatch");
+    popup.classList.remove('open');
+    banner.classList.remove('open');
+    dom.trigger.classList.remove('repo-mismatch');
+    dom.trigger.removeAttribute?.('data-repo-mismatch');
   };
 
   const applyResult = (result: RepoMismatchResult) => {
     activeResult = result;
     if (!result.hasMismatch || !result.detected) {
-      dismissedTupleKey = "";
+      dismissedTupleKey = '';
       clearUi();
       return;
     }
@@ -316,25 +282,25 @@ export function initHudRepoMismatchGuard(
     switchBtn.textContent = `🔄 Switch HUD to ${detectedRepo}`;
     dismissBtn.textContent = `✓ Keep ${hudRepo} (Dismiss)`;
     if (result.convoKey) {
-      bindBtn.style.display = "";
+      bindBtn.style.display = '';
       bindBtn.textContent = `📌 Always use ${hudRepo} here`;
       bindBtn.title = `Bind ${hudRepo} to this conversation/app so this warning clears permanently`;
     } else {
-      bindBtn.style.display = "none";
+      bindBtn.style.display = 'none';
     }
 
     bannerText.textContent = `⚠️ Repo mismatch: this chat uses ${detectedRepo}, HUD targets ${hudRepo} (non-blocking).`;
-    bannerSwitchBtn.textContent = "🔄 Switch";
+    bannerSwitchBtn.textContent = '🔄 Switch';
     bannerSwitchBtn.title = `Switch HUD repository to ${detectedRepo}`;
 
-    banner.classList.add("open");
-    dom.trigger.classList.add("repo-mismatch");
-    dom.trigger.setAttribute?.("data-repo-mismatch", detectedRepo);
+    banner.classList.add('open');
+    dom.trigger.classList.add('repo-mismatch');
+    dom.trigger.setAttribute?.('data-repo-mismatch', detectedRepo);
 
     if (dismissedTupleKey === tupleKey) {
-      popup.classList.remove("open");
+      popup.classList.remove('open');
     } else {
-      popup.classList.add("open");
+      popup.classList.add('open');
     }
   };
 
@@ -343,8 +309,8 @@ export function initHudRepoMismatchGuard(
       return (
         activeResult ?? {
           hasMismatch: false,
-          convoKey: "",
-          hudRepo: "",
+          convoKey: '',
+          hudRepo: '',
           detected: null,
         }
       );
@@ -358,13 +324,13 @@ export function initHudRepoMismatchGuard(
     if (activeResult?.hasMismatch && activeResult.detected) {
       dismissedTupleKey = buildDismissTupleKey(activeResult);
     }
-    popup.classList.remove("open");
+    popup.classList.remove('open');
   };
 
   const triggerSwitch = () => {
     const targetRepo = activeResult?.detected?.repo;
     if (!targetRepo) return;
-    dismissedTupleKey = "";
+    dismissedTupleKey = '';
     onSwitchRepo(targetRepo);
     checkNow();
   };
@@ -372,7 +338,7 @@ export function initHudRepoMismatchGuard(
   const bindCurrentRepoHere = () => {
     if (!activeResult?.convoKey) return;
     recordConversationRepo(config.repo, config.owner, activeResult.convoKey);
-    dismissedTupleKey = "";
+    dismissedTupleKey = '';
     checkNow();
   };
 

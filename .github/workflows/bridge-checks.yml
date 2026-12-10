@@ -80,6 +80,34 @@ jobs:
             }
           '
 
+      - name: Run Prettier (Write)
+        if: ${{ inputs.prettier_mode == 'write' }}
+        run: |
+          IGNORE_ARGS=()
+          if [ ! -f .prettierignore ]; then
+            cat <<'EOF' > /tmp/.bridge-prettierignore
+          node_modules/
+          dist/
+          packages/*/dist/
+          build/
+          .wrangler/
+          .github/workflows/
+          coverage/
+          package-lock.json
+          *.min.*
+          *.jsonc
+          *.md
+          gemini-bridge.user.js
+          EOF
+            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
+          fi
+          if [ -x ./node_modules/.bin/prettier ]; then
+            ./node_modules/.bin/prettier "${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
+          else
+            npx --yes prettier@3.4.2 "${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
+          fi
+          git checkout -- .github/workflows/ 2>/dev/null || true
+
       - name: Run Check / Typecheck
         if: ${{ inputs.run_check != false && inputs.run_check != 'false' }}
         run: |
@@ -122,6 +150,8 @@ jobs:
           coverage/
           package-lock.json
           *.min.*
+          *.jsonc
+          *.md
           gemini-bridge.user.js
           EOF
             IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
@@ -132,32 +162,11 @@ jobs:
             npx --yes prettier@3.4.2 "${IGNORE_ARGS[@]}" --check . '!.github/workflows/**'
           fi
 
-      - name: Run Prettier (Write & Commit)
+      - name: Commit & Push Prettier Changes
         if: ${{ inputs.prettier_mode == 'write' }}
         env:
           TARGET_BRANCH: ${{ github.ref_name }}
         run: |
-          IGNORE_ARGS=()
-          if [ ! -f .prettierignore ]; then
-            cat <<'EOF' > /tmp/.bridge-prettierignore
-          node_modules/
-          dist/
-          packages/*/dist/
-          build/
-          .wrangler/
-          .github/workflows/
-          coverage/
-          package-lock.json
-          *.min.*
-          gemini-bridge.user.js
-          EOF
-            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
-          fi
-          if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
-          else
-            npx --yes prettier@3.4.2 "${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
-          fi
           git checkout -- .github/workflows/ 2>/dev/null || true
           if ! git diff --quiet; then
             git config user.name "github-actions[bot]"

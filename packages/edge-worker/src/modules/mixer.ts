@@ -1,23 +1,15 @@
-import type { MixRequest, MixResponse } from "../types";
-import { clampLastCommitsCount } from "../../../../shared/mixLimits";
-import { normalizeRepoPath } from "../../../../shared/repoPaths";
-import {
-  parseRepoOwner,
-  getBranchHeadOid,
-  commitSingleFileViaGraphQL,
-} from "../utils/github";
+import type { MixRequest, MixResponse } from '../types';
+import { clampLastCommitsCount } from '../../../../shared/mixLimits';
+import { normalizeRepoPath } from '../../../../shared/repoPaths';
+import { parseRepoOwner, getBranchHeadOid, commitSingleFileViaGraphQL } from '../utils/github';
 import {
   buildChunkedMixXml,
   DEFAULT_MIX_INSTRUCTIONS,
   MAX_RECENT_COMMITS_CHARS,
   ONLY_LAST_COMMITS_METADATA_CHARS,
-} from "./mixChunker";
-import {
-  buildScopedDiffXmlForMix,
-  DIFF_REVIEW_INSTRUCTION,
-  type ChangedFileDiff,
-} from "./mixDiff";
-import { createRelatedTestMatcher, expandRelatedPaths } from "./mixRelated";
+} from './mixChunker';
+import { buildScopedDiffXmlForMix, DIFF_REVIEW_INSTRUCTION, type ChangedFileDiff } from './mixDiff';
+import { createRelatedTestMatcher, expandRelatedPaths } from './mixRelated';
 import {
   buildIncludeFileScope,
   buildMixBaseResponse,
@@ -31,92 +23,66 @@ import {
   isIncludableMixFile,
   normalizeMixBranch,
   resolveTarballRef,
-} from "./mixRequestHelpers";
-import { capFileTree } from "./mixSelection";
-import {
-  fetchOnlyLastCommits,
-  fetchRecentCommitsAndVolatileFiles,
-} from "./recentCommits";
-import {
-  describeTarballAuthFailure,
-  describeTarballNotFound,
-} from "./mixerTarErrors";
+} from './mixRequestHelpers';
+import { capFileTree } from './mixSelection';
+import { fetchOnlyLastCommits, fetchRecentCommitsAndVolatileFiles } from './recentCommits';
+import { describeTarballAuthFailure, describeTarballNotFound } from './mixerTarErrors';
 import {
   isDefaultIgnoredPath,
   isFilesOnlyScopeActive,
   scanTarGzipStream,
   TarScanError,
   type TarScanResult,
-} from "./mixerTarScan";
-import { partitionIncludeExcludePaths } from "../utils/tarUtils";
+} from './mixerTarScan';
+import { partitionIncludeExcludePaths } from '../utils/tarUtils';
 
 // Preserve the historical module surface for existing importers.
-export {
-  escapeCdata,
-  shouldSkipTarEntry,
-  extractHeadOidFromPaxHeader,
-} from "./mixerTarScan";
+export { escapeCdata, shouldSkipTarEntry, extractHeadOidFromPaxHeader } from './mixerTarScan';
 
 /**
  * Handles POST /api/mix requests.
  * Fetches the repository tarball in a single HTTP subrequest, decompresses it on the fly,
  * filters files in Worker RAM without exceeding 128 MB, and outputs structured XML.
  */
-export async function handleMixRequest(
-  req: MixRequest,
-  githubToken: string,
-): Promise<MixResponse> {
-  let owner = "";
-  let repo = "";
+export async function handleMixRequest(req: MixRequest, githubToken: string): Promise<MixResponse> {
+  let owner = '';
+  let repo = '';
   try {
     const parsed = parseRepoOwner(req.repo);
     owner = parsed.owner;
     repo = parsed.repo;
   } catch (err: any) {
-    return buildMixErrorResponse(err.message || "Invalid repository format");
+    return buildMixErrorResponse(err.message || 'Invalid repository format');
   }
 
   // The HUD field may contain a fully qualified ref; GitHub's tarball route expects
   // the plain branch name, and an empty/whitespace field falls back to the default.
   const resolvedBranch = normalizeMixBranch(req.branch);
-  const { requestedIncludeFiles, includeFileSet } = buildIncludeFileScope(
-    req.includeFiles,
-  );
+  const { requestedIncludeFiles, includeFileSet } = buildIncludeFileScope(req.includeFiles);
   const onlyIncludePaths = req.onlyIncludePaths !== false;
   const onlyIncludeFiles = req.onlyIncludeFiles === true;
-  const filesOnlyActive = isFilesOnlyScopeActive(
-    req.includePaths,
-    includeFileSet,
-    {
-      onlyIncludePaths,
-      onlyIncludeFiles,
-    },
-  );
+  const filesOnlyActive = isFilesOnlyScopeActive(req.includePaths, includeFileSet, {
+    onlyIncludePaths,
+    onlyIncludeFiles,
+  });
   const onlyLastCommits = req.onlyLastCommits === true && !filesOnlyActive;
   const includeDiffs = req.includeDiffs === true && onlyLastCommits;
-  const includeRelatedFiles =
-    req.includeRelatedFiles === true && onlyLastCommits;
+  const includeRelatedFiles = req.includeRelatedFiles === true && onlyLastCommits;
   const requestedOnlyCount = clampLastCommitsCount(req.recentCommitsCount);
 
   let onlyPaths: ReadonlySet<string> | undefined;
   let changedSet: ReadonlySet<string> | undefined;
   let relatedSet: Set<string> | undefined;
   let relatedTestMatcher: ((normalizedPath: string) => number) | undefined;
-  let onlyCommitsText = "";
+  let onlyCommitsText = '';
   let onlyCommitsCount = 0;
   let changedFilesCapped = false;
   let changedFilesForDiff: ChangedFileDiff[] = [];
-  let diffBaseOid = "";
-  let diffNewestOid = "";
+  let diffBaseOid = '';
+  let diffNewestOid = '';
   let diffIncludesRootCommit = false;
   if (onlyLastCommits) {
-    const commitsResult = await fetchOnlyLastCommits(
-      owner,
-      repo,
-      resolvedBranch,
-      githubToken,
-      requestedOnlyCount,
-    );
+    const commitsResult = await fetchOnlyLastCommits(owner, repo, resolvedBranch, githubToken, requestedOnlyCount);
     if (commitsResult.failed) {
       return buildMixErrorResponse(
         `Only Last Commits mode could not load the commit history for ${owner}/${repo}@${resolvedBranch}. Verify the branch and the worker's GitHub token permissions, then retry.`,
@@ -135,16 +101,9 @@ export async function handleMixRequest(
       );
     }
     changedSet = new Set(changedPaths);
-    relatedSet = includeRelatedFiles
-      ? new Set(expandRelatedPaths(changedPaths))
-      : new Set<string>();
-    relatedTestMatcher = includeRelatedFiles
-      ? createRelatedTestMatcher(changedPaths)
-      : undefined;
-    onlyPaths =
-      relatedSet.size > 0
-        ? new Set([...changedPaths, ...relatedSet])
-        : changedSet;
+    relatedSet = includeRelatedFiles ? new Set(expandRelatedPaths(changedPaths)) : new Set<string>();
+    relatedTestMatcher = includeRelatedFiles ? createRelatedTestMatcher(changedPaths) : undefined;
+    onlyPaths = relatedSet.size > 0 ? new Set([...changedPaths, ...relatedSet]) : changedSet;
     onlyCommitsText = commitsResult.xmlContent;
     onlyCommitsCount = commitsResult.commits.length;
     changedFilesForDiff = commitsResult.changedFiles;
@@ -153,48 +112,32 @@ export async function handleMixRequest(
     diffIncludesRootCommit = commitsResult.includesRootCommit;
   }
 
-  const tarRef = resolveTarballRef(
-    onlyLastCommits,
-    diffNewestOid,
-    resolvedBranch,
-  );
+  const tarRef = resolveTarballRef(onlyLastCommits, diffNewestOid, resolvedBranch);
   const tarUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tarball/${encodeURIComponent(tarRef)}`;
 
   const res = await fetch(tarUrl, {
     headers: {
       Authorization: `Bearer ${githubToken}`,
-      Accept: "application/vnd.github+json",
-      "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'Cloudflare-Worker-gemini-git-bridge',
     },
   });
 
   if (!res.ok) {
-    const errorBody = await res.text().catch(() => "");
+    const errorBody = await res.text().catch(() => '');
     const isAuthStatus = res.status === 401 || res.status === 403;
-    const authDiagnosis = describeTarballAuthFailure(
-      res.status,
-      errorBody,
-      owner,
-      repo,
-    );
+    const authDiagnosis = describeTarballAuthFailure(res.status, errorBody, owner, repo);
     const diagnosis =
       authDiagnosis ||
-      (res.status === 404
-        ? await describeTarballNotFound(
-            owner,
-            repo,
-            resolvedBranch,
-            githubToken,
-          )
-        : "");
-    const safeErrorBody = isAuthStatus ? "" : errorBody;
+      (res.status === 404 ? await describeTarballNotFound(owner, repo, resolvedBranch, githubToken) : '');
+    const safeErrorBody = isAuthStatus ? '' : errorBody;
     return buildMixErrorResponse(
       `GitHub tarball fetch failed with HTTP ${res.status} (${res.statusText}) for ${owner}/${repo}@${resolvedBranch}: ${safeErrorBody}${diagnosis}`,
     );
   }
 
   if (!res.body) {
-    return buildMixErrorResponse("GitHub tarball response body is empty");
+    return buildMixErrorResponse('GitHub tarball response body is empty');
   }
 
   let scan: TarScanResult;
@@ -210,7 +153,7 @@ export async function handleMixRequest(
     });
   } catch (err: any) {
     if (err instanceof TarScanError) {
-      return buildMixErrorResponse(err.message, { headOid: err.headOid || "" });
+      return buildMixErrorResponse(err.message, { headOid: err.headOid || '' });
     }
     throw err;
   }
@@ -225,33 +168,18 @@ export async function handleMixRequest(
   const fileTreeEntries = scan.fileTreeEntries;
   const files = scan.files;
   const missingIncludePaths = scan.missingIncludePaths;
-  const missingIncludeFiles = computeMissingIncludeFiles(
-    requestedIncludeFiles,
-    files,
-    scan.skippedFiles,
-  );
+  const missingIncludeFiles = computeMissingIncludeFiles(requestedIncludeFiles, files, scan.skippedFiles);
 
   // Guarantee 40-character headOid (reuse already-pinned diffNewestOid in onlyLastCommits mode before hitting GraphQL)
-  if (
-    !isFullHexOid(headOid) &&
-    onlyLastCommits &&
-    isFullHexOid(diffNewestOid)
-  ) {
+  if (!isFullHexOid(headOid) && onlyLastCommits && isFullHexOid(diffNewestOid)) {
     headOid = diffNewestOid.toLowerCase();
   }
   if (!isFullHexOid(headOid)) {
     try {
-      const branchInfo = await getBranchHeadOid(
-        owner,
-        repo,
-        resolvedBranch,
-        githubToken,
-      );
+      const branchInfo = await getBranchHeadOid(owner, repo, resolvedBranch, githubToken);
       headOid = branchInfo.headOid;
     } catch (err: any) {
-      return buildMixErrorResponse(
-        `Failed to resolve 40-character HEAD commit OID: ${err.message}`,
-      );
+      return buildMixErrorResponse(`Failed to resolve 40-character HEAD commit OID: ${err.message}`);
     }
   }
 
@@ -275,9 +203,7 @@ export async function handleMixRequest(
   }
 
   // Normal-mode inclusion guard: a scan that keeps zero includable files is never a usable mix.
-  const includableFiles = files.filter((file) =>
-    isIncludableMixFile(file.path, includeFileSet),
-  );
+  const includableFiles = files.filter((file) => isIncludableMixFile(file.path, includeFileSet));
   if (includableFiles.length === 0) {
     return buildZeroFilesErrorResponse({
       owner,
@@ -333,7 +259,7 @@ export async function handleMixRequest(
         isDefaultIgnored: isDefaultIgnoredPath,
         filesTotalChars,
       })
-    : { xml: "", fileCount: 0, truncated: false };
+    : { xml: '', fileCount: 0, truncated: false };
 
   // Partition files and build structured XML representation(s)
   let mixResult;
@@ -363,15 +289,12 @@ export async function handleMixRequest(
       enableContinuation: req.enableContinuation === true,
     });
   } catch (err: any) {
-    return buildMixErrorResponse(
-      err.message || "Failed to build chunked mix XML",
-      {
-        headOid,
-        missingIncludePaths,
-        missingIncludeFiles,
-        skippedFiles: scan.skippedFiles,
-      },
-    );
+    return buildMixErrorResponse(err.message || 'Failed to build chunked mix XML', {
+      headOid,
+      missingIncludePaths,
+      missingIncludeFiles,
+      skippedFiles: scan.skippedFiles,
+    });
   }
 
   const relatedFileCount = includeRelatedFiles
@@ -402,16 +325,16 @@ export async function handleMixRequest(
         repo: `${owner}/${repo}`,
         branch: resolvedBranch,
         expectedHeadOid: headOid,
-        path: "_context/repo-mix.xml",
+        path: '_context/repo-mix.xml',
         content: mixResult.xmlContent,
-        commitMessage: "chore(context): update repo-mix.xml snapshot",
+        commitMessage: 'chore(context): update repo-mix.xml snapshot',
         token: githubToken,
       });
       persistedCommitOid = commitRes.oid;
       headOid = commitRes.oid;
     } catch (err: any) {
       return {
-        status: "ERROR",
+        status: 'ERROR',
         headOid,
         ...baseResponse,
         errorMessage: `Failed to persist repo-mix.xml snapshot to GitHub: ${err.message}`,
@@ -420,7 +343,7 @@ export async function handleMixRequest(
   }
 
   return {
-    status: "OK",
+    status: 'OK',
     headOid,
     ...baseResponse,
     ...(persistedCommitOid ? { persistedCommitOid } : {}),

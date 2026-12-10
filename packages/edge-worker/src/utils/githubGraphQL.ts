@@ -1,18 +1,13 @@
-import { createGitHubGraphQLError, createGitHubHttpError } from "./githubError";
+import { createGitHubGraphQLError, createGitHubHttpError } from './githubError';
 
-const GITHUB_GRAPHQL_ENDPOINT = "https://api.github.com/graphql";
+const GITHUB_GRAPHQL_ENDPOINT = 'https://api.github.com/graphql';
 
 export class BranchNotFoundError extends Error {
   readonly defaultBranch?: string;
 
-  constructor(
-    owner: string,
-    repo: string,
-    branch: string,
-    defaultBranch?: string,
-  ) {
+  constructor(owner: string, repo: string, branch: string, defaultBranch?: string) {
     super(`Branch "${branch}" was not found in repository "${owner}/${repo}".`);
-    this.name = "BranchNotFoundError";
+    this.name = 'BranchNotFoundError';
     this.defaultBranch = defaultBranch || undefined;
   }
 }
@@ -26,11 +21,11 @@ export async function executeGraphQL<T = any>(
   token: string,
 ): Promise<T> {
   const res = await fetch(GITHUB_GRAPHQL_ENDPOINT, {
-    method: "POST",
+    method: 'POST',
     headers: {
-      "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
+      'User-Agent': 'Cloudflare-Worker-gemini-git-bridge',
       Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
+      'Content-Type': 'application/json',
     },
     body: JSON.stringify({ query, variables }),
   });
@@ -57,9 +52,7 @@ export async function getBranchHeadOid(
   branch: string,
   token: string,
 ): Promise<{ headOid: string; resolvedBranch: string; repositoryId?: string }> {
-  const qualifiedBranch = branch.startsWith("refs/heads/")
-    ? branch
-    : `refs/heads/${branch}`;
+  const qualifiedBranch = branch.startsWith('refs/heads/') ? branch : `refs/heads/${branch}`;
 
   const query = `
     query GetBranchHead($owner: String!, $repo: String!, $branch: String!) {
@@ -71,17 +64,11 @@ export async function getBranchHeadOid(
     }
   `;
 
-  const data = await executeGraphQL<any>(
-    query,
-    { owner, repo, branch: qualifiedBranch },
-    token,
-  );
+  const data = await executeGraphQL<any>(query, { owner, repo, branch: qualifiedBranch }, token);
   const repository = data?.repository;
 
   if (!repository) {
-    throw new Error(
-      `Repository "${owner}/${repo}" was not found or is not accessible with the provided token.`,
-    );
+    throw new Error(`Repository "${owner}/${repo}" was not found or is not accessible with the provided token.`);
   }
 
   if (repository.ref?.target?.oid) {
@@ -100,12 +87,7 @@ export async function getBranchHeadOid(
     };
   }
 
-  throw new BranchNotFoundError(
-    owner,
-    repo,
-    branch || qualifiedBranch,
-    repository.defaultBranchRef?.name,
-  );
+  throw new BranchNotFoundError(owner, repo, branch || qualifiedBranch, repository.defaultBranchRef?.name);
 }
 
 /**
@@ -119,7 +101,7 @@ export async function createBranchRef(
   token: string,
   repositoryId?: string,
 ): Promise<{ refName: string; oid: string }> {
-  const cleanBranch = branchName.replace(/^refs\/heads\//, "");
+  const cleanBranch = branchName.replace(/^refs\/heads\//, '');
   const qualifiedName = `refs/heads/${cleanBranch}`;
 
   // 1. Try GraphQL createRef mutation if repositoryId is known
@@ -130,11 +112,7 @@ export async function createBranchRef(
       }
     `;
     try {
-      const data = await executeGraphQL<any>(
-        mutation,
-        { input: { repositoryId, name: qualifiedName, oid } },
-        token,
-      );
+      const data = await executeGraphQL<any>(mutation, { input: { repositoryId, name: qualifiedName, oid } }, token);
       const ref = data?.createRef?.ref;
       if (ref?.name) return { refName: ref.name, oid: ref.target?.oid || oid };
     } catch {
@@ -145,11 +123,11 @@ export async function createBranchRef(
   // 2. REST API fallback
   const restUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs`;
   const res = await fetch(restUrl, {
-    method: "POST",
+    method: 'POST',
     headers: {
-      "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
+      'User-Agent': 'Cloudflare-Worker-gemini-git-bridge',
       Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
+      'Content-Type': 'application/json',
     },
     body: JSON.stringify({ ref: qualifiedName, sha: oid }),
   });
@@ -189,13 +167,9 @@ export async function fetchFileContent(
   `;
 
   try {
-    const data = await executeGraphQL<any>(
-      query,
-      { owner, repo, expression },
-      token,
-    );
+    const data = await executeGraphQL<any>(query, { owner, repo, expression }, token);
     const blob = data?.repository?.object;
-    if (blob && typeof blob.text === "string" && !blob.isTruncated) {
+    if (blob && typeof blob.text === 'string' && !blob.isTruncated) {
       return blob.text;
     }
   } catch {
@@ -203,20 +177,18 @@ export async function fetchFileContent(
   }
 
   // 2. REST raw contents fallback
-  const encodedPath = path.split("/").map(encodeURIComponent).join("/");
+  const encodedPath = path.split('/').map(encodeURIComponent).join('/');
   const restUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
   const res = await fetch(restUrl, {
     headers: {
-      "User-Agent": "Cloudflare-Worker-gemini-git-bridge",
+      'User-Agent': 'Cloudflare-Worker-gemini-git-bridge',
       Authorization: `Bearer ${token}`,
-      Accept: "application/vnd.github.raw+json",
+      Accept: 'application/vnd.github.raw+json',
     },
   });
 
   if (!res.ok) {
-    throw new Error(
-      `Failed to fetch file "${path}" from "${owner}/${repo}" on branch "${branch}": HTTP ${res.status}`,
-    );
+    throw new Error(`Failed to fetch file "${path}" from "${owner}/${repo}" on branch "${branch}": HTTP ${res.status}`);
   }
 
   return await res.text();

@@ -4,28 +4,23 @@
  * Kept free of Shadow-DOM dependencies so it is deterministically unit-testable in Node.
  */
 
-import type {
-  CiPrettierMode,
-  GeminiPatchPayload,
-  WorkflowRunSummary,
-} from "../types";
+import type { CiPrettierMode, GeminiPatchPayload, WorkflowRunSummary } from '../types';
 import {
   ANCHOR_CONTEXT_RULE_SELF_HEALING,
   PLACEHOLDER_BAN_EXAMPLES_EXTENDED,
-} from "../../../../shared/promptContracts";
+} from '../../../../shared/promptContracts';
 
-export const CI_CHECKS_WORKFLOW_PATH = ".github/workflows/bridge-checks.yml";
+export const CI_CHECKS_WORKFLOW_PATH = '.github/workflows/bridge-checks.yml';
 export const CI_CHECKS_POLL_INTERVAL_MS = 6_000;
 export const CI_CHECKS_INITIAL_DELAY_MS = 2_500;
 export const CI_CHECKS_MAX_POLLS = 35;
-export const CI_FAILURE_PROMPT_HEADER_PREFIX =
-  "#solve CI Workflow Failure Repair Prompt";
+export const CI_FAILURE_PROMPT_HEADER_PREFIX = '#solve CI Workflow Failure Repair Prompt';
 
-export type CiCheckMonitorPhase = "idle" | "running" | "passed" | "failed";
+export type CiCheckMonitorPhase = 'idle' | 'running' | 'passed' | 'failed';
 
 export interface CiCheckEvaluationInput {
   run: WorkflowRunSummary | null;
-  actionsAccess?: "ok" | "public_fallback" | "unavailable";
+  actionsAccess?: 'ok' | 'public_fallback' | 'unavailable';
   errorMessage?: string;
   branch: string;
   baselineBranchHeadOid?: string;
@@ -39,7 +34,7 @@ export interface CiCheckEvaluationInput {
 export interface CiCheckEvaluationResult {
   phase: CiCheckMonitorPhase;
   badgeText: string;
-  badgeTone: "idle" | "info" | "success" | "warn" | "error";
+  badgeTone: 'idle' | 'info' | 'success' | 'warn' | 'error';
   summaryMessage: string;
   headMoved: boolean;
   newBranchHeadOid?: string;
@@ -50,16 +45,10 @@ export interface CiCheckEvaluationResult {
 const FULL_SHA_REGEX = /^[0-9a-f]{40}$/i;
 
 function isFailureConclusion(conclusion: string | null | undefined): boolean {
-  return (
-    conclusion === "failure" ||
-    conclusion === "timed_out" ||
-    conclusion === "cancelled"
-  );
+  return conclusion === 'failure' || conclusion === 'timed_out' || conclusion === 'cancelled';
 }
 
-export function evaluateCiCheckRun(
-  input: CiCheckEvaluationInput,
-): CiCheckEvaluationResult {
+export function evaluateCiCheckRun(input: CiCheckEvaluationInput): CiCheckEvaluationResult {
   const {
     run,
     actionsAccess,
@@ -73,8 +62,8 @@ export function evaluateCiCheckRun(
     prettierMode,
   } = input;
 
-  const baseOid = (baselineBranchHeadOid || "").trim();
-  const latestOid = (latestBranchHeadOid || "").trim();
+  const baseOid = (baselineBranchHeadOid || '').trim();
+  const latestOid = (latestBranchHeadOid || '').trim();
   const headMoved = Boolean(
     FULL_SHA_REGEX.test(latestOid) &&
       baseOid &&
@@ -82,17 +71,17 @@ export function evaluateCiCheckRun(
       latestOid.toLowerCase() !== baseOid.toLowerCase(),
   );
 
-  const completed = run?.status === "completed";
-  const succeeded = completed && run?.conclusion === "success";
+  const completed = run?.status === 'completed';
+  const succeeded = completed && run?.conclusion === 'success';
   const failed = completed && isFailureConclusion(run?.conclusion);
   const running = Boolean(run && !completed);
-  const stepName = (failedStepName || run?.failedStepName || "").trim();
+  const stepName = (failedStepName || run?.failedStepName || '').trim();
 
-  if (actionsAccess === "unavailable" && errorMessage) {
+  if (actionsAccess === 'unavailable' && errorMessage) {
     return {
-      phase: "idle",
-      badgeText: "CI: n/a",
-      badgeTone: "warn",
+      phase: 'idle',
+      badgeText: 'CI: n/a',
+      badgeTone: 'warn',
       summaryMessage: errorMessage,
       headMoved: false,
       shouldStopPolling: true,
@@ -101,12 +90,12 @@ export function evaluateCiCheckRun(
   }
 
   if (failed) {
-    const stepSuffix = stepName ? ` at "${stepName}"` : "";
-    const shaSuffix = run?.headSha ? ` (@${run.headSha.slice(0, 7)})` : "";
+    const stepSuffix = stepName ? ` at "${stepName}"` : '';
+    const shaSuffix = run?.headSha ? ` (@${run.headSha.slice(0, 7)})` : '';
     return {
-      phase: "failed",
-      badgeText: `CI: ${run?.conclusion || "failed"}`,
-      badgeTone: "error",
+      phase: 'failed',
+      badgeText: `CI: ${run?.conclusion || 'failed'}`,
+      badgeTone: 'error',
       summaryMessage: `❌ Checks failed on ${branch}${shaSuffix}${stepSuffix}. Click "🔧 Send CI Failure to Chat" to repair.`,
       headMoved,
       ...(headMoved ? { newBranchHeadOid: latestOid } : {}),
@@ -116,12 +105,12 @@ export function evaluateCiCheckRun(
   }
 
   if (running) {
-    const statusLabel = run?.status === "queued" ? "CI: queued" : "CI: running";
-    const shaSuffix = run?.headSha ? ` (@${run.headSha.slice(0, 7)})` : "";
+    const statusLabel = run?.status === 'queued' ? 'CI: queued' : 'CI: running';
+    const shaSuffix = run?.headSha ? ` (@${run.headSha.slice(0, 7)})` : '';
     return {
-      phase: "running",
+      phase: 'running',
       badgeText: statusLabel,
-      badgeTone: "info",
+      badgeTone: 'info',
       summaryMessage: `⏳ Running GitHub Actions checks on ${branch}${shaSuffix}…`,
       headMoved: false,
       shouldStopPolling: false,
@@ -130,18 +119,18 @@ export function evaluateCiCheckRun(
   }
 
   if (succeeded) {
-    const shortSha = (latestOid || run?.headSha || "").slice(0, 7);
-    const shaLabel = shortSha ? ` (@${shortSha})` : "";
+    const shortSha = (latestOid || run?.headSha || '').slice(0, 7);
+    const shaLabel = shortSha ? ` (@${shortSha})` : '';
     const formattedSuffix =
-      headMoved && prettierMode === "write"
+      headMoved && prettierMode === 'write'
         ? ` · ✨ Prettier formatted branch (HEAD synced to @${latestOid.slice(0, 7)})`
         : headMoved
           ? ` · 🔄 Branch HEAD synced to @${latestOid.slice(0, 7)}`
-          : "";
+          : '';
     return {
-      phase: "passed",
-      badgeText: "CI: passed ✓",
-      badgeTone: "success",
+      phase: 'passed',
+      badgeText: 'CI: passed ✓',
+      badgeTone: 'success',
       summaryMessage: `✅ GitHub Actions checks passed on ${branch}${shaLabel}${formattedSuffix}.`,
       headMoved,
       ...(headMoved ? { newBranchHeadOid: latestOid } : {}),
@@ -152,9 +141,9 @@ export function evaluateCiCheckRun(
 
   if (polling) {
     return {
-      phase: "running",
-      badgeText: "CI: waiting",
-      badgeTone: "info",
+      phase: 'running',
+      badgeText: 'CI: waiting',
+      badgeTone: 'info',
       summaryMessage: `⏳ Waiting for GitHub Actions run to start on ${branch}…`,
       headMoved: false,
       shouldStopPolling: false,
@@ -163,10 +152,10 @@ export function evaluateCiCheckRun(
   }
 
   return {
-    phase: "idle",
-    badgeText: "CI: idle",
-    badgeTone: "idle",
-    summaryMessage: "Select checks (check / test / prettier) and click ▶️ Run.",
+    phase: 'idle',
+    badgeText: 'CI: idle',
+    badgeTone: 'idle',
+    summaryMessage: 'Select checks (check / test / prettier) and click ▶️ Run.',
     headMoved: false,
     shouldStopPolling: true,
     canInjectRepair: false,
@@ -185,15 +174,13 @@ export interface CiFailureRepairPromptInput {
 /**
  * Builds a manual-only #solve repair prompt from a failed GitHub Actions check run.
  */
-export function buildCiFailureRepairPrompt(
-  input: CiFailureRepairPromptInput,
-): string {
-  const repo = (input.repo || "").trim() || "(unknown-repo)";
-  const branch = (input.branch || "").trim() || "main";
-  const headSha = (input.headSha || "").trim() || "(latest)";
-  const stepName = (input.failedStepName || "").trim() || "Quality Checks";
-  const logExcerpt = (input.failureLogExcerpt || "").trim();
-  const runUrlLine = input.runUrl ? `\nWorkflow Run URL: ${input.runUrl}` : "";
+export function buildCiFailureRepairPrompt(input: CiFailureRepairPromptInput): string {
+  const repo = (input.repo || '').trim() || '(unknown-repo)';
+  const branch = (input.branch || '').trim() || 'main';
+  const headSha = (input.headSha || '').trim() || '(latest)';
+  const stepName = (input.failedStepName || '').trim() || 'Quality Checks';
+  const logExcerpt = (input.failureLogExcerpt || '').trim();
+  const runUrlLine = input.runUrl ? `\nWorkflow Run URL: ${input.runUrl}` : '';
 
   const logSection = logExcerpt
     ? `\nGitHub Actions Failure Log Excerpt ("${stepName}"):\n\`\`\`text\n${logExcerpt}\n\`\`\`\n`
@@ -294,6 +281,34 @@ jobs:
             }
           '
 
+      - name: Run Prettier (Write)
+        if: \${{ inputs.prettier_mode == 'write' }}
+        run: |
+          IGNORE_ARGS=()
+          if [ ! -f .prettierignore ]; then
+            cat <<'EOF' > /tmp/.bridge-prettierignore
+          node_modules/
+          dist/
+          packages/*/dist/
+          build/
+          .wrangler/
+          .github/workflows/
+          coverage/
+          package-lock.json
+          *.min.*
+          *.jsonc
+          *.md
+          gemini-bridge.user.js
+          EOF
+            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
+          fi
+          if [ -x ./node_modules/.bin/prettier ]; then
+            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
+          else
+            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
+          fi
+          git checkout -- .github/workflows/ 2>/dev/null || true
+
       - name: Run Check / Typecheck
         if: \${{ inputs.run_check != false && inputs.run_check != 'false' }}
         run: |
@@ -336,6 +351,8 @@ jobs:
           coverage/
           package-lock.json
           *.min.*
+          *.jsonc
+          *.md
           gemini-bridge.user.js
           EOF
             IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
@@ -346,32 +363,11 @@ jobs:
             npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --check . '!.github/workflows/**'
           fi
 
-      - name: Run Prettier (Write & Commit)
+      - name: Commit & Push Prettier Changes
         if: \${{ inputs.prettier_mode == 'write' }}
         env:
           TARGET_BRANCH: \${{ github.ref_name }}
         run: |
-          IGNORE_ARGS=()
-          if [ ! -f .prettierignore ]; then
-            cat <<'EOF' > /tmp/.bridge-prettierignore
-          node_modules/
-          dist/
-          packages/*/dist/
-          build/
-          .wrangler/
-          .github/workflows/
-          coverage/
-          package-lock.json
-          *.min.*
-          gemini-bridge.user.js
-          EOF
-            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
-          fi
-          if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
-          else
-            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
-          fi
           git checkout -- .github/workflows/ 2>/dev/null || true
           if ! git diff --quiet; then
             git config user.name "github-actions[bot]"
@@ -389,11 +385,11 @@ jobs:
  */
 export function buildBridgeChecksWorkflowPatchPayload(): GeminiPatchPayload {
   return {
-    commitMessage: "ci: add configurable bridge-checks GitHub Actions workflow",
+    commitMessage: 'ci: add configurable bridge-checks GitHub Actions workflow',
     patches: [
       {
         path: CI_CHECKS_WORKFLOW_PATH,
-        action: "create",
+        action: 'create',
         fullContent: BRIDGE_CHECKS_WORKFLOW_YAML,
       },
     ],

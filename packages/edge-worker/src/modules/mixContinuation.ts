@@ -1,19 +1,16 @@
-import { PLATFORM_MIX_LIMITS, type MixPart } from "../types";
+import { PLATFORM_MIX_LIMITS, type MixPart } from '../types';
 import {
   buildPartXml,
   CONTINUATION_MIX_INSTRUCTIONS,
   fitPartXml,
   formatFileXml,
   type PackableMixFile,
-} from "./mixSerializer";
-import { selectFilesWithinPartLimit } from "./mixSelection";
+} from './mixSerializer';
+import { selectFilesWithinPartLimit } from './mixSelection';
 
-export const MAX_CONTINUATION_PARTS =
-  PLATFORM_MIX_LIMITS.gemini.maxContinuationParts;
+export const MAX_CONTINUATION_PARTS = PLATFORM_MIX_LIMITS.gemini.maxContinuationParts;
 
-export interface BuildContinuationPartsParams<
-  T extends PackableMixFile = PackableMixFile,
-> {
+export interface BuildContinuationPartsParams<T extends PackableMixFile = PackableMixFile> {
   owner: string;
   repo: string;
   branch: string;
@@ -56,15 +53,7 @@ function packContinuationBuckets<T extends PackableMixFile>(params: {
     };
   }
 
-  const {
-    owner,
-    repo,
-    branch,
-    headOid,
-    basePartCount,
-    maxContinuationParts,
-    partBudget,
-  } = params;
+  const { owner, repo, branch, headOid, basePartCount, maxContinuationParts, partBudget } = params;
   const grandMaxParts = basePartCount + maxContinuationParts;
 
   const contBaseCache = new Map<number, number>();
@@ -79,7 +68,7 @@ function packContinuationBuckets<T extends PackableMixFile>(params: {
       partNum,
       totalParts: grandMaxParts,
       instructionsText: CONTINUATION_MIX_INSTRUCTIONS(partNum, grandMaxParts),
-      treeText: "",
+      treeText: '',
       fileXmlList: [],
     });
     const len = xml.length;
@@ -87,21 +76,15 @@ function packContinuationBuckets<T extends PackableMixFile>(params: {
     return len;
   }
 
-  function candidateBucketSize(
-    bucketIndex: number,
-    current: ContinuationBucketState<T>,
-    addedFile?: T,
-  ): number {
+  function candidateBucketSize(bucketIndex: number, current: ContinuationBucketState<T>, addedFile?: T): number {
     const newCount = current.entries.length + (addedFile ? 1 : 0);
-    const newFilesXmlChars =
-      current.filesXmlChars + (addedFile ? addedFile.fileXml.length : 0);
+    const newFilesXmlChars = current.filesXmlChars + (addedFile ? addedFile.fileXml.length : 0);
     const partNum = basePartCount + bucketIndex + 1;
     return getContBaseLen(partNum) + newFilesXmlChars + newCount;
   }
 
   const packList = [...params.files].sort(
-    (a, b) =>
-      b.fileXml.length - a.fileXml.length || a.path.localeCompare(b.path),
+    (a, b) => b.fileXml.length - a.fileXml.length || a.path.localeCompare(b.path),
   );
 
   const buckets: ContinuationBucketState<T>[] = [];
@@ -146,9 +129,9 @@ function packContinuationBuckets<T extends PackableMixFile>(params: {
   };
 }
 
-export function buildContinuationParts<
-  T extends PackableMixFile = PackableMixFile,
->(params: BuildContinuationPartsParams<T>): BuildContinuationPartsResult {
+export function buildContinuationParts<T extends PackableMixFile = PackableMixFile>(
+  params: BuildContinuationPartsParams<T>,
+): BuildContinuationPartsResult {
   const {
     owner,
     repo,
@@ -162,10 +145,7 @@ export function buildContinuationParts<
     hardLimit,
     escalateChars,
   } = params;
-  const maxContParts = Math.max(
-    0,
-    Math.floor(params.maxContinuationParts ?? MAX_CONTINUATION_PARTS),
-  );
+  const maxContParts = Math.max(0, Math.floor(params.maxContinuationParts ?? MAX_CONTINUATION_PARTS));
 
   if (!omittedEntries || omittedEntries.length === 0 || maxContParts <= 0) {
     return { continuationParts: [], coveredFilesCount: 0, coveredPaths: [] };
@@ -193,10 +173,7 @@ export function buildContinuationParts<
   const initialPack = partitionContinuation(maxPackBudget, entries);
   let keptFiles = entries;
 
-  if (
-    !initialPack.allWithinBudget ||
-    initialPack.buckets.length > maxContParts
-  ) {
+  if (!initialPack.allWithinBudget || initialPack.buckets.length > maxContParts) {
     const selection = selectFilesWithinPartLimit(
       entries,
       (subset) => {
@@ -212,15 +189,11 @@ export function buildContinuationParts<
     return { continuationParts: [], coveredFilesCount: 0, coveredPaths: [] };
   }
 
-  const candidateEscalate =
-    escalateChars ?? PLATFORM_MIX_LIMITS.gemini.escalateChars;
+  const candidateEscalate = escalateChars ?? PLATFORM_MIX_LIMITS.gemini.escalateChars;
   const budgetLadder = canEscalateBudget
     ? [
         effectiveMaxChars,
-        ...(candidateEscalate > effectiveMaxChars &&
-        candidateEscalate < hardLimit
-          ? [candidateEscalate]
-          : []),
+        ...(candidateEscalate > effectiveMaxChars && candidateEscalate < hardLimit ? [candidateEscalate] : []),
         hardLimit,
       ]
     : [effectiveMaxChars];
@@ -252,10 +225,7 @@ export function buildContinuationParts<
   for (let i = 0; i < chunkBuckets.length; i++) {
     const bucket = chunkBuckets[i];
     const partIndex = basePartCount + i + 1;
-    const partInstructions = CONTINUATION_MIX_INSTRUCTIONS(
-      partIndex,
-      totalParts,
-    );
+    const partInstructions = CONTINUATION_MIX_INSTRUCTIONS(partIndex, totalParts);
 
     const fitted = fitPartXml({
       owner,
@@ -265,7 +235,7 @@ export function buildContinuationParts<
       partNum: partIndex,
       totalParts,
       instructionsText: partInstructions,
-      treeText: "",
+      treeText: '',
       fileEntries: bucket,
       hardLimit,
     });

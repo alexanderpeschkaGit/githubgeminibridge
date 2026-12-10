@@ -1,7 +1,7 @@
-import type { ClientPlatform } from "./platformLimits";
+import type { ClientPlatform } from './platformLimits';
 
-export type { ClientPlatform, PlatformMixLimits } from "./platformLimits";
-export { PLATFORM_MIX_LIMITS, getPlatformMixLimits } from "./platformLimits";
+export type { ClientPlatform, PlatformMixLimits } from './platformLimits';
+export { PLATFORM_MIX_LIMITS, getPlatformMixLimits } from './platformLimits';
 
 // ==========================================
 // 1. WORKER ENVIRONMENT & AUTH (V2 + V1 Compatible)
@@ -30,7 +30,7 @@ export interface MixPart {
   };
 }
 
-export type MixOmissionReason = "file_over_hard_limit" | "part_limit_exceeded";
+export type MixOmissionReason = 'file_over_hard_limit' | 'part_limit_exceeded';
 
 export interface MixOmittedFile {
   path: string;
@@ -38,7 +38,7 @@ export interface MixOmittedFile {
   chars?: number;
 }
 
-export type MixTruncationReason = MixOmissionReason | "mixed";
+export type MixTruncationReason = MixOmissionReason | 'mixed';
 
 export interface MixTruncation {
   reason: MixTruncationReason;
@@ -80,13 +80,13 @@ export interface MixRequest {
 // Tarball-level skips only; chunker omissions are reported via MixOmittedFile in MixTruncation.
 export interface SkippedFile {
   path: string;
-  reason: "too_large" | "stream_cap";
+  reason: 'too_large' | 'stream_cap';
   bytes?: number;
   chars?: number;
 }
 
 export interface MixResponse {
-  status: "OK" | "ERROR";
+  status: 'OK' | 'ERROR';
   headOid: string; // Voller 40-stelliger Commit-SHA als Basis für Folgebefehle
   xmlContent: string; // Strukturierter XML-Kontext (Part 1 oder Gesamtmix für Abwärtskompatibilität)
   parts?: MixPart[]; // Aufgeteilte Parts für Multi-File Ingestion bei großen Repos
@@ -124,7 +124,7 @@ export interface PatchBlock {
 
 export interface FilePatchOperation {
   path: string;
-  action: "modify" | "create" | "delete";
+  action: 'modify' | 'create' | 'delete';
   blocks?: PatchBlock[]; // Pflicht bei action === "modify"
   fullContent?: string; // Pflicht bei action === "create" (optional bei "modify")
 }
@@ -152,7 +152,7 @@ export interface WorkerPatchRequest {
 
 export interface LinterError {
   file: string;
-  stage: "SEARCH_REPLACE" | "OXC_SYNTAX" | "CUSTOM_RULE";
+  stage: 'SEARCH_REPLACE' | 'OXC_SYNTAX' | 'CUSTOM_RULE';
   line?: number;
   column?: number;
   message: string;
@@ -171,18 +171,18 @@ export interface PatchFileContext {
   totalLines: number;
   lineStart?: number;
   lineEnd?: number;
-  source?: "live" | "post_patch";
+  source?: 'live' | 'post_patch';
 }
 
 export interface WorkerPatchResponse {
   status:
-    | "COMMITTED"
-    | "VALIDATED"
-    | "PREFLIGHT_FAILED"
-    | "GIT_CONFLICT"
-    | "NO_CHANGES_NEEDED"
-    | "ERROR"
-    | "LOCAL_HEAD_MISMATCH";
+    | 'COMMITTED'
+    | 'VALIDATED'
+    | 'PREFLIGHT_FAILED'
+    | 'GIT_CONFLICT'
+    | 'NO_CHANGES_NEEDED'
+    | 'ERROR'
+    | 'LOCAL_HEAD_MISMATCH';
   newHeadOid?: string; // Effektiver Branch-HEAD nach Commit/No-op; Fehler-OIDs dienen nur Diagnose
   commitUrl?: string;
   errors?: LinterError[]; // Aggregierte Fehlerliste für Auto-Retry in Gemini
@@ -206,19 +206,19 @@ export interface WorkerPatchResponse {
 }
 
 export type GitHubErrorCode =
-  | "GIT_CONFLICT"
-  | "BRANCH_PROTECTED"
-  | "REPO_NOT_FOUND"
-  | "BRANCH_NOT_FOUND"
-  | "AUTH_FORBIDDEN"
-  | "RATE_LIMITED"
-  | "VALIDATION_FAILED"
-  | "UPSTREAM_ERROR";
+  | 'GIT_CONFLICT'
+  | 'BRANCH_PROTECTED'
+  | 'REPO_NOT_FOUND'
+  | 'BRANCH_NOT_FOUND'
+  | 'AUTH_FORBIDDEN'
+  | 'RATE_LIMITED'
+  | 'VALIDATION_FAILED'
+  | 'UPSTREAM_ERROR';
 
 // ==========================================
 // 3b. BRANCH MERGER (/api/merge)
 // ==========================================
-export type MergeBumpKind = "auto" | "patch" | "minor" | "major" | "none";
+export type MergeBumpKind = 'auto' | 'patch' | 'minor' | 'major' | 'none';
 
 export interface WorkerMergeRequest {
   repo: string;
@@ -232,14 +232,14 @@ export interface WorkerMergeRequest {
 
 export interface WorkerMergeResponse {
   status:
-    | "MERGED"
-    | "VALIDATED"
-    | "PREFLIGHT_FAILED"
-    | "GIT_CONFLICT"
-    | "MERGE_PENDING"
-    | "NO_CHANGES_NEEDED"
-    | "ERROR";
-  mergeMethod?: "pr_squash" | "direct_squash";
+    | 'MERGED'
+    | 'VALIDATED'
+    | 'PREFLIGHT_FAILED'
+    | 'GIT_CONFLICT'
+    | 'MERGE_PENDING'
+    | 'NO_CHANGES_NEEDED'
+    | 'ERROR';
+  mergeMethod?: 'pr_squash' | 'direct_squash';
   mergeCommitOid?: string;
   pullRequestNumber?: number;
   pullRequestUrl?: string;
@@ -276,9 +276,9 @@ export interface WorkflowRunSummary {
 }
 
 export interface WorkerReleaseStatusResponse {
-  status: "OK" | "ERROR";
+  status: 'OK' | 'ERROR';
   workerVersion: string;
-  actionsAccess?: "ok" | "public_fallback" | "unavailable";
+  actionsAccess?: 'ok' | 'public_fallback' | 'unavailable';
   run?: WorkflowRunSummary | null;
   publishedScriptVersion?: string;
   publishedScriptCommitSha?: string;
@@ -288,7 +288,7 @@ export interface WorkerReleaseStatusResponse {
 // ==========================================
 // 3e. CONFIGURABLE CI CHECKS (/api/ci-checks)
 // ==========================================
-export type CiPrettierMode = "off" | "check" | "write";
+export type CiPrettierMode = 'off' | 'check' | 'write';
 
 export interface CiCheckSelection {
   runCheck: boolean;
@@ -297,7 +297,7 @@ export interface CiCheckSelection {
 }
 
 export interface WorkerCiChecksRequest {
-  action: "status" | "dispatch";
+  action: 'status' | 'dispatch';
   repo: string;
   branch?: string; // Default: 'main'
   workflowFile?: string; // Default: 'bridge-checks.yml' (or 'auto' on status)
@@ -309,8 +309,8 @@ export interface WorkerCiChecksRequest {
 }
 
 export interface WorkerCiChecksResponse {
-  status: "OK" | "DISPATCHED" | "ERROR";
-  actionsAccess?: "ok" | "public_fallback" | "unavailable";
+  status: 'OK' | 'DISPATCHED' | 'ERROR';
+  actionsAccess?: 'ok' | 'public_fallback' | 'unavailable';
   dispatched?: boolean;
   baselineRunId?: number;
   dispatchedAt?: string;
@@ -326,8 +326,8 @@ export interface WorkerCiChecksResponse {
 // ==========================================
 // 3c. APPLY HISTORY UNDO / REDO (/api/history)
 // ==========================================
-export type WorkerHistoryDirection = "undo" | "redo";
-export type WorkerHistoryMode = "ref_move" | "revert_commit";
+export type WorkerHistoryDirection = 'undo' | 'redo';
+export type WorkerHistoryMode = 'ref_move' | 'revert_commit';
 
 export interface WorkerHistoryRequest {
   repo: string;
@@ -339,7 +339,7 @@ export interface WorkerHistoryRequest {
 }
 
 export interface WorkerHistoryResponse {
-  status: "UPDATED" | "GIT_CONFLICT" | "NO_CHANGES_NEEDED" | "ERROR";
+  status: 'UPDATED' | 'GIT_CONFLICT' | 'NO_CHANGES_NEEDED' | 'ERROR';
   mode?: WorkerHistoryMode;
   branch?: string;
   previousHeadOid?: string;
@@ -393,4 +393,4 @@ export interface GitHubCommitResult {
 // ==========================================
 // 5. HYBRID ROUTING & WEBHOOK (Stage 5)
 // ==========================================
-export * from "./hybridTypes";
+export * from './hybridTypes';

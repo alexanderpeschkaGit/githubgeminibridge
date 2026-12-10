@@ -1,5 +1,5 @@
-import type { MixOmittedFile, MixTruncation } from "../types";
-import { hasRepoPathIgnoreCase } from "../../../../shared/repoPaths";
+import type { MixOmittedFile, MixTruncation } from '../types';
+import { hasRepoPathIgnoreCase } from '../../../../shared/repoPaths';
 
 export interface OmissionFile {
   path: string;
@@ -14,59 +14,52 @@ export interface OmissionSelection<T extends OmissionFile> {
 }
 
 const ROOT_CONFIG_FILES = new Set([
-  "package.json",
-  "tsconfig.json",
-  "wrangler.toml",
-  "wrangler.jsonc",
-  "pnpm-workspace.yaml",
-  "turbo.json",
-  "agents.md",
-  "AGENTS.md",
-  "GEMINI.md",
-  ".repomixignore.cf",
-  ".repomixignore",
+  'package.json',
+  'tsconfig.json',
+  'wrangler.toml',
+  'wrangler.jsonc',
+  'pnpm-workspace.yaml',
+  'turbo.json',
+  'agents.md',
+  'AGENTS.md',
+  'GEMINI.md',
+  '.repomixignore.cf',
+  '.repomixignore',
 ]);
 
 const ENTRYPOINT_PATTERN = /^(index|main|worker|app)\.(ts|tsx|js|jsx|mjs)$/;
 
 /** Sorts and caps the master file tree to the character budget. */
 export function capFileTree(entries: string[], maxChars: number): string {
-  let tree = [...entries].sort().join("\n");
+  let tree = [...entries].sort().join('\n');
   if (tree.length > maxChars) {
     const truncated = tree.slice(0, maxChars);
-    const lastNewline = truncated.lastIndexOf("\n");
+    const lastNewline = truncated.lastIndexOf('\n');
     tree =
       (lastNewline !== -1 ? truncated.slice(0, lastNewline) : truncated) +
-      "\n... [file_tree truncated to preserve character budget]";
+      '\n... [file_tree truncated to preserve character budget]';
   }
   return tree;
 }
 
-function priorityTier(
-  filePath: string,
-  priorityPaths?: ReadonlySet<string>,
-): number {
+function priorityTier(filePath: string, priorityPaths?: ReadonlySet<string>): number {
   if (hasRepoPathIgnoreCase(priorityPaths, filePath)) return -1;
-  const segments = filePath.split("/");
-  const baseName = segments[segments.length - 1] ?? "";
+  const segments = filePath.split('/');
+  const baseName = segments[segments.length - 1] ?? '';
   if (segments.length === 1 && ROOT_CONFIG_FILES.has(baseName)) return 0;
   if (
     ENTRYPOINT_PATTERN.test(baseName) &&
     (segments.length === 1 ||
-      filePath.startsWith("src/") ||
-      filePath.startsWith("shared/") ||
-      filePath.startsWith("packages/"))
+      filePath.startsWith('src/') ||
+      filePath.startsWith('shared/') ||
+      filePath.startsWith('packages/'))
   ) {
     return 1;
   }
-  if (
-    filePath.startsWith("src/") ||
-    filePath.startsWith("shared/") ||
-    filePath.startsWith("packages/")
-  ) {
+  if (filePath.startsWith('src/') || filePath.startsWith('shared/') || filePath.startsWith('packages/')) {
     return 2;
   }
-  if (filePath.startsWith(".agents/") || filePath.startsWith("scripts/")) {
+  if (filePath.startsWith('.agents/') || filePath.startsWith('scripts/')) {
     return 3;
   }
   return 4;
@@ -76,14 +69,10 @@ function priorityTier(
  * Deterministic omission order: high-value paths are kept first, and within a tier
  * smaller serialized files are preferred so more files survive a tight budget.
  */
-export function rankFilesForOmission<T extends OmissionFile>(
-  files: T[],
-  priorityPaths?: ReadonlySet<string>,
-): T[] {
+export function rankFilesForOmission<T extends OmissionFile>(files: T[], priorityPaths?: ReadonlySet<string>): T[] {
   return [...files].sort(
     (a, b) =>
-      priorityTier(a.path, priorityPaths) -
-        priorityTier(b.path, priorityPaths) ||
+      priorityTier(a.path, priorityPaths) - priorityTier(b.path, priorityPaths) ||
       a.fileXml.length - b.fileXml.length ||
       a.path.localeCompare(b.path),
   );
@@ -127,10 +116,7 @@ export function selectFilesWithinPartLimit<T extends OmissionFile>(
   let smallestFailedChars = Infinity;
 
   for (const cand of ranked.slice(kept.length)) {
-    if (
-      cand.fileXml.length < smallestFailedChars &&
-      countParts([...kept, cand]) <= maxParts
-    ) {
+    if (cand.fileXml.length < smallestFailedChars && countParts([...kept, cand]) <= maxParts) {
       kept.push(cand);
     } else {
       if (cand.fileXml.length < smallestFailedChars) {
@@ -138,7 +124,7 @@ export function selectFilesWithinPartLimit<T extends OmissionFile>(
       }
       omitted.push({
         path: cand.path,
-        reason: "part_limit_exceeded",
+        reason: 'part_limit_exceeded',
         chars: cand.content.length,
       });
     }
@@ -148,22 +134,17 @@ export function selectFilesWithinPartLimit<T extends OmissionFile>(
 }
 
 /** Builds the Part-1 manifest of omitted paths, capped to a fixed character budget. */
-export function buildOmittedManifest(
-  omitted: MixOmittedFile[],
-  maxChars = 8_000,
-): string {
-  if (omitted.length === 0) return "";
+export function buildOmittedManifest(omitted: MixOmittedFile[], maxChars = 8_000): string {
+  if (omitted.length === 0) return '';
   const sorted = [...omitted].sort((a, b) => a.path.localeCompare(b.path));
   const header = `<omitted_files count="${sorted.length}">`;
-  const footer = "</omitted_files>";
-  const marker =
-    "... [omitted file list truncated to preserve character budget]";
-  let body = "";
+  const footer = '</omitted_files>';
+  const marker = '... [omitted file list truncated to preserve character budget]';
+  let body = '';
 
   for (const entry of sorted) {
     const line = `${entry.path}\n`;
-    const projected =
-      header.length + 1 + body.length + line.length + footer.length + 1;
+    const projected = header.length + 1 + body.length + line.length + footer.length + 1;
     if (projected + marker.length + 2 > maxChars) {
       body += `${marker}\n`;
       break;
@@ -191,33 +172,29 @@ export function buildTruncationNotice(summary: TruncationSummary): string {
   const rawSample = summary.omittedFiles
     .slice(0, 5)
     .map((entry) => entry.path)
-    .join(", ");
-  const sample =
-    rawSample.length > 480 ? `${rawSample.slice(0, 477)}...` : rawSample;
-  const suffix =
-    rawSample.length <= 480 && summary.omittedFiles.length > 5 ? " ..." : "";
-  const reasons = [
-    ...new Set(summary.omittedFiles.map((entry) => entry.reason)),
-  ].join(", ");
+    .join(', ');
+  const sample = rawSample.length > 480 ? `${rawSample.slice(0, 477)}...` : rawSample;
+  const suffix = rawSample.length <= 480 && summary.omittedFiles.length > 5 ? ' ...' : '';
+  const reasons = [...new Set(summary.omittedFiles.map((entry) => entry.reason))].join(', ');
   const firstCont = summary.firstContinuationPart ?? 11;
   const lastCont = firstCont + (summary.continuationPartsCount ?? 0) - 1;
-  const platformLabel = summary.platformLabel || "Gemini";
+  const platformLabel = summary.platformLabel || 'Gemini';
   const continuationNotice =
     summary.continuationFilesCount && summary.continuationFilesCount > 0
       ? `${summary.continuationFilesCount} omitted file(s) are pre-packed into ${summary.continuationPartsCount ?? 0} continuation part(s) (Parts ${firstCont}-${lastCont}) for follow-up prompt attachment.`
-      : "";
+      : '';
   return [
-    "<truncation_notice>",
+    '<truncation_notice>',
     `RepoMix is TRUNCATED to fit ${platformLabel}'s ${summary.availableParts}-file attachment limit.`,
     `Included: ${summary.includedFiles} of ${summary.totalFiles} files. Omitted: ${summary.omittedFiles.length} file(s) (${reasons}).`,
     `The complete file set would need at least ${summary.requiredParts} parts; available: ${summary.availableParts}.`,
-    sample ? `Sample omitted paths: ${sample}${suffix}` : "",
-    "Do not emit patches for omitted paths. Ask the user to narrow includePaths or update .repomixignore.cf.",
+    sample ? `Sample omitted paths: ${sample}${suffix}` : '',
+    'Do not emit patches for omitted paths. Ask the user to narrow includePaths or update .repomixignore.cf.',
     continuationNotice,
-    "</truncation_notice>",
+    '</truncation_notice>',
   ]
     .filter((line) => line.length > 0)
-    .join("\n");
+    .join('\n');
 }
 
 export interface BuildMixTruncationParams {
@@ -231,9 +208,7 @@ export interface BuildMixTruncationParams {
   continuationFilesCount?: number;
 }
 
-export function buildMixTruncation(
-  params: BuildMixTruncationParams,
-): MixTruncation | undefined {
+export function buildMixTruncation(params: BuildMixTruncationParams): MixTruncation | undefined {
   const {
     omitted,
     requiredParts,
@@ -246,18 +221,10 @@ export function buildMixTruncation(
   } = params;
   if (omitted.length === 0) return undefined;
 
-  const hasPartLimit = omitted.some(
-    (entry) => entry.reason === "part_limit_exceeded",
-  );
-  const hasHardLimit = omitted.some(
-    (entry) => entry.reason === "file_over_hard_limit",
-  );
-  const truncationReason: MixTruncation["reason"] =
-    hasPartLimit && hasHardLimit
-      ? "mixed"
-      : hasPartLimit
-        ? "part_limit_exceeded"
-        : "file_over_hard_limit";
+  const hasPartLimit = omitted.some((entry) => entry.reason === 'part_limit_exceeded');
+  const hasHardLimit = omitted.some((entry) => entry.reason === 'file_over_hard_limit');
+  const truncationReason: MixTruncation['reason'] =
+    hasPartLimit && hasHardLimit ? 'mixed' : hasPartLimit ? 'part_limit_exceeded' : 'file_over_hard_limit';
 
   return {
     reason: truncationReason,
@@ -271,10 +238,7 @@ export function buildMixTruncation(
       ? {
           continuationPartsCount,
           continuationFilesCount,
-          unrecoverableFilesCount: Math.max(
-            0,
-            omitted.length - continuationFilesCount,
-          ),
+          unrecoverableFilesCount: Math.max(0, omitted.length - continuationFilesCount),
         }
       : {}),
   };

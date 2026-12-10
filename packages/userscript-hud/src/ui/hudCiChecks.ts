@@ -11,17 +11,12 @@
  * Built strictly with safe DOM APIs (zero innerHTML) for Trusted-Types compliance.
  */
 
-import type {
-  GeminiPatchPayload,
-  HudConfig,
-  HudState,
-  WorkflowRunSummary,
-} from "../types";
-import { injectPromptText } from "../dom/injector";
-import { isSafeGithubRunUrl } from "../services/deployMonitor";
-import { setSourceHeadOid, setTargetHeadOid } from "../services/patchOidStore";
-import { formatFullRepoName, saveHudConfig } from "../services/storage";
-import { requestCiChecks } from "../services/workerClient";
+import type { GeminiPatchPayload, HudConfig, HudState, WorkflowRunSummary } from '../types';
+import { injectPromptText } from '../dom/injector';
+import { isSafeGithubRunUrl } from '../services/deployMonitor';
+import { setSourceHeadOid, setTargetHeadOid } from '../services/patchOidStore';
+import { formatFullRepoName, saveHudConfig } from '../services/storage';
+import { requestCiChecks } from '../services/workerClient';
 import {
   CI_CHECKS_INITIAL_DELAY_MS,
   CI_CHECKS_MAX_POLLS,
@@ -31,9 +26,9 @@ import {
   buildCiFailureRepairPrompt,
   evaluateCiCheckRun,
   type CiCheckMonitorPhase,
-} from "../services/ciChecksMonitor";
-import { DEFAULT_CI_MSG, buildHudCiChecksDom } from "./hudCiChecksDom";
-import type { HudDomElements } from "./hudStylesAndDom";
+} from '../services/ciChecksMonitor';
+import { DEFAULT_CI_MSG, buildHudCiChecksDom } from './hudCiChecksDom';
+import type { HudDomElements } from './hudStylesAndDom';
 
 export interface HudCiChecksDeps {
   dom: HudDomElements;
@@ -97,11 +92,9 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   let isExpanded = config.ciChecksExpanded === true;
   const applyExpandedUi = (expanded: boolean) => {
     isExpanded = expanded;
-    bodyEl.className = expanded
-      ? "hud-ci-checks-body"
-      : "hud-ci-checks-body collapsed";
-    toggleBtn.textContent = expanded ? "▾" : "▸";
-    toggleBtn.setAttribute("aria-expanded", String(expanded));
+    bodyEl.className = expanded ? 'hud-ci-checks-body' : 'hud-ci-checks-body collapsed';
+    toggleBtn.textContent = expanded ? '▾' : '▸';
+    toggleBtn.setAttribute('aria-expanded', String(expanded));
   };
   applyExpandedUi(isExpanded);
   toggleBtn.onclick = () => {
@@ -117,14 +110,14 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   let pollCount = 0;
   let inFlight = false;
   let cycleToken = 0;
-  let activeRunUrl = "";
-  let baselineBranchHeadOid = "";
+  let activeRunUrl = '';
+  let baselineBranchHeadOid = '';
   let baselineRunId: number | undefined;
-  let dispatchedAt = "";
-  let trackedBranch = "";
-  let lastFailedStepName = "";
-  let lastFailureLogExcerpt = "";
-  let lastFailedHeadSha = "";
+  let dispatchedAt = '';
+  let trackedBranch = '';
+  let lastFailedStepName = '';
+  let lastFailureLogExcerpt = '';
+  let lastFailedHeadSha = '';
 
   const clearTimer = () => {
     if (pollTimer !== null) {
@@ -137,13 +130,8 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     baseBranch: string;
     targetBranch: string;
   } => ({
-    baseBranch:
-      ((dom.branchInput?.value ?? config.branch) || "main")
-        .trim()
-        .replace(/^refs\/heads\//, "") || "main",
-    targetBranch: ((dom.targetBranchInput?.value ?? config.targetBranch) || "")
-      .trim()
-      .replace(/^refs\/heads\//, ""),
+    baseBranch: ((dom.branchInput?.value ?? config.branch) || 'main').trim().replace(/^refs\/heads\//, '') || 'main',
+    targetBranch: ((dom.targetBranchInput?.value ?? config.targetBranch) || '').trim().replace(/^refs\/heads\//, ''),
   });
 
   const resolveActiveBranch = (): string => {
@@ -153,48 +141,32 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
 
   const resolveKnownBranchOid = (branch: string): string => {
     const { baseBranch, targetBranch } = resolveBranchPair();
-    if (
-      targetBranch &&
-      branch === targetBranch &&
-      targetBranch !== baseBranch
-    ) {
-      return state.targetHeadBranch === targetBranch ? state.targetHeadOid : "";
+    if (targetBranch && branch === targetBranch && targetBranch !== baseBranch) {
+      return state.targetHeadBranch === targetBranch ? state.targetHeadOid : '';
     }
-    return branch === baseBranch ? state.headOid || "" : "";
+    return branch === baseBranch ? state.headOid || '' : '';
   };
 
   const resolveActiveRepo = (): string =>
-    formatFullRepoName(
-      dom.repoInput?.value || config.repo,
-      dom.ownerInput?.value || config.owner,
-    );
+    formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
 
   const applyPhaseStyle = (phase: CiCheckMonitorPhase) => {
     const mapped =
-      phase === "running"
-        ? "watching"
-        : phase === "passed"
-          ? "ready"
-          : phase === "failed"
-            ? "failed"
-            : "idle";
+      phase === 'running' ? 'watching' : phase === 'passed' ? 'ready' : phase === 'failed' ? 'failed' : 'idle';
     card.className = `hud-deploy-monitor ${mapped}`;
-    titleEl.textContent = polling
-      ? `🧪 CI (${pollCount}/${maxPolls})`
-      : "🧪 CI";
+    titleEl.textContent = polling ? `🧪 CI (${pollCount}/${maxPolls})` : '🧪 CI';
   };
 
   const setRunLink = (run: WorkflowRunSummary | null) => {
-    const safeUrl =
-      run?.htmlUrl && isSafeGithubRunUrl(run.htmlUrl) ? run.htmlUrl : "";
+    const safeUrl = run?.htmlUrl && isSafeGithubRunUrl(run.htmlUrl) ? run.htmlUrl : '';
     activeRunUrl = safeUrl;
-    openRunBtn.style.display = safeUrl ? "inline-flex" : "none";
+    openRunBtn.style.display = safeUrl ? 'inline-flex' : 'none';
   };
 
   openRunBtn.onclick = () => {
     if (!activeRunUrl || !isSafeGithubRunUrl(activeRunUrl)) return;
-    if (typeof window !== "undefined" && typeof window.open === "function") {
-      window.open(activeRunUrl, "_blank", "noopener,noreferrer");
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(activeRunUrl, '_blank', 'noopener,noreferrer');
     }
   };
 
@@ -209,10 +181,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     }).ciRunTest;
   };
   prettierSelect.onchange = () => {
-    const val =
-      prettierSelect.value === "check" || prettierSelect.value === "write"
-        ? prettierSelect.value
-        : "off";
+    const val = prettierSelect.value === 'check' || prettierSelect.value === 'write' ? prettierSelect.value : 'off';
     config.ciPrettierMode = saveHudConfig({
       ciPrettierMode: val,
     }).ciPrettierMode;
@@ -225,11 +194,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
 
   const syncBranchOidIfMoved = (branch: string, newOid: string) => {
     const { baseBranch, targetBranch } = resolveBranchPair();
-    if (
-      targetBranch &&
-      branch === targetBranch &&
-      targetBranch !== baseBranch
-    ) {
+    if (targetBranch && branch === targetBranch && targetBranch !== baseBranch) {
       setTargetHeadOid(config, state, targetBranch, newOid);
     } else if (branch === baseBranch) {
       setSourceHeadOid(config, state, newOid);
@@ -244,27 +209,27 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     cycleToken += 1;
     polling = false;
     inFlight = false;
-    activeRunUrl = "";
-    openRunBtn.style.display = "none";
-    repairBtn.style.display = "none";
-    lastFailedStepName = "";
-    lastFailureLogExcerpt = "";
-    lastFailedHeadSha = "";
-    baselineBranchHeadOid = "";
+    activeRunUrl = '';
+    openRunBtn.style.display = 'none';
+    repairBtn.style.display = 'none';
+    lastFailedStepName = '';
+    lastFailureLogExcerpt = '';
+    lastFailedHeadSha = '';
+    baselineBranchHeadOid = '';
     baselineRunId = undefined;
-    dispatchedAt = "";
-    trackedBranch = "";
+    dispatchedAt = '';
+    trackedBranch = '';
     runBtn.disabled = false;
     checkBtn.disabled = false;
-    ciPill.className = "hud-deploy-pill idle";
-    ciPill.textContent = "CI: idle";
+    ciPill.className = 'hud-deploy-pill idle';
+    ciPill.textContent = 'CI: idle';
     msgEl.textContent = reason || DEFAULT_CI_MSG;
-    applyPhaseStyle("idle");
+    applyPhaseStyle('idle');
   };
 
-  dom.targetBranchInput?.addEventListener?.("input", () => stopPolling());
-  dom.targetBranchInput?.addEventListener?.("change", () => stopPolling());
-  dom.targetBranchClearBtn?.addEventListener?.("click", () => stopPolling());
+  dom.targetBranchInput?.addEventListener?.('input', () => stopPolling());
+  dom.targetBranchInput?.addEventListener?.('change', () => stopPolling());
+  dom.targetBranchClearBtn?.addEventListener?.('click', () => stopPolling());
 
   const scheduleNextPoll = (delayMs: number) => {
     clearTimer();
@@ -272,7 +237,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     pollTimer = setTimeout(() => {
       if (!polling) return;
       pollCount += 1;
-      applyPhaseStyle("running");
+      applyPhaseStyle('running');
       void runStatusCycle(true);
     }, delayMs);
   };
@@ -281,8 +246,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     if (inFlight) return;
     if (!config.workerSecret) {
       if (!fromPoll) {
-        msgEl.textContent =
-          "⚠️ Set your Worker Secret before checking GitHub Actions status.";
+        msgEl.textContent = '⚠️ Set your Worker Secret before checking GitHub Actions status.';
         applyExpandedUi(true);
       }
       return;
@@ -293,28 +257,23 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
 
     try {
       const branch = resolveActiveBranch();
-      if (trackedBranch && trackedBranch !== branch) baselineBranchHeadOid = "";
+      if (trackedBranch && trackedBranch !== branch) baselineBranchHeadOid = '';
       trackedBranch = branch;
 
       const res = await fetchCi(config, {
-        action: "status",
+        action: 'status',
         repo: resolveActiveRepo(),
         branch,
         includeFailureLogs: true,
-        ...(polling && baselineBranchHeadOid
-          ? { headSha: baselineBranchHeadOid }
-          : {}),
-        ...(polling && baselineRunId !== undefined
-          ? { afterRunId: baselineRunId }
-          : {}),
+        ...(polling && baselineBranchHeadOid ? { headSha: baselineBranchHeadOid } : {}),
+        ...(polling && baselineRunId !== undefined ? { afterRunId: baselineRunId } : {}),
         ...(polling && dispatchedAt ? { minCreatedAt: dispatchedAt } : {}),
       });
       if (token !== cycleToken) return;
 
-      const run = res.status === "OK" ? (res.run ?? null) : null;
+      const run = res.status === 'OK' ? (res.run ?? null) : null;
       setRunLink(run);
-      const comparisonBaseOid =
-        baselineBranchHeadOid || resolveKnownBranchOid(branch);
+      const comparisonBaseOid = baselineBranchHeadOid || resolveKnownBranchOid(branch);
 
       const evalResult = evaluateCiCheckRun({
         run,
@@ -340,17 +299,15 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
       msgEl.textContent = evalResult.summaryMessage;
 
       if (evalResult.canInjectRepair) {
-        lastFailedStepName =
-          res.failedStepName || run?.failedStepName || "Quality Checks";
-        lastFailureLogExcerpt = res.failureLogExcerpt || "";
-        lastFailedHeadSha = run?.headSha || res.latestBranchHeadOid || "";
-        repairBtn.textContent = "🔧 Send CI Failure to Chat";
-        repairBtn.style.display = "inline-flex";
+        lastFailedStepName = res.failedStepName || run?.failedStepName || 'Quality Checks';
+        lastFailureLogExcerpt = res.failureLogExcerpt || '';
+        lastFailedHeadSha = run?.headSha || res.latestBranchHeadOid || '';
+        repairBtn.textContent = '🔧 Send CI Failure to Chat';
+        repairBtn.style.display = 'inline-flex';
         applyExpandedUi(true);
       } else {
-        repairBtn.style.display = "none";
-        if (res.actionsAccess === "unavailable" && res.errorMessage)
-          applyExpandedUi(true);
+        repairBtn.style.display = 'none';
+        if (res.actionsAccess === 'unavailable' && res.errorMessage) applyExpandedUi(true);
       }
 
       if (polling) {
@@ -361,11 +318,11 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         } else if (fromPoll && pollCount >= maxPolls) {
           clearTimer();
           polling = false;
-          applyPhaseStyle("idle");
+          applyPhaseStyle('idle');
           msgEl.textContent = `⏱️ CI check polling timed out after ${maxPolls} polls — click ↻ to refresh.`;
           applyExpandedUi(true);
         } else {
-          applyPhaseStyle("running");
+          applyPhaseStyle('running');
           scheduleNextPoll(pollIntervalMs);
         }
       } else {
@@ -379,7 +336,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         scheduleNextPoll(pollIntervalMs);
       } else {
         polling = false;
-        applyPhaseStyle("idle");
+        applyPhaseStyle('idle');
       }
     } finally {
       if (token === cycleToken) {
@@ -392,8 +349,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
 
   const dispatchChecksNow = async (): Promise<void> => {
     if (!config.workerSecret) {
-      msgEl.textContent =
-        "⚠️ Set your Worker Secret before triggering GitHub Actions checks.";
+      msgEl.textContent = '⚠️ Set your Worker Secret before triggering GitHub Actions checks.';
       applyExpandedUi(true);
       return;
     }
@@ -403,55 +359,52 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     inFlight = true;
     runBtn.disabled = true;
     checkBtn.disabled = true;
-    repairBtn.style.display = "none";
+    repairBtn.style.display = 'none';
 
     const branch = resolveActiveBranch();
-    ciPill.className = "hud-deploy-pill info";
-    ciPill.textContent = "CI: dispatching";
+    ciPill.className = 'hud-deploy-pill info';
+    ciPill.textContent = 'CI: dispatching';
     msgEl.textContent = `⏳ Triggering GitHub Actions checks on ${branch}…`;
 
     try {
       const res = await fetchCi(config, {
-        action: "dispatch",
+        action: 'dispatch',
         repo: resolveActiveRepo(),
         branch,
         checks: {
           runCheck: config.ciRunCheck !== false,
           runTest: config.ciRunTest !== false,
-          prettierMode: config.ciPrettierMode ?? "off",
+          prettierMode: config.ciPrettierMode ?? 'off',
         },
       });
       if (token !== cycleToken) return;
 
-      if (res.status !== "DISPATCHED") {
-        ciPill.className = "hud-deploy-pill warn";
-        ciPill.textContent = "CI: error";
-        msgEl.textContent = `❌ ${res.errorMessage || "Could not dispatch GitHub Actions checks."}`;
-        applyPhaseStyle("idle");
+      if (res.status !== 'DISPATCHED') {
+        ciPill.className = 'hud-deploy-pill warn';
+        ciPill.textContent = 'CI: error';
+        msgEl.textContent = `❌ ${res.errorMessage || 'Could not dispatch GitHub Actions checks.'}`;
+        applyPhaseStyle('idle');
         applyExpandedUi(true);
         return;
       }
 
       trackedBranch = branch;
-      baselineBranchHeadOid =
-        res.latestBranchHeadOid || resolveKnownBranchOid(branch);
-      baselineRunId =
-        typeof res.baselineRunId === "number" ? res.baselineRunId : undefined;
-      dispatchedAt =
-        typeof res.dispatchedAt === "string" ? res.dispatchedAt : "";
+      baselineBranchHeadOid = res.latestBranchHeadOid || resolveKnownBranchOid(branch);
+      baselineRunId = typeof res.baselineRunId === 'number' ? res.baselineRunId : undefined;
+      dispatchedAt = typeof res.dispatchedAt === 'string' ? res.dispatchedAt : '';
       polling = true;
       pollCount = 0;
-      ciPill.className = "hud-deploy-pill info";
-      ciPill.textContent = "CI: queued";
+      ciPill.className = 'hud-deploy-pill info';
+      ciPill.textContent = 'CI: queued';
       msgEl.textContent = `🚀 Dispatched checks on ${branch} — watching GitHub Actions…`;
-      applyPhaseStyle("running");
+      applyPhaseStyle('running');
       scheduleNextPoll(initialDelayMs);
     } catch (err: any) {
       if (token !== cycleToken) return;
-      ciPill.className = "hud-deploy-pill error";
-      ciPill.textContent = "CI: error";
+      ciPill.className = 'hud-deploy-pill error';
+      ciPill.textContent = 'CI: error';
       msgEl.textContent = `❌ Dispatch error: ${err?.message || String(err)}`;
-      applyPhaseStyle("idle");
+      applyPhaseStyle('idle');
       applyExpandedUi(true);
     } finally {
       if (token === cycleToken) {
@@ -489,22 +442,16 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
       }) === false
     ) {
       updateState({
-        statusMessage:
-          "⚠️ Could not locate chat prompt input to insert CI repair prompt.",
+        statusMessage: '⚠️ Could not locate chat prompt input to insert CI repair prompt.',
       });
       return;
     }
-    repairBtn.textContent = "✅ CI Repair Prompt Inserted";
-    msgEl.textContent =
-      "🔧 Inserted #solve CI repair prompt into chat composer (review & send).";
+    repairBtn.textContent = '✅ CI Repair Prompt Inserted';
+    msgEl.textContent = '🔧 Inserted #solve CI repair prompt into chat composer (review & send).';
   };
 
-  const notifyCommitLanded = (info: {
-    branch: string;
-    newHeadOid?: string;
-  }) => {
-    if (info.branch)
-      trackedBranch = info.branch.replace(/^refs\/heads\//, "").trim();
+  const notifyCommitLanded = (info: { branch: string; newHeadOid?: string }) => {
+    if (info.branch) trackedBranch = info.branch.replace(/^refs\/heads\//, '').trim();
     if (info.newHeadOid) baselineBranchHeadOid = info.newHeadOid;
     if (config.ciAutoTriggerOnCommit) void dispatchChecksNow();
   };

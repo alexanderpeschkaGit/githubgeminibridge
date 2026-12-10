@@ -1,14 +1,14 @@
-import fs from "node:fs";
-import path from "node:path";
-import { createRequire } from "node:module";
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
 
 const ESBUILD_PACKAGE_ANCHORS = [
-  "package.json",
-  "packages/edge-worker/package.json",
-  "packages/local-cli/package.json",
+  'package.json',
+  'packages/edge-worker/package.json',
+  'packages/local-cli/package.json',
 ];
 
-const STUB_NAMESPACE = "ts-loader-stub";
+const STUB_NAMESPACE = 'ts-loader-stub';
 
 /**
  * Resolves `esbuild` from root `package.json` first, then `packages/edge-worker/package.json`,
@@ -20,14 +20,12 @@ export function resolveEsbuild(rootDir) {
     if (!fs.existsSync(anchorPath)) continue;
     try {
       const req = createRequire(anchorPath);
-      return req("esbuild");
+      return req('esbuild');
     } catch {
       // Try next anchor
     }
   }
-  throw new Error(
-    `esbuild is required to load TypeScript test modules; checked ${ESBUILD_PACKAGE_ANCHORS.join(", ")}`,
-  );
+  throw new Error(`esbuild is required to load TypeScript test modules; checked ${ESBUILD_PACKAGE_ANCHORS.join(', ')}`);
 }
 
 function createStubPlugin(rootDir, stubs) {
@@ -36,7 +34,7 @@ function createStubPlugin(rootDir, stubs) {
   const stubMap = new Map(entries);
 
   return {
-    name: "ts-loader-stubs",
+    name: 'ts-loader-stubs',
     setup(build) {
       build.onResolve({ filter: /.*/ }, (args) => {
         if (!stubMap.has(args.path)) return null;
@@ -51,7 +49,7 @@ function createStubPlugin(rootDir, stubs) {
         const contents = stubMap.get(args.path);
         return {
           contents,
-          loader: "ts",
+          loader: 'ts',
           resolveDir: args.pluginData?.resolveDir || rootDir,
         };
       });
@@ -62,23 +60,17 @@ function createStubPlugin(rootDir, stubs) {
 /**
  * Bundles a TypeScript entry file in memory with `esbuild` and returns an ESM `data:` URL.
  */
-export async function bundleTsToDataUrl(
-  rootDir,
-  entryRelativePath,
-  options = {},
-) {
+export async function bundleTsToDataUrl(rootDir, entryRelativePath, options = {}) {
   const esbuild = resolveEsbuild(rootDir);
-  const entryPoint = path.isAbsolute(entryRelativePath)
-    ? entryRelativePath
-    : path.join(rootDir, entryRelativePath);
+  const entryPoint = path.isAbsolute(entryRelativePath) ? entryRelativePath : path.join(rootDir, entryRelativePath);
   const stubPlugin = createStubPlugin(rootDir, options.stubs);
 
   const buildOptions = {
     entryPoints: [entryPoint],
     bundle: true,
     write: false,
-    format: options.format || "esm",
-    platform: options.platform || "node",
+    format: options.format || 'esm',
+    platform: options.platform || 'node',
   };
 
   if (Array.isArray(options.external) && options.external.length > 0) {
@@ -90,7 +82,7 @@ export async function bundleTsToDataUrl(
 
   const result = await esbuild.build(buildOptions);
   const code = result.outputFiles[0].text;
-  return `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
+  return `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
 }
 
 /**
