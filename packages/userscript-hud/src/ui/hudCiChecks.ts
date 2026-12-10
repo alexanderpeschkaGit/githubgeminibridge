@@ -112,6 +112,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   let cycleToken = 0;
   let activeRunUrl = '';
   let baselineBranchHeadOid = '';
+  let dispatchedHeadSha = '';
   let baselineRunId: number | undefined;
   let dispatchedAt = '';
   let trackedBranch = '';
@@ -124,6 +125,11 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
       clearTimeout(pollTimer);
       pollTimer = null;
     }
+  };
+  const clearDispatchState = () => {
+    dispatchedHeadSha = '';
+    baselineRunId = undefined;
+    dispatchedAt = '';
   };
 
   const resolveBranchPair = (): {
@@ -216,8 +222,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     lastFailureLogExcerpt = '';
     lastFailedHeadSha = '';
     baselineBranchHeadOid = '';
-    baselineRunId = undefined;
-    dispatchedAt = '';
+    clearDispatchState();
     trackedBranch = '';
     runBtn.disabled = false;
     checkBtn.disabled = false;
@@ -257,15 +262,19 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
 
     try {
       const branch = resolveActiveBranch();
-      if (trackedBranch && trackedBranch !== branch) baselineBranchHeadOid = '';
+      if (trackedBranch && trackedBranch !== branch) {
+        baselineBranchHeadOid = '';
+        clearDispatchState();
+      }
       trackedBranch = branch;
 
+      const pollHeadSha = dispatchedHeadSha || baselineBranchHeadOid;
       const res = await fetchCi(config, {
         action: 'status',
         repo: resolveActiveRepo(),
         branch,
         includeFailureLogs: true,
-        ...(polling && baselineBranchHeadOid ? { headSha: baselineBranchHeadOid } : {}),
+        ...(polling && pollHeadSha ? { headSha: pollHeadSha } : {}),
         ...(polling && baselineRunId !== undefined ? { afterRunId: baselineRunId } : {}),
         ...(polling && dispatchedAt ? { minCreatedAt: dispatchedAt } : {}),
       });
@@ -273,7 +282,9 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
 
       const run = res.status === 'OK' ? (res.run ?? null) : null;
       setRunLink(run);
-      const comparisonBaseOid = baselineBranchHeadOid || resolveKnownBranchOid(branch);
+      const latestOid = (res.latestBranchHeadOid || '').trim();
+      const currentOid = baselineBranchHeadOid || resolveKnownBranchOid(branch);
+      const comparisonBaseOid = (polling && dispatchedHeadSha) || currentOid;
 
       const evalResult = evaluateCiCheckRun({
         run,
@@ -288,10 +299,21 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         prettierMode: config.ciPrettierMode,
       });
 
+      const isFullSha = (v: string) => /^[0-9a-f]{40}$/i.test(v);
+      const midRunMoved = Boolean(
+        polling &&
+          !evalResult.shouldStopPolling &&
+          isFullSha(latestOid) &&
+          isFullSha(currentOid) &&
+          latestOid.toLowerCase() !== currentOid.toLowerCase(),
+      );
       if (evalResult.headMoved && evalResult.newBranchHeadOid) {
-        syncBranchOidIfMoved(branch, evalResult.newBranchHeadOid);
-      } else if (!baselineBranchHeadOid && res.latestBranchHeadOid) {
-        baselineBranchHeadOid = res.latestBranchHeadOid;
+        if (evalResult.newBranchHeadOid.toLowerCase() !== currentOid.toLowerCase())
+          syncBranchOidIfMoved(branch, evalResult.newBranchHeadOid);
+      } else if (midRunMoved) {
+        syncBranchOidIfMoved(branch, latestOid);
+      } else if (!baselineBranchHeadOid && latestOid) {
+        baselineBranchHeadOid = latestOid;
       }
 
       ciPill.className = `hud-deploy-pill ${evalResult.badgeTone}`;
@@ -314,10 +336,12 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         if (evalResult.shouldStopPolling) {
           clearTimer();
           polling = false;
+          clearDispatchState();
           applyPhaseStyle(evalResult.phase);
         } else if (fromPoll && pollCount >= maxPolls) {
           clearTimer();
           polling = false;
+          clearDispatchState();
           applyPhaseStyle('idle');
           msgEl.textContent = `⏱️ CI check polling timed out after ${maxPolls} polls — click ↻ to refresh.`;
           applyExpandedUi(true);
@@ -336,6 +360,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         scheduleNextPoll(pollIntervalMs);
       } else {
         polling = false;
+        clearDispatchState();
         applyPhaseStyle('idle');
       }
     } finally {
@@ -354,6 +379,8 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
       return;
     }
     clearTimer();
+    polling = false;
+    clearDispatchState();
     cycleToken += 1;
     const token = cycleToken;
     inFlight = true;
@@ -390,6 +417,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
 
       trackedBranch = branch;
       baselineBranchHeadOid = res.latestBranchHeadOid || resolveKnownBranchOid(branch);
+      dispatchedHeadSha = baselineBranchHeadOid;
       baselineRunId = typeof res.baselineRunId === 'number' ? res.baselineRunId : undefined;
       dispatchedAt = typeof res.dispatchedAt === 'string' ? res.dispatchedAt : '';
       polling = true;

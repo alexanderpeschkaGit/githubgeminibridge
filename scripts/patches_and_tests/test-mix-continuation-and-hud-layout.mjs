@@ -260,14 +260,10 @@ function extractFilePathsFromPartXml(xml) {
     .readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudStylesAndDom.ts'), 'utf8')
     .split('\n').length;
 
-  if (mixChunkerLines >= 500) {
-    console.warn(`WARN: mixChunker.ts has ${mixChunkerLines} lines (modularity guideline < 500)`);
-  }
-  if (hudStylesLines >= 500) {
-    console.warn(`WARN: hudStylesAndDom.ts has ${hudStylesLines} lines (modularity guideline < 500)`);
-  }
+  assert.ok(mixChunkerLines < 500, `mixChunker.ts must stay under 500 lines (got ${mixChunkerLines})`);
+  assert.ok(hudStylesLines < 500, `hudStylesAndDom.ts must stay under 500 lines (got ${hudStylesLines})`);
   console.log(
-    `PASS: priority tiers rank rules/scripts ahead of plans/legacy; LOC check (mixChunker.ts=${mixChunkerLines}L, hudStylesAndDom.ts=${hudStylesLines}L)`,
+    `PASS: priority tiers rank rules/scripts ahead of plans/legacy; LOC gate enforced (mixChunker.ts=${mixChunkerLines}L, hudStylesAndDom.ts=${hudStylesLines}L)`,
   );
 }
 

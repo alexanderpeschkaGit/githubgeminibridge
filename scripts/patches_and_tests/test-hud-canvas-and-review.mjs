@@ -1280,18 +1280,10 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   const hudPatchStatusLines = fs
     .readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudPatchStatus.ts'), 'utf8')
     .split('\n').length;
-  if (harvesterLines >= 500) {
-    console.warn(`WARN: harvester.ts exceeds 500-line guideline (got ${harvesterLines})`);
-  }
-  if (harvesterCanvasLines >= 200) {
-    console.warn(`WARN: harvesterCanvas.ts exceeds 200-line guideline (got ${harvesterCanvasLines})`);
-  }
-  if (hudApplyLines >= 500) {
-    console.warn(`WARN: hudApplyPatch.ts exceeds 500-line guideline (got ${hudApplyLines})`);
-  }
-  if (hudPatchStatusLines >= 200) {
-    console.warn(`WARN: hudPatchStatus.ts exceeds 200-line guideline (got ${hudPatchStatusLines})`);
-  }
+  assert.ok(harvesterLines < 500, `harvester.ts must stay under 500 lines (got ${harvesterLines})`);
+  assert.ok(harvesterCanvasLines < 200, `harvesterCanvas.ts must stay under 200 lines (got ${harvesterCanvasLines})`);
+  assert.ok(hudApplyLines < 500, `hudApplyPatch.ts must stay under 500 lines (got ${hudApplyLines})`);
+  assert.ok(hudPatchStatusLines < 200, `hudPatchStatus.ts must stay under 200 lines (got ${hudPatchStatusLines})`);
 
   console.log(
     `PASS: Case 5 — Zero default TT policy, zero target_branch_stale CSS, harvester.ts=${harvesterLines}, harvesterCanvas.ts=${harvesterCanvasLines}, hudApplyPatch.ts=${hudApplyLines}, hudPatchStatus.ts=${hudPatchStatusLines}`,

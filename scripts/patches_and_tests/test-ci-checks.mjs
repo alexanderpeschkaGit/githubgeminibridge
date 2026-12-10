@@ -676,6 +676,50 @@ try {
     assert.equal(minCreatedFutureRes.status, 'OK');
     assert.equal(minCreatedFutureRes.run, null);
 
+    // 5c-vi. Post-dispatch concurrent push: when afterRunId filters to strictly newer runs, fall back to filteredRuns[0] even if head_sha moved
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith('/git/ref/heads/main')) {
+        return makeJsonResponse(200, { object: { sha: PRETTIER_SHA } });
+      }
+      return makeJsonResponse(200, {
+        workflow_runs: [
+          {
+            id: 706,
+            status: 'in_progress',
+            conclusion: null,
+            head_sha: PRETTIER_SHA,
+            html_url: 'https://github.com/acme/app/actions/runs/706',
+            created_at: '2026-12-09T18:06:00Z',
+          },
+          {
+            id: 700,
+            status: 'completed',
+            conclusion: 'failure',
+            head_sha: BASE_SHA,
+            html_url: 'https://github.com/acme/app/actions/runs/700',
+            created_at: '2026-12-09T18:00:00Z',
+          },
+        ],
+      });
+    };
+    const concurrentPushRes = await handleCiChecksRequest(
+      {
+        repo: 'acme/app',
+        branch: 'main',
+        action: 'status',
+        headSha: BASE_SHA,
+        afterRunId: 700,
+      },
+      'gh-pat',
+    );
+    assert.equal(concurrentPushRes.status, 'OK');
+    assert.equal(
+      concurrentPushRes.run?.id,
+      706,
+      'post-dispatch filter must correlate to strictly newer filteredRuns[0] when head_sha moved concurrently',
+    );
+
     // 5d. POST /api/ci-checks route auth gate in index.ts
     const env = {
       WORKER_SECRET: 'sec-123',
@@ -1168,8 +1212,170 @@ try {
     assert.equal(noSecretBody.className, 'hud-ci-checks-body', 'missing-secret warning must auto-expand body');
     assert.equal(noSecretConfig.ciChecksExpanded, false, 'missing-secret auto-expand must not mutate saved preference');
 
+    // 7d. Mid-run head-move polling correlation: latestBranchHeadOid moves while run is in_progress
+    // HUD must sync state.headOid immediately AND keep sending dispatchedHeadSha (BASE_SHA) + afterRunId on poll 2.
+    const midSlot = makeEl('div');
+    const midOidBadge = makeEl('span');
+    midOidBadge.textContent = BASE_SHA;
+    const midConfig = {
+      ...config,
+      targetBranch: '',
+      ciPrettierMode: 'write',
+    };
+    const midState = {
+      ...state,
+      headOid: BASE_SHA,
+      targetHeadOid: '',
+      targetHeadBranch: '',
+    };
+    const midRequests = [];
+    let midCallIdx = 0;
+    const midResponses = [
+      {
+        status: 'DISPATCHED',
+        actionsAccess: 'ok',
+        baselineRunId: 1200,
+        dispatchedAt: '2026-12-09T19:00:00.000Z',
+        latestBranchHeadOid: BASE_SHA,
+        run: null,
+      },
+      {
+        status: 'OK',
+        actionsAccess: 'ok',
+        latestBranchHeadOid: PRETTIER_SHA,
+        run: {
+          id: 1201,
+          status: 'in_progress',
+          conclusion: null,
+          headSha: BASE_SHA,
+          htmlUrl: 'https://github.com/acme/app/actions/runs/1201',
+        },
+      },
+      {
+        status: 'OK',
+        actionsAccess: 'ok',
+        latestBranchHeadOid: PRETTIER_SHA,
+        run: {
+          id: 1201,
+          status: 'completed',
+          conclusion: 'success',
+          headSha: BASE_SHA,
+          htmlUrl: 'https://github.com/acme/app/actions/runs/1201',
+        },
+      },
+    ];
+    const midController = initHudCiChecks({
+      dom: { ciChecksSlot: midSlot, oidBadge: midOidBadge },
+      config: midConfig,
+      state: midState,
+      updateState: (partial) => Object.assign(midState, partial),
+      fetchCiChecks: async (_cfg, req) => {
+        midRequests.push(req);
+        const res = midResponses[midCallIdx] || midResponses[midResponses.length - 1];
+        midCallIdx += 1;
+        return res;
+      },
+      pollIntervalMs: 60_000,
+      initialDelayMs: 60_000,
+    });
+    await midController.dispatchChecksNow();
+    assert.equal(midController.isPolling(), true);
+    // Poll 1: run still in_progress while branch head moved to PRETTIER_SHA
+    await midController.checkStatusNow();
+    assert.equal(midState.headOid, PRETTIER_SHA, 'mid-run head move must sync state.headOid immediately');
+    assert.equal(midOidBadge.textContent, PRETTIER_SHA, 'mid-run head move must update oidBadge');
+    assert.equal(midController.isPolling(), true, 'polling must continue while run is still in_progress');
+    // Poll 2: must keep sending dispatched BASE_SHA (not PRETTIER_SHA) and afterRunId, then complete cleanly
+    await midController.checkStatusNow();
+    assert.equal(
+      midRequests[2].headSha,
+      BASE_SHA,
+      'poll 2 must still send dispatchedHeadSha (BASE_SHA), not moved PRETTIER_SHA',
+    );
+    assert.equal(midRequests[2].afterRunId, 1200, 'poll 2 must preserve afterRunId');
+    assert.equal(midController.isPolling(), false, 'poll 2 completion must stop polling cleanly');
+
+    // 7e. Failed re-dispatch while polling must reset polling=false & clear stale dispatch correlation,
+    // and switching active branch mid-poll must clear stale afterRunId/minCreatedAt/headSha.
+    const edgeSlot = makeEl('div');
+    const edgeConfig = { ...config, targetBranch: 'feat/ci', ciChecksExpanded: false };
+    const edgeState = { ...state, headOid: BASE_SHA, targetHeadOid: '', targetHeadBranch: '' };
+    const edgeRequests = [];
+    let edgeStep = 0;
+    const edgeController = initHudCiChecks({
+      dom: { ciChecksSlot: edgeSlot, oidBadge: makeEl('span') },
+      config: edgeConfig,
+      state: edgeState,
+      updateState: (partial) => Object.assign(edgeState, partial),
+      fetchCiChecks: async (_cfg, req) => {
+        edgeRequests.push(req);
+        edgeStep += 1;
+        if (edgeStep === 1) {
+          return {
+            status: 'DISPATCHED',
+            actionsAccess: 'ok',
+            baselineRunId: 2000,
+            dispatchedAt: '2026-12-10T04:00:00.000Z',
+            latestBranchHeadOid: BASE_SHA,
+          };
+        }
+        if (edgeStep === 2) {
+          return { status: 'ERROR', actionsAccess: 'unavailable', errorMessage: 'Rate limit' };
+        }
+        if (edgeStep === 4) {
+          return {
+            status: 'DISPATCHED',
+            actionsAccess: 'ok',
+            baselineRunId: 2100,
+            dispatchedAt: '2026-12-10T04:05:00.000Z',
+            latestBranchHeadOid: BASE_SHA,
+          };
+        }
+        return { status: 'OK', actionsAccess: 'ok', latestBranchHeadOid: BASE_SHA, run: null };
+      },
+      pollIntervalMs: 60_000,
+      initialDelayMs: 60_000,
+    });
+    const edgeTitle = edgeSlot.querySelectorAll('.hud-deploy-title')[0];
+    await edgeController.dispatchChecksNow();
+    assert.equal(edgeController.isPolling(), true);
+    // Re-dispatch fails while already polling -> polling must stop and title reset
+    await edgeController.dispatchChecksNow();
+    assert.equal(edgeController.isPolling(), false, 'failed re-dispatch must stop prior active polling');
+    assert.equal(
+      edgeTitle.textContent,
+      '🧪 CI',
+      'title must not remain stuck showing poll counter after failed re-dispatch',
+    );
+    // Subsequent manual ↻ must not carry stale afterRunId / minCreatedAt / headSha
+    await edgeController.checkStatusNow();
+    assert.equal(edgeRequests[2].afterRunId, undefined);
+    assert.equal(edgeRequests[2].minCreatedAt, undefined);
+    assert.equal(edgeRequests[2].headSha, undefined);
+
+    // Branch switches programmatically while polling -> stale correlation filters must be cleared
+    await edgeController.dispatchChecksNow();
+    assert.equal(edgeController.isPolling(), true);
+    edgeConfig.targetBranch = '';
+    await edgeController.checkStatusNow();
+    assert.equal(edgeRequests[4].branch, 'main');
+    assert.equal(edgeRequests[4].afterRunId, undefined, 'branch switch mid-poll must clear stale afterRunId');
+    assert.equal(edgeRequests[4].minCreatedAt, undefined, 'branch switch mid-poll must clear stale minCreatedAt');
+    assert.equal(edgeRequests[4].headSha, undefined, 'branch switch mid-poll must clear stale headSha');
+    edgeController.stopPolling();
+
+    // 7f. shadowHud.ts must stop CI polling when Squash & Merge succeeds (targetBranch cleared programmatically)
+    const shadowHudSrc = fs.readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/shadowHud.ts'), 'utf8');
+    const mergeCallbackMatch = shadowHudSrc.match(/onMergeSucceeded:\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s*\},/);
+    assert.ok(mergeCallbackMatch, 'shadowHud.ts must define onMergeSucceeded callback');
+    assert.match(
+      mergeCallbackMatch[0],
+      /ciChecks\?\.stopPolling\(\)/,
+      'onMergeSucceeded must call ciChecks?.stopPolling() so merged target-branch CI state resets',
+    );
+
     console.log(
-      'PASS: initHudCiChecks handles collapsible toggle, strict polling correlation, updateState OID sync, stopPolling reset, missing-secret warning, and #solve prompt injection',
+      'PASS: initHudCiChecks handles collapsible toggle, strict polling correlation, mid-run head-move stability, failed re-dispatch/branch-switch resets, merge reset wiring, updateState OID sync, stopPolling reset, missing-secret warning, and #solve prompt injection',
     );
   }
 
@@ -1181,15 +1387,9 @@ try {
     const hudCiChecksLines = fs
       .readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudCiChecks.ts'), 'utf8')
       .split(/\r?\n/).length;
-    if (ciChecksLines >= 500) {
-      console.warn(`WARN: ciChecks.ts exceeds 500-line guideline (got ${ciChecksLines})`);
-    }
-    if (hudCiChecksLines >= 500) {
-      console.warn(`WARN: hudCiChecks.ts exceeds 500-line guideline (got ${hudCiChecksLines})`);
-    }
-    console.log(
-      `PASS: line-count check completed (ciChecks.ts=${ciChecksLines}L, hudCiChecks.ts=${hudCiChecksLines}L)`,
-    );
+    assert.ok(ciChecksLines < 500, `ciChecks.ts must stay under 500 lines (got ${ciChecksLines})`);
+    assert.ok(hudCiChecksLines < 500, `hudCiChecks.ts must stay under 500 lines (got ${hudCiChecksLines})`);
+    console.log(`PASS: line-count gate enforced (ciChecks.ts=${ciChecksLines}L, hudCiChecks.ts=${hudCiChecksLines}L)`);
   }
 } finally {
   globalThis.fetch = originalFetch;

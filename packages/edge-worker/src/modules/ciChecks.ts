@@ -392,7 +392,9 @@ export async function handleCiChecksRequest(
         : minCreatedAtMs !== undefined
           ? runs.filter((r) => typeof r?.created_at === 'string' && Date.parse(r.created_at) >= minCreatedAtMs - 5_000)
           : runs;
-    const selected = selectRelevantRun(filteredRuns, headSha);
+    const hasPostDispatchFilter = afterRunId !== undefined || minCreatedAtMs !== undefined;
+    const selected =
+      selectRelevantRun(filteredRuns, headSha) ?? (hasPostDispatchFilter ? (filteredRuns[0] ?? null) : null);
     if (!selected) {
       const latestBranchHeadOid = await branchHeadPromise;
       return {

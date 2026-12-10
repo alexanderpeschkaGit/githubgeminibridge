@@ -698,6 +698,8 @@ const {
 // ============================================================================
 {
   const checkedFiles = [
+    'packages/userscript-hud/src/services/chatRepoContext.ts',
+    'packages/userscript-hud/src/services/chatRepoContextDom.ts',
     'packages/userscript-hud/src/ui/hudRepoMismatchPopup.ts',
     'packages/userscript-hud/src/ui/hudStylesAndDom.ts',
     'packages/userscript-hud/src/ui/shadowHud.ts',
@@ -712,9 +714,7 @@ const {
     const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assert.equal(/\binnerHTML\b/.test(src), false, `Zero raw innerHTML invariant violated in ${rel}`);
     const lineCount = src.split(/\r?\n/).length;
-    if (lineCount >= 500) {
-      console.warn(`WARN: ${rel} exceeds 500-line guideline (got ${lineCount})`);
-    }
+    assert.ok(lineCount < 500, `${rel} must stay under 500 lines (got ${lineCount})`);
   }
 
   const popupSrc = fs.readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudRepoMismatchPopup.ts'), 'utf8');
@@ -723,7 +723,7 @@ const {
     /import\s+type\s+\{\s*HudDomElements\s*\}\s+from\s+['"]\.\/hudStylesAndDom['"]/.test(popupSrc),
     'hudRepoMismatchPopup.ts must use type-only import of HudDomElements to prevent circular runtime imports',
   );
-  console.log('PASS: Static hygiene verified (zero innerHTML, zero alert/confirm, type-only import, LOC soft-check)');
+  console.log('PASS: Static hygiene verified (zero innerHTML, zero alert/confirm, type-only import, hard LOC < 500)');
 }
 
 // ============================================================================

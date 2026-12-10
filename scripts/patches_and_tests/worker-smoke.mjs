@@ -724,14 +724,15 @@ async function main() {
         localCliBundleText.includes('REGEX_PRECEDING_KEYWORDS');
 
       if (overLimitZone.length > 0) {
-        console.warn(
-          `  [WARN] Probe 10: ${overLimitZone.length} TS file(s) >= 500 lines (non-blocking): ` +
+        console.error(
+          `  [FAIL] Probe 10: ${overLimitZone.length} TS file(s) >= 500 lines: ` +
             overLimitZone.map((entry) => `${entry.file} (${entry.lines}L)`).join(', '),
         );
       }
 
       const pass =
         allTsFiles.length > 0 &&
+        overLimitZone.length === 0 &&
         distExists &&
         rootExists &&
         bundleContentIdentical &&
@@ -860,6 +861,7 @@ async function main() {
   results.push(
     await runProbe(12, 'Stage 6 RepoMix Atomic Chunking & Multi-Part Ingestion Contracts', async () => {
       const chunkerPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixChunker.ts');
+      const chunkerHelpersPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixChunkerHelpers.ts');
       const tarUtilsPath = path.join(ROOT_DIR, 'packages/edge-worker/src/utils/tarUtils.ts');
       const mixerPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixer.ts');
       const mixerScanPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixerTarScan.ts');
@@ -871,6 +873,7 @@ async function main() {
 
       const filesExist = [
         chunkerPath,
+        chunkerHelpersPath,
         tarUtilsPath,
         mixerPath,
         injectorPath,
@@ -880,7 +883,9 @@ async function main() {
       ].every((p) => fs.existsSync(p));
       if (!filesExist) return { pass: false, error: 'Required chunking files missing' };
 
-      const chunkerContent = fs.readFileSync(chunkerPath, 'utf-8');
+      const chunkerContent = [chunkerPath, chunkerHelpersPath]
+        .map((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : ''))
+        .join('\n');
       const tarUtilsContent = fs.readFileSync(tarUtilsPath, 'utf-8');
       const mixerContent = [mixerPath, mixerScanPath, mixerFiltersPath]
         .map((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : ''))
@@ -1163,6 +1168,7 @@ async function main() {
       const platformLimitsPath = path.join(ROOT_DIR, 'shared/platformLimits.ts');
       const mixerPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixer.ts');
       const chunkerPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixChunker.ts');
+      const chunkerHelpersPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixChunkerHelpers.ts');
       const rootUserScriptPath = path.join(ROOT_DIR, 'gemini-bridge.user.js');
 
       const filesExist = [
@@ -1172,6 +1178,7 @@ async function main() {
         platformLimitsPath,
         mixerPath,
         chunkerPath,
+        chunkerHelpersPath,
         rootUserScriptPath,
       ].every((p) => fs.existsSync(p));
       if (!filesExist) return { pass: false, error: 'Required files missing for Probe 13' };
@@ -1181,7 +1188,9 @@ async function main() {
       const mixRelatedContent = fs.readFileSync(mixRelatedPath, 'utf-8');
       const platformLimitsContent = fs.readFileSync(platformLimitsPath, 'utf-8');
       const mixerContent = fs.readFileSync(mixerPath, 'utf-8');
-      const chunkerContent = fs.readFileSync(chunkerPath, 'utf-8');
+      const chunkerContent = [chunkerPath, chunkerHelpersPath]
+        .map((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf-8') : ''))
+        .join('\n');
       const rootUserScript = fs.readFileSync(rootUserScriptPath, 'utf-8');
 
       // 1. Verify recentCommits.ts & mixDiff.ts exports

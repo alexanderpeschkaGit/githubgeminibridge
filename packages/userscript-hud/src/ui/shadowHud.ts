@@ -306,6 +306,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     state,
     updateState: (partial) => updateState(partial),
     onMergeSucceeded: ({ baseBranch, mergeCommitOid, bump }) => {
+      ciChecks?.stopPolling();
       if (baseBranch === 'main') {
         deployMonitor?.startTracking({ mergeCommitOid, expectedBump: bump });
       }
