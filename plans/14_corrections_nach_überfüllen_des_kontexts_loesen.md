@@ -17,6 +17,7 @@
 ### Phase 1 — Parallel Wave 1 (Disjoint File Scopes)
 
 #### Batch 1: Mix-Engine Line-Budget Relief, Continuation Ordering & Priority Tiers `[Score: 5/10 | Tier: FLASH | Independent]`
+
 1. **`packages/edge-worker/src/modules/mixSelection.ts`:**
    - Restrict ` priorityTier(filePath)` Tier 1 (`ENTRYPOINT_PATTERN`) to root or active source trees (`segments.length === 1 || filePath.startsWith('src/') || filePath.startsWith('shared/') || filePath.startsWith('packages/')`) so legacy read-only trees like `cf-gemini-git-bridge/src/index.ts` do not outrank `packages/*`.
    - Separate `.agents/` and `scripts/` into Tier 3, and push `plans/` and other miscellaneous files to Tier 4 so active rules and regression scripts are never dropped before historical plan markdown files.
@@ -24,12 +25,13 @@
    - Extract and export `buildMixTruncation(...)` here from `mixChunker.ts` to keep `mixChunker.ts` well below 450 lines.
 2. **`packages/edge-worker/src/modules/mixChunker.ts`:**
    - Guard the Step 3 single-part fast path so `singleRawXml` and `single = fitPart(...)` are only constructed when `validFiles` raw XML sum can plausibly fit within `HARD_GEMINI_CHAR_LIMIT`, avoiding multi-megabyte string allocations on large multi-part repositories.
-   - Run the `budgetLadder` on `keptFiles` *before* invoking `buildContinuationParts`, then pass `basePartCount: chunkBuckets.length` into `buildContinuationParts` so continuation part numbering (`partIndex`) is always contiguous with the actual emitted base parts (`1..chunkBuckets.length`).
+   - Run the `budgetLadder` on `keptFiles` _before_ invoking `buildContinuationParts`, then pass `basePartCount: chunkBuckets.length` into `buildContinuationParts` so continuation part numbering (`partIndex`) is always contiguous with the actual emitted base parts (`1..chunkBuckets.length`).
    - Delegate the final `MixTruncation` object construction to `buildMixTruncation` from `./mixSelection`, reducing `mixChunker.ts` from 491 lines to ~435 lines.
 3. **`.repomixignore.cf`:**
    - Add `cf-gemini-git-bridge/` so the read-only V1 legacy folder is excluded from RepoMix snapshots alongside `gemini-bridge.user.js`.
 
 #### Batch 2: HUD Continuation Safety, Shadow-DOM Popover Retargeting & CSS Compaction `[Score: 5/10 | Tier: FLASH | Independent]`
+
 1. **`packages/userscript-hud/src/ui/hudMixAction.ts`:**
    - In `dom.continueMixBtn.onclick`, verify `findPromptInputElement()` is non-null before attempting to inject prompt text or file parts; if missing, set `status: 'ERROR'` and preserve `state.continuationQueue` untouched.
    - On successful injection of continuation parts, explicitly set `status: 'IDLE'` in `updateState` so a prior error state is cleared.
@@ -42,6 +44,7 @@
    - Compact multi-line CSS rules in `HUD_STYLES` (without changing any selectors or property values) to reduce `hudStylesAndDom.ts` from 473 lines to ~420 lines.
 
 #### Batch 3: Regression Suite Coverage `[Score: 4/10 | Tier: FLASH | Depends on: Batch 1, Batch 2]`
+
 1. **`scripts/patches_and_tests/test-mix-continuation-and-hud-layout.mjs`:**
    - Add assertions verifying:
      - `.agents/rules/*` and `scripts/*` rank ahead of `plans/*` and `cf-gemini-git-bridge/*` in `rankFilesForOmission`.
@@ -52,6 +55,7 @@
 ### Phase 2 — Serial Verification & Checkpoint Gate
 
 #### Batch 4: Build, Full Verification Gate & Local Checkpoint Commit `[Score: 3/10 | Tier: FLASH_LITE | Depends on: Batch 1, Batch 2, Batch 3]`
+
 - Run sequential `typecheck` and `build` across `packages/edge-worker`, `packages/userscript-hud` (`npm run release:patch`), and `packages/local-cli`.
 - Run `node scripts/patches_and_tests/test-mix-continuation-and-hud-layout.mjs`, `node scripts/patches_and_tests/run-regressions.mjs`, and `node scripts/patches_and_tests/worker-smoke.mjs`.
 - Stage only the planned files explicitly and create the local Conventional Commit checkpoint (no `git push`, no `wrangler deploy`).
@@ -61,15 +65,20 @@
 ## 2. File Inventory
 
 ### Batch 1 Files
+
 - `packages/edge-worker/src/modules/mixSelection.ts`
   - **Anchor 1 (`priorityTier`):**
     ```ts
     function priorityTier(filePath: string): number {
-      const segments = filePath.split('/');
-      const baseName = segments[segments.length - 1] ?? '';
+      const segments = filePath.split("/");
+      const baseName = segments[segments.length - 1] ?? "";
       if (segments.length === 1 && ROOT_CONFIG_FILES.has(baseName)) return 0;
       if (ENTRYPOINT_PATTERN.test(baseName)) return 1;
-      if (filePath.startsWith('src/') || filePath.startsWith('shared/') || filePath.startsWith('packages/')) {
+      if (
+        filePath.startsWith("src/") ||
+        filePath.startsWith("shared/") ||
+        filePath.startsWith("packages/")
+      ) {
         return 2;
       }
       return 3;
@@ -93,9 +102,12 @@
 - `packages/edge-worker/src/modules/mixChunker.ts`
   - **Anchor 1 (Single-part fast-path guard):**
     ```ts
-      // 3. Single-part fast path: the split decision uses the unconstrained size,
-      // the emitted part is then measured against the absolute ceiling.
-      const rawFilesChars = validFiles.reduce((sum, f) => sum + f.fileXml.length + 1, 0);
+    // 3. Single-part fast path: the split decision uses the unconstrained size,
+    // the emitted part is then measured against the absolute ceiling.
+    const rawFilesChars = validFiles.reduce(
+      (sum, f) => sum + f.fileXml.length + 1,
+      0,
+    );
     ```
     Only call `buildPartXml` / `fitPart` for `single` when `part1OverheadChars + rawFilesChars <= HARD_GEMINI_CHAR_LIMIT`; otherwise set `shouldSplit = true` directly without allocating full-repo single-part strings.
   - **Anchor 2 (Continuation part packing after base `budgetLadder`):**
@@ -108,6 +120,7 @@
     Append `cf-gemini-git-bridge/`.
 
 ### Batch 2 Files
+
 - `packages/userscript-hud/src/ui/hudMixAction.ts`
   - **Anchor (`dom.continueMixBtn.onclick`):**
     ```ts
@@ -137,11 +150,13 @@
     Compact multi-line CSS rules in `HUD_STYLES` so the file drops from 473 lines to ~420 lines without altering any CSS class or property.
 
 ### Batch 3 Files
+
 - `scripts/patches_and_tests/test-mix-continuation-and-hud-layout.mjs`
   - **Anchor (End of Part 1 & Part 2 suites):**
     Add assertions for `rankFilesForOmission` priority ordering (`.agents/rules/*` before `plans/*` and `cf-gemini-git-bridge/*`), `dom.repoInput.onchange` value canonicalization, and line-count checks (`< 465` lines) for `mixChunker.ts` and `hudStylesAndDom.ts`.
 
 ### Batch 4 Files (Coordinator Build & Sync Artifacts)
+
 - `packages/edge-worker/dist/worker.mjs`
 - `packages/userscript-hud/package.json`
 - `packages/userscript-hud/dist/gemini-bridge.user.js`
@@ -152,13 +167,13 @@
 
 ## 3. Risk & Complexity Check
 
-| Batch | Score | Tier | Risk & Mitigation |
-| :--- | :---: | :---: | :--- |
-| **Batch 1 (Mix Engine & Ignore)** | `5/10` | `FLASH` | Keep `DEFAULT_MIX_INSTRUCTIONS`, `DEFAULT_MAX_CHUNK_CHARS`, `MAX_GEMINI_PARTS`, and `capRecentCommitsText` in `mixChunker.ts` so `test-v2-prompt-contract.mjs` AST checks and `worker-smoke.mjs` probes pass 100%. |
-| **Batch 2 (HUD & Dropdown)** | `5/10` | `FLASH` | Zero `innerHTML` assignments (Trusted-Types P1); preserve all existing `HudDomElements` properties and CSS class names. |
-| **Batch 3 (Regression Tests)** | `4/10` | `FLASH` | Extend `test-mix-continuation-and-hud-layout.mjs` without breaking existingFakeElement shims. |
-| **Batch 4 (Build & Gate)** | `3/10` | `FLASH_LITE` | Single-Action Protocol (no `&&` or `;` chaining in PowerShell). |
-| **Combined Execution** | `5/10` | `FLASH` | **Flash-Only Viability: YES.** |
+| Batch                             | Score  |     Tier     | Risk & Mitigation                                                                                                                                                                                                  |
+| :-------------------------------- | :----: | :----------: | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Batch 1 (Mix Engine & Ignore)** | `5/10` |   `FLASH`    | Keep `DEFAULT_MIX_INSTRUCTIONS`, `DEFAULT_MAX_CHUNK_CHARS`, `MAX_GEMINI_PARTS`, and `capRecentCommitsText` in `mixChunker.ts` so `test-v2-prompt-contract.mjs` AST checks and `worker-smoke.mjs` probes pass 100%. |
+| **Batch 2 (HUD & Dropdown)**      | `5/10` |   `FLASH`    | Zero `innerHTML` assignments (Trusted-Types P1); preserve all existing `HudDomElements` properties and CSS class names.                                                                                            |
+| **Batch 3 (Regression Tests)**    | `4/10` |   `FLASH`    | Extend `test-mix-continuation-and-hud-layout.mjs` without breaking existingFakeElement shims.                                                                                                                      |
+| **Batch 4 (Build & Gate)**        | `3/10` | `FLASH_LITE` | Single-Action Protocol (no `&&` or `;` chaining in PowerShell).                                                                                                                                                    |
+| **Combined Execution**            | `5/10` |   `FLASH`    | **Flash-Only Viability: YES.**                                                                                                                                                                                     |
 
 ---
 

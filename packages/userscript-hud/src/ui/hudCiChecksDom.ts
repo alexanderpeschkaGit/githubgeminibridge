@@ -4,12 +4,12 @@
  * with `HUD_STYLES`.
  */
 
-import type { CiPrettierMode, HudConfig } from '../types';
+import type { CiPrettierMode, HudConfig } from "../types";
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
-  textContent?: string
+  textContent?: string,
 ): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
   if (className) el.className = className;
@@ -38,77 +38,131 @@ export const HUD_CI_CHECKS_STYLES = `
   }
 `;
 
-export const DEFAULT_CI_MSG = 'Select checks (check / test / prettier) and click ▶️ Run.';
+export const DEFAULT_CI_MSG =
+  "Select checks (check / test / prettier) and click ▶️ Run.";
 
 export function buildHudCiChecksDom(slot: HTMLDivElement, config: HudConfig) {
-  const card = createEl('div', 'hud-deploy-monitor idle');
-  const topRow = createEl('div', 'hud-deploy-header');
-  const titleCluster = createEl('div', 'hud-ci-title-cluster');
-  const titleEl = createEl('span', 'hud-deploy-title', '🧪 CI');
-  const controls = createEl('div', 'hud-deploy-controls');
-  const ciPill = createEl('span', 'hud-deploy-pill idle', 'CI: idle');
+  const card = createEl("div", "hud-deploy-monitor idle");
+  const topRow = createEl("div", "hud-deploy-header");
+  const titleCluster = createEl("div", "hud-ci-title-cluster");
+  const titleEl = createEl("span", "hud-deploy-title", "🧪 CI");
+  const controls = createEl("div", "hud-deploy-controls");
+  const ciPill = createEl("span", "hud-deploy-pill idle", "CI: idle");
 
-  const makeActionBtn = (className: string, label: string, title: string, ariaLabel?: string) => {
-    const btn = createEl('button', className, label);
-    btn.type = 'button';
+  const makeActionBtn = (
+    className: string,
+    label: string,
+    title: string,
+    ariaLabel?: string,
+  ) => {
+    const btn = createEl("button", className, label);
+    btn.type = "button";
     btn.title = title;
-    if (ariaLabel) btn.setAttribute('aria-label', ariaLabel);
+    if (ariaLabel) btn.setAttribute("aria-label", ariaLabel);
     return btn;
   };
 
-  const toggleBtn = makeActionBtn('hud-ci-toggle-btn', '▸', 'Expand or collapse CI checks options', 'Toggle CI checks details');
-  const runBtn = makeActionBtn('hud-btn hud-btn-primary hud-deploy-mini-btn', '▶️ Run', 'Trigger selected GitHub Actions checks (workflow_dispatch)', 'Run selected GitHub Actions checks');
-  const checkBtn = makeActionBtn('hud-btn hud-btn-secondary hud-deploy-mini-btn', '↻', 'Refresh latest GitHub Actions check status', 'Refresh GitHub Actions status');
-  const openRunBtn = makeActionBtn('hud-btn hud-btn-secondary hud-deploy-mini-btn', 'Logs ↗', 'Open GitHub Actions workflow run in browser');
-  openRunBtn.style.display = 'none';
-  const templateBtn = makeActionBtn('hud-btn hud-btn-secondary hud-deploy-mini-btn', '📋 +Workflow', 'Queue .github/workflows/bridge-checks.yml patch for this repository', 'Add bridge-checks workflow template to patch queue');
+  const toggleBtn = makeActionBtn(
+    "hud-ci-toggle-btn",
+    "▸",
+    "Expand or collapse CI checks options",
+    "Toggle CI checks details",
+  );
+  const runBtn = makeActionBtn(
+    "hud-btn hud-btn-primary hud-deploy-mini-btn",
+    "▶️ Run",
+    "Trigger selected GitHub Actions checks (workflow_dispatch)",
+    "Run selected GitHub Actions checks",
+  );
+  const checkBtn = makeActionBtn(
+    "hud-btn hud-btn-secondary hud-deploy-mini-btn",
+    "↻",
+    "Refresh latest GitHub Actions check status",
+    "Refresh GitHub Actions status",
+  );
+  const openRunBtn = makeActionBtn(
+    "hud-btn hud-btn-secondary hud-deploy-mini-btn",
+    "Logs ↗",
+    "Open GitHub Actions workflow run in browser",
+  );
+  openRunBtn.style.display = "none";
+  const templateBtn = makeActionBtn(
+    "hud-btn hud-btn-secondary hud-deploy-mini-btn",
+    "📋 +Workflow",
+    "Queue .github/workflows/bridge-checks.yml patch for this repository",
+    "Add bridge-checks workflow template to patch queue",
+  );
 
   titleCluster.append(toggleBtn, titleEl);
   controls.append(ciPill, runBtn, checkBtn);
   topRow.append(titleCluster, controls);
 
-  const togglesRow = createEl('div', 'hud-ci-checks-toggles');
-  const makeCheckboxToggle = (labelText: string, tooltip: string, initial: boolean) => {
-    const label = createEl('label', 'hud-inline-check');
+  const togglesRow = createEl("div", "hud-ci-checks-toggles");
+  const makeCheckboxToggle = (
+    labelText: string,
+    tooltip: string,
+    initial: boolean,
+  ) => {
+    const label = createEl("label", "hud-inline-check");
     label.title = tooltip;
-    const input = createEl('input');
-    input.type = 'checkbox';
+    const input = createEl("input");
+    input.type = "checkbox";
     input.checked = initial;
-    label.append(input, createEl('span', undefined, labelText));
+    label.append(input, createEl("span", undefined, labelText));
     return { label, input };
   };
 
-  const { label: checkLabel, input: runCheckInput } = makeCheckboxToggle('check', 'Run npm run check / typecheck / lint', config.ciRunCheck !== false);
-  const { label: testLabel, input: runTestInput } = makeCheckboxToggle('test', 'Run npm test', config.ciRunTest !== false);
-  const { label: autoLabel, input: autoTriggerInput } = makeCheckboxToggle('Auto on Apply', 'Automatically trigger selected checks after Apply / Apply All commits', config.ciAutoTriggerOnCommit === true);
+  const { label: checkLabel, input: runCheckInput } = makeCheckboxToggle(
+    "check",
+    "Run npm run check / typecheck / lint",
+    config.ciRunCheck !== false,
+  );
+  const { label: testLabel, input: runTestInput } = makeCheckboxToggle(
+    "test",
+    "Run npm test",
+    config.ciRunTest !== false,
+  );
+  const { label: autoLabel, input: autoTriggerInput } = makeCheckboxToggle(
+    "Auto on Apply",
+    "Automatically trigger selected checks after Apply / Apply All commits",
+    config.ciAutoTriggerOnCommit === true,
+  );
 
-  const prettierSelect = createEl('select', 'hud-ci-prettier-select');
-  prettierSelect.title = 'Prettier mode: Off, Check (--check), or Write & Auto-Commit (--write)';
-  prettierSelect.setAttribute('aria-label', 'Prettier check mode');
+  const prettierSelect = createEl("select", "hud-ci-prettier-select");
+  prettierSelect.title =
+    "Prettier mode: Off, Check (--check), or Write & Auto-Commit (--write)";
+  prettierSelect.setAttribute("aria-label", "Prettier check mode");
   const prettierOptions: Array<{ value: CiPrettierMode; label: string }> = [
-    { value: 'off', label: 'Prettier: Off' },
-    { value: 'check', label: 'Prettier: Check' },
-    { value: 'write', label: 'Prettier: Write' },
+    { value: "off", label: "Prettier: Off" },
+    { value: "check", label: "Prettier: Check" },
+    { value: "write", label: "Prettier: Write" },
   ];
   for (const opt of prettierOptions) {
-    const optEl = createEl('option', undefined, opt.label);
+    const optEl = createEl("option", undefined, opt.label);
     optEl.value = opt.value;
     prettierSelect.appendChild(optEl);
   }
-  prettierSelect.value = config.ciPrettierMode === 'check' || config.ciPrettierMode === 'write' ? config.ciPrettierMode : 'off';
+  prettierSelect.value =
+    config.ciPrettierMode === "check" || config.ciPrettierMode === "write"
+      ? config.ciPrettierMode
+      : "off";
 
   togglesRow.append(checkLabel, testLabel, prettierSelect, autoLabel);
 
-  const secondaryRow = createEl('div', 'hud-ci-secondary-actions');
+  const secondaryRow = createEl("div", "hud-ci-secondary-actions");
   secondaryRow.append(openRunBtn, templateBtn);
-  const msgEl = createEl('div', 'hud-deploy-msg', DEFAULT_CI_MSG);
-  const repairBtn = makeActionBtn('hud-btn hud-btn-primary hud-ci-repair-btn', '🔧 Send CI Failure to Chat', 'Insert #solve CI failure repair prompt into chat composer (manual send)');
-  repairBtn.style.display = 'none';
+  const msgEl = createEl("div", "hud-deploy-msg", DEFAULT_CI_MSG);
+  const repairBtn = makeActionBtn(
+    "hud-btn hud-btn-primary hud-ci-repair-btn",
+    "🔧 Send CI Failure to Chat",
+    "Insert #solve CI failure repair prompt into chat composer (manual send)",
+  );
+  repairBtn.style.display = "none";
 
-  const bodyEl = createEl('div', 'hud-ci-checks-body collapsed');
+  const bodyEl = createEl("div", "hud-ci-checks-body collapsed");
   bodyEl.append(togglesRow, secondaryRow, msgEl, repairBtn);
   card.append(topRow, bodyEl);
-  slot.textContent = '';
+  slot.textContent = "";
   slot.appendChild(card);
 
   return {

@@ -106,16 +106,16 @@ A minimal userscript change is required because the HUD cannot edit the Worker U
 
 ## 3. Risk & Complexity Check
 
-| Task | Score | Tier | Main risk / mitigation |
-|---|---:|---|---|
-| Preflight and access confirmation | 2/10 | FLASH_LITE | Avoid exposing existing credentials; inspect names/status only. |
-| Create account 2 PAT | 3/10 | FLASH_LITE | Over-broad or unapproved access; restrict repositories and permissions, wait for organization approval. |
-| Add Wrangler environment | 4/10 | FLASH | Accidental replacement of account 1 Worker; preserve the default name and use a distinct environment name. |
-| Add HUD Worker URL field | 4/10 | FLASH | UI regression or broken save; reuse the existing `worker_url` storage key and guardrail, run HUD regressions, keep all files under 500 lines. |
-| Provision secrets | 3/10 | FLASH_LITE | Secret leakage or wrong environment; enter values only at Wrangler prompts and specify `--env account2`. |
-| Deploy account 2 | 4/10 | FLASH | Live change; require explicit approval and deploy only the named environment. |
-| Configure and verify HUD | 4/10 | FLASH | Wrong URL/secret pairing or unintended commit; use health/read checks and a dedicated test branch. |
-| Documentation, validation, checkpoint | 5/10 | FLASH | Unrelated changes staged; inspect diff and stage explicit paths. |
+| Task                                  | Score | Tier       | Main risk / mitigation                                                                                                                        |
+| ------------------------------------- | ----: | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Preflight and access confirmation     |  2/10 | FLASH_LITE | Avoid exposing existing credentials; inspect names/status only.                                                                               |
+| Create account 2 PAT                  |  3/10 | FLASH_LITE | Over-broad or unapproved access; restrict repositories and permissions, wait for organization approval.                                       |
+| Add Wrangler environment              |  4/10 | FLASH      | Accidental replacement of account 1 Worker; preserve the default name and use a distinct environment name.                                    |
+| Add HUD Worker URL field              |  4/10 | FLASH      | UI regression or broken save; reuse the existing `worker_url` storage key and guardrail, run HUD regressions, keep all files under 500 lines. |
+| Provision secrets                     |  3/10 | FLASH_LITE | Secret leakage or wrong environment; enter values only at Wrangler prompts and specify `--env account2`.                                      |
+| Deploy account 2                      |  4/10 | FLASH      | Live change; require explicit approval and deploy only the named environment.                                                                 |
+| Configure and verify HUD              |  4/10 | FLASH      | Wrong URL/secret pairing or unintended commit; use health/read checks and a dedicated test branch.                                            |
+| Documentation, validation, checkpoint |  5/10 | FLASH      | Unrelated changes staged; inspect diff and stage explicit paths.                                                                              |
 
 **Combined execution complexity:** 5/10. Steps are sequential but operationally contained.
 

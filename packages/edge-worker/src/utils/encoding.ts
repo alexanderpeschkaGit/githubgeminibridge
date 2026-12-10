@@ -6,7 +6,7 @@
 export function utf8ToBase64(str: string): string {
   const bytes = new TextEncoder().encode(str);
   const CHUNK_SIZE = 0x8000; // 32768 bytes
-  let binary = '';
+  let binary = "";
   for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
     const chunk = bytes.subarray(i, i + CHUNK_SIZE);
     binary += String.fromCharCode.apply(null, chunk as unknown as number[]);

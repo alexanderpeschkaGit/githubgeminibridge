@@ -3,7 +3,7 @@ import type {
   HudState,
   WorkerHistoryDirection,
   WorkerPatchResponse,
-} from '../types';
+} from "../types";
 import {
   buildConfigHistoryScopeKey,
   commitRedoTransition,
@@ -12,11 +12,11 @@ import {
   normalizeHistoryBranchName,
   recordAppliedCommit,
   resolveEffectiveTargetBranch,
-} from '../services/applyHistoryStore';
-import { setSourceHeadOid } from '../services/patchOidStore';
-import { formatFullRepoName, setStoredValue } from '../services/storage';
-import { requestHistoryStep } from '../services/workerClient';
-import type { HudDomElements } from './hudStylesAndDom';
+} from "../services/applyHistoryStore";
+import { setSourceHeadOid } from "../services/patchOidStore";
+import { formatFullRepoName, setStoredValue } from "../services/storage";
+import { requestHistoryStep } from "../services/workerClient";
+import type { HudDomElements } from "./hudStylesAndDom";
 
 const OID_REGEX = /^[0-9a-f]{40}$/i;
 
@@ -29,7 +29,10 @@ export interface HudHistoryActionDeps {
 }
 
 /** Resolves the best-known pre-apply OID for the effective target branch before sending /api/patch. */
-export function capturePreApplyBranchOid(config: HudConfig, state: HudState): string {
+export function capturePreApplyBranchOid(
+  config: HudConfig,
+  state: HudState,
+): string {
   const sourceBranch = normalizeHistoryBranchName(config.branch);
   const targetBranch = resolveEffectiveTargetBranch(config);
   if (
@@ -40,7 +43,7 @@ export function capturePreApplyBranchOid(config: HudConfig, state: HudState): st
   ) {
     return state.targetHeadOid;
   }
-  return state.headOid || '';
+  return state.headOid || "";
 }
 
 /** Records a committed patch/batch into the scoped undo history store. */
@@ -49,9 +52,13 @@ export function recordCommittedApplyInHistory(
   res: WorkerPatchResponse,
   fallbackBeforeOid: string,
   commitMessage: string,
-  filesChanged?: number
+  filesChanged?: number,
 ): void {
-  if (res.status !== 'COMMITTED' || !res.newHeadOid || !OID_REGEX.test(res.newHeadOid)) {
+  if (
+    res.status !== "COMMITTED" ||
+    !res.newHeadOid ||
+    !OID_REGEX.test(res.newHeadOid)
+  ) {
     return;
   }
   const beforeOid =
@@ -61,7 +68,10 @@ export function recordCommittedApplyInHistory(
   if (!beforeOid || !OID_REGEX.test(beforeOid)) {
     return;
   }
-  const effectiveBranch = resolveEffectiveTargetBranch(config, res.targetBranch);
+  const effectiveBranch = resolveEffectiveTargetBranch(
+    config,
+    res.targetBranch,
+  );
   const scopeKey = buildConfigHistoryScopeKey(config, effectiveBranch);
   if (!scopeKey) return;
   try {
@@ -80,7 +90,7 @@ function applyHistoryOidToHud(
   config: HudConfig,
   state: HudState,
   branch: string,
-  newHeadOid: string
+  newHeadOid: string,
 ): void {
   const cleanSource = normalizeHistoryBranchName(config.branch);
   const cleanTarget = normalizeHistoryBranchName(branch);
@@ -90,20 +100,21 @@ function applyHistoryOidToHud(
   }
   state.targetHeadOid = newHeadOid;
   state.targetHeadBranch = cleanTarget;
-  setStoredValue('target_head_oid', newHeadOid);
-  setStoredValue('target_head_branch', cleanTarget);
+  setStoredValue("target_head_oid", newHeadOid);
+  setStoredValue("target_head_branch", cleanTarget);
 }
 
 /** Syncs the compact Undo (↩) and Redo (↪) buttons and quiet counter with the active repo/branch scope. */
 export function syncHistoryButtons(
   dom: Partial<HudDomElements>,
   config: HudConfig,
-  state: HudState
+  state: HudState,
 ): void {
-  const isBusy = state.status === 'MIXING' || state.status === 'PATCHING';
+  const isBusy = state.status === "MIXING" || state.status === "PATCHING";
   const branch = resolveEffectiveTargetBranch(config);
   const fullRepo = formatFullRepoName(config.repo, config.owner);
-  const scopeLabel = fullRepo && branch ? `${fullRepo}@${branch}` : branch || 'current branch';
+  const scopeLabel =
+    fullRepo && branch ? `${fullRepo}@${branch}` : branch || "current branch";
   const scopeKey = buildConfigHistoryScopeKey(config, branch);
   const summary = getApplyHistorySummary(scopeKey);
 
@@ -114,8 +125,13 @@ export function syncHistoryButtons(
     const tip = entry
       ? `Undo "${entry.commitMessage}" on ${branch} (${summary.headOid.slice(0, 7)} → ${entry.beforeOid.slice(0, 7)})`
       : `Nothing to undo for ${scopeLabel}`;
-    dom.undoApplyBtn.title = isBusy ? 'Busy — wait for current operation to finish' : tip;
-    dom.undoApplyBtn.setAttribute('aria-label', entry ? `Undo last apply: ${entry.commitMessage}` : 'Undo last apply');
+    dom.undoApplyBtn.title = isBusy
+      ? "Busy — wait for current operation to finish"
+      : tip;
+    dom.undoApplyBtn.setAttribute(
+      "aria-label",
+      entry ? `Undo last apply: ${entry.commitMessage}` : "Undo last apply",
+    );
   }
 
   if (dom.redoApplyBtn) {
@@ -125,28 +141,40 @@ export function syncHistoryButtons(
     const tip = entry
       ? `Redo "${entry.commitMessage}" on ${branch} (${summary.headOid.slice(0, 7)} → ${entry.afterOid.slice(0, 7)})`
       : `Nothing to redo for ${scopeLabel}`;
-    dom.redoApplyBtn.title = isBusy ? 'Busy — wait for current operation to finish' : tip;
-    dom.redoApplyBtn.setAttribute('aria-label', entry ? `Redo apply: ${entry.commitMessage}` : 'Redo apply');
+    dom.redoApplyBtn.title = isBusy
+      ? "Busy — wait for current operation to finish"
+      : tip;
+    dom.redoApplyBtn.setAttribute(
+      "aria-label",
+      entry ? `Redo apply: ${entry.commitMessage}` : "Redo apply",
+    );
   }
 
   if (dom.queueHistoryMeta) {
     const parts: string[] = [];
     if (summary.undoCount > 0) parts.push(`↩ ${summary.undoCount}`);
     if (summary.redoCount > 0) parts.push(`↪ ${summary.redoCount}`);
-    dom.queueHistoryMeta.textContent = parts.join(' · ');
-    dom.queueHistoryMeta.style.display = parts.length > 0 ? 'inline' : 'none';
-    dom.queueHistoryMeta.title = parts.length > 0
-      ? `Apply history on ${scopeLabel}: ${summary.undoCount} undo, ${summary.redoCount} redo`
-      : '';
+    dom.queueHistoryMeta.textContent = parts.join(" · ");
+    dom.queueHistoryMeta.style.display = parts.length > 0 ? "inline" : "none";
+    dom.queueHistoryMeta.title =
+      parts.length > 0
+        ? `Apply history on ${scopeLabel}: ${summary.undoCount} undo, ${summary.redoCount} redo`
+        : "";
   }
 }
 
 /** Executes one Undo or Redo transition against POST /api/history and updates stack + OIDs. */
 export async function executeHudHistoryStep(
   direction: WorkerHistoryDirection,
-  { config, state, openPanel, updateState, requestStep = requestHistoryStep }: HudHistoryActionDeps
+  {
+    config,
+    state,
+    openPanel,
+    updateState,
+    requestStep = requestHistoryStep,
+  }: HudHistoryActionDeps,
 ): Promise<boolean> {
-  if (state.status === 'MIXING' || state.status === 'PATCHING') {
+  if (state.status === "MIXING" || state.status === "PATCHING") {
     return false;
   }
 
@@ -154,7 +182,7 @@ export async function executeHudHistoryStep(
   const fullRepo = formatFullRepoName(config.repo, config.owner);
   const scopeKey = buildConfigHistoryScopeKey(config, branch);
   const summary = getApplyHistorySummary(scopeKey);
-  const entry = direction === 'undo' ? summary.nextUndo : summary.nextRedo;
+  const entry = direction === "undo" ? summary.nextUndo : summary.nextRedo;
 
   if (!branch || !fullRepo || !entry || !summary.headOid) {
     return false;
@@ -162,10 +190,10 @@ export async function executeHudHistoryStep(
 
   openPanel();
 
-  const targetOid = direction === 'undo' ? entry.beforeOid : entry.afterOid;
-  const verb = direction === 'undo' ? 'Undoing' : 'Redoing';
+  const targetOid = direction === "undo" ? entry.beforeOid : entry.afterOid;
+  const verb = direction === "undo" ? "Undoing" : "Redoing";
   updateState({
-    status: 'PATCHING',
+    status: "PATCHING",
     statusMessage: `⏳ ${verb} "${entry.commitMessage}" on ${branch} (${summary.headOid.slice(0, 7)} → ${targetOid.slice(0, 7)})...`,
     lastErrors: [],
   });
@@ -180,8 +208,8 @@ export async function executeHudHistoryStep(
       commitMessage: entry.commitMessage,
     });
 
-    if (res.status === 'UPDATED' && res.newHeadOid) {
-      if (direction === 'undo') {
+    if (res.status === "UPDATED" && res.newHeadOid) {
+      if (direction === "undo") {
         commitUndoTransition(scopeKey, entry.id, res.newHeadOid);
       } else {
         commitRedoTransition(scopeKey, entry.id, res.newHeadOid);
@@ -189,15 +217,15 @@ export async function executeHudHistoryStep(
       applyHistoryOidToHud(config, state, res.branch || branch, res.newHeadOid);
       const shortNew = res.newHeadOid.slice(0, 7);
       const modeDetail =
-        res.mode === 'revert_commit'
-          ? direction === 'undo'
+        res.mode === "revert_commit"
+          ? direction === "undo"
             ? `via revert commit ${shortNew}`
             : `via reapply commit ${shortNew}`
           : `moved ref to ${shortNew}`;
-      const icon = direction === 'undo' ? '↩' : '↪';
-      const pastTense = direction === 'undo' ? 'Undid' : 'Redid';
+      const icon = direction === "undo" ? "↩" : "↪";
+      const pastTense = direction === "undo" ? "Undid" : "Redid";
       updateState({
-        status: 'COMMITTED',
+        status: "COMMITTED",
         headOid: state.headOid,
         targetHeadOid: state.targetHeadOid,
         targetHeadBranch: state.targetHeadBranch,
@@ -210,31 +238,31 @@ export async function executeHudHistoryStep(
       return true;
     }
 
-    if (res.status === 'NO_CHANGES_NEEDED') {
+    if (res.status === "NO_CHANGES_NEEDED") {
       updateState({
-        status: 'IDLE',
+        status: "IDLE",
         statusMessage: `ℹ️ Branch "${branch}" is already at ${targetOid.slice(0, 7)}.`,
       });
       return true;
     }
 
-    if (res.status === 'GIT_CONFLICT') {
+    if (res.status === "GIT_CONFLICT") {
       updateState({
-        status: 'GIT_CONFLICT',
+        status: "GIT_CONFLICT",
         statusMessage: `⚠️ ${res.errorMessage || `Branch "${branch}" moved externally; ${direction} aborted.`}`,
       });
       return false;
     }
 
     updateState({
-      status: 'ERROR',
-      statusMessage: `❌ ${direction === 'undo' ? 'Undo' : 'Redo'} failed: ${res.errorMessage || 'Unknown worker error.'}`,
+      status: "ERROR",
+      statusMessage: `❌ ${direction === "undo" ? "Undo" : "Redo"} failed: ${res.errorMessage || "Unknown worker error."}`,
     });
     return false;
   } catch (err: any) {
     updateState({
-      status: 'ERROR',
-      statusMessage: `❌ ${direction === 'undo' ? 'Undo' : 'Redo'} error: ${err?.message || String(err)}`,
+      status: "ERROR",
+      statusMessage: `❌ ${direction === "undo" ? "Undo" : "Redo"} error: ${err?.message || String(err)}`,
     });
     return false;
   }

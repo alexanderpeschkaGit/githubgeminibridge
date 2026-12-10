@@ -12,6 +12,7 @@ Dieses Regelwerk definiert die standardisierten Betriebsmodi zur Ausführung von
 ## 1. Die Betriebsmodi (Mode A-E)
 
 ### Mode A: Native Multi-Model Subagents (z. B. Google Antigravity)
+
 - **Architektur:** Vollwertige Unterstützung für `invoke_subagent` mit variabler Modell-Zuweisung (`flash_lite`, `flash`, `pro`).
 - **Scatter-Gather:** Parallele Waves laufen echt nebenläufig über disjunkte Dateisätze.
 - **Live-Streaming:** Der Coordinator erzeugt sofort nach Subagent-Start anklickbare Deep-Links im Format:
@@ -22,23 +23,27 @@ Dieses Regelwerk definiert die standardisierten Betriebsmodi zur Ausführung von
   3. `Summary: [1-2 Sätze Kernänderungen]`
 
 ### Mode B: Fixed-Model oder Rate-Limited Subagents (z. B. Kimi Code / CLI Agents)
+
 - **Architektur:** Subagenten laufen mit `Model: 'inherit'`, um die Kontext-Isolation zu wahren.
 - **Pacing & Concurrency:** Bei strikten Rate-Limits oder fehlendem Multithreading werden parallele Batches als sequenzielle FIFO-Warteschlange abgearbeitet.
 - **Fallback-Verlinkung:** Kann die IDE keine `conversation://`-Links auflösen, gibt der Coordinator den Pfad zum Transcript an:
   `file:///<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`.
 
 ### Mode C: Single-Agent IDEs ohne Subagent-Engine (z. B. Cursor Composer / Cline)
+
 - **Architektur:** Ein einziger Agent führt alle Batches nacheinander in separaten Kontext-Hygiene-Durchgängen aus.
 - **Kontext-Disziplin:** Lade jeweils nur die im aktuellen Batch spezifizierten Zieldateien.
 - **Single-Action Protocol:** Strikt ein Terminal-Befehl pro Schritt, keine Verkettung mit `&&` oder `;`.
 - **Modell-Switch-Hinweis:** Vor dem Start von `Tier: PRO`-Batches (Komplexität >= 7) empfiehlt der Agent einen Modellwechsel auf ein Pro-Modell oder führt einen expliziten Self-Review-Pass durch.
 
 ### Mode D: Cursor Task Subagents
+
 - **Architektur:** Cursor `Task` (`generalPurpose` für Implementierer, `explore` für Read-Only-Audits); `model: "inherit"` als Default.
 - **Mapping:** `invoke_subagent` → `Task`; `flash_lite`, `flash` und `pro` sind keine gültigen Cursor-Modell-Slugs.
 - **Verlinkung:** `[Name](agent-id)`; Pläne und Reports liegen in `.tmp/`.
 
 ### Mode E: Kilo Code (native `task`-Subagenten und Skill-Tags)
+
 - **Architektur:** Subagenten laufen über das `task`-Tool (`subagent_type: explore` für Read-Only-Audits, `general` für Implementierer); `background: true` nur für disjunkte, nicht blockierende Arbeit mit klarem Dateiinventar.
 - **Modell-Vererbung:** `model`, `provider` und `variant` werden weggelassen, damit der Subagent das aktive Modell erbt (entspricht `Model: 'inherit'`). Overrides ausschließlich auf ausdrücklichen Nutzerwunsch; `TypeName`- und `Model`-Enums existieren nicht.
 - **Pacing & Concurrency:** Bei strikten Rate-Limits, Quota-Druck oder fehlendem sicherem Parallelismus parallele Batches sequenziell als FIFO abarbeiten. `background: true` nur bei disjunkten Dateisätzen; niemals konkurrierende Writes auf dieselbe Datei.
@@ -49,6 +54,7 @@ Dieses Regelwerk definiert die standardisierten Betriebsmodi zur Ausführung von
 ---
 
 ## 2. Invarianten & Qualitäts-Gates
+
 1. **Disjunkte Datei-Inventare:** Parallele Subagenten dürfen niemals dieselbe Datei zeitgleich editieren.
 2. **Shell-Verbot für Subagenten:** Parallele Subagenten führen keine globalen Git- oder Deployment-Befehle aus. Alle Verifikationen und Commits erfolgen durch den Coordinator.
 3. **Dateigrößen-Gesetz:** Alle erzeugten und modifizierten Dateien bleiben strikt `< 500` Zeilen.

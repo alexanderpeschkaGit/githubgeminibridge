@@ -1,21 +1,23 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-import { createRequire } from 'module';
-import { spawnSync } from 'node:child_process';
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import { createRequire } from "module";
+import { spawnSync } from "node:child_process";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const rootDir = path.resolve(__dirname, '../../..');
-const hudDir = path.resolve(__dirname, '..');
+const rootDir = path.resolve(__dirname, "../../..");
+const hudDir = path.resolve(__dirname, "..");
 
 // Resolve esbuild via packages/edge-worker/node_modules if needed
-const req = createRequire(path.join(rootDir, 'packages/edge-worker/package.json'));
+const req = createRequire(
+  path.join(rootDir, "packages/edge-worker/package.json"),
+);
 let esbuild;
 try {
-  esbuild = req('esbuild');
+  esbuild = req("esbuild");
 } catch (e) {
-  esbuild = await import('esbuild');
+  esbuild = await import("esbuild");
 }
 
 const USERSCRIPT_BANNER = (version) => `// ==UserScript==
@@ -42,20 +44,24 @@ const USERSCRIPT_BANNER = (version) => `// ==UserScript==
 `;
 
 const SEMVER_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
-const BUMP_KINDS = ['major', 'minor', 'patch'];
-const SHARED_VERSION_PATTERN = /(export\s+const\s+BRIDGE_VERSION\s*=\s*['"])([^'"]+)(['"]\s*;)/;
+const BUMP_KINDS = ["major", "minor", "patch"];
+const SHARED_VERSION_PATTERN =
+  /(export\s+const\s+BRIDGE_VERSION\s*=\s*['"])([^'"]+)(['"]\s*;)/;
 
 function readCliOption(name) {
-  const option = process.argv.slice(2).find((arg) => arg.startsWith(`--${name}=`));
-  return option ? option.slice(name.length + 3).trim() : '';
+  const option = process.argv
+    .slice(2)
+    .find((arg) => arg.startsWith(`--${name}=`));
+  return option ? option.slice(name.length + 3).trim() : "";
 }
 
 function bumpSemver(version, kind) {
   const match = version.match(SEMVER_PATTERN);
-  if (!match) throw new Error(`Unsupported version "${version}" (expected x.y.z)`);
+  if (!match)
+    throw new Error(`Unsupported version "${version}" (expected x.y.z)`);
   const [major, minor, patch] = match.slice(1).map(Number);
-  if (kind === 'major') return `${major + 1}.0.0`;
-  if (kind === 'minor') return `${major}.${minor + 1}.0`;
+  if (kind === "major") return `${major + 1}.0.0`;
+  if (kind === "minor") return `${major}.${minor + 1}.0`;
   return `${major}.${minor}.${patch + 1}`;
 }
 
@@ -66,21 +72,23 @@ function bumpSemver(version, kind) {
  * Sub-package package.json manifests remain static ("0.0.0") and are never mutated.
  */
 function resolveSharedVersion(targetRootDir) {
-  const sharedVersionPath = path.join(targetRootDir, 'shared/version.ts');
+  const sharedVersionPath = path.join(targetRootDir, "shared/version.ts");
   if (!fs.existsSync(sharedVersionPath)) {
     throw new Error(`Shared version file not found: ${sharedVersionPath}`);
   }
-  const raw = fs.readFileSync(sharedVersionPath, 'utf8');
+  const raw = fs.readFileSync(sharedVersionPath, "utf8");
   const match = raw.match(SHARED_VERSION_PATTERN);
-  const current = match ? match[2].trim() : '';
+  const current = match ? match[2].trim() : "";
   if (!SEMVER_PATTERN.test(current)) {
-    throw new Error(`Invalid or missing BRIDGE_VERSION in ${sharedVersionPath}`);
+    throw new Error(
+      `Invalid or missing BRIDGE_VERSION in ${sharedVersionPath}`,
+    );
   }
 
-  const bumpKind = readCliOption('bump').toLowerCase();
-  const pinned = readCliOption('version');
+  const bumpKind = readCliOption("bump").toLowerCase();
+  const pinned = readCliOption("version");
   if (bumpKind && !BUMP_KINDS.includes(bumpKind)) {
-    throw new Error(`--bump must be one of: ${BUMP_KINDS.join(', ')}`);
+    throw new Error(`--bump must be one of: ${BUMP_KINDS.join(", ")}`);
   }
   if (pinned && !SEMVER_PATTERN.test(pinned)) {
     throw new Error(`--version must match x.y.z, got "${pinned}"`);
@@ -88,8 +96,14 @@ function resolveSharedVersion(targetRootDir) {
 
   const next = pinned || (bumpKind ? bumpSemver(current, bumpKind) : current);
   if (next !== current) {
-    fs.writeFileSync(sharedVersionPath, raw.replace(SHARED_VERSION_PATTERN, `$1${next}$3`), 'utf8');
-    console.log(`[Build Userscript] Version ${current} -> ${next} (shared/version.ts)`);
+    fs.writeFileSync(
+      sharedVersionPath,
+      raw.replace(SHARED_VERSION_PATTERN, `$1${next}$3`),
+      "utf8",
+    );
+    console.log(
+      `[Build Userscript] Version ${current} -> ${next} (shared/version.ts)`,
+    );
   }
 
   return next;
@@ -97,11 +111,13 @@ function resolveSharedVersion(targetRootDir) {
 
 async function build() {
   const version = resolveSharedVersion(rootDir);
-  console.log(`[Build Userscript] Bundling packages/userscript-hud/src/index.ts... (v${version})`);
-  const entryPoint = path.join(hudDir, 'src/index.ts');
-  const distDir = path.join(hudDir, 'dist');
-  const distTarget = path.join(distDir, 'gemini-bridge.user.js');
-  const rootTarget = path.join(rootDir, 'gemini-bridge.user.js');
+  console.log(
+    `[Build Userscript] Bundling packages/userscript-hud/src/index.ts... (v${version})`,
+  );
+  const entryPoint = path.join(hudDir, "src/index.ts");
+  const distDir = path.join(hudDir, "dist");
+  const distTarget = path.join(distDir, "gemini-bridge.user.js");
+  const rootTarget = path.join(rootDir, "gemini-bridge.user.js");
 
   if (!fs.existsSync(distDir)) {
     fs.mkdirSync(distDir, { recursive: true });
@@ -109,19 +125,20 @@ async function build() {
 
   let tscPath;
   try {
-    const tsPkgPath = req.resolve('typescript/package.json');
-    const tsPkg = JSON.parse(fs.readFileSync(tsPkgPath, 'utf8'));
-    const binRel = typeof tsPkg.bin === 'string' ? tsPkg.bin : tsPkg.bin?.tsc || 'bin/tsc';
+    const tsPkgPath = req.resolve("typescript/package.json");
+    const tsPkg = JSON.parse(fs.readFileSync(tsPkgPath, "utf8"));
+    const binRel =
+      typeof tsPkg.bin === "string" ? tsPkg.bin : tsPkg.bin?.tsc || "bin/tsc";
     tscPath = path.resolve(path.dirname(tsPkgPath), binRel);
   } catch {
-    tscPath = req.resolve('typescript/bin/tsc');
+    tscPath = req.resolve("typescript/bin/tsc");
   }
-  const typecheck = spawnSync(process.execPath, [tscPath, '--noEmit'], {
+  const typecheck = spawnSync(process.execPath, [tscPath, "--noEmit"], {
     cwd: hudDir,
-    stdio: 'inherit',
+    stdio: "inherit",
   });
   if (typecheck.status !== 0) {
-    console.error('[Build Userscript] Typecheck failed; aborting bundle.');
+    console.error("[Build Userscript] Typecheck failed; aborting bundle.");
     process.exit(1);
   }
 
@@ -129,8 +146,8 @@ async function build() {
     entryPoints: [entryPoint],
     bundle: true,
     write: false,
-    format: 'iife',
-    target: 'es2022',
+    format: "iife",
+    target: "es2022",
     minify: false,
     banner: {
       js: USERSCRIPT_BANNER(version),
@@ -138,21 +155,26 @@ async function build() {
   });
 
   if (result.errors.length > 0) {
-    console.error('[Build Userscript] Build failed with errors:', result.errors);
+    console.error(
+      "[Build Userscript] Build failed with errors:",
+      result.errors,
+    );
     process.exit(1);
   }
 
   const bundledCode = result.outputFiles[0].text;
 
-  fs.writeFileSync(distTarget, bundledCode, 'utf8');
-  console.log(`[Build Userscript] Wrote: ${distTarget} (${(bundledCode.length / 1024).toFixed(1)} KB)`);
+  fs.writeFileSync(distTarget, bundledCode, "utf8");
+  console.log(
+    `[Build Userscript] Wrote: ${distTarget} (${(bundledCode.length / 1024).toFixed(1)} KB)`,
+  );
 
-  fs.writeFileSync(rootTarget, bundledCode, 'utf8');
+  fs.writeFileSync(rootTarget, bundledCode, "utf8");
   console.log(`[Build Userscript] Synced to root: ${rootTarget}`);
-  console.log('✅ [Build Userscript] Userscript successfully built.');
+  console.log("✅ [Build Userscript] Userscript successfully built.");
 }
 
 build().catch((err) => {
-  console.error('[Build Userscript] Fatal error:', err);
+  console.error("[Build Userscript] Fatal error:", err);
   process.exit(1);
 });

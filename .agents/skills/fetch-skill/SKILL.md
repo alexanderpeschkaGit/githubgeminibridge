@@ -35,26 +35,31 @@ description: >-
 Transform the extracted content into a clean Antigravity skill that matches the project's conventions:
 
 1. **Strip LLM-specific boilerplate:**
+
    - Remove Claude XML tags (`<system>`, `<instructions>`, `<artifact>`, etc.).
    - Remove agent-specific CLI instructions (e.g., `claude mcp add`, `cursor settings`, `codex configure`).
    - Remove platform-specific installation steps that do not apply to Antigravity.
 
 2. **Adapt to project tech stack:**
+
    - Derive the project's tech stack, architecture patterns, and coding conventions from the active project rules (`AGENTS.md` / `GEMINI.md`), which are already loaded into context.
    - Rewrite framework-specific instructions to match the project's actual stack (e.g., if the source assumes Next.js but the project uses Vite + React, adapt accordingly).
    - If no project rules are available (no active workspace or no `AGENTS.md`), import the skill generically without stack-specific adaptation and note this in the confirmation message.
 
 3. **Rewrite into the project's skill style:**
+
    - Use clear, imperative bullet points for actionable instructions.
    - Remove philosophical preambles and generic advice the agent already knows.
    - Include validation/verification steps where appropriate.
    - Structure with numbered phases or steps for complex workflows.
 
 4. **Generate valid YAML frontmatter (YAML Safe):**
+
    - `name`: lowercase, hyphenated, derived from the skill topic.
    - `description`: Always use folded block scalar (`description: >-`) or double quotes so `#tag` and `/command` triggers are never stripped as YAML comments. Include both `#<name>` and `/<name>`.
 
 5. **Code Snippet & Import Coherence:**
+
    - If the template includes code snippets, type definitions, or boilerplate, never rely on blind LLM generation.
    - Ensure imports match actual workspace packages and follow valid TypeScript/JavaScript import syntax without hallucinated specifiers.
 

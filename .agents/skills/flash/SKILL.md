@@ -24,5 +24,6 @@ description: >-
 Applies to the runtime model IDs `deepseek/deepseek-flash` and `kilo/deepseek/deepseek-v4.1-flash`. `#dflash` is a profile modifier, not a separate workflow: all `#flash` rules above stay active.
 
 For detailed profile specifications (verify-before-edit mandates, batch/tier limits, error budgets, subagent propagation, and reasoning discipline), see:
+
 - Modular Reference: [references/dflash.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/flash/references/dflash.md)
 - Kilo Code Protocol: [.agents/rules/kilo-code.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/rules/kilo-code.md)

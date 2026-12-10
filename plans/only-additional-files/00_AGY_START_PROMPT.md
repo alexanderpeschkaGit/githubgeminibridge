@@ -4,12 +4,12 @@ Use one **fresh Antigravity chat per stage** with the recommended setting below.
 
 ## Schedule Overview
 
-| Stage | Recommended Antigravity Setting | Chat Boundary | Target Files |
-| :--- | :--- | :--- | :--- |
-| **Batch 01** | `Orchestrator (Neon)` · **Thinking: High** | Fresh Chat 1 | `shared/types.ts`, `mixRequestOptions.ts` *(new)*, `mixer.ts`, `mixerTarScan.ts`, `test-only-include-files.mjs` *(new)* |
-| **Batch 02** | `Orchestrator (Neon)` · **Thinking: Medium** | Fresh Chat 2 | `userscript-hud/src/types.ts`, `storage.ts`, `workerClient.ts`, `batchFormula.ts`, `test-only-include-files.mjs` |
-| **Batch 03** | `Orchestrator (Neon)` · **Thinking: Medium** | Fresh Chat 3 | `hudStylesAndDom.ts`, `hudDomSections.ts`, `hudDomTree.ts`, `hudConfigBindings.ts`, `hudMixAction.ts`, `test-only-include-files.mjs`, `run-regressions.mjs`, built bundles |
-| **Final Audit** | `Gemini 4 Carbon` · **Thinking: High** | Fresh Chat 4 | Read-only diff audit against baseline `46855cbf` |
+| Stage           | Recommended Antigravity Setting              | Chat Boundary | Target Files                                                                                                                                                               |
+| :-------------- | :------------------------------------------- | :------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Batch 01**    | `Orchestrator (Neon)` · **Thinking: High**   | Fresh Chat 1  | `shared/types.ts`, `mixRequestOptions.ts` _(new)_, `mixer.ts`, `mixerTarScan.ts`, `test-only-include-files.mjs` _(new)_                                                    |
+| **Batch 02**    | `Orchestrator (Neon)` · **Thinking: Medium** | Fresh Chat 2  | `userscript-hud/src/types.ts`, `storage.ts`, `workerClient.ts`, `batchFormula.ts`, `test-only-include-files.mjs`                                                           |
+| **Batch 03**    | `Orchestrator (Neon)` · **Thinking: Medium** | Fresh Chat 3  | `hudStylesAndDom.ts`, `hudDomSections.ts`, `hudDomTree.ts`, `hudConfigBindings.ts`, `hudMixAction.ts`, `test-only-include-files.mjs`, `run-regressions.mjs`, built bundles |
+| **Final Audit** | `Gemini 4 Carbon` · **Thinking: High**       | Fresh Chat 4  | Read-only diff audit against baseline `46855cbf`                                                                                                                           |
 
 ---
 

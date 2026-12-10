@@ -19,39 +19,42 @@
  *    tooltip toggling, and Trusted-Types-safe HUD DOM wiring.
  */
 
-import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import zlib from 'node:zlib';
-import { fileURLToPath } from 'node:url';
-import { resolveEsbuild } from './ts-loader.mjs';
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import zlib from "node:zlib";
+import { fileURLToPath } from "node:url";
+import { resolveEsbuild } from "./ts-loader.mjs";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../..",
+);
 const esbuild = resolveEsbuild(ROOT);
 
-const HEAD_OID = '1234567890abcdef1234567890abcdef12345678';
+const HEAD_OID = "1234567890abcdef1234567890abcdef12345678";
 
 function writeOctal(buffer, offset, length, value) {
-  const text = value.toString(8).padStart(length - 1, '0');
-  buffer.write(text, offset, length - 1, 'ascii');
+  const text = value.toString(8).padStart(length - 1, "0");
+  buffer.write(text, offset, length - 1, "ascii");
   buffer[offset + length - 1] = 0;
 }
 
 function tarHeader({ name, size, typeflag }) {
   const header = Buffer.alloc(512, 0);
-  header.write(name, 0, 100, 'utf8');
+  header.write(name, 0, 100, "utf8");
   writeOctal(header, 100, 8, 0o644);
   writeOctal(header, 108, 8, 0);
   writeOctal(header, 116, 8, 0);
   writeOctal(header, 124, 12, size);
   writeOctal(header, 136, 12, 0);
   header.fill(0x20, 148, 156);
-  header.write(typeflag, 156, 1, 'ascii');
-  header.write('ustar', 257, 6, 'ascii');
-  header.write('00', 263, 2, 'ascii');
+  header.write(typeflag, 156, 1, "ascii");
+  header.write("ustar", 257, 6, "ascii");
+  header.write("00", 263, 2, "ascii");
   let checksum = 0;
   for (const byte of header) checksum += byte;
-  header.write(checksum.toString(8).padStart(6, '0'), 148, 6, 'ascii');
+  header.write(checksum.toString(8).padStart(6, "0"), 148, 6, "ascii");
   header[154] = 0;
   header[155] = 0x20;
   return header;
@@ -59,16 +62,20 @@ function tarHeader({ name, size, typeflag }) {
 
 function buildTarGz(entries) {
   const blocks = [];
-  const pax = Buffer.from(`52 comment=${HEAD_OID}\n`, 'utf8');
-  blocks.push(tarHeader({ name: 'pax_global_header', size: pax.length, typeflag: 'g' }));
+  const pax = Buffer.from(`52 comment=${HEAD_OID}\n`, "utf8");
+  blocks.push(
+    tarHeader({ name: "pax_global_header", size: pax.length, typeflag: "g" }),
+  );
   blocks.push(pax, Buffer.alloc((512 - (pax.length % 512)) % 512, 0));
 
   for (const entry of entries) {
     const content = Buffer.isBuffer(entry.content)
       ? entry.content
-      : Buffer.from(entry.content, 'utf8');
+      : Buffer.from(entry.content, "utf8");
     const entryName = entry.rawName ?? `owner-repo-${HEAD_OID}/${entry.path}`;
-    blocks.push(tarHeader({ name: entryName, size: content.length, typeflag: '0' }));
+    blocks.push(
+      tarHeader({ name: entryName, size: content.length, typeflag: "0" }),
+    );
     blocks.push(content, Buffer.alloc((512 - (content.length % 512)) % 512, 0));
   }
   blocks.push(Buffer.alloc(1024, 0));
@@ -90,194 +97,315 @@ function bundleUrl(entryRelativePath) {
       entryPoints: [path.join(ROOT, entryRelativePath)],
       bundle: true,
       write: false,
-      format: 'esm',
-      platform: 'node',
+      format: "esm",
+      platform: "node",
     })
-    .then((build) => `data:text/javascript;base64,${Buffer.from(build.outputFiles[0].text).toString('base64')}`);
+    .then(
+      (build) =>
+        `data:text/javascript;base64,${Buffer.from(build.outputFiles[0].text).toString("base64")}`,
+    );
 }
 
 function emittedFilePaths(mixResult) {
-  const matches = [...(mixResult.xmlContent || '').matchAll(/<file path="([^"]+)"><!\[CDATA\[/g)];
+  const matches = [
+    ...(mixResult.xmlContent || "").matchAll(
+      /<file path="([^"]+)"><!\[CDATA\[/g,
+    ),
+  ];
   return matches.map((m) => m[1]).sort();
 }
 
 // --- 1. Unit tests: isFilesOnlyScopeActive, matchesSelectionFilters, shouldSkipTarEntry ---
-const tarFiltersUrl = await bundleUrl('packages/edge-worker/src/modules/mixerTarFilters.ts');
-const {
-  isFilesOnlyScopeActive,
-  matchesSelectionFilters,
-  shouldSkipTarEntry,
-} = await import(tarFiltersUrl);
+const tarFiltersUrl = await bundleUrl(
+  "packages/edge-worker/src/modules/mixerTarFilters.ts",
+);
+const { isFilesOnlyScopeActive, matchesSelectionFilters, shouldSkipTarEntry } =
+  await import(tarFiltersUrl);
 
-const tarScanUrl = await bundleUrl('packages/edge-worker/src/modules/mixerTarScan.ts');
+const tarScanUrl = await bundleUrl(
+  "packages/edge-worker/src/modules/mixerTarScan.ts",
+);
 const { scanTarGzipStream } = await import(tarScanUrl);
 
-assert.equal(isFilesOnlyScopeActive(['src/'], new Set(['README.md']), { onlyIncludePaths: false, onlyIncludeFiles: true }), true, 'Files-Only active when onlyIncludePaths=false, onlyIncludeFiles=true, includeFiles non-empty');
-assert.equal(isFilesOnlyScopeActive(['src/'], new Set(), { onlyIncludePaths: false, onlyIncludeFiles: true }), false, 'Files-Only inactive when includeFiles is empty');
-assert.equal(isFilesOnlyScopeActive(['src/'], new Set(['README.md']), { onlyIncludePaths: true, onlyIncludeFiles: true }), false, 'Both-Only with positive folders is Union, not Files-Only');
-assert.equal(isFilesOnlyScopeActive(['!docs/'], new Set(['README.md']), { onlyIncludePaths: true, onlyIncludeFiles: true }), true, 'Both-Only with only negative excludes falls back to Files-Only');
-assert.equal(isFilesOnlyScopeActive([], new Set(['README.md']), { onlyIncludePaths: true, onlyIncludeFiles: true }), true, 'Both-Only with empty folders falls back to Files-Only');
-assert.equal(isFilesOnlyScopeActive(['src/'], new Set(['README.md']), { onlyIncludePaths: true, onlyIncludeFiles: false }), false, 'Default (Folders Only + Additive Files) is never Files-Only');
-assert.equal(isFilesOnlyScopeActive(['src/'], new Set(['README.md']), { onlyIncludePaths: false, onlyIncludeFiles: false }), false, 'Both-Additive is never Files-Only');
+assert.equal(
+  isFilesOnlyScopeActive(["src/"], new Set(["README.md"]), {
+    onlyIncludePaths: false,
+    onlyIncludeFiles: true,
+  }),
+  true,
+  "Files-Only active when onlyIncludePaths=false, onlyIncludeFiles=true, includeFiles non-empty",
+);
+assert.equal(
+  isFilesOnlyScopeActive(["src/"], new Set(), {
+    onlyIncludePaths: false,
+    onlyIncludeFiles: true,
+  }),
+  false,
+  "Files-Only inactive when includeFiles is empty",
+);
+assert.equal(
+  isFilesOnlyScopeActive(["src/"], new Set(["README.md"]), {
+    onlyIncludePaths: true,
+    onlyIncludeFiles: true,
+  }),
+  false,
+  "Both-Only with positive folders is Union, not Files-Only",
+);
+assert.equal(
+  isFilesOnlyScopeActive(["!docs/"], new Set(["README.md"]), {
+    onlyIncludePaths: true,
+    onlyIncludeFiles: true,
+  }),
+  true,
+  "Both-Only with only negative excludes falls back to Files-Only",
+);
+assert.equal(
+  isFilesOnlyScopeActive([], new Set(["README.md"]), {
+    onlyIncludePaths: true,
+    onlyIncludeFiles: true,
+  }),
+  true,
+  "Both-Only with empty folders falls back to Files-Only",
+);
+assert.equal(
+  isFilesOnlyScopeActive(["src/"], new Set(["README.md"]), {
+    onlyIncludePaths: true,
+    onlyIncludeFiles: false,
+  }),
+  false,
+  "Default (Folders Only + Additive Files) is never Files-Only",
+);
+assert.equal(
+  isFilesOnlyScopeActive(["src/"], new Set(["README.md"]), {
+    onlyIncludePaths: false,
+    onlyIncludeFiles: false,
+  }),
+  false,
+  "Both-Additive is never Files-Only",
+);
 
 // Hard safety guards & negation excludes
-const extra = new Set(['docs/pinned.md']);
+const extra = new Set(["docs/pinned.md"]);
 assert.equal(
-  shouldSkipTarEntry('docs/pinned.md', 600_000, '0', ['src/'], undefined, extra, { onlyIncludePaths: false, onlyIncludeFiles: true }).reason,
-  'OVERSIZED',
-  '512 KB hard cap still blocks oversized files in Files-Only mode'
+  shouldSkipTarEntry(
+    "docs/pinned.md",
+    600_000,
+    "0",
+    ["src/"],
+    undefined,
+    extra,
+    { onlyIncludePaths: false, onlyIncludeFiles: true },
+  ).reason,
+  "OVERSIZED",
+  "512 KB hard cap still blocks oversized files in Files-Only mode",
 );
 assert.equal(
-  shouldSkipTarEntry('gemini-bridge.user.js', 100, '0', ['src/'], undefined, new Set(['gemini-bridge.user.js']), { onlyIncludePaths: false, onlyIncludeFiles: true }).reason,
-  'GENERATED_BUNDLE',
-  'generated bundle hard block still wins in Files-Only mode'
+  shouldSkipTarEntry(
+    "gemini-bridge.user.js",
+    100,
+    "0",
+    ["src/"],
+    undefined,
+    new Set(["gemini-bridge.user.js"]),
+    { onlyIncludePaths: false, onlyIncludeFiles: true },
+  ).reason,
+  "GENERATED_BUNDLE",
+  "generated bundle hard block still wins in Files-Only mode",
 );
 assert.equal(
-  shouldSkipTarEntry('src/secret.ts', 100, '0', ['src/', '!src/secret.ts'], undefined, extra, { onlyIncludePaths: false, onlyIncludeFiles: false }).reason,
-  'IGNORED_PATH',
-  'negative ! exclude still applies in Both-Additive mode'
+  shouldSkipTarEntry(
+    "src/secret.ts",
+    100,
+    "0",
+    ["src/", "!src/secret.ts"],
+    undefined,
+    extra,
+    { onlyIncludePaths: false, onlyIncludeFiles: false },
+  ).reason,
+  "IGNORED_PATH",
+  "negative ! exclude still applies in Both-Additive mode",
 );
 assert.equal(
-  shouldSkipTarEntry('src/app.ts', 100, '0', ['src/'], undefined, extra, { onlyIncludePaths: false, onlyIncludeFiles: true }).reason,
-  'NOT_INCLUDED',
-  'Files-Only excludes non-listed files even if they match includePaths'
+  shouldSkipTarEntry("src/app.ts", 100, "0", ["src/"], undefined, extra, {
+    onlyIncludePaths: false,
+    onlyIncludeFiles: true,
+  }).reason,
+  "NOT_INCLUDED",
+  "Files-Only excludes non-listed files even if they match includePaths",
 );
 assert.equal(
-  shouldSkipTarEntry('docs/pinned.md', 100, '0', ['src/'], undefined, extra, { onlyIncludePaths: false, onlyIncludeFiles: true }).skip,
+  shouldSkipTarEntry("docs/pinned.md", 100, "0", ["src/"], undefined, extra, {
+    onlyIncludePaths: false,
+    onlyIncludeFiles: true,
+  }).skip,
   false,
-  'Files-Only keeps explicitly listed file'
+  "Files-Only keeps explicitly listed file",
 );
 assert.equal(
-  matchesSelectionFilters('src/app.ts', ['src/'], new Set(['other/changed.ts']), extra, { onlyIncludePaths: false, onlyIncludeFiles: false }),
+  matchesSelectionFilters(
+    "src/app.ts",
+    ["src/"],
+    new Set(["other/changed.ts"]),
+    extra,
+    { onlyIncludePaths: false, onlyIncludeFiles: false },
+  ),
   true,
-  'Both-Additive in onlyLastCommits mode unions positive includePaths on top of onlyPaths'
+  "Both-Additive in onlyLastCommits mode unions positive includePaths on top of onlyPaths",
 );
 assert.equal(
-  matchesSelectionFilters('other/changed.ts', ['src/'], new Set(['other/changed.ts']), extra, { onlyIncludePaths: false, onlyIncludeFiles: false }),
+  matchesSelectionFilters(
+    "other/changed.ts",
+    ["src/"],
+    new Set(["other/changed.ts"]),
+    extra,
+    { onlyIncludePaths: false, onlyIncludeFiles: false },
+  ),
   true,
-  'Both-Additive in onlyLastCommits mode keeps changed files outside includePaths'
+  "Both-Additive in onlyLastCommits mode keeps changed files outside includePaths",
 );
 assert.equal(
-  matchesSelectionFilters('other/unchanged.ts', ['src/'], new Set(['other/changed.ts']), extra, { onlyIncludePaths: false, onlyIncludeFiles: false }),
+  matchesSelectionFilters(
+    "other/unchanged.ts",
+    ["src/"],
+    new Set(["other/changed.ts"]),
+    extra,
+    { onlyIncludePaths: false, onlyIncludeFiles: false },
+  ),
   false,
-  'Both-Additive in onlyLastCommits mode skips unchanged files outside includePaths and includeFiles'
+  "Both-Additive in onlyLastCommits mode skips unchanged files outside includePaths and includeFiles",
 );
-console.log('PASS: unit filter helpers cover 2x2 matrix, fallbacks, negation excludes, and safety guards');
+console.log(
+  "PASS: unit filter helpers cover 2x2 matrix, fallbacks, negation excludes, and safety guards",
+);
 
 // --- 2. scanTarGzipStream: .repomixignore isolation, binary drop, missingIncludePaths ---
 {
   const archive = buildTarGz([
-    { path: '.repomixignore', content: 'docs/ignored.md\nsrc/ignored.ts\n' },
-    { path: 'src/a.ts', content: 'export const a = 1;\n' },
-    { path: 'src/ignored.ts', content: 'export const ignored = 1;\n' },
-    { path: 'docs/ignored.md', content: '# explicitly requested\n' },
-    { path: 'lib/other.ts', content: 'export const other = 1;\n' },
-    { path: 'assets/bin.dat', content: Buffer.from([0x00, 0x01, 0x02]) },
+    { path: ".repomixignore", content: "docs/ignored.md\nsrc/ignored.ts\n" },
+    { path: "src/a.ts", content: "export const a = 1;\n" },
+    { path: "src/ignored.ts", content: "export const ignored = 1;\n" },
+    { path: "docs/ignored.md", content: "# explicitly requested\n" },
+    { path: "lib/other.ts", content: "export const other = 1;\n" },
+    { path: "assets/bin.dat", content: Buffer.from([0x00, 0x01, 0x02]) },
   ]);
 
   // Files-Only: bypasses includePaths (so missingIncludePaths stays empty), keeps .repomixignore parse-only,
   // allows explicitly listed docs/ignored.md despite .repomixignore, drops binary.
   const filesOnlyScan = await scanTarGzipStream(
     toReadableStream(archive),
-    ['missing-folder/'],
+    ["missing-folder/"],
     {
-      includeFiles: new Set(['docs/ignored.md', 'assets/bin.dat']),
+      includeFiles: new Set(["docs/ignored.md", "assets/bin.dat"]),
       onlyIncludePaths: false,
       onlyIncludeFiles: true,
-    }
+    },
   );
   assert.deepEqual(
     filesOnlyScan.files.map((f) => f.path).sort(),
-    ['docs/ignored.md'],
-    'Files-Only scan emits strictly explicit non-binary files and keeps .repomixignore parse-only'
+    ["docs/ignored.md"],
+    "Files-Only scan emits strictly explicit non-binary files and keeps .repomixignore parse-only",
   );
   assert.equal(
     filesOnlyScan.missingIncludePaths,
     undefined,
-    'Files-Only suppresses missingIncludePaths when includePaths is bypassed'
+    "Files-Only suppresses missingIncludePaths when includePaths is bypassed",
   );
 
   // Both-Additive (normal full-repo): includes repo files + explicit ignored file while purging non-explicit .repomixignore matches
   const bothAdditiveScan = await scanTarGzipStream(
     toReadableStream(archive),
-    ['src/', 'missing-folder/'],
+    ["src/", "missing-folder/"],
     {
-      includeFiles: new Set(['docs/ignored.md']),
+      includeFiles: new Set(["docs/ignored.md"]),
       onlyIncludePaths: false,
       onlyIncludeFiles: false,
-    }
+    },
   );
   assert.deepEqual(
     bothAdditiveScan.files.map((f) => f.path).sort(),
-    ['.repomixignore', 'docs/ignored.md', 'lib/other.ts', 'src/a.ts'],
-    'Both-Additive normal scan keeps full repo + explicit ignored file while purging non-explicit .repomixignore matches'
+    [".repomixignore", "docs/ignored.md", "lib/other.ts", "src/a.ts"],
+    "Both-Additive normal scan keeps full repo + explicit ignored file while purging non-explicit .repomixignore matches",
   );
   assert.deepEqual(
     bothAdditiveScan.missingIncludePaths,
-    ['missing-folder/'],
-    'Both-Additive still reports unmatched positive includePaths'
+    ["missing-folder/"],
+    "Both-Additive still reports unmatched positive includePaths",
   );
 
   // Both-Additive (onlyLastCommits): keeps .repomixignore strictly parse-only while unioning onlyPaths + src/ + includeFiles
   const bothAdditiveOnlyScan = await scanTarGzipStream(
     toReadableStream(archive),
-    ['src/'],
+    ["src/"],
     {
-      onlyPaths: new Set(['lib/other.ts']),
-      includeFiles: new Set(['docs/ignored.md']),
+      onlyPaths: new Set(["lib/other.ts"]),
+      includeFiles: new Set(["docs/ignored.md"]),
       onlyIncludePaths: false,
       onlyIncludeFiles: false,
-    }
+    },
   );
   assert.deepEqual(
     bothAdditiveOnlyScan.files.map((f) => f.path).sort(),
-    ['docs/ignored.md', 'lib/other.ts', 'src/a.ts'],
-    'Both-Additive with onlyPaths keeps .repomixignore parse-only while unioning onlyPaths + additive folder + includeFiles'
+    ["docs/ignored.md", "lib/other.ts", "src/a.ts"],
+    "Both-Additive with onlyPaths keeps .repomixignore parse-only while unioning onlyPaths + additive folder + includeFiles",
   );
-  console.log('PASS: scanTarGzipStream preserves .repomixignore isolation, binary drop, and missingIncludePaths rules');
+  console.log(
+    "PASS: scanTarGzipStream preserves .repomixignore isolation, binary drop, and missingIncludePaths rules",
+  );
 }
 
 // --- 3. handleMixRequest integration (mocked fetch): 2x2 x (normal & onlyLastCommits) ---
 const mixerBuild = await esbuild.build({
-  entryPoints: [path.join(ROOT, 'packages/edge-worker/src/modules/mixer.ts')],
+  entryPoints: [path.join(ROOT, "packages/edge-worker/src/modules/mixer.ts")],
   bundle: true,
   write: false,
-  format: 'esm',
-  platform: 'node',
-  plugins: [{
-    name: 'mock-github-scope-modes-test',
-    setup(build) {
-      build.onResolve({ filter: /\.\.\/utils\/github$/ }, () => ({ path: 'github-mocks', namespace: 'test-mock' }));
-      build.onLoad({ filter: /^github-mocks$/, namespace: 'test-mock' }, () => ({
-        contents: `
+  format: "esm",
+  platform: "node",
+  plugins: [
+    {
+      name: "mock-github-scope-modes-test",
+      setup(build) {
+        build.onResolve({ filter: /\.\.\/utils\/github$/ }, () => ({
+          path: "github-mocks",
+          namespace: "test-mock",
+        }));
+        build.onLoad(
+          { filter: /^github-mocks$/, namespace: "test-mock" },
+          () => ({
+            contents: `
           export const parseRepoOwner = (...args) => globalThis.__scopeMixMocks.parseRepoOwner(...args);
           export const getBranchHeadOid = (...args) => globalThis.__scopeMixMocks.getBranchHeadOid(...args);
           export const commitSingleFileViaGraphQL = (...args) => globalThis.__scopeMixMocks.commitSingleFileViaGraphQL(...args);
           export class BranchNotFoundError extends Error { constructor(o, r, b, d) { super(); this.defaultBranch = d; } }
         `,
-        loader: 'js',
-      }));
+            loader: "js",
+          }),
+        );
+      },
     },
-  }],
+  ],
 });
 
 globalThis.__scopeMixMocks = {
   parseRepoOwner(value) {
-    const [owner, repo] = value.split('/');
+    const [owner, repo] = value.split("/");
     return { owner, repo };
   },
   async getBranchHeadOid() {
-    return { headOid: HEAD_OID, resolvedBranch: 'main', repositoryId: 'repo-id' };
+    return {
+      headOid: HEAD_OID,
+      resolvedBranch: "main",
+      repositoryId: "repo-id",
+    };
   },
   async commitSingleFileViaGraphQL() {
-    return { oid: HEAD_OID, url: 'https://github.com/test/repo/commit/next' };
+    return { oid: HEAD_OID, url: "https://github.com/test/repo/commit/next" };
   },
 };
 
-const mixerUrl = `data:text/javascript;base64,${Buffer.from(mixerBuild.outputFiles[0].text).toString('base64')}`;
+const mixerUrl = `data:text/javascript;base64,${Buffer.from(mixerBuild.outputFiles[0].text).toString("base64")}`;
 const { handleMixRequest } = await import(mixerUrl);
 
-const sha = (index) => index.toString(16).padStart(40, '0');
+const sha = (index) => index.toString(16).padStart(40, "0");
 const realFetch = globalThis.fetch;
 
 let activeTarball = null;
@@ -287,16 +415,26 @@ let compareFetchCount = 0;
 
 globalThis.fetch = async (url) => {
   const target = String(url);
-  if (target.includes('/tarball/')) {
-    return new Response(activeTarball, { status: 200, headers: { 'content-type': 'application/gzip' } });
+  if (target.includes("/tarball/")) {
+    return new Response(activeTarball, {
+      status: 200,
+      headers: { "content-type": "application/gzip" },
+    });
   }
   if (/\/commits\?sha=/.test(target)) {
     commitsFetchCount++;
     return new Response(
       JSON.stringify([
-        { sha: sha(1), commit: { message: 'feat: scope change', author: { name: 'Dev', date: '2026-12-06' } }, parents: [{ sha: sha(0) }] },
+        {
+          sha: sha(1),
+          commit: {
+            message: "feat: scope change",
+            author: { name: "Dev", date: "2026-12-06" },
+          },
+          parents: [{ sha: sha(0) }],
+        },
       ]),
-      { status: 200, headers: { 'content-type': 'application/json' } }
+      { status: 200, headers: { "content-type": "application/json" } },
     );
   }
   if (/\/compare\//.test(target)) {
@@ -304,12 +442,16 @@ globalThis.fetch = async (url) => {
     return new Response(
       JSON.stringify({
         files: activeCompareFiles.map((entry) =>
-          typeof entry === 'string'
-            ? { filename: entry, status: 'modified', patch: `@@ -1 +1 @@\n-old\n+new in ${entry}` }
-            : entry
+          typeof entry === "string"
+            ? {
+                filename: entry,
+                status: "modified",
+                patch: `@@ -1 +1 @@\n-old\n+new in ${entry}`,
+              }
+            : entry,
         ),
       }),
-      { status: 200, headers: { 'content-type': 'application/json' } }
+      { status: 200, headers: { "content-type": "application/json" } },
     );
   }
   throw new Error(`Unexpected fetch: ${target}`);
@@ -317,160 +459,184 @@ globalThis.fetch = async (url) => {
 
 try {
   activeTarball = buildTarGz([
-    { path: '.repomixignore', content: 'docs/secret.md\n' },
-    { path: 'src/a.ts', content: 'export const a = 1;\n' },
-    { path: 'src/b.ts', content: 'export const b = 2;\n' },
-    { path: 'lib/changed.ts', content: 'export const libChanged = 3;\n' },
-    { path: 'lib/unchanged.ts', content: 'export const libUnchanged = 4;\n' },
-    { path: 'docs/secret.md', content: '# secret explicit doc\n' },
-    { path: 'README.md', content: '# Repo\n' },
+    { path: ".repomixignore", content: "docs/secret.md\n" },
+    { path: "src/a.ts", content: "export const a = 1;\n" },
+    { path: "src/b.ts", content: "export const b = 2;\n" },
+    { path: "lib/changed.ts", content: "export const libChanged = 3;\n" },
+    { path: "lib/unchanged.ts", content: "export const libUnchanged = 4;\n" },
+    { path: "docs/secret.md", content: "# secret explicit doc\n" },
+    { path: "README.md", content: "# Repo\n" },
   ]);
-  activeCompareFiles = ['src/a.ts', 'lib/changed.ts'];
+  activeCompareFiles = ["src/a.ts", "lib/changed.ts"];
 
   // --- Normal Mode (4 combinations) ---
   // (a) Both Only -> Union: positive includePaths OR includeFiles
   const normalBothOnly = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
-      includePaths: ['src/'],
-      includeFiles: ['docs/secret.md'],
+      repo: "test/repo",
+      branch: "main",
+      includePaths: ["src/"],
+      includeFiles: ["docs/secret.md"],
       onlyIncludePaths: true,
       onlyIncludeFiles: true,
     },
-    'token'
+    "token",
   );
-  assert.equal(normalBothOnly.status, 'OK');
+  assert.equal(normalBothOnly.status, "OK");
   assert.deepEqual(
     emittedFilePaths(normalBothOnly),
-    ['docs/secret.md', 'src/a.ts', 'src/b.ts'],
-    'Normal (true, true): union of positive includePaths and includeFiles (bypassing .repomixignore for includeFiles)'
+    ["docs/secret.md", "src/a.ts", "src/b.ts"],
+    "Normal (true, true): union of positive includePaths and includeFiles (bypassing .repomixignore for includeFiles)",
   );
 
   // (a) fallback when includePaths empty -> Files-Only
   const normalBothOnlyEmptyFolders = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
+      repo: "test/repo",
+      branch: "main",
       includePaths: [],
-      includeFiles: ['docs/secret.md'],
+      includeFiles: ["docs/secret.md"],
       onlyIncludePaths: true,
       onlyIncludeFiles: true,
     },
-    'token'
+    "token",
   );
-  assert.equal(normalBothOnlyEmptyFolders.status, 'OK');
+  assert.equal(normalBothOnlyEmptyFolders.status, "OK");
   assert.deepEqual(
     emittedFilePaths(normalBothOnlyEmptyFolders),
-    ['docs/secret.md'],
-    'Normal (true, true) with empty includePaths falls back cleanly to Files-Only'
+    ["docs/secret.md"],
+    "Normal (true, true) with empty includePaths falls back cleanly to Files-Only",
   );
 
   // (a) fallback when includeFiles empty -> Folders-Only
   const normalBothOnlyEmptyFiles = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
-      includePaths: ['src/'],
+      repo: "test/repo",
+      branch: "main",
+      includePaths: ["src/"],
       includeFiles: [],
       onlyIncludePaths: true,
       onlyIncludeFiles: true,
     },
-    'token'
+    "token",
   );
-  assert.equal(normalBothOnlyEmptyFiles.status, 'OK');
+  assert.equal(normalBothOnlyEmptyFiles.status, "OK");
   assert.deepEqual(
     emittedFilePaths(normalBothOnlyEmptyFiles),
-    ['src/a.ts', 'src/b.ts'],
-    'Normal (true, true) with empty includeFiles falls back cleanly to Folders-Only'
+    ["src/a.ts", "src/b.ts"],
+    "Normal (true, true) with empty includeFiles falls back cleanly to Folders-Only",
   );
 
   // (b) Files Only (false, true): strictly includeFiles, bypasses includePaths & .repomixignore
   const normalFilesOnly = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
-      includePaths: ['src/', 'missing-dir/'],
-      includeFiles: ['docs/secret.md', 'README.md'],
+      repo: "test/repo",
+      branch: "main",
+      includePaths: ["src/", "missing-dir/"],
+      includeFiles: ["docs/secret.md", "README.md"],
       onlyIncludePaths: false,
       onlyIncludeFiles: true,
     },
-    'token'
+    "token",
   );
-  assert.equal(normalFilesOnly.status, 'OK');
+  assert.equal(normalFilesOnly.status, "OK");
   assert.deepEqual(
     emittedFilePaths(normalFilesOnly),
-    ['README.md', 'docs/secret.md'],
-    'Normal (false, true): strictly includeFiles, ignoring includePaths'
+    ["README.md", "docs/secret.md"],
+    "Normal (false, true): strictly includeFiles, ignoring includePaths",
   );
-  assert.equal(normalFilesOnly.missingIncludePaths, undefined, 'Normal (false, true) suppresses missingIncludePaths');
+  assert.equal(
+    normalFilesOnly.missingIncludePaths,
+    undefined,
+    "Normal (false, true) suppresses missingIncludePaths",
+  );
 
   // (b) fallback when includeFiles is empty -> additive (whole repo minus .repomixignore)
   const normalFilesOnlyEmpty = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
-      includePaths: ['src/'],
+      repo: "test/repo",
+      branch: "main",
+      includePaths: ["src/"],
       includeFiles: [],
       onlyIncludePaths: false,
       onlyIncludeFiles: true,
     },
-    'token'
+    "token",
   );
-  assert.equal(normalFilesOnlyEmpty.status, 'OK');
+  assert.equal(normalFilesOnlyEmpty.status, "OK");
   assert.deepEqual(
     emittedFilePaths(normalFilesOnlyEmpty),
-    ['.repomixignore', 'README.md', 'lib/changed.ts', 'lib/unchanged.ts', 'src/a.ts', 'src/b.ts'],
-    'Normal (false, true) with empty includeFiles falls back cleanly to additive repo mix'
+    [
+      ".repomixignore",
+      "README.md",
+      "lib/changed.ts",
+      "lib/unchanged.ts",
+      "src/a.ts",
+      "src/b.ts",
+    ],
+    "Normal (false, true) with empty includeFiles falls back cleanly to additive repo mix",
   );
 
   // (c) Folders Only + Additive Files (true, false - default & omitted)
   const normalFoldersOnly = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
-      includePaths: ['src/'],
-      includeFiles: ['docs/secret.md'],
+      repo: "test/repo",
+      branch: "main",
+      includePaths: ["src/"],
+      includeFiles: ["docs/secret.md"],
       onlyIncludePaths: true,
       onlyIncludeFiles: false,
     },
-    'token'
+    "token",
   );
   const normalDefaultOmitted = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
-      includePaths: ['src/'],
-      includeFiles: ['docs/secret.md'],
+      repo: "test/repo",
+      branch: "main",
+      includePaths: ["src/"],
+      includeFiles: ["docs/secret.md"],
     },
-    'token'
+    "token",
   );
-  assert.deepEqual(emittedFilePaths(normalFoldersOnly), ['docs/secret.md', 'src/a.ts', 'src/b.ts']);
+  assert.deepEqual(emittedFilePaths(normalFoldersOnly), [
+    "docs/secret.md",
+    "src/a.ts",
+    "src/b.ts",
+  ]);
   assert.deepEqual(
     emittedFilePaths(normalDefaultOmitted),
     emittedFilePaths(normalFoldersOnly),
-    'Omitting onlyIncludePaths/onlyIncludeFiles preserves exact (true, false) backward-compatible behavior'
+    "Omitting onlyIncludePaths/onlyIncludeFiles preserves exact (true, false) backward-compatible behavior",
   );
 
   // (d) Both Additive (false, false): whole repo + force-added includeFiles (still respecting ! excludes)
   const normalBothAdditive = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
-      includePaths: ['src/', '!lib/unchanged.ts'],
-      includeFiles: ['docs/secret.md'],
+      repo: "test/repo",
+      branch: "main",
+      includePaths: ["src/", "!lib/unchanged.ts"],
+      includeFiles: ["docs/secret.md"],
       onlyIncludePaths: false,
       onlyIncludeFiles: false,
     },
-    'token'
+    "token",
   );
-  assert.equal(normalBothAdditive.status, 'OK');
+  assert.equal(normalBothAdditive.status, "OK");
   assert.deepEqual(
     emittedFilePaths(normalBothAdditive),
-    ['.repomixignore', 'README.md', 'docs/secret.md', 'lib/changed.ts', 'src/a.ts', 'src/b.ts'],
-    'Normal (false, false): includes whole repo with includeFiles force-added and ! excludes intact'
+    [
+      ".repomixignore",
+      "README.md",
+      "docs/secret.md",
+      "lib/changed.ts",
+      "src/a.ts",
+      "src/b.ts",
+    ],
+    "Normal (false, false): includes whole repo with includeFiles force-added and ! excludes intact",
   );
-  console.log('PASS: handleMixRequest normal mode covers all 4 (onlyIncludePaths, onlyIncludeFiles) combinations + fallbacks');
+  console.log(
+    "PASS: handleMixRequest normal mode covers all 4 (onlyIncludePaths, onlyIncludeFiles) combinations + fallbacks",
+  );
 
   // --- onlyLastCommits Mode (4 combinations) ---
   // (a) Both Only (true, true) with positive folders + files: (onlyPaths ∩ positiveIncludes) ∪ includeFiles
@@ -478,158 +644,198 @@ try {
   compareFetchCount = 0;
   const onlyBothOnly = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
+      repo: "test/repo",
+      branch: "main",
       onlyLastCommits: true,
-      includePaths: ['src/'],
-      includeFiles: ['docs/secret.md'],
+      includePaths: ["src/"],
+      includeFiles: ["docs/secret.md"],
       onlyIncludePaths: true,
       onlyIncludeFiles: true,
     },
-    'token'
+    "token",
   );
-  assert.equal(onlyBothOnly.status, 'OK');
+  assert.equal(onlyBothOnly.status, "OK");
   assert.deepEqual(
     emittedFilePaths(onlyBothOnly),
-    ['docs/secret.md', 'src/a.ts'],
-    'onlyLastCommits (true, true): (onlyPaths ∩ positiveIncludes) ∪ includeFiles'
+    ["docs/secret.md", "src/a.ts"],
+    "onlyLastCommits (true, true): (onlyPaths ∩ positiveIncludes) ∪ includeFiles",
   );
-  assert.equal(commitsFetchCount, 1, 'onlyLastCommits (true, true) with positive folders still consults commits');
+  assert.equal(
+    commitsFetchCount,
+    1,
+    "onlyLastCommits (true, true) with positive folders still consults commits",
+  );
 
   // (a) fallback: (true, true) with empty folders + non-empty files -> Files-Only bypasses onlyLastCommits
   commitsFetchCount = 0;
   compareFetchCount = 0;
   const onlyBothOnlyEmptyFolders = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
+      repo: "test/repo",
+      branch: "main",
       onlyLastCommits: true,
       includePaths: [],
-      includeFiles: ['docs/secret.md'],
+      includeFiles: ["docs/secret.md"],
       onlyIncludePaths: true,
       onlyIncludeFiles: true,
     },
-    'token'
+    "token",
   );
-  assert.equal(onlyBothOnlyEmptyFolders.status, 'OK');
-  assert.deepEqual(emittedFilePaths(onlyBothOnlyEmptyFolders), ['docs/secret.md']);
-  assert.equal(commitsFetchCount, 0, 'onlyLastCommits (true, true) with empty folders bypasses commits fetch via Files-Only fallback');
+  assert.equal(onlyBothOnlyEmptyFolders.status, "OK");
+  assert.deepEqual(emittedFilePaths(onlyBothOnlyEmptyFolders), [
+    "docs/secret.md",
+  ]);
+  assert.equal(
+    commitsFetchCount,
+    0,
+    "onlyLastCommits (true, true) with empty folders bypasses commits fetch via Files-Only fallback",
+  );
 
   // (b) Files Only (false, true): bypasses includePaths, onlyLastCommits, and .repomixignore
   commitsFetchCount = 0;
   compareFetchCount = 0;
   const onlyFilesOnly = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
+      repo: "test/repo",
+      branch: "main",
       onlyLastCommits: true,
-      includePaths: ['src/', 'absent-folder/'],
-      includeFiles: ['docs/secret.md', 'absent-file.ts'],
+      includePaths: ["src/", "absent-folder/"],
+      includeFiles: ["docs/secret.md", "absent-file.ts"],
       onlyIncludePaths: false,
       onlyIncludeFiles: true,
     },
-    'token'
+    "token",
   );
-  assert.equal(onlyFilesOnly.status, 'OK');
+  assert.equal(onlyFilesOnly.status, "OK");
   assert.deepEqual(
     emittedFilePaths(onlyFilesOnly),
-    ['docs/secret.md'],
-    'onlyLastCommits (false, true): emits strictly includeFiles, bypassing onlyLastCommits and includePaths'
+    ["docs/secret.md"],
+    "onlyLastCommits (false, true): emits strictly includeFiles, bypassing onlyLastCommits and includePaths",
   );
-  assert.equal(commitsFetchCount, 0, 'Files-Only skips commits fetch completely');
-  assert.equal(compareFetchCount, 0, 'Files-Only skips compare fetch completely');
-  assert.deepEqual(onlyFilesOnly.missingIncludeFiles, ['absent-file.ts'], 'Files-Only still reports missingIncludeFiles');
-  assert.equal(onlyFilesOnly.missingIncludePaths, undefined, 'Files-Only does not report missingIncludePaths');
+  assert.equal(
+    commitsFetchCount,
+    0,
+    "Files-Only skips commits fetch completely",
+  );
+  assert.equal(
+    compareFetchCount,
+    0,
+    "Files-Only skips compare fetch completely",
+  );
+  assert.deepEqual(
+    onlyFilesOnly.missingIncludeFiles,
+    ["absent-file.ts"],
+    "Files-Only still reports missingIncludeFiles",
+  );
+  assert.equal(
+    onlyFilesOnly.missingIncludePaths,
+    undefined,
+    "Files-Only does not report missingIncludePaths",
+  );
 
   // (b) 0-file guard when all requested files in Files-Only are missing
   const filesOnlyZero = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
+      repo: "test/repo",
+      branch: "main",
       onlyLastCommits: true,
-      includePaths: ['src/'],
-      includeFiles: ['nope.ts'],
+      includePaths: ["src/"],
+      includeFiles: ["nope.ts"],
       onlyIncludePaths: false,
       onlyIncludeFiles: true,
     },
-    'token'
+    "token",
   );
-  assert.equal(filesOnlyZero.status, 'ERROR', 'Files-Only with zero surviving files triggers 0-file ERROR guard');
-  assert.deepEqual(filesOnlyZero.missingIncludeFiles, ['nope.ts']);
+  assert.equal(
+    filesOnlyZero.status,
+    "ERROR",
+    "Files-Only with zero surviving files triggers 0-file ERROR guard",
+  );
+  assert.deepEqual(filesOnlyZero.missingIncludeFiles, ["nope.ts"]);
 
   // (c) Folders Only + Additive Files (true, false): existing behavior
   const onlyFoldersOnly = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
+      repo: "test/repo",
+      branch: "main",
       onlyLastCommits: true,
-      includePaths: ['src/'],
-      includeFiles: ['docs/secret.md'],
+      includePaths: ["src/"],
+      includeFiles: ["docs/secret.md"],
       onlyIncludePaths: true,
       onlyIncludeFiles: false,
     },
-    'token'
+    "token",
   );
-  assert.equal(onlyFoldersOnly.status, 'OK');
+  assert.equal(onlyFoldersOnly.status, "OK");
   assert.deepEqual(
     emittedFilePaths(onlyFoldersOnly),
-    ['docs/secret.md', 'src/a.ts'],
-    'onlyLastCommits (true, false): intersects onlyPaths with src/ and force-adds docs/secret.md'
+    ["docs/secret.md", "src/a.ts"],
+    "onlyLastCommits (true, false): intersects onlyPaths with src/ and force-adds docs/secret.md",
   );
 
   // (d) Both Additive (false, false): union of onlyPaths OR positive includePaths OR includeFiles,
   // AND commit diffs for changed files outside additive folders are preserved.
   const onlyBothAdditive = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
+      repo: "test/repo",
+      branch: "main",
       onlyLastCommits: true,
       includeDiffs: true,
-      includePaths: ['src/'],
-      includeFiles: ['docs/secret.md'],
+      includePaths: ["src/"],
+      includeFiles: ["docs/secret.md"],
       onlyIncludePaths: false,
       onlyIncludeFiles: false,
     },
-    'token'
+    "token",
   );
-  assert.equal(onlyBothAdditive.status, 'OK');
+  assert.equal(onlyBothAdditive.status, "OK");
   assert.deepEqual(
     emittedFilePaths(onlyBothAdditive),
-    ['docs/secret.md', 'lib/changed.ts', 'src/a.ts', 'src/b.ts'],
-    'onlyLastCommits (false, false): unions onlyPaths (lib/changed.ts, src/a.ts) + additive src/ (src/b.ts) + includeFiles (docs/secret.md)'
+    ["docs/secret.md", "lib/changed.ts", "src/a.ts", "src/b.ts"],
+    "onlyLastCommits (false, false): unions onlyPaths (lib/changed.ts, src/a.ts) + additive src/ (src/b.ts) + includeFiles (docs/secret.md)",
   );
   assert.ok(
-    onlyBothAdditive.xmlContent.includes('lib/changed.ts') && onlyBothAdditive.xmlContent.includes('+new in lib/changed.ts'),
-    'onlyLastCommits (false, false) with includeDiffs keeps diff for changed file outside additive folder'
+    onlyBothAdditive.xmlContent.includes("lib/changed.ts") &&
+      onlyBothAdditive.xmlContent.includes("+new in lib/changed.ts"),
+    "onlyLastCommits (false, false) with includeDiffs keeps diff for changed file outside additive folder",
   );
 
   // (d) Surviving additive folder rescues deleted-only commit delta
-  activeCompareFiles = ['deleted/gone.ts'];
+  activeCompareFiles = ["deleted/gone.ts"];
   const onlyAdditiveRescuesDeleted = await handleMixRequest(
     {
-      repo: 'test/repo',
-      branch: 'main',
+      repo: "test/repo",
+      branch: "main",
       onlyLastCommits: true,
-      includePaths: ['src/'],
+      includePaths: ["src/"],
       onlyIncludePaths: false,
       onlyIncludeFiles: false,
     },
-    'token'
+    "token",
   );
   assert.equal(
     onlyAdditiveRescuesDeleted.status,
-    'OK',
-    `onlyLastCommits (false, false) succeeds when additive folder has surviving files even if changed files were deleted: ${onlyAdditiveRescuesDeleted.errorMessage || ''}`
+    "OK",
+    `onlyLastCommits (false, false) succeeds when additive folder has surviving files even if changed files were deleted: ${onlyAdditiveRescuesDeleted.errorMessage || ""}`,
   );
-  assert.deepEqual(emittedFilePaths(onlyAdditiveRescuesDeleted), ['src/a.ts', 'src/b.ts']);
-  console.log('PASS: handleMixRequest onlyLastCommits covers all 4 combinations, diff retention, and deleted-delta survival');
+  assert.deepEqual(emittedFilePaths(onlyAdditiveRescuesDeleted), [
+    "src/a.ts",
+    "src/b.ts",
+  ]);
+  console.log(
+    "PASS: handleMixRequest onlyLastCommits covers all 4 combinations, diff retention, and deleted-delta survival",
+  );
 } finally {
   globalThis.fetch = realFetch;
 }
 
 // --- 4. HUD storage, requestRepoMix, config bindings, and DOM wiring ---
-const storageUrl = await bundleUrl('packages/userscript-hud/src/services/storage.ts');
-const { loadHudConfig, saveHudConfig, DEFAULT_HUD_CONFIG } = await import(storageUrl);
+const storageUrl = await bundleUrl(
+  "packages/userscript-hud/src/services/storage.ts",
+);
+const { loadHudConfig, saveHudConfig, DEFAULT_HUD_CONFIG } = await import(
+  storageUrl
+);
 
 function installStorage(initial = {}) {
   const store = new Map(Object.entries(initial));
@@ -640,27 +846,58 @@ function installStorage(initial = {}) {
 
 {
   const store = installStorage();
-  assert.equal(DEFAULT_HUD_CONFIG.onlyIncludePaths, true, 'DEFAULT_HUD_CONFIG.onlyIncludePaths defaults to true');
-  assert.equal(DEFAULT_HUD_CONFIG.onlyIncludeFiles, false, 'DEFAULT_HUD_CONFIG.onlyIncludeFiles defaults to false');
+  assert.equal(
+    DEFAULT_HUD_CONFIG.onlyIncludePaths,
+    true,
+    "DEFAULT_HUD_CONFIG.onlyIncludePaths defaults to true",
+  );
+  assert.equal(
+    DEFAULT_HUD_CONFIG.onlyIncludeFiles,
+    false,
+    "DEFAULT_HUD_CONFIG.onlyIncludeFiles defaults to false",
+  );
 
   const initial = loadHudConfig();
-  assert.equal(initial.onlyIncludePaths, true, 'fresh storage loads onlyIncludePaths=true');
-  assert.equal(initial.onlyIncludeFiles, false, 'fresh storage loads onlyIncludeFiles=false');
+  assert.equal(
+    initial.onlyIncludePaths,
+    true,
+    "fresh storage loads onlyIncludePaths=true",
+  );
+  assert.equal(
+    initial.onlyIncludeFiles,
+    false,
+    "fresh storage loads onlyIncludeFiles=false",
+  );
 
-  const saved = saveHudConfig({ onlyIncludePaths: false, onlyIncludeFiles: true });
+  const saved = saveHudConfig({
+    onlyIncludePaths: false,
+    onlyIncludeFiles: true,
+  });
   assert.equal(saved.onlyIncludePaths, false);
   assert.equal(saved.onlyIncludeFiles, true);
-  assert.equal(store.get('only_include_paths'), 'false', 'persists only_include_paths storage key');
-  assert.equal(store.get('only_include_files'), 'true', 'persists only_include_files storage key');
+  assert.equal(
+    store.get("only_include_paths"),
+    "false",
+    "persists only_include_paths storage key",
+  );
+  assert.equal(
+    store.get("only_include_files"),
+    "true",
+    "persists only_include_files storage key",
+  );
 
   const reloaded = loadHudConfig();
   assert.equal(reloaded.onlyIncludePaths, false);
   assert.equal(reloaded.onlyIncludeFiles, true);
-  console.log('PASS: HUD storage round-trips only_include_paths (default true) and only_include_files (default false)');
+  console.log(
+    "PASS: HUD storage round-trips only_include_paths (default true) and only_include_files (default false)",
+  );
 }
 
 {
-  const workerClientUrl = await bundleUrl('packages/userscript-hud/src/services/workerClient.ts');
+  const workerClientUrl = await bundleUrl(
+    "packages/userscript-hud/src/services/workerClient.ts",
+  );
   const { requestRepoMix } = await import(workerClientUrl);
 
   const capturedPayloads = [];
@@ -670,52 +907,89 @@ function installStorage(initial = {}) {
   globalThis.fetch = async (_url, init) => {
     capturedPayloads.push(JSON.parse(init.body));
     return new Response(
-      JSON.stringify({ status: 'OK', headOid: HEAD_OID, xmlContent: '<x/>', stats: { fileCount: 1, estimatedTokens: 1 } }),
-      { status: 200, headers: { 'content-type': 'application/json' } }
+      JSON.stringify({
+        status: "OK",
+        headOid: HEAD_OID,
+        xmlContent: "<x/>",
+        stats: { fileCount: 1, estimatedTokens: 1 },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
     );
   };
 
   try {
     await requestRepoMix({
       ...DEFAULT_HUD_CONFIG,
-      workerUrl: 'https://worker.example',
-      repo: 'owner/repo',
+      workerUrl: "https://worker.example",
+      repo: "owner/repo",
       onlyIncludePaths: false,
       onlyIncludeFiles: true,
-      includeFiles: ['README.md'],
+      includeFiles: ["README.md"],
     });
-    assert.equal(capturedPayloads.at(-1).onlyIncludePaths, false, 'requestRepoMix forwards cfg.onlyIncludePaths');
-    assert.equal(capturedPayloads.at(-1).onlyIncludeFiles, true, 'requestRepoMix forwards cfg.onlyIncludeFiles');
+    assert.equal(
+      capturedPayloads.at(-1).onlyIncludePaths,
+      false,
+      "requestRepoMix forwards cfg.onlyIncludePaths",
+    );
+    assert.equal(
+      capturedPayloads.at(-1).onlyIncludeFiles,
+      true,
+      "requestRepoMix forwards cfg.onlyIncludeFiles",
+    );
 
     await requestRepoMix(
       {
         ...DEFAULT_HUD_CONFIG,
-        workerUrl: 'https://worker.example',
-        repo: 'owner/repo',
+        workerUrl: "https://worker.example",
+        repo: "owner/repo",
         onlyIncludePaths: false,
         onlyIncludeFiles: true,
       },
-      { onlyIncludePaths: true, onlyIncludeFiles: false }
+      { onlyIncludePaths: true, onlyIncludeFiles: false },
     );
-    assert.equal(capturedPayloads.at(-1).onlyIncludePaths, true, 'explicit req.onlyIncludePaths overrides cfg');
-    assert.equal(capturedPayloads.at(-1).onlyIncludeFiles, false, 'explicit req.onlyIncludeFiles overrides cfg');
+    assert.equal(
+      capturedPayloads.at(-1).onlyIncludePaths,
+      true,
+      "explicit req.onlyIncludePaths overrides cfg",
+    );
+    assert.equal(
+      capturedPayloads.at(-1).onlyIncludeFiles,
+      false,
+      "explicit req.onlyIncludeFiles overrides cfg",
+    );
 
-    const partialCfg = { ...DEFAULT_HUD_CONFIG, workerUrl: 'https://worker.example', repo: 'owner/repo' };
+    const partialCfg = {
+      ...DEFAULT_HUD_CONFIG,
+      workerUrl: "https://worker.example",
+      repo: "owner/repo",
+    };
     delete partialCfg.onlyIncludePaths;
     delete partialCfg.onlyIncludeFiles;
     await requestRepoMix(partialCfg);
-    assert.equal(capturedPayloads.at(-1).onlyIncludePaths, true, 'partial cfg defaults onlyIncludePaths to true');
-    assert.equal(capturedPayloads.at(-1).onlyIncludeFiles, false, 'partial cfg defaults onlyIncludeFiles to false');
+    assert.equal(
+      capturedPayloads.at(-1).onlyIncludePaths,
+      true,
+      "partial cfg defaults onlyIncludePaths to true",
+    );
+    assert.equal(
+      capturedPayloads.at(-1).onlyIncludeFiles,
+      false,
+      "partial cfg defaults onlyIncludeFiles to false",
+    );
   } finally {
     globalThis.fetch = origFetch;
     if (origGmXhr !== undefined) globalThis.GM_xmlhttpRequest = origGmXhr;
   }
-  console.log('PASS: requestRepoMix forwards onlyIncludePaths & onlyIncludeFiles with override and default fallbacks');
+  console.log(
+    "PASS: requestRepoMix forwards onlyIncludePaths & onlyIncludeFiles with override and default fallbacks",
+  );
 }
 
 {
   // Interactive binding test for hudConfigBindings: persistence + live warning tooltip
-  const bindingsUrl = await bundleUrl('packages/userscript-hud/src/ui/hudConfigBindings.ts');
+  const bindingsUrl = await bundleUrl(
+    "packages/userscript-hud/src/ui/hudConfigBindings.ts",
+  );
   const { bindHudConfigInputs } = await import(bindingsUrl);
 
   const store = installStorage();
@@ -724,15 +998,22 @@ function installStorage(initial = {}) {
     return {
       add: (c) => set.add(c),
       remove: (c) => set.delete(c),
-      toggle: (c, force) => (force === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : (force ? set.add(c) : set.delete(c))),
+      toggle: (c, force) =>
+        force === undefined
+          ? set.has(c)
+            ? set.delete(c)
+            : set.add(c)
+          : force
+            ? set.add(c)
+            : set.delete(c),
       contains: (c) => set.has(c),
     };
   };
-  const makeInput = (value = '') => ({
+  const makeInput = (value = "") => ({
     value,
     checked: false,
     disabled: false,
-    title: '',
+    title: "",
     style: {},
     classList: makeClassList(),
     listeners: new Map(),
@@ -756,16 +1037,16 @@ function installStorage(initial = {}) {
     trigger: makeInput(),
     branchInput: makeInput(config.branch),
     targetBranchInput: makeInput(config.targetBranch),
-    includePathsInput: makeInput('src/'),
+    includePathsInput: makeInput("src/"),
     onlyIncludePathsCheck: Object.assign(makeInput(), { checked: true }),
     onlyIncludePathsLabel: makeInput(),
-    includeFilesInput: makeInput(''),
+    includeFilesInput: makeInput(""),
     onlyIncludeFilesCheck: Object.assign(makeInput(), { checked: false }),
     onlyIncludeFilesLabel: makeInput(),
-    maxChunkCharsInput: makeInput('100000'),
+    maxChunkCharsInput: makeInput("100000"),
     recentCommitsCheck: makeInput(),
     onlyLastCommitsCheck: makeInput(),
-    lastCommitsCountInput: makeInput('5'),
+    lastCommitsCountInput: makeInput("5"),
     includeDiffsCheck: makeInput(),
     includeDiffsLabel: makeInput(),
     includeRelatedFilesCheck: makeInput(),
@@ -786,50 +1067,112 @@ function installStorage(initial = {}) {
   });
 
   // Initially unchecked: no warning class
-  assert.equal(dom.onlyIncludeFilesLabel.classList.contains('warning'), false, 'no warning when Only these files is unchecked');
-  assert.match(dom.onlyIncludePathsLabel.title, /Exclusive folder filter/, 'initial Only these folders tooltip reflects exclusive mode');
+  assert.equal(
+    dom.onlyIncludeFilesLabel.classList.contains("warning"),
+    false,
+    "no warning when Only these files is unchecked",
+  );
+  assert.match(
+    dom.onlyIncludePathsLabel.title,
+    /Exclusive folder filter/,
+    "initial Only these folders tooltip reflects exclusive mode",
+  );
 
   // Check Only these files while Additional Files is empty -> warning class + empty warning tooltip
   dom.onlyIncludeFilesCheck.checked = true;
   dom.onlyIncludeFilesCheck.onchange();
-  assert.equal(config.onlyIncludeFiles, true, 'checking Only these files updates config');
-  assert.equal(store.get('only_include_files'), 'true', 'checking Only these files persists storage');
-  assert.equal(dom.onlyIncludeFilesLabel.classList.contains('warning'), true, 'empty Additional Files triggers warning highlight');
-  assert.match(dom.onlyIncludeFilesLabel.title, /Additional Files is empty/, 'tooltip warns when Additional Files is empty');
+  assert.equal(
+    config.onlyIncludeFiles,
+    true,
+    "checking Only these files updates config",
+  );
+  assert.equal(
+    store.get("only_include_files"),
+    "true",
+    "checking Only these files persists storage",
+  );
+  assert.equal(
+    dom.onlyIncludeFilesLabel.classList.contains("warning"),
+    true,
+    "empty Additional Files triggers warning highlight",
+  );
+  assert.match(
+    dom.onlyIncludeFilesLabel.title,
+    /Additional Files is empty/,
+    "tooltip warns when Additional Files is empty",
+  );
 
   // Typing a path into Additional Files clears warning live
-  dom.includeFilesInput.value = 'README.md';
-  dom.includeFilesInput.emit('input');
-  assert.equal(dom.onlyIncludeFilesLabel.classList.contains('warning'), false, 'typing a file path clears warning live');
-  assert.match(dom.onlyIncludeFilesLabel.title, /Union mode/, 'Both-Only tooltip explains Union mode');
+  dom.includeFilesInput.value = "README.md";
+  dom.includeFilesInput.emit("input");
+  assert.equal(
+    dom.onlyIncludeFilesLabel.classList.contains("warning"),
+    false,
+    "typing a file path clears warning live",
+  );
+  assert.match(
+    dom.onlyIncludeFilesLabel.title,
+    /Union mode/,
+    "Both-Only tooltip explains Union mode",
+  );
 
   // Uncheck Only these folders -> Files-Only tooltip + persistence
   dom.onlyIncludePathsCheck.checked = false;
   dom.onlyIncludePathsCheck.onchange();
   assert.equal(config.onlyIncludePaths, false);
-  assert.equal(store.get('only_include_paths'), 'false');
-  assert.match(dom.onlyIncludePathsLabel.title, /Additive folders/, 'unchecked Only these folders tooltip explains additive mode');
-  assert.match(dom.onlyIncludeFilesLabel.title, /Files-only mode/, 'Files-Only tooltip explains exclusive files mode');
+  assert.equal(store.get("only_include_paths"), "false");
+  assert.match(
+    dom.onlyIncludePathsLabel.title,
+    /Additive folders/,
+    "unchecked Only these folders tooltip explains additive mode",
+  );
+  assert.match(
+    dom.onlyIncludeFilesLabel.title,
+    /Files-only mode/,
+    "Files-Only tooltip explains exclusive files mode",
+  );
 
-  console.log('PASS: bindHudConfigInputs persists both checkboxes and toggles dynamic/warning tooltips live');
+  console.log(
+    "PASS: bindHudConfigInputs persists both checkboxes and toggles dynamic/warning tooltips live",
+  );
 }
 
 {
   // Static Trusted-Types & HUD DOM wiring checks
   const sectionsSource = fs.readFileSync(
-    path.join(ROOT, 'packages/userscript-hud/src/ui/hudDomSections.ts'),
-    'utf8'
+    path.join(ROOT, "packages/userscript-hud/src/ui/hudDomSections.ts"),
+    "utf8",
   );
   const stylesSource = fs.readFileSync(
-    path.join(ROOT, 'packages/userscript-hud/src/ui/hudStylesAndDom.ts'),
-    'utf8'
+    path.join(ROOT, "packages/userscript-hud/src/ui/hudStylesAndDom.ts"),
+    "utf8",
   );
-  assert.ok(sectionsSource.includes('Only these folders'), 'hudDomSections renders Only these folders checkbox');
-  assert.ok(sectionsSource.includes('Only these files'), 'hudDomSections renders Only these files checkbox');
-  assert.equal(sectionsSource.includes('innerHTML'), false, 'hudDomSections stays Trusted-Types safe (zero innerHTML)');
-  assert.ok(stylesSource.includes('.hud-label-row'), 'hudStylesAndDom defines inline .hud-label-row layout');
-  assert.ok(stylesSource.includes('.hud-inline-check.warning'), 'hudStylesAndDom defines warning state for empty Additional Files');
-  console.log('PASS: HUD DOM sections and styles enforce inline checkboxes without innerHTML');
+  assert.ok(
+    sectionsSource.includes("Only these folders"),
+    "hudDomSections renders Only these folders checkbox",
+  );
+  assert.ok(
+    sectionsSource.includes("Only these files"),
+    "hudDomSections renders Only these files checkbox",
+  );
+  assert.equal(
+    sectionsSource.includes("innerHTML"),
+    false,
+    "hudDomSections stays Trusted-Types safe (zero innerHTML)",
+  );
+  assert.ok(
+    stylesSource.includes(".hud-label-row"),
+    "hudStylesAndDom defines inline .hud-label-row layout",
+  );
+  assert.ok(
+    stylesSource.includes(".hud-inline-check.warning"),
+    "hudStylesAndDom defines warning state for empty Additional Files",
+  );
+  console.log(
+    "PASS: HUD DOM sections and styles enforce inline checkboxes without innerHTML",
+  );
 }
 
-console.log('RepoMix scope modes (onlyIncludePaths x onlyIncludeFiles) contract: PASS');
+console.log(
+  "RepoMix scope modes (onlyIncludePaths x onlyIncludeFiles) contract: PASS",
+);

@@ -1,6 +1,7 @@
 # HYBRID ROUTING BLUEPRINT: STAGE 5 (`cloudflare_orchestrator_Bridge`)
 
 ## Mandatory Execution Metadata Header
+
 - **Stage:** 5 (Hybrid Routing: Local CLI vs. Cloudflare Worker GitHub Webhook)
 - **Target Components:**
   - `shared/hybridTypes.ts` (Schnittstellen-Verträge für hybride Workflows)
@@ -22,7 +23,7 @@
 ```mermaid
 flowchart TD
     Trigger["Trigger: Dev CLI oder GitHub Event"] --> Router["Hybrid Router (shared/hybridTypes.ts)"]
-    
+
     Router -->|"EXECUTION_MODE=local"| LocalRunner["packages/local-cli/src/localRunner.ts<br/>(Google Gen AI SDK + fs + simple-git)"]
     Router -->|"EXECUTION_MODE=worker"| WorkerWebhook["packages/edge-worker/src/modules/webhookHandler.ts<br/>(HMAC-SHA256 + ctx.waitUntil)"]
 
@@ -38,10 +39,12 @@ flowchart TD
 ## 2. Implementation Steps
 
 ### Step 1: Verträge & Typen (`shared/hybridTypes.ts`)
+
 - Definiere `ExecutionMode = 'local' | 'worker'`, `HybridTaskInput`, `HybridTaskResult` und `HybridWorkerEnv`.
 - Re-exportiere diese in `shared/types.ts`.
 
 ### Step 2: Pfad A – Lokales CLI-Paket (`packages/local-cli/`)
+
 - Erstelle `packages/local-cli/package.json` und `tsconfig.json`.
 - Implementiere `packages/local-cli/src/localRunner.ts`:
   - Liest `.env` (`GEMINI_API_KEY`, optional `GITHUB_PAT`).
@@ -52,6 +55,7 @@ flowchart TD
 - Erstelle CLI-Entrypoint `packages/local-cli/src/cli.ts` (ausführbar mit `node`).
 
 ### Step 3: Pfad B – Edge-Worker GitHub Webhook (`packages/edge-worker/`)
+
 - Erstelle `packages/edge-worker/src/modules/webhookHandler.ts`:
   - `verifyGithubWebhookSignature(rawBody, signatureHeader, secret)` per Web Crypto `crypto.subtle.verify`.
   - Filtert auf `@gemini`-Erwähnungen in Issues / PR-Kommentaren.
@@ -59,6 +63,7 @@ flowchart TD
 - Verdrahte Route `POST /api/webhook/github` in `packages/edge-worker/src/index.ts` **vor** der Standard-`verifyAuth` (da Webhooks über HMAC signiert sind).
 
 ### Step 4: Smoke-Test-Erweiterung & Verifikation
+
 - Erweitere `scripts/patches_and_tests/worker-smoke.mjs` um Probe 11:
   - Prüft HMAC-Signatur-Validierung im Webhook-Handler.
   - Prüft, dass `packages/edge-worker/` keine Node-Builtins importiert.

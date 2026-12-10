@@ -1,4 +1,4 @@
-export * from '../../../shared/types';
+export * from "../../../shared/types";
 import type {
   CiPrettierMode,
   GeminiPatchPayload,
@@ -6,7 +6,7 @@ import type {
   LinterError,
   MixPart,
   PatchFileContext,
-} from '../../../shared/types';
+} from "../../../shared/types";
 
 export interface HudConfig {
   workerUrl: string;
@@ -37,23 +37,23 @@ export interface HudConfig {
 
 export interface HarvestedPatch {
   id: string;
-  mode: 'v2_json' | 'v1_search_replace';
+  mode: "v2_json" | "v1_search_replace";
   commitMessage: string;
   payload: GeminiPatchPayload;
   legacyPayload?: CommitRequest;
   timestamp: string;
-  reviewStatus?: 'active' | 'revision-pending' | 'superseded';
+  reviewStatus?: "active" | "revision-pending" | "superseded";
 }
 
 export type HudStatus =
-  | 'IDLE'
-  | 'MIXING'
-  | 'PATCHING'
-  | 'COMMITTED'
-  | 'MERGE_PENDING'
-  | 'PREFLIGHT_FAILED'
-  | 'GIT_CONFLICT'
-  | 'ERROR';
+  | "IDLE"
+  | "MIXING"
+  | "PATCHING"
+  | "COMMITTED"
+  | "MERGE_PENDING"
+  | "PREFLIGHT_FAILED"
+  | "GIT_CONFLICT"
+  | "ERROR";
 
 export interface HudState {
   /** Source branch OID returned by /api/mix; never overwritten by target-only commits. */
@@ -101,7 +101,7 @@ declare global {
           createHTML?: (s: string) => string;
           createScript?: (s: string) => string;
           createScriptURL?: (s: string) => string;
-        }
+        },
       ) => {
         createHTML: (s: string) => string;
       };
@@ -113,7 +113,11 @@ declare global {
 
   function GM_getValue<T = string>(key: string, defaultValue?: T): T;
   function GM_setValue<T = string>(key: string, value: T): void;
-  function GM_notification(options: { title?: string; text: string; timeout?: number }): void;
+  function GM_notification(options: {
+    title?: string;
+    text: string;
+    timeout?: number;
+  }): void;
   function GM_addStyle(css: string): HTMLStyleElement;
   const GM_info:
     | { script?: { name?: string; version?: string; versionString?: string } }
@@ -131,7 +135,7 @@ declare global {
   }
 
   interface GMXmlHttpRequestOptions {
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD';
+    method: "GET" | "POST" | "PUT" | "DELETE" | "HEAD";
     url: string;
     headers?: GMXmlHttpRequestHeaders;
     data?: string;
@@ -144,6 +148,8 @@ declare global {
   function GM_xmlhttpRequest(options: GMXmlHttpRequestOptions): any;
 
   namespace GM {
-    function xmlHttpRequest(options: GMXmlHttpRequestOptions): Promise<GMXmlHttpRequestResponse>;
+    function xmlHttpRequest(
+      options: GMXmlHttpRequestOptions,
+    ): Promise<GMXmlHttpRequestResponse>;
   }
 }

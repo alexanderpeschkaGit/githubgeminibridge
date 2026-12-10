@@ -22,7 +22,7 @@ Correct the RepoMix-embedded and standalone Gemini instructions so generated V2 
    - modify: `blocks` containing exact `search` and `replace` strings;
    - create: `fullContent`;
    - delete: no content fields required.
-   Do not put legacy `message`, `files`, or `type` fields in V2 examples. Do not put worker request fields such as `branch` or `expectedHeadOid` in `GeminiPatchPayload`; these belong to the surrounding worker request.
+     Do not put legacy `message`, `files`, or `type` fields in V2 examples. Do not put worker request fields such as `branch` or `expectedHeadOid` in `GeminiPatchPayload`; these belong to the surrounding worker request.
 3. Keep the V1 Search/Replace format clearly identified as a separate fallback, not a V2 JSON variant. Preserve the no-placeholder guidance.
 4. Ensure the embedded instructions are valid XML text. Replace raw placeholder tags such as `<headOid>` with plain text or XML-escaped text. Avoid literal merge-conflict-marker examples that break `git diff --check`; keep the search/replace illustration unambiguous without literal marker-looking lines if necessary.
 5. Add a focused regression check proving the prompt example has the canonical V2 field names and does not advertise the legacy JSON schema. Where practical, parse/validate the example using the harvester parser or the existing V2 contract, and verify the embedded instruction text remains valid XML. Prefer a meaningful functional assertion over brittle source-only checks.

@@ -1,6 +1,7 @@
 # 04_BOILERPLATE_HARMONIZATION_WAVE_PLAN.md — Roadmap zur Verfassungs- & Regelwerks-Synchronisation
 
 > **Execution Metadata:**
+>
 > - **Typ:** Multi-Batch Roadmap für `#exec-wave`
 > - **Gesamt-Komplexität:** `4/10` (Dokumentations-, Regelwerks- und Repo-Hygiene-Harmonisierung; kein Code-Umbau, aber strikte Konsistenz)
 > - **Modell-Tier-Mix:** `FLASH_LITE` (Batch 1), `FLASH` (Batches 2A, 2B, 4), `PRO` (Batch 3)
@@ -12,12 +13,14 @@
 ## 1. Ausgangslage & Befund (Delta-Analyse)
 
 In den letzten Tagen wurde die Codebase tiefgreifend und erfolgreich umgebaut:
+
 - **Monorepo-Struktur:** 3 Pakete (`packages/edge-worker`, `packages/userscript-hud`, `packages/local-cli`) + `shared/`.
 - **RepoMix Chunking & .txt Migration (Stage 6–6.2):** `mixChunker.ts`, `tarUtils.ts`, 85k-Char-Budget, 100k Hard Cutoff, max 10 Parts, dynamische `.repomixignore.cf`-Auswertung und MIME-Typ `text/plain` (`.txt` statt `.xml`).
 - **Userscript Queue Management (Stage 6.3):** FIFO Fail-Fast "⚡ Apply All", "🗑️ Clear Queue", dynamische Badges und Concurrency-Schutz.
 - **Skills-Modernisierung:** Umstellung von flachen `.agents/skills/*.md`-Dateien auf Skill-Ordner mit `SKILL.md` sowie neue Skills (`bundle`, `repomix`, `deep-refactor`, `zip-clean`, `fetch-skill`).
 
 ### Identifizierte Gaps & Inkonsistenzen:
+
 1. **`AGENTS.md`:**
    - Invariante 3.1 ignoriert `packages/local-cli/` und `shared/`.
    - Datenfluss 1 (Mix-Flow) beschreibt noch das alte Single-File `.xml`-Pasting statt Multi-Part `.txt`.
@@ -65,7 +68,9 @@ flowchart TD
 ## 3. Batch-Spezifikationen
 
 ### Phase 1: Bereinigung & Skill-Hygiene (Seriell)
+
 #### Batch 01: Bereinigung verwaister Flat-Files
+
 - **Complexity:** `2/10` | **Tier:** `FLASH_LITE` (`flash_lite`)
 - **Dateien:**
   - Löschen: `.agents/skills/ask.md`, `.agents/skills/delegate.md`, `.agents/skills/exec.md`, `.agents/skills/flash.md`, `.agents/skills/grillme.md`, `.agents/skills/refactor.md`, `.agents/skills/review.md`
@@ -75,7 +80,9 @@ flowchart TD
 ---
 
 ### Phase 2: Parallele Regelwerks-Synchronisation (Parallel Wave)
+
 #### Batch 02A: Multi-IDE-Setup & Orchestrator-Protokoll
+
 - **Complexity:** `4/10` | **Tier:** `FLASH` (`flash`)
 - **Dateien:**
   - Neu: `.agents/rules/multi-ide-setup.md` (Schließen des toten Links aus `exec-wave/SKILL.md`; Spezifikation von Mode A [Antigravity Multi-Model], Mode B [Kimi / Fixed Model], Mode C [Cursor / Cline Single-Agent])
@@ -83,6 +90,7 @@ flowchart TD
 - **Akzeptanzkriterium:** Kein toter Link mehr in `exec-wave/SKILL.md`; vollständige Konsistenz zwischen Orchestrator-Protokoll und `exec-wave`.
 
 #### Batch 02B: Edge-Worker- & Userscript-Regelwerk
+
 - **Complexity:** `4/10` | **Tier:** `FLASH` (`flash`)
 - **Dateien:**
   - Update: `.agents/rules/edge-worker-architecture.md` (Ergänzung der Stage 6.2 `.txt`-Migration [MIME `text/plain`], 10-Parts-Guardrail und dynamische `.repomixignore.cf`-Auswertung)
@@ -92,26 +100,30 @@ flowchart TD
 ---
 
 ### Phase 3: Verfassungs-Konsolidierung (Seriell)
+
 #### Batch 03: `AGENTS.md` Single Source of Truth Harmonisierung
+
 - **Complexity:** `6/10` | **Tier:** `PRO` (`pro` / Master-Orchestrator)
 - **Dateien:** `AGENTS.md`
 - **Inhalte:**
-  1. *Section 1 (Datenflüsse):*
+  1. _Section 1 (Datenflüsse):_
      - Mix-Flow: Multi-Part `.txt`-Chunking (`part-01.txt` etc.), 85k-Target, 100k-Cutoff, dynamic `.repomixignore.cf`, Multi-File-Paste via `injectRepoMixParts`.
      - Patch-Flow: Queue-Management, "⚡ Apply All" mit sequenziellem FIFO Fail-Fast, "🗑️ Clear Queue".
-  2. *Section 2 (P1-Matrix):*
+  2. _Section 2 (P1-Matrix):_
      - Orchestrator: 3-Tier-Matrix (`flash_lite`, `flash`, `pro`).
      - Mixer: RepoMix Atomic Chunking, 85k-Budget, `.txt`-MIME.
      - Userscript: Queue-Management & Multi-Part Ingestion.
      - Hybrides Routing & Local CLI: Klare Verweise auf `packages/local-cli/`.
-  3. *Section 3 (Invarianten):*
+  3. _Section 3 (Invarianten):_
      - Invariante 1: Präzisierung auf `packages/edge-worker/`, `packages/userscript-hud/`, `packages/local-cli/` und `shared/`.
 - **Akzeptanzkriterium:** `AGENTS.md` ist wieder 100 % deckungsgleich mit dem Codebestand und bleibt `< 500` Zeilen (aktuell 63 Zeilen).
 
 ---
 
 ### Phase 4: End-to-End Verifikation & Checkpoint (Seriell)
+
 #### Batch 04: Verifikation & Git-Checkpoint
+
 - **Complexity:** `3/10` | **Tier:** `FLASH` (`flash`)
 - **Dateien:** `plans/STATE.md`, `plans/EXECUTION_LOG.md`, `plans/TEST_LOG.md`
 - **Schritte:**

@@ -1,31 +1,49 @@
-import type { HarvestedPatch, HudConfig, HudState, LinterError } from '../types';
-import { injectPromptText } from '../dom/injector';
-import { buildNextBatchPrompt, NEXT_BATCH_PROMPT_PREFIX } from '../services/batchFormula';
-import { getActivePlatformLimits } from '../services/platform';
-import { analyzeWrongRepoOrBranchFailure, formatWrongRepoWarning } from '../services/preflightDiagnostics';
-import { formatFullRepoName } from '../services/storage';
-import { injectManualRepairPrompt } from '../services/selfHealing';
-import { createHudElement, type HudDomElements } from './hudStylesAndDom';
+import type {
+  HarvestedPatch,
+  HudConfig,
+  HudState,
+  LinterError,
+} from "../types";
+import { injectPromptText } from "../dom/injector";
+import {
+  buildNextBatchPrompt,
+  NEXT_BATCH_PROMPT_PREFIX,
+} from "../services/batchFormula";
+import { getActivePlatformLimits } from "../services/platform";
+import {
+  analyzeWrongRepoOrBranchFailure,
+  formatWrongRepoWarning,
+} from "../services/preflightDiagnostics";
+import { formatFullRepoName } from "../services/storage";
+import { injectManualRepairPrompt } from "../services/selfHealing";
+import { createHudElement, type HudDomElements } from "./hudStylesAndDom";
 import {
   buildHudReviewScope,
   buildReviewScopeKey,
   markRevisionPending,
   restoreRevisionPending,
-} from '../services/patchReviewStore';
-import { activeQueue } from '../services/patchQueue';
-import { isMergeButtonEnabled } from './hudMixAction';
-import { syncHistoryButtons } from './hudHistoryAction';
+} from "../services/patchReviewStore";
+import { activeQueue } from "../services/patchQueue";
+import { isMergeButtonEnabled } from "./hudMixAction";
+import { syncHistoryButtons } from "./hudHistoryAction";
 
 function formatCompactErrorText(err: LinterError): string {
-  const loc = err.line ? (err.column ? `:${err.line}:${err.column}` : `:${err.line}`) : '';
+  const loc = err.line
+    ? err.column
+      ? `:${err.line}:${err.column}`
+      : `:${err.line}`
+    : "";
   const blockLabel =
-    typeof err.blockIndex === 'number'
-      ? ` (Block ${err.blockIndex}${typeof err.blockCount === 'number' ? `/${err.blockCount}` : ''})`
-      : '';
-  const cleanMessage = (err.message || '')
-    .replace(/\s*Target snippet:(?:\r?\n| )[\s\S]*?(?=\s*\(Note: target branch\b|$)/i, '')
+    typeof err.blockIndex === "number"
+      ? ` (Block ${err.blockIndex}${typeof err.blockCount === "number" ? `/${err.blockCount}` : ""})`
+      : "";
+  const cleanMessage = (err.message || "")
+    .replace(
+      /\s*Target snippet:(?:\r?\n| )[\s\S]*?(?=\s*\(Note: target branch\b|$)/i,
+      "",
+    )
     .trim();
-  const hintSuffix = err.matchHint ? ` — ${err.matchHint}` : '';
+  const hintSuffix = err.matchHint ? ` — ${err.matchHint}` : "";
   return `[${err.stage}] ${err.file}${loc}${blockLabel}: ${cleanMessage}${hintSuffix}`;
 }
 
@@ -54,10 +72,15 @@ export function renderHudState({
   if (dom.triggerDot) {
     dom.triggerDot.className = `hud-trigger-dot ${state.status.toLowerCase()}`;
   }
-  dom.trigger.classList?.toggle('active-state', state.status !== 'IDLE');
+  dom.trigger.classList?.toggle("active-state", state.status !== "IDLE");
 
-  const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
-  const repoTip = fullRepo ? `Repository: ${fullRepo}` : 'GitHub Repository (owner/repo)';
+  const fullRepo = formatFullRepoName(
+    dom.repoInput?.value || config.repo,
+    dom.ownerInput?.value || config.owner,
+  );
+  const repoTip = fullRepo
+    ? `Repository: ${fullRepo}`
+    : "GitHub Repository (owner/repo)";
   if (dom.repoInput) {
     dom.repoInput.title = repoTip;
   }
@@ -65,60 +88,69 @@ export function renderHudState({
     dom.inputCombo.title = repoTip;
   }
   const baseTriggerTitle = fullRepo
-    ? `Gemini Edge HUD (${fullRepo}${config.branch ? ` @ ${config.branch}` : ''})`
-    : 'Gemini Edge HUD';
+    ? `Gemini Edge HUD (${fullRepo}${config.branch ? ` @ ${config.branch}` : ""})`
+    : "Gemini Edge HUD";
   const waitingUpdateVersion =
-    typeof dom.trigger.getAttribute === 'function'
-      ? (dom.trigger.getAttribute('data-update-version') || '').trim()
-      : '';
+    typeof dom.trigger.getAttribute === "function"
+      ? (dom.trigger.getAttribute("data-update-version") || "").trim()
+      : "";
   dom.trigger.title = waitingUpdateVersion
     ? `${baseTriggerTitle} — ⬆ Update v${waitingUpdateVersion} available`
     : baseTriggerTitle;
 
   if (state.headOid) {
     dom.oidBadge.textContent = state.headOid;
-    dom.oidBadge.style.color = '#6ee7b7';
+    dom.oidBadge.style.color = "#6ee7b7";
   } else {
-    dom.oidBadge.textContent = '(Not mixed yet)';
-    dom.oidBadge.style.color = '#94a3b8';
+    dom.oidBadge.textContent = "(Not mixed yet)";
+    dom.oidBadge.style.color = "#94a3b8";
   }
 
   if (state.retryCount > 0) {
-    dom.retryIndicator.style.display = 'inline-block';
+    dom.retryIndicator.style.display = "inline-block";
     dom.retryIndicator.textContent = `Repair #${state.retryCount}`;
     dom.retryIndicator.title = `Manual repair prompts sent: ${state.retryCount}`;
   } else {
-    dom.retryIndicator.style.display = 'none';
-    dom.retryIndicator.textContent = '';
-    dom.retryIndicator.title = '';
+    dom.retryIndicator.style.display = "none";
+    dom.retryIndicator.textContent = "";
+    dom.retryIndicator.title = "";
   }
 
   const statusClasses: Record<string, string> = {
-    ERROR: 'error', PREFLIGHT_FAILED: 'error', GIT_CONFLICT: 'error',
-    MERGE_PENDING: 'warn', COMMITTED: 'success', MIXING: 'info', PATCHING: 'info'
+    ERROR: "error",
+    PREFLIGHT_FAILED: "error",
+    GIT_CONFLICT: "error",
+    MERGE_PENDING: "warn",
+    COMMITTED: "success",
+    MIXING: "info",
+    PATCHING: "info",
   };
-  dom.statusBox.className = `hud-status-box ${statusClasses[state.status] || 'idle'}`;
+  dom.statusBox.className = `hud-status-box ${statusClasses[state.status] || "idle"}`;
 
   // Render status and any linter errors cleanly without innerHTML
-  dom.statusBox.textContent = '';
-  const mainMsg = createHudElement('div', undefined, state.statusMessage);
+  dom.statusBox.textContent = "";
+  const mainMsg = createHudElement("div", undefined, state.statusMessage);
   dom.statusBox.appendChild(mainMsg);
 
-  const isBusy = state.status === 'PATCHING' || state.status === 'MIXING';
+  const isBusy = state.status === "PATCHING" || state.status === "MIXING";
 
-  if (state.status === 'COMMITTED') {
+  if (state.status === "COMMITTED") {
     const nextBatchPrompt = buildNextBatchPrompt(config, state);
     const nextBatchBtn = createHudElement(
-      'button',
-      'hud-btn hud-btn-secondary hud-next-batch-btn',
-      state.nextBatchPromptInserted ? '✅ Next Batch Inserted' : '▶ Next Batch'
+      "button",
+      "hud-btn hud-btn-secondary hud-next-batch-btn",
+      state.nextBatchPromptInserted
+        ? "✅ Next Batch Inserted"
+        : "▶ Next Batch",
     );
     nextBatchBtn.title = `Insert "${nextBatchPrompt}" into chat composer`;
     nextBatchBtn.disabled = isBusy;
     nextBatchBtn.onclick = () => {
       if (isBusy) return;
       const prompt = buildNextBatchPrompt(config, state);
-      const ok = injectPromptText(prompt, false, { replacePrefix: NEXT_BATCH_PROMPT_PREFIX });
+      const ok = injectPromptText(prompt, false, {
+        replacePrefix: NEXT_BATCH_PROMPT_PREFIX,
+      });
       if (ok === false) {
         updateState({
           statusMessage: `${state.statusMessage} (⚠️ Could not insert Next Batch prompt — focus chat input and try again.)`,
@@ -131,10 +163,11 @@ export function renderHudState({
   }
 
   if (state.lastErrors && state.lastErrors.length > 0) {
-    const errList = createHudElement('ul');
-    errList.style.cssText = 'margin: 6px 0 0 16px; padding: 0; font-size: 11px;';
+    const errList = createHudElement("ul");
+    errList.style.cssText =
+      "margin: 6px 0 0 16px; padding: 0; font-size: 11px;";
     state.lastErrors.forEach((err) => {
-      const li = createHudElement('li', undefined, formatCompactErrorText(err));
+      const li = createHudElement("li", undefined, formatCompactErrorText(err));
       errList.appendChild(li);
     });
     dom.statusBox.appendChild(errList);
@@ -152,38 +185,41 @@ export function renderHudState({
         fallbackAnalysis?.missingFileCount ||
         state.lastErrors.length;
       const warnBox = createHudElement(
-        'div',
-        'hud-wrong-repo-warning',
-        formatWrongRepoWarning(config, state.lastRepairMeta, missingCount)
+        "div",
+        "hud-wrong-repo-warning",
+        formatWrongRepoWarning(config, state.lastRepairMeta, missingCount),
       );
       dom.statusBox.appendChild(warnBox);
     }
 
     const alreadyInserted = Boolean(state.repairPromptInserted);
     const healLabel = alreadyInserted
-      ? '✅ Inserted'
+      ? "✅ Inserted"
       : isWrongRepo
-        ? '🔧 Send Repair Prompt Anyway'
-        : '🔧 Send Repair Prompt to Chat';
+        ? "🔧 Send Repair Prompt Anyway"
+        : "🔧 Send Repair Prompt to Chat";
     const healClass = isWrongRepo
-      ? 'hud-btn hud-btn-secondary hud-repair-btn-caution'
-      : 'hud-btn hud-btn-secondary';
-    const healBtn = createHudElement('button', healClass, healLabel);
-    healBtn.title = 'Insert ground-truth repair prompt into chat composer (manual review & Send required)';
+      ? "hud-btn hud-btn-secondary hud-repair-btn-caution"
+      : "hud-btn hud-btn-secondary";
+    const healBtn = createHudElement("button", healClass, healLabel);
+    healBtn.title =
+      "Insert ground-truth repair prompt into chat composer (manual review & Send required)";
     healBtn.style.cssText = isWrongRepo
-      ? 'margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #d97706; color: #fde68a;'
-      : 'margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;';
+      ? "margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #d97706; color: #fde68a;"
+      : "margin-top: 8px; width: 100%; font-size: 11px; padding: 5px 8px; border-color: #38bdf8; color: #38bdf8;";
     healBtn.disabled = isBusy || alreadyInserted;
     healBtn.onclick = () => {
       if (isBusy || alreadyInserted) return;
       const queueTargetFiles: string[] = [];
       for (const p of state.harvestedPatches) {
         for (const op of p.payload?.patches || []) {
-          if (op.path && !queueTargetFiles.includes(op.path)) queueTargetFiles.push(op.path);
+          if (op.path && !queueTargetFiles.includes(op.path))
+            queueTargetFiles.push(op.path);
         }
       }
       const targetFiles =
-        state.lastRepairMeta?.targetFiles && state.lastRepairMeta.targetFiles.length > 0
+        state.lastRepairMeta?.targetFiles &&
+        state.lastRepairMeta.targetFiles.length > 0
           ? state.lastRepairMeta.targetFiles
           : queueTargetFiles;
       const result = injectManualRepairPrompt(state.lastErrors, config, state, {
@@ -196,7 +232,7 @@ export function renderHudState({
         return;
       }
       const supersedeIds = state.harvestedPatches
-        .filter((p) => p.reviewStatus !== 'revision-pending')
+        .filter((p) => p.reviewStatus !== "revision-pending")
         .map((p) => p.id);
       if (supersedeIds.length > 0) {
         onMarkQueueSuperseded?.(supersedeIds);
@@ -216,134 +252,177 @@ export function renderHudState({
   // Add queue hint
   if (dom.checkAllBtn && dom.applyAllBtn) {
     // Check if hint exists
-    let hintEl = dom.patchQueueEl.parentElement?.querySelector('.hud-queue-hint') as HTMLElement | null;
+    let hintEl = dom.patchQueueEl.parentElement?.querySelector(
+      ".hud-queue-hint",
+    ) as HTMLElement | null;
     if (!hintEl) {
-      hintEl = document.createElement('div');
-      hintEl.className = 'hud-queue-hint';
-      hintEl.style.cssText = 'color: #94a3b8; font-size: 10px; margin-top: 4px; margin-bottom: 4px;';
+      hintEl = document.createElement("div");
+      hintEl.className = "hud-queue-hint";
+      hintEl.style.cssText =
+        "color: #94a3b8; font-size: 10px; margin-top: 4px; margin-bottom: 4px;";
       const queueHeader = dom.patchQueueEl.previousElementSibling;
       if (queueHeader && queueHeader.parentElement) {
         queueHeader.parentElement.insertBefore(hintEl, dom.patchQueueEl);
       }
     }
-    hintEl.textContent = 'Check = this patch only; Check All = complete queue including dependencies.';
+    hintEl.textContent =
+      "Check = this patch only; Check All = complete queue including dependencies.";
   }
 
   if (state.continuationQueue && state.continuationQueue.length > 0) {
     const limits = getActivePlatformLimits();
     const nextBatch = state.continuationQueue.slice(0, limits.maxParts);
-    const first = nextBatch[0]?.partIndex ?? (limits.maxParts + 1);
+    const first = nextBatch[0]?.partIndex ?? limits.maxParts + 1;
     const last = nextBatch[nextBatch.length - 1]?.partIndex ?? first;
-    const fileCount = nextBatch.reduce((sum, p) => sum + (p.stats?.fileCount ?? 0), 0);
+    const fileCount = nextBatch.reduce(
+      (sum, p) => sum + (p.stats?.fileCount ?? 0),
+      0,
+    );
     const totalRemaining = state.continuationQueue.length;
 
-    dom.continueMixBtn.style.display = 'inline-flex';
+    dom.continueMixBtn.style.display = "inline-flex";
     dom.continueMixBtn.disabled = isBusy;
     dom.continueMixBtn.textContent = `⏭️ Parts ${first}–${last}`;
     dom.continueMixBtn.title = `Inject Parts ${first}–${last} (${fileCount} files, ${totalRemaining} part(s) remaining in queue)`;
   } else {
-    dom.continueMixBtn.style.display = 'none';
+    dom.continueMixBtn.style.display = "none";
   }
 
   if (dom.mergeBranchBtn) {
     const canMerge = isMergeButtonEnabled(config, state.status);
     dom.mergeBranchBtn.disabled = !canMerge;
-    const baseLabel = (config.branch || '').trim().replace(/^refs\/heads\//, '').trim();
-    const targetLabel = (config.targetBranch || '').trim().replace(/^refs\/heads\//, '').trim();
+    const baseLabel = (config.branch || "")
+      .trim()
+      .replace(/^refs\/heads\//, "")
+      .trim();
+    const targetLabel = (config.targetBranch || "")
+      .trim()
+      .replace(/^refs\/heads\//, "")
+      .trim();
     dom.mergeBranchBtn.title = canMerge
       ? `Squash & Merge "${targetLabel}" into "${baseLabel}"`
       : isBusy
-        ? 'Busy — wait for current operation to finish'
-        : 'Set a Target Branch different from Branch to Squash & Merge';
+        ? "Busy — wait for current operation to finish"
+        : "Set a Target Branch different from Branch to Squash & Merge";
     if (dom.mergeBumpSelect) {
       dom.mergeBumpSelect.disabled = !canMerge;
     }
     if (dom.targetBranchClearBtn) {
-      dom.targetBranchClearBtn.style.display = targetLabel ? 'inline-flex' : 'none';
+      dom.targetBranchClearBtn.style.display = targetLabel
+        ? "inline-flex"
+        : "none";
       dom.targetBranchClearBtn.disabled = isBusy;
     }
   }
 
   dom.checkAllBtn.disabled = activeCount === 0 || isBusy;
-  dom.checkAllBtn.textContent = activeCount > 0 ? `🔍 Check All (${activeCount})` : '🔍 Check All';
-  dom.checkAllBtn.title = 'Check = this patch only (dry-run). Check All = complete queue including dependencies.';
+  dom.checkAllBtn.textContent =
+    activeCount > 0 ? `🔍 Check All (${activeCount})` : "🔍 Check All";
+  dom.checkAllBtn.title =
+    "Check = this patch only (dry-run). Check All = complete queue including dependencies.";
   dom.applyAllBtn.disabled = activeCount === 0 || isBusy;
-  dom.applyAllBtn.textContent = activeCount > 0 ? `⚡ Apply All (${activeCount})` : '⚡ Apply All';
+  dom.applyAllBtn.textContent =
+    activeCount > 0 ? `⚡ Apply All (${activeCount})` : "⚡ Apply All";
   syncHistoryButtons(dom, config, state);
   dom.clearQueueBtn.disabled = patchCount === 0 || isBusy;
 
   // Render Patch Queue
-  dom.patchQueueEl.textContent = '';
+  dom.patchQueueEl.textContent = "";
   if (state.harvestedPatches.length === 0) {
     dom.patchQueueEl.appendChild(dom.emptyQueueMsg);
   } else {
     state.harvestedPatches.forEach((patch) => {
-      const item = createHudElement('div', 'hud-patch-item');
-      if (patch.reviewStatus === 'revision-pending') {
-        item.classList.add('hud-patch-item-pending');
+      const item = createHudElement("div", "hud-patch-item");
+      if (patch.reviewStatus === "revision-pending") {
+        item.classList.add("hud-patch-item-pending");
       }
-      const meta = createHudElement('div', 'hud-patch-item-meta');
+      const meta = createHudElement("div", "hud-patch-item-meta");
       const paths = (patch.payload.patches || []).map((p) => p.path);
-      const pathLabel = paths.length > 0 ? paths.join(', ') : patch.commitMessage;
+      const pathLabel =
+        paths.length > 0 ? paths.join(", ") : patch.commitMessage;
       const itemTitle = createHudElement(
-        'div',
-        'hud-patch-item-title',
-        `${patch.mode === 'v2_json' ? '⚡' : '📝'} ${pathLabel}`
+        "div",
+        "hud-patch-item-title",
+        `${patch.mode === "v2_json" ? "⚡" : "📝"} ${pathLabel}`,
       );
       itemTitle.title = pathLabel;
-      const itemSub = createHudElement('div', 'hud-patch-item-sub', patch.commitMessage);
+      const itemSub = createHudElement(
+        "div",
+        "hud-patch-item-sub",
+        patch.commitMessage,
+      );
       itemSub.title = patch.commitMessage;
       meta.appendChild(itemTitle);
       meta.appendChild(itemSub);
 
-
-      if (patch.reviewStatus === 'revision-pending') {
-        const pendingNote = createHudElement('div', 'hud-patch-item-pending-note', '⏸️ Revision pending — ignored after reload until restored or replaced');
-        pendingNote.style.cssText = 'color: #fbbf24; font-size: 10px; margin-top: 2px;';
+      if (patch.reviewStatus === "revision-pending") {
+        const pendingNote = createHudElement(
+          "div",
+          "hud-patch-item-pending-note",
+          "⏸️ Revision pending — ignored after reload until restored or replaced",
+        );
+        pendingNote.style.cssText =
+          "color: #fbbf24; font-size: 10px; margin-top: 2px;";
         meta.appendChild(pendingNote);
       }
 
-      const actions = createHudElement('div', 'hud-patch-item-actions');
-      actions.style.cssText = 'display: flex; gap: 4px; flex-wrap: wrap;';
+      const actions = createHudElement("div", "hud-patch-item-actions");
+      actions.style.cssText = "display: flex; gap: 4px; flex-wrap: wrap;";
 
-      if (patch.reviewStatus === 'revision-pending') {
-        const restoreBtn = createHudElement('button', 'hud-btn hud-btn-secondary', 'Restore');
-        restoreBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
+      if (patch.reviewStatus === "revision-pending") {
+        const restoreBtn = createHudElement(
+          "button",
+          "hud-btn hud-btn-secondary",
+          "Restore",
+        );
+        restoreBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
         restoreBtn.disabled = isBusy;
         restoreBtn.onclick = () => {
           try {
             const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
             restoreRevisionPending(patch.id, scopeKey);
           } catch {}
-          patch.reviewStatus = 'active';
+          patch.reviewStatus = "active";
           updateState({});
         };
         actions.appendChild(restoreBtn);
       } else {
-        const checkBtn = createHudElement('button', 'hud-btn hud-btn-secondary', 'Check');
-        checkBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
-        checkBtn.title = 'Check this patch only (dry-run)';
+        const checkBtn = createHudElement(
+          "button",
+          "hud-btn hud-btn-secondary",
+          "Check",
+        );
+        checkBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
+        checkBtn.title = "Check this patch only (dry-run)";
         checkBtn.disabled = isBusy;
         checkBtn.onclick = () => {
           onCheckPatch?.(patch);
         };
 
-        const applyBtn = createHudElement('button', 'hud-btn hud-btn-primary', 'Apply');
-        applyBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
+        const applyBtn = createHudElement(
+          "button",
+          "hud-btn hud-btn-primary",
+          "Apply",
+        );
+        applyBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
         applyBtn.disabled = isBusy;
         applyBtn.onclick = () => {
           onApplyPatch(patch);
         };
 
-        const reviseBtn = createHudElement('button', 'hud-btn hud-btn-secondary', 'Revise');
-        reviseBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
+        const reviseBtn = createHudElement(
+          "button",
+          "hud-btn hud-btn-secondary",
+          "Revise",
+        );
+        reviseBtn.style.cssText = "padding: 3px 6px; font-size: 10px;";
         reviseBtn.disabled = isBusy;
         reviseBtn.onclick = () => {
           try {
             const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
             markRevisionPending(patch.id, scopeKey, paths.filter(Boolean));
           } catch {}
-          patch.reviewStatus = 'revision-pending';
+          patch.reviewStatus = "revision-pending";
           updateState({});
         };
 
@@ -351,7 +430,6 @@ export function renderHudState({
         actions.appendChild(applyBtn);
         actions.appendChild(reviseBtn);
       }
-
 
       item.appendChild(meta);
       item.appendChild(actions);

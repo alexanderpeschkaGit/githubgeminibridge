@@ -134,6 +134,7 @@ This repository has no committed `repomix.config.json`; pass flags on the CLI in
 ## Verification & Audit Checklist
 
 After running the bundler, always verify:
+
 1. **File Count & Naming:** Check `repomix-output/` contains sequential files (`bundle.1.txt`, `bundle.2.txt`, ...).
 2. **Character Count Gate:** Confirm the audit table in the terminal outputs `[OK] <= 130k` for all chunks.
 3. **Context Integrity:** Ensure key files (such as `packages/edge-worker/src/`, `shared/`, `gemini-bridge.user.js`, etc.) are captured without truncation.

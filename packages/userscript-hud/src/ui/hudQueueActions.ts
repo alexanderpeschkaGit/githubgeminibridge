@@ -1,10 +1,10 @@
-import type { HarvestedPatch, HudConfig, HudState } from '../types';
-import type { HudDomElements } from './hudStylesAndDom';
+import type { HarvestedPatch, HudConfig, HudState } from "../types";
+import type { HudDomElements } from "./hudStylesAndDom";
 import {
   enqueueHarvestedPatch,
   findDuplicatePatchId,
   runPatchQueue,
-} from '../services/patchQueue';
+} from "../services/patchQueue";
 import {
   buildHudReviewScope,
   buildReviewScopeKey,
@@ -12,9 +12,9 @@ import {
   isRevisionPending,
   pathsOverlap,
   restoreRevisionPending,
-} from '../services/patchReviewStore';
-import { applyHudPatch, runHolisticQueuePatch } from './hudApplyPatch';
-import { executeHudHistoryStep } from './hudHistoryAction';
+} from "../services/patchReviewStore";
+import { applyHudPatch, runHolisticQueuePatch } from "./hudApplyPatch";
+import { executeHudHistoryStep } from "./hudHistoryAction";
 
 export interface HudQueueActionsDeps {
   dom: HudDomElements;
@@ -36,8 +36,20 @@ export interface HudQueueActionsController {
   clearSupersededPatches: () => void;
 }
 
-export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsController {
-  const { dom, config, state, openPanel, updateState, renderState, onApplyPatchCustom, onConversationRepoBound, onPatchCommitted } = deps;
+export function bindHudQueueActions(
+  deps: HudQueueActionsDeps,
+): HudQueueActionsController {
+  const {
+    dom,
+    config,
+    state,
+    openPanel,
+    updateState,
+    renderState,
+    onApplyPatchCustom,
+    onConversationRepoBound,
+    onPatchCommitted,
+  } = deps;
   let supersededPatchIds = new Set<string>();
 
   const handleApplyPatch = (patch: HarvestedPatch): Promise<boolean> =>
@@ -74,7 +86,12 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
   };
 
   dom.checkAllBtn.onclick = async () => {
-    if (state.harvestedPatches.length === 0 || state.status === 'PATCHING' || state.status === 'MIXING') return;
+    if (
+      state.harvestedPatches.length === 0 ||
+      state.status === "PATCHING" ||
+      state.status === "MIXING"
+    )
+      return;
     await runHolisticQueuePatch({
       config,
       state,
@@ -86,7 +103,12 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
   };
 
   dom.applyAllBtn.onclick = async () => {
-    if (state.harvestedPatches.length === 0 || state.status === 'PATCHING' || state.status === 'MIXING') return;
+    if (
+      state.harvestedPatches.length === 0 ||
+      state.status === "PATCHING" ||
+      state.status === "MIXING"
+    )
+      return;
 
     if (onApplyPatchCustom) {
       const { applied, total } = await runPatchQueue(
@@ -94,14 +116,14 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
         handleApplyPatch,
         (patch, index, totalCount) => {
           updateState({
-            status: 'PATCHING',
+            status: "PATCHING",
             statusMessage: `⏳ [${index + 1}/${totalCount}] Applying patch: "${patch.commitMessage}"...`,
           });
-        }
+        },
       );
       if (applied === total) {
         updateState({
-          status: 'COMMITTED',
+          status: "COMMITTED",
           statusMessage: `🎉 All ${applied} patches successfully applied and committed!`,
         });
       }
@@ -121,7 +143,7 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
   };
 
   dom.undoApplyBtn.onclick = async () => {
-    await executeHudHistoryStep('undo', {
+    await executeHudHistoryStep("undo", {
       config,
       state,
       openPanel,
@@ -130,7 +152,7 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
   };
 
   dom.redoApplyBtn.onclick = async () => {
-    await executeHudHistoryStep('redo', {
+    await executeHudHistoryStep("redo", {
       config,
       state,
       openPanel,
@@ -148,15 +170,23 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
     // Reload-safe parked patches: keep them visible and restorable in the queue
     // while activeQueue excludes reviewStatus === 'revision-pending' from checks/commits.
     if (isRevisionPending(patch.id, scope)) {
-      const parkedPatch: HarvestedPatch = { ...patch, reviewStatus: 'revision-pending' };
-      const nextParked = enqueueHarvestedPatch(state.harvestedPatches, parkedPatch);
+      const parkedPatch: HarvestedPatch = {
+        ...patch,
+        reviewStatus: "revision-pending",
+      };
+      const nextParked = enqueueHarvestedPatch(
+        state.harvestedPatches,
+        parkedPatch,
+      );
       if (nextParked === state.harvestedPatches) return;
       state.harvestedPatches = nextParked;
       renderState();
       return;
     }
     if (supersededPatchIds.size > 0) {
-      state.harvestedPatches = state.harvestedPatches.filter((p) => !supersededPatchIds.has(p.id));
+      state.harvestedPatches = state.harvestedPatches.filter(
+        (p) => !supersededPatchIds.has(p.id),
+      );
       supersededPatchIds.clear();
     }
     // Check for overlap replacement across other pending entries for this scope.
@@ -170,7 +200,9 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
         if (pending.patchId === patch.id) continue;
         // remove predecessor if present
         if (pending.patchId) {
-          state.harvestedPatches = state.harvestedPatches.filter((p) => p.id !== pending.patchId);
+          state.harvestedPatches = state.harvestedPatches.filter(
+            (p) => p.id !== pending.patchId,
+          );
         }
         restoreRevisionPending(pending.patchId, scope);
       }

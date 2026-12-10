@@ -1,6 +1,10 @@
-import { runLocalHybridTask, applyPatchesInMemory, extractJsonFromResponse } from './localRunner';
+import {
+  runLocalHybridTask,
+  applyPatchesInMemory,
+  extractJsonFromResponse,
+} from "./localRunner";
 export { runLocalHybridTask, applyPatchesInMemory, extractJsonFromResponse };
-import type { HybridTaskInput } from '../../../shared/types';
+import type { HybridTaskInput } from "../../../shared/types";
 
 export function parseCliArgs(argv: string[]): {
   input: HybridTaskInput;
@@ -12,9 +16,9 @@ export function parseCliArgs(argv: string[]): {
   expectedHeadOid?: string;
 } {
   const args = argv.slice(2);
-  let prompt = '';
-  let repo = 'local/repo';
-  let branch = 'main';
+  let prompt = "";
+  let repo = "local/repo";
+  let branch = "main";
   const targetPaths: string[] = [];
   let model: string | undefined;
   let skipCommit = false;
@@ -25,28 +29,28 @@ export function parseCliArgs(argv: string[]): {
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === '--help' || arg === '-h') {
+    if (arg === "--help" || arg === "-h") {
       help = true;
-    } else if (arg === '--prompt' || arg === '-p') {
-      prompt = args[++i] || '';
-    } else if (arg === '--repo' || arg === '-r') {
-      repo = args[++i] || 'local/repo';
-    } else if (arg === '--branch' || arg === '-b') {
-      branch = args[++i] || 'main';
-    } else if (arg === '--path' || arg === '--target' || arg === '-t') {
+    } else if (arg === "--prompt" || arg === "-p") {
+      prompt = args[++i] || "";
+    } else if (arg === "--repo" || arg === "-r") {
+      repo = args[++i] || "local/repo";
+    } else if (arg === "--branch" || arg === "-b") {
+      branch = args[++i] || "main";
+    } else if (arg === "--path" || arg === "--target" || arg === "-t") {
       const val = args[++i];
       if (val) targetPaths.push(val);
-    } else if (arg === '--model' || arg === '-m') {
+    } else if (arg === "--model" || arg === "-m") {
       model = args[++i];
-    } else if (arg === '--skip-commit') {
+    } else if (arg === "--skip-commit") {
       skipCommit = true;
-    } else if (arg === '--allow-head-mismatch') {
+    } else if (arg === "--allow-head-mismatch") {
       allowHeadMismatch = true;
-    } else if (arg === '--no-strict-head-check') {
+    } else if (arg === "--no-strict-head-check") {
       strictHeadCheck = false;
-    } else if (arg === '--expected-head-oid') {
+    } else if (arg === "--expected-head-oid") {
       expectedHeadOid = args[++i];
-    } else if (!arg.startsWith('-') && !prompt) {
+    } else if (!arg.startsWith("-") && !prompt) {
       prompt = arg;
     }
   }
@@ -56,14 +60,14 @@ export function parseCliArgs(argv: string[]): {
       prompt,
       repo,
       branch,
-      targetPaths: targetPaths.length > 0 ? targetPaths : undefined
+      targetPaths: targetPaths.length > 0 ? targetPaths : undefined,
     },
     model,
     skipCommit,
     help,
     allowHeadMismatch,
     strictHeadCheck,
-    expectedHeadOid
+    expectedHeadOid,
   };
 }
 
@@ -91,7 +95,15 @@ Environment:
 }
 
 export async function runCli(argv = process.argv): Promise<number> {
-  const { input, model, skipCommit, help, allowHeadMismatch, strictHeadCheck, expectedHeadOid } = parseCliArgs(argv);
+  const {
+    input,
+    model,
+    skipCommit,
+    help,
+    allowHeadMismatch,
+    strictHeadCheck,
+    expectedHeadOid,
+  } = parseCliArgs(argv);
 
   if (help || !input.prompt) {
     printHelp();
@@ -100,12 +112,18 @@ export async function runCli(argv = process.argv): Promise<number> {
 
   console.log(`[gemini-local] Starting local task: "${input.prompt}"`);
   if (input.targetPaths && input.targetPaths.length > 0) {
-    console.log(`[gemini-local] Target files: ${input.targetPaths.join(', ')}`);
+    console.log(`[gemini-local] Target files: ${input.targetPaths.join(", ")}`);
   }
 
-  const result = await runLocalHybridTask(input, { model, skipCommit, allowHeadMismatch, strictHeadCheck, expectedHeadOid });
+  const result = await runLocalHybridTask(input, {
+    model,
+    skipCommit,
+    allowHeadMismatch,
+    strictHeadCheck,
+    expectedHeadOid,
+  });
 
-  if (result.status === 'SUCCESS') {
+  if (result.status === "SUCCESS") {
     console.log(`[gemini-local] Status: SUCCESS`);
     if (result.commitSha) {
       console.log(`[gemini-local] Commit SHA: ${result.commitSha}`);
@@ -114,15 +132,17 @@ export async function runCli(argv = process.argv): Promise<number> {
       console.log(`[gemini-local] ${result.message}`);
     }
     return 0;
-  } else if (result.status === 'PREFLIGHT_FAILED') {
+  } else if (result.status === "PREFLIGHT_FAILED") {
     console.error(`[gemini-local] Preflight validation failed!`);
     if (result.errors) {
       for (const err of result.errors) {
-        console.error(`  - [${err.stage}] ${err.file}:${err.line || 1} - ${err.message}`);
+        console.error(
+          `  - [${err.stage}] ${err.file}:${err.line || 1} - ${err.message}`,
+        );
       }
     }
     return 2;
-  } else if (result.status === 'LOCAL_HEAD_MISMATCH' as any) {
+  } else if (result.status === ("LOCAL_HEAD_MISMATCH" as any)) {
     console.error(`[gemini-local] Local HEAD mismatch!`);
     if ((result as any).message) {
       console.error((result as any).message);
@@ -133,13 +153,18 @@ export async function runCli(argv = process.argv): Promise<number> {
     if ((result as any).expectedHeadOid) {
       console.error(`  Expected HEAD:   ${(result as any).expectedHeadOid}`);
     }
-    if ((result as any).suggestions && Array.isArray((result as any).suggestions)) {
-      console.error('\nSuggestions:');
+    if (
+      (result as any).suggestions &&
+      Array.isArray((result as any).suggestions)
+    ) {
+      console.error("\nSuggestions:");
       for (const s of (result as any).suggestions) {
         console.error(`  - ${s}`);
       }
     }
-    console.error('\nUse --allow-head-mismatch to proceed anyway (not recommended).');
+    console.error(
+      "\nUse --allow-head-mismatch to proceed anyway (not recommended).",
+    );
     return 3;
   } else {
     console.error(`[gemini-local] Error: ${result.message}`);
@@ -147,14 +172,16 @@ export async function runCli(argv = process.argv): Promise<number> {
   }
 }
 
-import { fileURLToPath } from 'node:url';
-import * as path from 'node:path';
+import { fileURLToPath } from "node:url";
+import * as path from "node:path";
 
 // Auto-run only if directly executed as entry script
 try {
   const currentFilePath = fileURLToPath(import.meta.url);
-  const entryArg = process.argv[1] ? path.resolve(process.argv[1]) : '';
-  const isDirectRun = entryArg === currentFilePath || (entryArg && entryArg.endsWith('gemini-local'));
+  const entryArg = process.argv[1] ? path.resolve(process.argv[1]) : "";
+  const isDirectRun =
+    entryArg === currentFilePath ||
+    (entryArg && entryArg.endsWith("gemini-local"));
   if (isDirectRun) {
     runCli().then((code) => {
       if (code !== 0) process.exit(code);
@@ -163,4 +190,3 @@ try {
 } catch {
   // If URL resolution fails, do not auto-run
 }
-

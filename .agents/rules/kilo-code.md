@@ -25,18 +25,21 @@ description: "Apply this rule when running in Kilo Code (Mode E) to enforce cont
 ## 3. Plan/Ask Kontext-Policy (gegen Bloat)
 
 **Nur das Nötigste laden:**
+
 - `AGENTS.md` (Orientierung)
-- `plans/STATE.md` 
+- `plans/STATE.md`
 - `plans/TEST_LOG.md` (sowie optional `plans/EXECUTION_LOG.md`, falls Mode-E-Session-Logging aktiv ist)
 - Nur gezielt benötigte Dateien für die konkrete Frage/Planung
 
 **Vermeiden:**
+
 - Vollständige Permissions-/Tool-Allowlist dumpen
 - Breite Discovery-Suchen die Permission-Listen triggern
 - Shell-Introspektion nur um Permissions zu sehen
 - Mehrere große Regeldateien gleichzeitig laden
 
 **Verhalten:**
+
 - Falls Permission-Matrix im Kontext erscheint: ignorieren, auf task-relevante Dateien fokussieren
 - Statt Shell-Introspektion direkt `read` auf bekannte Pfade nutzen
 - Nur benötigte Skills laden (z. B. `plan`, `ask`)

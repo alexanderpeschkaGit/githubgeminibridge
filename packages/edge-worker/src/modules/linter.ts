@@ -1,15 +1,12 @@
-import type { LinterError, GeminiPatchPayload } from '../types';
-import {
-  checkPlaceholderErrors,
-  type PreflightLinterHook
-} from './patcher';
-import { runBuiltinPreflightRules } from './patchInMemory';
+import type { LinterError, GeminiPatchPayload } from "../types";
+import { checkPlaceholderErrors, type PreflightLinterHook } from "./patcher";
+import { runBuiltinPreflightRules } from "./patchInMemory";
 import {
   type OxcWasmParser,
   type OxcWasmParserFn,
   registerOxcWasmParser,
-  validateSyntaxInWorker as scanSyntaxInWorker
-} from './syntaxScanner';
+  validateSyntaxInWorker as scanSyntaxInWorker,
+} from "./syntaxScanner";
 
 export type { OxcWasmParser, OxcWasmParserFn };
 export { registerOxcWasmParser };
@@ -18,7 +15,10 @@ export { registerOxcWasmParser };
  * Structural syntax validation running in < 5 ms in Cloudflare Workers and Node.js.
  * Non-Fail-Fast: accumulates all detected syntax errors across the file.
  */
-export async function validateSyntaxInWorker(filePath: string, content: string): Promise<LinterError[]> {
+export async function validateSyntaxInWorker(
+  filePath: string,
+  content: string,
+): Promise<LinterError[]> {
   return scanSyntaxInWorker(filePath, content);
 }
 
@@ -29,7 +29,7 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
  */
 export function runCustomPreflightRules(
   files: { path: string; content: string }[],
-  preflight?: GeminiPatchPayload['preflight']
+  preflight?: GeminiPatchPayload["preflight"],
 ): LinterError[] {
   const errors: LinterError[] = [];
 
@@ -55,7 +55,7 @@ export function runCustomPreflightRules(
  */
 export async function runPreflightLinter(
   files: { path: string; content: string }[],
-  preflight?: GeminiPatchPayload['preflight']
+  preflight?: GeminiPatchPayload["preflight"],
 ): Promise<LinterError[]> {
   const errors: LinterError[] = [];
 

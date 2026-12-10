@@ -21,6 +21,7 @@
 ## Tasks
 
 ### Task 2.1 — Extend HUD Config & State Types (`packages/userscript-hud/src/types.ts`)
+
 - **Line Budget:** `131 -> ~133` lines (limit `< 500`).
 - **Anchor Snippets:**
   ```ts
@@ -38,6 +39,7 @@
   2. Add `onlyIncludeFiles?: boolean;` to `HudState['lastMixStats']` directly beneath `diffTruncated?: boolean;`.
 
 ### Task 2.2 — Persist & Normalize `only_include_files` (`packages/userscript-hud/src/services/storage.ts`)
+
 - **Line Budget:** `347 -> ~358` lines (limit `< 500`).
 - **Anchor Snippets:**
   ```ts
@@ -46,11 +48,11 @@
     persistToGitHub: false,
   ```
   ```ts
-    if (cfg.includeFiles !== undefined) {
-      const normalized = normalizeIncludeFileList(updated.includeFiles);
-      setStoredValue('include_files', JSON.stringify(normalized));
-      updated.includeFiles = normalized;
-    }
+  if (cfg.includeFiles !== undefined) {
+    const normalized = normalizeIncludeFileList(updated.includeFiles);
+    setStoredValue("include_files", JSON.stringify(normalized));
+    updated.includeFiles = normalized;
+  }
   ```
 - **Implementation:**
   1. Add `onlyIncludeFiles: false,` to `DEFAULT_HUD_CONFIG`.
@@ -60,11 +62,12 @@
   4. Keep `only_include_files` global (not profile-scoped), matching `include_files`.
 
 ### Task 2.3 — Scope `requestRepoMix` Wire Payload (`packages/userscript-hud/src/services/workerClient.ts`)
+
 - **Line Budget:** `283 -> ~295` lines (limit `< 500`).
 - **Anchor Snippet:**
   ```ts
-    const effectiveIncludeFiles = req?.includeFiles ?? cfg.includeFiles;
-    const onlyLast = req?.onlyLastCommits ?? cfg.onlyLastCommits;
+  const effectiveIncludeFiles = req?.includeFiles ?? cfg.includeFiles;
+  const onlyLast = req?.onlyLastCommits ?? cfg.onlyLastCommits;
   ```
 - **Implementation:**
   1. Compute `hasIncludeFiles = Array.isArray(effectiveIncludeFiles) && effectiveIncludeFiles.length > 0` and `onlyIncludeFiles = (req?.onlyIncludeFiles ?? cfg.onlyIncludeFiles) === true && hasIncludeFiles`.
@@ -74,6 +77,7 @@
      - When `onlyIncludeFiles` is `true`, set `includePaths`, `includeRecentCommits`, `onlyLastCommits`, `recentCommitsCount`, `includeDiffs`, `includeRelatedFiles`, `disableRepomixIgnore`, and `disableRepomixIgnoreCf` to `undefined` so `JSON.stringify` strips them cleanly while keeping `repo`, `branch`, `includeFiles`, `persistToGitHub`, `clientPlatform`, chunk limits, and `enableContinuation`.
 
 ### Task 2.4 — Update Batch Formula Scope Label (`packages/userscript-hud/src/services/batchFormula.ts`)
+
 - **Line Budget:** `34 -> ~38` lines (limit `< 500`).
 - **Anchor Snippet:**
   ```ts
@@ -89,6 +93,7 @@
      - Emit `\n- Active file scope (only): ${config.includeFiles.join(', ')}` instead of `\n- Additional files (always include): ...`.
 
 ### Task 2.5 — Extend Offline Unit Tests (`scripts/patches_and_tests/test-only-include-files.mjs`)
+
 - **Implementation:** Append `node:test` cases verifying:
   1. `storage.ts`: `only_include_files` round-trip, empty-list auto-reset on `saveHudConfig({ includeFiles: [] })`, and stale `only_include_files='true'` normalization on `loadHudConfig()`.
   2. `workerClient.ts`: `requestRepoMix` sends `onlyIncludeFiles: true` + `includeFiles` and omits all 8 competing scope keys when active; omits `onlyIncludeFiles` when `includeFiles` is empty or `onlyIncludeFiles` is false.

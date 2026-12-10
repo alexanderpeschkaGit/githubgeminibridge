@@ -1,5 +1,5 @@
-import type { HudConfig } from '../types';
-import { getStoredValue, sanitizeRepo, setStoredValue } from './storage';
+import type { HudConfig } from "../types";
+import { getStoredValue, sanitizeRepo, setStoredValue } from "./storage";
 
 export interface RepoHistoryEntry {
   owner: string;
@@ -8,20 +8,22 @@ export interface RepoHistoryEntry {
   targetBranch?: string;
 }
 
-const HISTORY_KEY = 'repo_history_v1';
-const LEGACY_ACCOUNT1_HISTORY_KEY = 'repo_history_v1_account1';
+const HISTORY_KEY = "repo_history_v1";
+const LEGACY_ACCOUNT1_HISTORY_KEY = "repo_history_v1_account1";
 const MAX_ENTRIES = 4;
 
 function normalizeEntry(entry: RepoHistoryEntry): RepoHistoryEntry {
-  const cleanedRepo = sanitizeRepo(entry.repo || '');
-  const slashIdx = cleanedRepo.indexOf('/');
-  const derivedOwner = slashIdx > 0 ? cleanedRepo.slice(0, slashIdx).trim() : '';
-  const pureRepo = slashIdx > 0 ? cleanedRepo.slice(slashIdx + 1).trim() : cleanedRepo;
+  const cleanedRepo = sanitizeRepo(entry.repo || "");
+  const slashIdx = cleanedRepo.indexOf("/");
+  const derivedOwner =
+    slashIdx > 0 ? cleanedRepo.slice(0, slashIdx).trim() : "";
+  const pureRepo =
+    slashIdx > 0 ? cleanedRepo.slice(slashIdx + 1).trim() : cleanedRepo;
   return {
-    owner: (entry.owner || '').trim() || derivedOwner,
+    owner: (entry.owner || "").trim() || derivedOwner,
     repo: pureRepo,
-    branch: (entry.branch || '').trim(),
-    targetBranch: (entry.targetBranch || '').trim() || undefined,
+    branch: (entry.branch || "").trim(),
+    targetBranch: (entry.targetBranch || "").trim() || undefined,
   };
 }
 
@@ -32,12 +34,14 @@ function repoKey(e: RepoHistoryEntry): string {
 
 function entryKey(e: RepoHistoryEntry): string {
   const n = normalizeEntry(e);
-  return `${repoKey(n)}|||${n.branch.toLowerCase()}|||${(n.targetBranch || '').toLowerCase()}`;
+  return `${repoKey(n)}|||${n.branch.toLowerCase()}|||${(n.targetBranch || "").toLowerCase()}`;
 }
 
 export function loadRepoHistory(): RepoHistoryEntry[] {
   try {
-    const raw = getStoredValue(HISTORY_KEY, '') || getStoredValue(LEGACY_ACCOUNT1_HISTORY_KEY, '');
+    const raw =
+      getStoredValue(HISTORY_KEY, "") ||
+      getStoredValue(LEGACY_ACCOUNT1_HISTORY_KEY, "");
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -83,9 +87,9 @@ export function pushRepoHistory(entry: RepoHistoryEntry): RepoHistoryEntry[] {
 
 export function recordFromConfig(cfg: Partial<HudConfig>): RepoHistoryEntry[] {
   return pushRepoHistory({
-    owner: cfg.owner || '',
-    repo: cfg.repo || '',
-    branch: cfg.branch || '',
-    targetBranch: cfg.targetBranch || '',
+    owner: cfg.owner || "",
+    repo: cfg.repo || "",
+    branch: cfg.branch || "",
+    targetBranch: cfg.targetBranch || "",
   });
 }

@@ -11,14 +11,14 @@
 
 ## 0. Ausgangslage & verifizierte Fakten (Preflight, 2026-10-20)
 
-| Frage | Verifiziertes Ergebnis (GitHub-API) |
-| :--- | :--- |
-| Ursache des `GIT_CONFLICT` | `head_oid` lag repo-agnostisch im HUD-Storage. `639fb9e` = `main` von `alexanderpeschkaGit/sikanda_projectinart_11` (Mix-Snapshot), `7151026` = `main` von `alexanderpeschkaGit/sikanda_projectinart_11-on-main` (validierter Branch-HEAD). |
-| Ist die Frische-Prüfung korrekt? | Ja. Sie hat einen Commit in ein Repo/Branch verhindert, in dem die Zieldatei **nicht existiert**. |
-| Existiert `src/hooks/feed/useModalCloseHandler.ts`? | **Ja, aber ausschließlich auf `preview`.** Auf `main` → `404`. |
-| Ist bereits etwas aus dem Fehllauf eingecheckt? | Nein. `preview`-HEAD steht seit `2026-10-20T16:05:01Z` unverändert auf `65dbd85` (`feat(config): parameterize SITE_CONFIG env fallbacks, modal polish and format compliance`). |
-| Letzte Änderung an der Datei | `8679ea1` (2026-10-20T15:58:27Z, „decompose App.tsx … ProjectFeed (Batch 04)“) — die Datei entstand/wurde dort angefasst. |
-| Bridge-Fix vorhanden? | Ja, Userscript `2.0.3` (Commit `5332531`), `head_oid_scope` = `repo#branch`, OID-Reset bei Config-Wechsel, kein stiller `/push`-Fallback. |
+| Frage                                               | Verifiziertes Ergebnis (GitHub-API)                                                                                                                                                                                                         |
+| :-------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Ursache des `GIT_CONFLICT`                          | `head_oid` lag repo-agnostisch im HUD-Storage. `639fb9e` = `main` von `alexanderpeschkaGit/sikanda_projectinart_11` (Mix-Snapshot), `7151026` = `main` von `alexanderpeschkaGit/sikanda_projectinart_11-on-main` (validierter Branch-HEAD). |
+| Ist die Frische-Prüfung korrekt?                    | Ja. Sie hat einen Commit in ein Repo/Branch verhindert, in dem die Zieldatei **nicht existiert**.                                                                                                                                           |
+| Existiert `src/hooks/feed/useModalCloseHandler.ts`? | **Ja, aber ausschließlich auf `preview`.** Auf `main` → `404`.                                                                                                                                                                              |
+| Ist bereits etwas aus dem Fehllauf eingecheckt?     | Nein. `preview`-HEAD steht seit `2026-10-20T16:05:01Z` unverändert auf `65dbd85` (`feat(config): parameterize SITE_CONFIG env fallbacks, modal polish and format compliance`).                                                              |
+| Letzte Änderung an der Datei                        | `8679ea1` (2026-10-20T15:58:27Z, „decompose App.tsx … ProjectFeed (Batch 04)“) — die Datei entstand/wurde dort angefasst.                                                                                                                   |
+| Bridge-Fix vorhanden?                               | Ja, Userscript `2.0.3` (Commit `5332531`), `head_oid_scope` = `repo#branch`, OID-Reset bei Config-Wechsel, kein stiller `/push`-Fallback.                                                                                                   |
 
 **Antwort auf „ist das noch relevant?“:** Ja — die Datei ist aktiver Bestandteil der `preview`-Architektur (`useModalCloseHandler` wird vom Feed-Modal genutzt) und seit dem Fehllauf unverändert. Der Patch ist also **nicht** durch einen fremden Commit obsolet geworden. Einzige offene Unbekannte: ob der Gemini-Patch inhaltlich noch zum Stand `65dbd85` passt (die Commits `28b5948` „guard modal actions“ und `65dbd85` „modal polish“ haben dieselbe Region bereits berührt). Das entscheidet der Preflight-Linter deterministisch: `SEARCH_REPLACE`-Fehler ⇒ Patch gegen frischen Mix neu erzeugen; `NO_CHANGES_NEEDED` ⇒ Änderung ist bereits drin.
 
@@ -27,6 +27,7 @@
 ## 1. Architektur & Logik des Retests
 
 ### Schritt 1 — HUD-Version & Scope-Reset verifizieren `[Score: 2/10 | Tier: FLASH_LITE]`
+
 - Tampermonkey-Dashboard öffnen, `Gemini Git Bridge & Shadow-DOM HUD` prüfen: `@version 2.0.3`.
 - HUD auf `gemini.google.com` öffnen, Panel aufklappen. Erwartung nach dem Upgrade:
   - OID-Badge zeigt `(Not mixed yet)`, **nicht** die alte `639fb9e…` (Scope-Mismatch wird beim Laden verworfen).
@@ -34,6 +35,7 @@
 - Abbruchkriterium: Version < 2.0.3 ⇒ Plan hier stoppen, erst Userscript aktualisieren.
 
 ### Schritt 2 — Ziel-Konfiguration setzen & frischen Mix ziehen `[Score: 2/10 | Tier: FLASH_LITE]`
+
 - HUD-Felder setzen:
   - `Repo`: `alexanderpeschkaGit/sikanda_projectinart_11-on-main`
   - `Branch`: `preview`
@@ -45,12 +47,14 @@
 - Danach Badge gegenprüfen (siehe Schritt 5.1).
 
 ### Schritt 3 — Patch neu ernten `[Score: 3/10 | Tier: FLASH_LITE]`
+
 - Im Gemini-Chat die Antwort mit dem Patch für `src/hooks/feed/useModalCloseHandler.ts` aufrufen.
 - Über den Inline-Button `⚡` (Harvester) in die Queue legen — **kein** erneutes Generieren nötig, solange der Patch-Block noch im Chatverlauf steht.
 - Prüfen: Queue-Eintrag zeigt als Titel `src/hooks/feed/useModalCloseHandler.ts` und genau **einen** Eintrag (Content-Signature-Dedupe).
 - Falls der Chat den Block nicht mehr enthält: V2-Payload erneut von Gemini erzeugen lassen — dann mit dem frischen Mix aus Schritt 2, damit die `search`-Blöcke auf `65dbd85` passen.
 
 ### Schritt 4 — Anwenden & Status interpretieren `[Score: 4/10 | Tier: FLASH]`
+
 - `⚡ Apply All (1)` klicken. Erwartete Ergebnisse:
   - **`COMMITTED`** → weiter mit Schritt 5.
   - **`NO_CHANGES_NEEDED`** → die Änderung ist durch `28b5948`/`65dbd85` bereits enthalten. Ergebnis dokumentieren, kein weiterer Commit nötig; Plan endet mit „Patch obsolet“.
@@ -60,6 +64,7 @@
 > [!NOTE] 2026-11-26: Der frühere `auto_pilot`-Modus (automatischer Self-Healing-Retry) wurde mit v0.80.38 entfernt. Repair-Prompts werden ausschließlich manuell über `🔧 Send Repair Prompt to Chat` eingefügt (`autoSubmit = false`; der Versand wird vom Nutzer bestätigt). Der historische Kontext dieses Retest-Plans bleibt erhalten.
 
 ### Schritt 5 — Ergebnis gegen GitHub verifizieren `[Score: 4/10 | Tier: FLASH]`
+
 - 5.1 Commit prüfen (read-only):
   - `gh api repos/alexanderpeschkaGit/sikanda_projectinart_11-on-main/commits?sha=preview&per_page=3` → neuer HEAD mit Bridge-Commit-Message.
   - `gh api repos/alexanderpeschkaGit/sikanda_projectinart_11-on-main/commits/<newHead>` → `files[]` darf **ausschließlich** `src/hooks/feed/useModalCloseHandler.ts` enthalten.
@@ -68,10 +73,12 @@
 - 5.4 HUD-Badge muss dem neuen `preview`-HEAD entsprechen (FIFO-OID-Fortschreibung nach `COMMITTED`).
 
 ### Schritt 6 — Regression des Fixes bestätigen (Gegenprobe) `[Score: 2/10 | Tier: FLASH_LITE]`
+
 - Repo-Feld kurz auf `alexanderpeschkaGit/sikanda_projectinart_11` ändern → Statuszeile muss `🔄 Repository changed … Snapshot OID reset …` zeigen und der Badge auf `(Not mixed yet)` springen.
 - Zurück auf `…-on-main` / `preview` setzen → Badge bleibt leer, **keine** Fremd-OID. Damit ist bewiesen: die `GIT_CONFLICT`-False-Positives sind weg.
 
 ### Schritt 7 — Dokumentation & Checkpoint `[Score: 2/10 | Tier: FLASH_LITE]`
+
 - `plans/EXECUTION_LOG.md`: Retest-Ergebnis anhängen (Status, Commit-SHA, ob `COMMITTED`/`NO_CHANGES_NEEDED`/`PREFLIGHT_FAILED`).
 - `plans/TEST_LOG.md`: Verifikationsnachweise aus Schritt 5 (Commit-SHA, `files[]`-Umfang, `main`-Unverändertheit).
 - `plans/STATE.md`: „Offene Entscheidungen / Blocker“ aktualisieren (Patch-Status `useModalCloseHandler.ts`).
@@ -81,15 +88,15 @@
 
 ## 2. Datei-Inventar
 
-| Datei | Rolle im Plan |
-| :--- | :--- |
-| `gemini-bridge.user.js` (Root) / `packages/userscript-hud/dist/gemini-bridge.user.js` | **Nur lesen** — Versionsnachweis `2.0.3` (Schritt 1). Bleibt byte-identisch. |
-| `packages/userscript-hud/src/services/patchOidState.ts` | **Nur lesen** — `buildOidScope`/`resolvePatchOidState` als Referenz für Schritt 6. |
-| `packages/userscript-hud/src/services/patchOidStore.ts` | **Nur lesen** — `head_oid_scope`-Persistenz als Referenz für Schritt 1/6. |
-| `packages/userscript-hud/src/ui/shadowHud.ts` | **Nur lesen** — Statusmeldungen (`🔄 … reset`, `[validated repo@branch]`) für Schritt 2/4. |
-| `plans/EXECUTION_LOG.md` | Schreiben (Schritt 7) |
-| `plans/TEST_LOG.md` | Schreiben (Schritt 7) |
-| `plans/STATE.md` | Schreiben (Schritt 7) |
+| Datei                                                                                                      | Rolle im Plan                                                                                   |
+| :--------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
+| `gemini-bridge.user.js` (Root) / `packages/userscript-hud/dist/gemini-bridge.user.js`                      | **Nur lesen** — Versionsnachweis `2.0.3` (Schritt 1). Bleibt byte-identisch.                    |
+| `packages/userscript-hud/src/services/patchOidState.ts`                                                    | **Nur lesen** — `buildOidScope`/`resolvePatchOidState` als Referenz für Schritt 6.              |
+| `packages/userscript-hud/src/services/patchOidStore.ts`                                                    | **Nur lesen** — `head_oid_scope`-Persistenz als Referenz für Schritt 1/6.                       |
+| `packages/userscript-hud/src/ui/shadowHud.ts`                                                              | **Nur lesen** — Statusmeldungen (`🔄 … reset`, `[validated repo@branch]`) für Schritt 2/4.      |
+| `plans/EXECUTION_LOG.md`                                                                                   | Schreiben (Schritt 7)                                                                           |
+| `plans/TEST_LOG.md`                                                                                        | Schreiben (Schritt 7)                                                                           |
+| `plans/STATE.md`                                                                                           | Schreiben (Schritt 7)                                                                           |
 | Ziel-Repo `alexanderpeschkaGit/sikanda_projectinart_11-on-main` → `src/hooks/feed/useModalCloseHandler.ts` | Wird ausschließlich **über den Worker** (`/api/patch`) geändert, nie lokal im Bridge-Workspace. |
 
 Keine Änderung in `packages/edge-worker/**`, `shared/**`, `scripts/**` → kein Smoke-/Regressionslauf zwingend nötig (optional als Sanity: `node scripts/patches_and_tests/run-regressions.mjs`).
@@ -98,13 +105,13 @@ Keine Änderung in `packages/edge-worker/**`, `shared/**`, `scripts/**` → kein
 
 ## 3. Risiko- & Komplexitäts-Check
 
-| Risiko | Bewertung | Gegenmaßnahme |
-| :--- | :--- | :--- |
-| Alte Userscript-Version aktiv (Tampermonkey zeigt noch 2.0.2) | mittel | Schritt 1 als hartes Gate |
-| Patch passt nicht mehr zu `65dbd85` (Modal-Region wurde in `28b5948`/`65dbd85` angefasst) | mittel | `NO_CHANGES_NEEDED` bzw. `SEARCH_REPLACE`-Fehler sind die deterministischen Signale (Schritt 4) |
-| Erneuter Repo-Verwechsler (`…_11` vs `…_11-on-main`) | niedrig (nach Fix), aber hoher Schaden | Scope-Reset (Schritt 2/6) + `[validated …]`-Hinweis in der Fehlermeldung |
-| Datei existiert auf `main` nicht | hoch (wenn Branch falsch) | Branch in Schritt 2 fest auf `preview`; `main` bleibt in Schritt 5.2 als Gegenprobe unverändert |
-| Mix zu groß / Kontext-Budget | niedrig | optionaler `Include Paths`-Filter in Schritt 2 |
+| Risiko                                                                                    | Bewertung                              | Gegenmaßnahme                                                                                   |
+| :---------------------------------------------------------------------------------------- | :------------------------------------- | :---------------------------------------------------------------------------------------------- |
+| Alte Userscript-Version aktiv (Tampermonkey zeigt noch 2.0.2)                             | mittel                                 | Schritt 1 als hartes Gate                                                                       |
+| Patch passt nicht mehr zu `65dbd85` (Modal-Region wurde in `28b5948`/`65dbd85` angefasst) | mittel                                 | `NO_CHANGES_NEEDED` bzw. `SEARCH_REPLACE`-Fehler sind die deterministischen Signale (Schritt 4) |
+| Erneuter Repo-Verwechsler (`…_11` vs `…_11-on-main`)                                      | niedrig (nach Fix), aber hoher Schaden | Scope-Reset (Schritt 2/6) + `[validated …]`-Hinweis in der Fehlermeldung                        |
+| Datei existiert auf `main` nicht                                                          | hoch (wenn Branch falsch)              | Branch in Schritt 2 fest auf `preview`; `main` bleibt in Schritt 5.2 als Gegenprobe unverändert |
+| Mix zu groß / Kontext-Budget                                                              | niedrig                                | optionaler `Include Paths`-Filter in Schritt 2                                                  |
 
 - Einzelkomplexität: max. **4/10** (Schritt 4/5), alles andere ≤ 3.
 - Gesamtkomplexität: **4/10**.

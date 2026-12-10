@@ -26,11 +26,11 @@ Global contract (`AGENTS.md` preflight, scope, `< 500` lines, Decision Gate, Sin
 
 ## 2. 3-Tier Routing (lockstep)
 
-| Tier | Score | Model | Scope |
-| :--- | :--- | :--- | :--- |
-| 1 `FLASH_LITE` | 1–3 | `flash_lite` | Copy, config, type, CSS edits; files < 300 lines, ≤ 2–3 files |
-| 2 `FLASH` (default) | 4–6 | `flash` | Bounded component/hook steps; ≤ 3–4 files, < 500 lines |
-| 3 `PRO` | 7–10 | `pro` | Edge-worker request/commit pipeline, HUD patch-queue/OID state, GitHub GraphQL/tarball contracts, unsliced files ≥ 500 lines |
+| Tier                | Score | Model        | Scope                                                                                                                        |
+| :------------------ | :---- | :----------- | :--------------------------------------------------------------------------------------------------------------------------- |
+| 1 `FLASH_LITE`      | 1–3   | `flash_lite` | Copy, config, type, CSS edits; files < 300 lines, ≤ 2–3 files                                                                |
+| 2 `FLASH` (default) | 4–6   | `flash`      | Bounded component/hook steps; ≤ 3–4 files, < 500 lines                                                                       |
+| 3 `PRO`             | 7–10  | `pro`        | Edge-worker request/commit pipeline, HUD patch-queue/OID state, GitHub GraphQL/tarball contracts, unsliced files ≥ 500 lines |
 
 - **Hybrid plans:** only `PRO`-tagged steps go to `pro`; all others run on Flash tiers.
 - **Flash Override:** with `Flash-Only Viability: YES` or `#flash`, ≥ 500-line files may run on `flash` if the step is sliced to Score ≤ 6 and uses Anchor-Snippet edits only (no whole-file rewrites).
@@ -46,9 +46,10 @@ Immediately after launch emit `[⚡ Watch Step Stream](conversation://<subagent-
 ## 4. Gather & Combo Anti-Phantom Diff Audit (lockstep)
 
 Before accepting `SUCCESS`, run `git diff --name-only` and `git status --porcelain` and reconcile their union against `scope.files` and the step File Inventory:
+
 - Assigned file untouched ⇒ `INCOMPLETE_TASK` / `PHANTOM_REPORTING` → targeted completion pass.
 - Modified file outside scope ⇒ `SCOPE_VIOLATION` → reject the report, never stage that file, and flag it to the user (no auto-revert).
-Then verify the plan's **Acceptance & Invariant Checklist** point by point.
+  Then verify the plan's **Acceptance & Invariant Checklist** point by point.
 
 ## 5. Validation (per package; no root `package.json`)
 

@@ -1,4 +1,4 @@
-import { normalizeRepoPath } from '../../../../shared/repoPaths';
+import { normalizeRepoPath } from "../../../../shared/repoPaths";
 
 const JS_TS_FILE_RE = /\.(?:[cm]?[jt]sx?)$/i;
 const TEST_OR_SPEC_RE = /\.(?:test|spec)\.[^/]+$/i;
@@ -9,49 +9,50 @@ const TS_EXT_RE = /\.[cm]?tsx?$/i;
 export const MAX_RELATED_TEST_FILES = 8;
 export const MAX_RELATED_TEST_SCAN_CANDIDATES = 24;
 
-const CONVENTIONAL_TEST_DIR_RE = /^(?:scripts\/patches_and_tests|tests?|__tests__)\//i;
+const CONVENTIONAL_TEST_DIR_RE =
+  /^(?:scripts\/patches_and_tests|tests?|__tests__)\//i;
 const TEST_BASENAME_RE = /^test[-_.]/i;
 const EXCLUDED_TEST_BASENAMES = new Set([
-  'run-regressions.mjs',
-  'worker-smoke.mjs',
-  'worker-baseline.json',
-  'harvester-modules.mjs',
+  "run-regressions.mjs",
+  "worker-smoke.mjs",
+  "worker-baseline.json",
+  "harvester-modules.mjs",
 ]);
 const GENERIC_NOISE_TOKENS = new Set([
-  'index',
-  'types',
-  'type',
-  'utils',
-  'util',
-  'src',
-  'hud',
-  'mix',
-  'test',
-  'spec',
-  'handler',
-  'helper',
-  'helpers',
-  'common',
-  'shared',
-  'config',
-  'module',
-  'modules',
-  'service',
-  'services',
+  "index",
+  "types",
+  "type",
+  "utils",
+  "util",
+  "src",
+  "hud",
+  "mix",
+  "test",
+  "spec",
+  "handler",
+  "helper",
+  "helpers",
+  "common",
+  "shared",
+  "config",
+  "module",
+  "modules",
+  "service",
+  "services",
 ]);
 
 function stripTestOrFileExtension(filename: string): string {
   if (TEST_OR_SPEC_RE.test(filename)) {
-    return filename.replace(TEST_OR_SPEC_RE, '');
+    return filename.replace(TEST_OR_SPEC_RE, "");
   }
-  const dotIdx = filename.lastIndexOf('.');
+  const dotIdx = filename.lastIndexOf(".");
   return dotIdx > 0 ? filename.slice(0, dotIdx) : filename;
 }
 
 function tokenizeStem(stem: string): Set<string> {
   const parts = stem
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
     .toLowerCase()
     .split(/[^a-z0-9]+/);
   const tokens = new Set<string>();
@@ -69,7 +70,7 @@ function tokenizeStem(stem: string): Set<string> {
  * derived from changed non-test source files in `changedPaths`.
  */
 export function createRelatedTestMatcher(
-  changedPaths: readonly string[]
+  changedPaths: readonly string[],
 ): (candidatePath: string) => number {
   const changedSet = new Set<string>();
   for (const rawPath of changedPaths) {
@@ -81,7 +82,7 @@ export function createRelatedTestMatcher(
 
   const sourceEntries: Array<{ exactStem: string; tokens: Set<string> }> = [];
   for (const p of changedSet) {
-    const lastSlash = p.lastIndexOf('/');
+    const lastSlash = p.lastIndexOf("/");
     const filename = lastSlash === -1 ? p : p.slice(lastSlash + 1);
     const isTestFile =
       CONVENTIONAL_TEST_DIR_RE.test(p) ||
@@ -92,13 +93,13 @@ export function createRelatedTestMatcher(
       continue;
     }
 
-    const dotIdx = filename.lastIndexOf('.');
+    const dotIdx = filename.lastIndexOf(".");
     const stem = dotIdx > 0 ? filename.slice(0, dotIdx) : filename;
-    const normalizedStem = stem.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normalizedStem = stem.toLowerCase().replace(/[^a-z0-9]/g, "");
     const exactStem =
       normalizedStem.length >= 5 && !GENERIC_NOISE_TOKENS.has(normalizedStem)
         ? normalizedStem
-        : '';
+        : "";
     const tokens = tokenizeStem(stem);
     if (exactStem || tokens.size > 0) {
       sourceEntries.push({ exactStem, tokens });
@@ -118,8 +119,9 @@ export function createRelatedTestMatcher(
       return 0;
     }
 
-    const lastSlash = normalized.lastIndexOf('/');
-    const filename = lastSlash === -1 ? normalized : normalized.slice(lastSlash + 1);
+    const lastSlash = normalized.lastIndexOf("/");
+    const filename =
+      lastSlash === -1 ? normalized : normalized.slice(lastSlash + 1);
     if (EXCLUDED_TEST_BASENAMES.has(filename.toLowerCase())) {
       return 0;
     }
@@ -128,7 +130,9 @@ export function createRelatedTestMatcher(
     }
 
     const candidateStem = stripTestOrFileExtension(filename);
-    const candidateStemAlnum = candidateStem.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const candidateStemAlnum = candidateStem
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, "");
     const candidateTokens = tokenizeStem(candidateStem);
 
     let bestScore = 0;
@@ -188,8 +192,8 @@ export function expandRelatedPaths(changedPaths: readonly string[]): string[] {
   };
 
   for (const p of changedSet) {
-    const lastSlash = p.lastIndexOf('/');
-    const dir = lastSlash === -1 ? '' : p.slice(0, lastSlash);
+    const lastSlash = p.lastIndexOf("/");
+    const dir = lastSlash === -1 ? "" : p.slice(0, lastSlash);
     const filename = lastSlash === -1 ? p : p.slice(lastSlash + 1);
 
     if (
@@ -202,7 +206,7 @@ export function expandRelatedPaths(changedPaths: readonly string[]): string[] {
       if (extMatch) {
         const ext = extMatch[1];
         const name = filename.slice(0, filename.length - ext.length);
-        const dirPrefix = dir ? `${dir}/` : '';
+        const dirPrefix = dir ? `${dir}/` : "";
         const base = `${dirPrefix}${name}`;
 
         addCandidate(`${base}.test${ext}`);
@@ -217,15 +221,15 @@ export function expandRelatedPaths(changedPaths: readonly string[]): string[] {
 
     let currentDir = dir;
     while (true) {
-      const prefix = currentDir ? `${currentDir}/` : '';
+      const prefix = currentDir ? `${currentDir}/` : "";
       addCandidate(`${prefix}package.json`);
       addCandidate(`${prefix}tsconfig.json`);
       addCandidate(`${prefix}wrangler.jsonc`);
       if (!currentDir) {
         break;
       }
-      const parentSlash = currentDir.lastIndexOf('/');
-      currentDir = parentSlash === -1 ? '' : currentDir.slice(0, parentSlash);
+      const parentSlash = currentDir.lastIndexOf("/");
+      currentDir = parentSlash === -1 ? "" : currentDir.slice(0, parentSlash);
     }
   }
 

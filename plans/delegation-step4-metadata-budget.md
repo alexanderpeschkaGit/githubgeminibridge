@@ -43,7 +43,7 @@ Orientation: root `agents.md`, `plans/STATE.md`, last 25 lines of `plans/EXECUTI
    - a user budget above 100,000 cannot produce an oversized part;
    - a pathological combination of large metadata plus an indivisible large file still yields only conforming parts and a visible skip/truncation signal;
    - normal small inputs keep their existing single/multi-part behavior and stats.
-   Prefer constructing inputs and asserting measured lengths on the returned parts over source-substring checks.
+     Prefer constructing inputs and asserting measured lengths on the returned parts over source-substring checks.
 9. Extend `scripts/patches_and_tests/worker-smoke.mjs` only with a meaningful assertion for this invariant if the existing probe does not already cover it; avoid brittle string-only checks.
 10. Synchronize the Mix-Engine invariant text in `.agents/rules/edge-worker-architecture.md` (and root `agents.md` only if it states a conflicting rule) to document: metadata is capped before partitioning and every emitted part is validated against the absolute 100k ceiling.
 11. Run: focused new test, `node scripts/patches_and_tests/test-recent-commits-opt-in.mjs`, edge-worker type check, worker smoke suite (report an unrelated live-health failure separately, do not skip it), and `git diff --check`. Confirm all active TypeScript sources stay under 500 lines.

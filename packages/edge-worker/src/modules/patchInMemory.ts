@@ -2,20 +2,20 @@ import type {
   FilePatchOperation,
   GeminiPatchPayload,
   LinterError,
-  PatchBlock
-} from '../types';
+  PatchBlock,
+} from "../types";
 import {
   LLM_PLACEHOLDER_PATTERNS,
   applySearchReplace,
-  checkPlaceholderErrors
-} from './searchReplace';
-import { runPreflightLinter } from './linter';
+  checkPlaceholderErrors,
+} from "./searchReplace";
+import { runPreflightLinter } from "./linter";
 import {
   compactSnippetPreview,
   findClosestSearchMatch,
-  stripTargetSnippetTail
-} from './patchDiagnostics';
-import { runBuiltinPreflightRules } from './preflightRules';
+  stripTargetSnippetTail,
+} from "./patchDiagnostics";
+import { runBuiltinPreflightRules } from "./preflightRules";
 
 /**
  * Stage 4 Linter Hook type: enables modules/linter.ts to inject AST/syntax checks
@@ -23,7 +23,7 @@ import { runBuiltinPreflightRules } from './preflightRules';
  */
 export type PreflightLinterHook = (
   files: { path: string; content: string }[],
-  preflight?: GeminiPatchPayload['preflight']
+  preflight?: GeminiPatchPayload["preflight"],
 ) => Promise<LinterError[]> | LinterError[];
 
 /**
@@ -40,14 +40,14 @@ export { checkPlaceholderErrors, runBuiltinPreflightRules };
  */
 export function isInsertStyleBlockApplied(
   currentContent: string,
-  block: PatchBlock
+  block: PatchBlock,
 ): boolean {
   if (block.search.length === 0 || block.replace.length === 0) {
     return false;
   }
-  const normContent = currentContent.replace(/\r\n/g, '\n');
-  const normSearch = block.search.replace(/\r\n/g, '\n');
-  const normReplace = block.replace.replace(/\r\n/g, '\n');
+  const normContent = currentContent.replace(/\r\n/g, "\n");
+  const normSearch = block.search.replace(/\r\n/g, "\n");
+  const normReplace = block.replace.replace(/\r\n/g, "\n");
   return normReplace.includes(normSearch) && normContent.includes(normReplace);
 }
 
@@ -66,12 +66,14 @@ export const MIN_ALREADY_APPLIED_REPLACE_CHARS = 8;
  */
 export function isAlreadyAppliedReplacement(
   currentContent: string,
-  replace: string
+  replace: string,
 ): boolean {
-  if (replace.replace(/\s+/g, '').length < MIN_ALREADY_APPLIED_REPLACE_CHARS) {
+  if (replace.replace(/\s+/g, "").length < MIN_ALREADY_APPLIED_REPLACE_CHARS) {
     return false;
   }
-  return currentContent.replace(/\r\n/g, '\n').includes(replace.replace(/\r\n/g, '\n'));
+  return currentContent
+    .replace(/\r\n/g, "\n")
+    .includes(replace.replace(/\r\n/g, "\n"));
 }
 
 /**
@@ -81,8 +83,8 @@ export function isAlreadyAppliedReplacement(
 export async function applyPatchesInMemory(
   patches: FilePatchOperation[],
   existingFiles: Record<string, string | null>,
-  preflight?: GeminiPatchPayload['preflight'],
-  preflightHook: PreflightLinterHook = runPreflightLinter
+  preflight?: GeminiPatchPayload["preflight"],
+  preflightHook: PreflightLinterHook = runPreflightLinter,
 ): Promise<{
   additions: { path: string; content: string }[];
   deletions: { path: string }[];
@@ -97,8 +99,11 @@ export async function applyPatchesInMemory(
   const resultingFiles = new Map<string, string>();
 
   for (const op of patches) {
-    if (op.action === 'delete') {
-      const current = Object.prototype.hasOwnProperty.call(workingFiles, op.path)
+    if (op.action === "delete") {
+      const current = Object.prototype.hasOwnProperty.call(
+        workingFiles,
+        op.path,
+      )
         ? workingFiles[op.path]
         : null;
       if (current !== null) {
@@ -108,12 +113,12 @@ export async function applyPatchesInMemory(
       continue;
     }
 
-    if (op.action === 'create') {
-      if (typeof op.fullContent !== 'string') {
+    if (op.action === "create") {
+      if (typeof op.fullContent !== "string") {
         errors.push({
           file: op.path,
-          stage: 'SEARCH_REPLACE',
-          message: 'Operation "create" requires "fullContent" string.'
+          stage: "SEARCH_REPLACE",
+          message: 'Operation "create" requires "fullContent" string.',
         });
         continue;
       }
@@ -128,9 +133,12 @@ export async function applyPatchesInMemory(
       continue;
     }
 
-    if (op.action === 'modify') {
+    if (op.action === "modify") {
       // Full content overwrite without search/replace blocks
-      if (typeof op.fullContent === 'string' && (!op.blocks || op.blocks.length === 0)) {
+      if (
+        typeof op.fullContent === "string" &&
+        (!op.blocks || op.blocks.length === 0)
+      ) {
         const phErrors = checkPlaceholderErrors(op.fullContent, op.path);
         if (phErrors.length > 0) {
           errors.push(...phErrors);
@@ -143,14 +151,18 @@ export async function applyPatchesInMemory(
 
       // Search/replace blocks modification: read the current working buffer so
       // multi-operation payloads chain sequentially instead of overwriting.
-      const existing = Object.prototype.hasOwnProperty.call(workingFiles, op.path)
+      const existing = Object.prototype.hasOwnProperty.call(
+        workingFiles,
+        op.path,
+      )
         ? workingFiles[op.path]
         : null;
       if (existing === null || existing === undefined) {
         errors.push({
           file: op.path,
-          stage: 'SEARCH_REPLACE',
-          message: 'Target file does not exist at the patch base revision. Verify the path is repo-relative (no leading "/", "./" or backslashes) or use action "create" with "fullContent" for a new file.'
+          stage: "SEARCH_REPLACE",
+          message:
+            'Target file does not exist at the patch base revision. Verify the path is repo-relative (no leading "/", "./" or backslashes) or use action "create" with "fullContent" for a new file.',
         });
         continue;
       }
@@ -158,17 +170,22 @@ export async function applyPatchesInMemory(
       if (!op.blocks || op.blocks.length === 0) {
         errors.push({
           file: op.path,
-          stage: 'SEARCH_REPLACE',
-          message: 'Operation "modify" requires non-empty "blocks" or "fullContent".'
+          stage: "SEARCH_REPLACE",
+          message:
+            'Operation "modify" requires non-empty "blocks" or "fullContent".',
         });
         continue;
       }
 
-      const rawCommittedBaseline = Object.prototype.hasOwnProperty.call(existingFiles, op.path)
+      const rawCommittedBaseline = Object.prototype.hasOwnProperty.call(
+        existingFiles,
+        op.path,
+      )
         ? existingFiles[op.path]
         : null;
       const baselineContent =
-        typeof rawCommittedBaseline === 'string' && rawCommittedBaseline.length > 0
+        typeof rawCommittedBaseline === "string" &&
+        rawCommittedBaseline.length > 0
           ? rawCommittedBaseline
           : existing;
       let currentContent = existing;
@@ -178,24 +195,27 @@ export async function applyPatchesInMemory(
         const block = op.blocks[blockIdx];
         const blockIndex = blockIdx + 1;
         const blockCount = op.blocks.length;
-        if (typeof block.search !== 'string' || block.search.trim().length === 0) {
+        if (
+          typeof block.search !== "string" ||
+          block.search.trim().length === 0
+        ) {
           errors.push({
             file: op.path,
-            stage: 'SEARCH_REPLACE',
+            stage: "SEARCH_REPLACE",
             blockIndex,
             blockCount,
-            message: 'Patch block "search" must be a non-empty string.'
+            message: 'Patch block "search" must be a non-empty string.',
           });
           hasError = true;
           continue;
         }
-        if (typeof block.replace !== 'string') {
+        if (typeof block.replace !== "string") {
           errors.push({
             file: op.path,
-            stage: 'SEARCH_REPLACE',
+            stage: "SEARCH_REPLACE",
             blockIndex,
             blockCount,
-            message: 'Patch block "replace" must be a string.'
+            message: 'Patch block "replace" must be a string.',
           });
           hasError = true;
           continue;
@@ -212,7 +232,12 @@ export async function applyPatchesInMemory(
         }
 
         try {
-          currentContent = applySearchReplace(currentContent, block.search, block.replace, op.path);
+          currentContent = applySearchReplace(
+            currentContent,
+            block.search,
+            block.replace,
+            op.path,
+          );
         } catch (err: any) {
           // Idempotency: a replacement that is already present means this block was
           // applied by an earlier commit, so re-applying yields NO_CHANGES_NEEDED
@@ -224,19 +249,25 @@ export async function applyPatchesInMemory(
           const closest = findClosestSearchMatch(baselineContent, block.search);
           errors.push({
             file: op.path,
-            stage: 'SEARCH_REPLACE',
-            ...(closest.overlapPct >= 35 && closest.actualLineStart !== undefined
+            stage: "SEARCH_REPLACE",
+            ...(closest.overlapPct >= 35 &&
+            closest.actualLineStart !== undefined
               ? { line: closest.actualLineStart }
               : {}),
             message: stripTargetSnippetTail(
-              err?.message || `Search block could not be resolved for file "${op.path}".`
+              err?.message ||
+                `Search block could not be resolved for file "${op.path}".`,
             ),
             codeSnippet: compactSnippetPreview(block.search),
             blockIndex,
             blockCount,
             ...(closest.matchHint ? { matchHint: closest.matchHint } : {}),
-            ...(closest.actualLineStart !== undefined ? { actualLineStart: closest.actualLineStart } : {}),
-            ...(closest.actualLineEnd !== undefined ? { actualLineEnd: closest.actualLineEnd } : {})
+            ...(closest.actualLineStart !== undefined
+              ? { actualLineStart: closest.actualLineStart }
+              : {}),
+            ...(closest.actualLineEnd !== undefined
+              ? { actualLineEnd: closest.actualLineEnd }
+              : {}),
           });
           hasError = true;
         }
@@ -256,7 +287,10 @@ export async function applyPatchesInMemory(
   }
 
   for (const [path, content] of Object.entries(workingFiles)) {
-    const baseContent = Object.prototype.hasOwnProperty.call(existingFiles, path)
+    const baseContent = Object.prototype.hasOwnProperty.call(
+      existingFiles,
+      path,
+    )
       ? existingFiles[path]
       : null;
     if (content === null) {
@@ -268,7 +302,10 @@ export async function applyPatchesInMemory(
     }
   }
   const hasEffectiveChanges = additions.length > 0 || deletions.length > 0;
-  const resultingFileList = Array.from(resultingFiles, ([path, content]) => ({ path, content }));
+  const resultingFileList = Array.from(resultingFiles, ([path, content]) => ({
+    path,
+    content,
+  }));
 
   // Stage 4 preflight linter hook (oxc-parser / AST syntax checks + custom rules)
   const effectiveHook = preflightHook ?? runPreflightLinter;
@@ -280,9 +317,9 @@ export async function applyPatchesInMemory(
       }
     } catch (err: any) {
       errors.push({
-        file: 'preflightHook',
-        stage: 'CUSTOM_RULE',
-        message: `Preflight linter hook threw an error: ${err.message}`
+        file: "preflightHook",
+        stage: "CUSTOM_RULE",
+        message: `Preflight linter hook threw an error: ${err.message}`,
       });
     }
   }
@@ -303,6 +340,6 @@ export async function applyPatchesInMemory(
     deletions,
     errors: uniqueErrors,
     hasEffectiveChanges,
-    resultingFiles: Object.fromEntries(resultingFiles)
+    resultingFiles: Object.fromEntries(resultingFiles),
   };
 }

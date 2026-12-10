@@ -13,12 +13,12 @@ import type {
   WorkerCiChecksRequest,
   WorkerCiChecksResponse,
   CommitRequest,
-} from '../types';
-import { getPlatformMixLimits } from '../types';
-import { detectClientPlatform } from './platform';
-import { formatFullRepoName } from './storage';
+} from "../types";
+import { getPlatformMixLimits } from "../types";
+import { detectClientPlatform } from "./platform";
+import { formatFullRepoName } from "./storage";
 
-export type { SkippedFile } from '../types';
+export type { SkippedFile } from "../types";
 
 /**
  * V2 responses carry a machine-readable payload even on failure (status/errors/
@@ -26,7 +26,7 @@ export type { SkippedFile } from '../types';
  * Error; transport-level failures (401/403/404/500) still reject.
  */
 export function isV2ErrorPayload(data: unknown): boolean {
-  if (!data || typeof data !== 'object') {
+  if (!data || typeof data !== "object") {
     return false;
   }
   const payload = data as Record<string, unknown>;
@@ -34,8 +34,8 @@ export function isV2ErrorPayload(data: unknown): boolean {
     return false;
   }
   return (
-    typeof payload.status === 'string' ||
-    typeof payload.errorMessage === 'string' ||
+    typeof payload.status === "string" ||
+    typeof payload.errorMessage === "string" ||
     Array.isArray(payload.errors)
   );
 }
@@ -43,9 +43,11 @@ export function isV2ErrorPayload(data: unknown): boolean {
 function shouldResolveV2Error(
   status: number,
   data: unknown,
-  resolveV2Errors = true
+  resolveV2Errors = true,
 ): boolean {
-  return resolveV2Errors && status >= 400 && status < 500 && isV2ErrorPayload(data);
+  return (
+    resolveV2Errors && status >= 400 && status < 500 && isV2ErrorPayload(data)
+  );
 }
 
 /**
@@ -55,26 +57,26 @@ function shouldResolveV2Error(
  */
 export async function gmRequestJson<T>(
   url: string,
-  method: 'GET' | 'POST',
+  method: "GET" | "POST",
   secret: string,
   body?: unknown,
-  options?: { resolveV2Errors?: boolean }
+  options?: { resolveV2Errors?: boolean },
 ): Promise<T> {
   const resolveV2Errors = options?.resolveV2Errors ?? true;
   const headers: Record<string, string> = {
-    'Accept': 'application/json',
-    'Authorization': `Bearer ${secret}`,
-    'x-bridge-secret': secret,
+    Accept: "application/json",
+    Authorization: `Bearer ${secret}`,
+    "x-bridge-secret": secret,
   };
 
   let payloadString: string | undefined;
   if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    payloadString = typeof body === 'string' ? body : JSON.stringify(body);
+    headers["Content-Type"] = "application/json";
+    payloadString = typeof body === "string" ? body : JSON.stringify(body);
   }
 
   // 1. Preferred Tampermonkey / Greasemonkey API
-  if (typeof GM_xmlhttpRequest === 'function') {
+  if (typeof GM_xmlhttpRequest === "function") {
     return new Promise<T>((resolve, reject) => {
       GM_xmlhttpRequest({
         method,
@@ -86,11 +88,15 @@ export async function gmRequestJson<T>(
             const data = JSON.parse(res.responseText);
             if (res.status >= 200 && res.status < 300) {
               resolve(data as T);
-            } else if (shouldResolveV2Error(res.status, data, resolveV2Errors)) {
+            } else if (
+              shouldResolveV2Error(res.status, data, resolveV2Errors)
+            ) {
               resolve(data as T);
             } else {
               const errMsg =
-                data?.error || data?.errorMessage || `HTTP ${res.status}: ${res.responseText}`;
+                data?.error ||
+                data?.errorMessage ||
+                `HTTP ${res.status}: ${res.responseText}`;
               reject(new Error(errMsg));
             }
           } catch (err) {
@@ -102,17 +108,21 @@ export async function gmRequestJson<T>(
           }
         },
         onerror: (err) => {
-          reject(new Error(`Network error calling Cloudflare Worker: ${err?.statusText || err || 'Unknown error'}`));
+          reject(
+            new Error(
+              `Network error calling Cloudflare Worker: ${err?.statusText || err || "Unknown error"}`,
+            ),
+          );
         },
         ontimeout: () => {
-          reject(new Error('Request to Cloudflare Worker timed out'));
+          reject(new Error("Request to Cloudflare Worker timed out"));
         },
       });
     });
   }
 
   // 2. Async GM.xmlHttpRequest API
-  if (typeof GM !== 'undefined' && typeof GM.xmlHttpRequest === 'function') {
+  if (typeof GM !== "undefined" && typeof GM.xmlHttpRequest === "function") {
     const res = await GM.xmlHttpRequest({
       method,
       url,
@@ -127,7 +137,11 @@ export async function gmRequestJson<T>(
       if (shouldResolveV2Error(res.status, data, resolveV2Errors)) {
         return data as T;
       }
-      throw new Error(data?.error || data?.errorMessage || `HTTP ${res.status}: ${res.responseText}`);
+      throw new Error(
+        data?.error ||
+          data?.errorMessage ||
+          `HTTP ${res.status}: ${res.responseText}`,
+      );
     } catch (e: any) {
       if (res.status >= 200 && res.status < 300) {
         return res.responseText as unknown as T;
@@ -137,7 +151,7 @@ export async function gmRequestJson<T>(
   }
 
   // 3. Fallback to standard fetch (e.g. node / dev harness)
-  if (typeof fetch === 'function') {
+  if (typeof fetch === "function") {
     const res = await fetch(url, {
       method,
       headers,
@@ -156,24 +170,35 @@ export async function gmRequestJson<T>(
     if (shouldResolveV2Error(res.status, data, resolveV2Errors)) {
       return data as T;
     }
-    throw new Error(data?.error || data?.errorMessage || `HTTP ${res.status}: ${text}`);
+    throw new Error(
+      data?.error || data?.errorMessage || `HTTP ${res.status}: ${text}`,
+    );
   }
 
-  throw new Error('No supported HTTP client found (GM_xmlhttpRequest, GM.xmlHttpRequest, or fetch)');
+  throw new Error(
+    "No supported HTTP client found (GM_xmlhttpRequest, GM.xmlHttpRequest, or fetch)",
+  );
 }
 
 export async function checkWorkerHealth(
   cfg: HudConfig,
-  options?: { bustCache?: boolean }
-): Promise<{ status: string; version?: string; hasBridgeSecret?: boolean; hasGithubToken?: boolean }> {
-  const suffix = options?.bustCache ? `?t=${Date.now()}` : '';
+  options?: { bustCache?: boolean },
+): Promise<{
+  status: string;
+  version?: string;
+  hasBridgeSecret?: boolean;
+  hasGithubToken?: boolean;
+}> {
+  const suffix = options?.bustCache ? `?t=${Date.now()}` : "";
   const url = `${cfg.workerUrl}/health${suffix}`;
-  return gmRequestJson(url, 'GET', cfg.workerSecret, undefined, { resolveV2Errors: false });
+  return gmRequestJson(url, "GET", cfg.workerSecret, undefined, {
+    resolveV2Errors: false,
+  });
 }
 
 export async function requestRepoMix(
   cfg: HudConfig,
-  req?: Partial<MixRequest>
+  req?: Partial<MixRequest>,
 ): Promise<MixResponse> {
   const url = `${cfg.workerUrl}/api/mix`;
   const clientPlatform = req?.clientPlatform ?? detectClientPlatform();
@@ -183,74 +208,97 @@ export async function requestRepoMix(
   const payload: MixRequest = {
     repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
     branch: req?.branch || cfg.branch,
-    includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : undefined),
+    includePaths:
+      req?.includePaths ||
+      (cfg.includePaths.length > 0 ? cfg.includePaths : undefined),
     onlyIncludePaths: req?.onlyIncludePaths ?? cfg.onlyIncludePaths ?? true,
     includeFiles:
-      effectiveIncludeFiles && effectiveIncludeFiles.length > 0 ? effectiveIncludeFiles : undefined,
+      effectiveIncludeFiles && effectiveIncludeFiles.length > 0
+        ? effectiveIncludeFiles
+        : undefined,
     onlyIncludeFiles: req?.onlyIncludeFiles ?? cfg.onlyIncludeFiles ?? false,
     persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
     clientPlatform,
-    maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== limits.defaultChars ? cfg.maxChunkChars : undefined),
+    maxChunkChars:
+      req?.maxChunkChars ??
+      (cfg.maxChunkChars !== limits.defaultChars
+        ? cfg.maxChunkChars
+        : undefined),
     maxChunkBytes: req?.maxChunkBytes,
     maxChunkTokens: req?.maxChunkTokens,
     splitOutput: req?.splitOutput,
     includeRecentCommits: req?.includeRecentCommits ?? cfg.includeRecentCommits,
     onlyLastCommits: onlyLast,
     recentCommitsCount: onlyLast
-      ? req?.recentCommitsCount ?? cfg.lastCommitsCount
+      ? (req?.recentCommitsCount ?? cfg.lastCommitsCount)
       : req?.recentCommitsCount,
-    includeDiffs: onlyLast ? (req?.includeDiffs ?? cfg.includeDiffs) : req?.includeDiffs,
+    includeDiffs: onlyLast
+      ? (req?.includeDiffs ?? cfg.includeDiffs)
+      : req?.includeDiffs,
     includeRelatedFiles: onlyLast
       ? (req?.includeRelatedFiles ?? cfg.includeRelatedFiles)
       : req?.includeRelatedFiles,
     enableContinuation: req?.enableContinuation ?? true,
     disableRepomixIgnore: req?.disableRepomixIgnore ?? cfg.disableRepomixIgnore,
-    disableRepomixIgnoreCf: req?.disableRepomixIgnoreCf ?? cfg.disableRepomixIgnoreCf,
+    disableRepomixIgnoreCf:
+      req?.disableRepomixIgnoreCf ?? cfg.disableRepomixIgnoreCf,
   };
-  return gmRequestJson<MixResponse>(url, 'POST', cfg.workerSecret, payload);
+  return gmRequestJson<MixResponse>(url, "POST", cfg.workerSecret, payload);
 }
 
 export async function requestWorkerPatch(
   cfg: HudConfig,
-  req: WorkerPatchRequest
+  req: WorkerPatchRequest,
 ): Promise<WorkerPatchResponse> {
   const url = `${cfg.workerUrl}/api/patch`;
-  return gmRequestJson<WorkerPatchResponse>(url, 'POST', cfg.workerSecret, req);
+  return gmRequestJson<WorkerPatchResponse>(url, "POST", cfg.workerSecret, req);
 }
 
 export async function requestBranchMerge(
   cfg: HudConfig,
-  req?: Partial<WorkerMergeRequest>
+  req?: Partial<WorkerMergeRequest>,
 ): Promise<WorkerMergeResponse> {
   const url = `${cfg.workerUrl}/api/merge`;
   const payload: WorkerMergeRequest = {
     repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
-    baseBranch: (req?.baseBranch ?? cfg.branch ?? '').trim(),
-    targetBranch: (req?.targetBranch ?? cfg.targetBranch ?? '').trim(),
+    baseBranch: (req?.baseBranch ?? cfg.branch ?? "").trim(),
+    targetBranch: (req?.targetBranch ?? cfg.targetBranch ?? "").trim(),
     ...(req?.title !== undefined ? { title: req.title } : {}),
     ...(req?.bump !== undefined ? { bump: req.bump } : {}),
     ...(req?.dryRun !== undefined ? { dryRun: req.dryRun } : {}),
-    ...(req?.deleteBranch !== undefined ? { deleteBranch: req.deleteBranch } : {}),
+    ...(req?.deleteBranch !== undefined
+      ? { deleteBranch: req.deleteBranch }
+      : {}),
   };
-  return gmRequestJson<WorkerMergeResponse>(url, 'POST', cfg.workerSecret, payload);
+  return gmRequestJson<WorkerMergeResponse>(
+    url,
+    "POST",
+    cfg.workerSecret,
+    payload,
+  );
 }
 
 export async function requestHistoryStep(
   cfg: HudConfig,
-  req: WorkerHistoryRequest
+  req: WorkerHistoryRequest,
 ): Promise<WorkerHistoryResponse> {
   const url = `${cfg.workerUrl}/api/history`;
   const payload: WorkerHistoryRequest = {
     ...req,
     repo: formatFullRepoName(req.repo || cfg.repo, cfg.owner),
-    branch: (req.branch || '').trim(),
+    branch: (req.branch || "").trim(),
   };
-  return gmRequestJson<WorkerHistoryResponse>(url, 'POST', cfg.workerSecret, payload);
+  return gmRequestJson<WorkerHistoryResponse>(
+    url,
+    "POST",
+    cfg.workerSecret,
+    payload,
+  );
 }
 
 export async function requestReleaseStatus(
   cfg: HudConfig,
-  req?: Partial<WorkerReleaseStatusRequest>
+  req?: Partial<WorkerReleaseStatusRequest>,
 ): Promise<WorkerReleaseStatusResponse> {
   const url = `${cfg.workerUrl}/api/release-status`;
   const payload: WorkerReleaseStatusRequest = {
@@ -258,14 +306,21 @@ export async function requestReleaseStatus(
     ...(req?.branch ? { branch: req.branch.trim() } : {}),
     ...(req?.workflowFile ? { workflowFile: req.workflowFile.trim() } : {}),
     ...(req?.headSha ? { headSha: req.headSha.trim() } : {}),
-    ...(req?.includePublishedScript !== undefined ? { includePublishedScript: req.includePublishedScript } : {}),
+    ...(req?.includePublishedScript !== undefined
+      ? { includePublishedScript: req.includePublishedScript }
+      : {}),
   };
-  return gmRequestJson<WorkerReleaseStatusResponse>(url, 'POST', cfg.workerSecret, payload);
+  return gmRequestJson<WorkerReleaseStatusResponse>(
+    url,
+    "POST",
+    cfg.workerSecret,
+    payload,
+  );
 }
 
 export async function requestCiChecks(
   cfg: HudConfig,
-  req: Omit<WorkerCiChecksRequest, 'repo'> & { repo?: string }
+  req: Omit<WorkerCiChecksRequest, "repo"> & { repo?: string },
 ): Promise<WorkerCiChecksResponse> {
   const url = `${cfg.workerUrl}/api/ci-checks`;
   const payload: WorkerCiChecksRequest = {
@@ -273,20 +328,25 @@ export async function requestCiChecks(
     repo: formatFullRepoName(req.repo || cfg.repo, cfg.owner),
     ...(req.branch ? { branch: req.branch.trim() } : {}),
   };
-  return gmRequestJson<WorkerCiChecksResponse>(url, 'POST', cfg.workerSecret, payload);
+  return gmRequestJson<WorkerCiChecksResponse>(
+    url,
+    "POST",
+    cfg.workerSecret,
+    payload,
+  );
 }
 
 const OID_REGEX = /^[0-9a-f]{40}$/i;
 
 /** Accepts `owner/name`, a GitHub URL or `git@github.com:owner/name`. */
 export function parseRepoSlug(repo: string): { owner: string; name: string } {
-  const cleaned = (repo || '')
+  const cleaned = (repo || "")
     .trim()
-    .replace(/^https?:\/\/github\.com\//i, '')
-    .replace(/^git@github\.com:/i, '')
-    .replace(/\.git$/i, '')
-    .replace(/\/+$/, '');
-  const parts = cleaned.split('/').filter(Boolean);
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/^git@github\.com:/i, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
+  const parts = cleaned.split("/").filter(Boolean);
   if (parts.length !== 2) {
     throw new Error(`Invalid repository "${repo}": expected "owner/name".`);
   }
@@ -296,16 +356,19 @@ export function parseRepoSlug(repo: string): { owner: string; name: string } {
 /** Pure request builder so the wire contract stays unit-testable without network access. */
 export function buildBranchHeadRequestBody(
   repo: string,
-  branch: string
-): { query: string; variables: { owner: string; repo: string; branch: string } } {
+  branch: string,
+): {
+  query: string;
+  variables: { owner: string; repo: string; branch: string };
+} {
   const { owner, name } = parseRepoSlug(repo);
-  const branchName = (branch || '').trim().replace(/^refs\/heads\//, '');
+  const branchName = (branch || "").trim().replace(/^refs\/heads\//, "");
   if (!branchName) {
-    throw new Error('Cannot resolve a HEAD OID without a branch name.');
+    throw new Error("Cannot resolve a HEAD OID without a branch name.");
   }
   return {
     query:
-      'query BranchHead($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { ref(qualifiedName: $branch) { target { oid } } } }',
+      "query BranchHead($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { ref(qualifiedName: $branch) { target { oid } } } }",
     variables: { owner, repo: name, branch: `refs/heads/${branchName}` },
   };
 }
@@ -313,7 +376,7 @@ export function buildBranchHeadRequestBody(
 /** Extracts `repository.ref.target.oid` from the `/graphql` proxy envelope. */
 export function extractBranchHeadOid(payload: unknown): string {
   const oid = (payload as any)?.data?.repository?.ref?.target?.oid;
-  return OID_REGEX.test(String(oid || '')) ? String(oid) : '';
+  return OID_REGEX.test(String(oid || "")) ? String(oid) : "";
 }
 
 /**
@@ -325,28 +388,35 @@ export function extractBranchHeadOid(payload: unknown): string {
 export async function requestBranchHead(
   cfg: HudConfig,
   repo: string,
-  branch: string
+  branch: string,
 ): Promise<string> {
-  const body = buildBranchHeadRequestBody(formatFullRepoName(repo, cfg.owner), branch);
+  const body = buildBranchHeadRequestBody(
+    formatFullRepoName(repo, cfg.owner),
+    branch,
+  );
   const payload = await gmRequestJson<unknown>(
     `${cfg.workerUrl}/graphql`,
-    'POST',
+    "POST",
     cfg.workerSecret,
     body,
-    { resolveV2Errors: false }
+    { resolveV2Errors: false },
   );
   const oid = extractBranchHeadOid(payload);
   if (!oid) {
-    throw new Error(`Branch "${body.variables.branch}" was not found in ${body.variables.owner}/${body.variables.repo}.`);
+    throw new Error(
+      `Branch "${body.variables.branch}" was not found in ${body.variables.owner}/${body.variables.repo}.`,
+    );
   }
   return oid;
 }
 
 export async function requestLegacyCommit(
   cfg: HudConfig,
-  req: CommitRequest
+  req: CommitRequest,
 ): Promise<any> {
   // Support both /push and /commit on the worker
   const url = `${cfg.workerUrl}/push`;
-  return gmRequestJson<any>(url, 'POST', cfg.workerSecret, req, { resolveV2Errors: false });
+  return gmRequestJson<any>(url, "POST", cfg.workerSecret, req, {
+    resolveV2Errors: false,
+  });
 }

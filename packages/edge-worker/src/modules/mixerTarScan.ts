@@ -2,9 +2,12 @@ import {
   parseIgnoreLines,
   matchesIgnorePattern,
   partitionIncludeExcludePaths,
-} from '../utils/tarUtils';
-import { hasRepoPathIgnoreCase, normalizeRepoPath } from '../../../../shared/repoPaths';
-import { MAX_RELATED_TEST_SCAN_CANDIDATES } from './mixRelated';
+} from "../utils/tarUtils";
+import {
+  hasRepoPathIgnoreCase,
+  normalizeRepoPath,
+} from "../../../../shared/repoPaths";
+import { MAX_RELATED_TEST_SCAN_CANDIDATES } from "./mixRelated";
 import {
   type TarScanOptions,
   type TarScanResult,
@@ -14,7 +17,7 @@ import {
   matchesSelectionFilters,
   shouldSkipTarEntry,
   extractHeadOidFromPaxHeader,
-} from './mixerTarFilters';
+} from "./mixerTarFilters";
 import {
   createTarStreamReader,
   isZeroTarBlock,
@@ -22,9 +25,9 @@ import {
   findLowestRelatedCandidateIndex,
   pruneRelatedTestCandidates,
   type RelatedTestCandidate,
-} from './mixerTarStreamReader';
+} from "./mixerTarStreamReader";
 
-export * from './mixerTarFilters';
+export * from "./mixerTarFilters";
 
 /**
  * Streams and decompresses a GitHub gzip tarball, filtering entries at the 512-byte
@@ -33,18 +36,22 @@ export * from './mixerTarFilters';
 export async function scanTarGzipStream(
   stream: ReadableStream<Uint8Array>,
   includePaths?: string[],
-  options?: TarScanOptions
+  options?: TarScanOptions,
 ): Promise<TarScanResult> {
   const isActiveIgnoreConfig = (path: string): boolean => {
     const canonical = normalizeRepoPath(path);
     return (
-      (canonical === '.repomixignore' && options?.disableRepomixIgnore !== true) ||
-      (canonical === '.repomixignore.cf' && options?.disableRepomixIgnoreCf !== true)
+      (canonical === ".repomixignore" &&
+        options?.disableRepomixIgnore !== true) ||
+      (canonical === ".repomixignore.cf" &&
+        options?.disableRepomixIgnoreCf !== true)
     );
   };
   const isExplicitlyIncluded = (path: string): boolean =>
     hasRepoPathIgnoreCase(options?.includeFiles, path);
-  const decompressedStream = stream.pipeThrough(new DecompressionStream('gzip'));
+  const decompressedStream = stream.pipeThrough(
+    new DecompressionStream("gzip"),
+  );
   const reader = decompressedStream.getReader();
   const tarReader = createTarStreamReader(reader);
 
@@ -57,13 +64,22 @@ export async function scanTarGzipStream(
   const dynamicIgnorePatterns: string[] = [];
   const relatedTestCandidates: RelatedTestCandidate[] = [];
   const textDecoder = new TextDecoder();
-  const skippedFiles: Array<{ path: string; reason: 'too_large' | 'stream_cap'; bytes?: number; chars?: number }> = [];
+  const skippedFiles: Array<{
+    path: string;
+    reason: "too_large" | "stream_cap";
+    bytes?: number;
+    chars?: number;
+  }> = [];
   let totalCollectedBytes = 0;
   const { positiveIncludes } = partitionIncludeExcludePaths(includePaths);
-  const filesOnlyActive = isFilesOnlyScopeActive(includePaths, options?.includeFiles, {
-    onlyIncludePaths: options?.onlyIncludePaths,
-    onlyIncludeFiles: options?.onlyIncludeFiles,
-  });
+  const filesOnlyActive = isFilesOnlyScopeActive(
+    includePaths,
+    options?.includeFiles,
+    {
+      onlyIncludePaths: options?.onlyIncludePaths,
+      onlyIncludeFiles: options?.onlyIncludeFiles,
+    },
+  );
   const pendingIncludes = new Set(filesOnlyActive ? [] : positiveIncludes);
 
   try {
@@ -84,10 +100,11 @@ export async function scanTarGzipStream(
       }
       consecutiveZeroBlocks = 0;
 
-      const { name, size, typeflag, prefix, paddedSize } = parseTarHeader(header);
+      const { name, size, typeflag, prefix, paddedSize } =
+        parseTarHeader(header);
 
       // 1. PAX Global Extended Header (contains head commit SHA in comment=...)
-      if (typeflag === 'g') {
+      if (typeflag === "g") {
         const payloadBytes = await tarReader.readEntryBytes(size, paddedSize);
         const paxText = textDecoder.decode(payloadBytes);
         const extracted = extractHeadOidFromPaxHeader(paxText);
@@ -98,7 +115,7 @@ export async function scanTarGzipStream(
       }
 
       // 2. PAX Extended Header (overrides path for the next entry)
-      if (typeflag === 'x') {
+      if (typeflag === "x") {
         const payloadBytes = await tarReader.readEntryBytes(size, paddedSize);
         const paxText = textDecoder.decode(payloadBytes);
         const match = paxText.match(/(?:^|\n)\d+\s+path=(.+?)(?:\r?\n|$)/);
@@ -113,7 +130,7 @@ export async function scanTarGzipStream(
       nextPaxPath = null;
 
       // Strip top-level repository prefix directory created by GitHub (e.g. "owner-repo-<sha>/")
-      const slashIndex = rawEntryPath.indexOf('/');
+      const slashIndex = rawEntryPath.indexOf("/");
       if (slashIndex === -1) {
         await tarReader.discardBytes(paddedSize);
         continue;
@@ -129,14 +146,14 @@ export async function scanTarGzipStream(
         }
       }
 
-      if (!relPath || relPath.endsWith('/')) {
+      if (!relPath || relPath.endsWith("/")) {
         await tarReader.discardBytes(paddedSize);
         continue;
       }
 
       // Existence check for positive include prefixes before any ignore/size/binary filter.
       if (pendingIncludes.size > 0) {
-        const normalizedEntryPath = relPath.replace(/^\.?\/+/, '');
+        const normalizedEntryPath = relPath.replace(/^\.?\/+/, "");
         for (const includePrefix of pendingIncludes) {
           if (normalizedEntryPath.startsWith(includePrefix)) {
             pendingIncludes.delete(includePrefix);
@@ -169,15 +186,21 @@ export async function scanTarGzipStream(
           onlyIncludePaths: options?.onlyIncludePaths,
           onlyIncludeFiles: options?.onlyIncludeFiles,
           matchRelatedTest: options?.matchRelatedTest,
-        }
+        },
       );
 
       if (filterDecision.skip) {
-        if (filterDecision.reason === 'OVERSIZED') {
+        if (filterDecision.reason === "OVERSIZED") {
           fileTreeEntries.push(`${relPath} [SKIPPED: >512KB]`);
-          skippedFiles.push({ path: relPath, reason: 'too_large', bytes: size });
-        } else if (filterDecision.reason === 'GENERATED_BUNDLE') {
-          console.log(`[RepoMix] Skipped file: path=${relPath}, filename=gemini-bridge.user.js`);
+          skippedFiles.push({
+            path: relPath,
+            reason: "too_large",
+            bytes: size,
+          });
+        } else if (filterDecision.reason === "GENERATED_BUNDLE") {
+          console.log(
+            `[RepoMix] Skipped file: path=${relPath}, filename=gemini-bridge.user.js`,
+          );
         }
         await tarReader.discardBytes(paddedSize);
         continue;
@@ -202,8 +225,13 @@ export async function scanTarGzipStream(
 
       let evictRelatedIdx = -1;
       let evictRelatedBytes = 0;
-      if (relatedTestScore > 0 && relatedTestCandidates.length >= MAX_RELATED_TEST_SCAN_CANDIDATES) {
-        const lowestIdx = findLowestRelatedCandidateIndex(relatedTestCandidates);
+      if (
+        relatedTestScore > 0 &&
+        relatedTestCandidates.length >= MAX_RELATED_TEST_SCAN_CANDIDATES
+      ) {
+        const lowestIdx = findLowestRelatedCandidateIndex(
+          relatedTestCandidates,
+        );
         if (relatedTestScore <= relatedTestCandidates[lowestIdx].score) {
           await tarReader.discardBytes(paddedSize);
           continue;
@@ -212,19 +240,22 @@ export async function scanTarGzipStream(
         evictRelatedBytes = relatedTestCandidates[lowestIdx].bytes;
       }
 
-      if (!isIgnoreConfig && totalCollectedBytes - evictRelatedBytes + size > MAX_TOTAL_TAR_BYTES) {
+      if (
+        !isIgnoreConfig &&
+        totalCollectedBytes - evictRelatedBytes + size > MAX_TOTAL_TAR_BYTES
+      ) {
         fileTreeEntries.push(`${relPath} [SKIPPED: total mix >24MB]`);
-        skippedFiles.push({ path: relPath, reason: 'stream_cap', bytes: size });
+        skippedFiles.push({ path: relPath, reason: "stream_cap", bytes: size });
         await tarReader.discardBytes(paddedSize);
         continue;
       }
 
       // Read file content
       const fileBytes = await tarReader.readEntryBytes(size, paddedSize);
-      const content = textDecoder.decode(fileBytes).replace(/\r\n/g, '\n');
+      const content = textDecoder.decode(fileBytes).replace(/\r\n/g, "\n");
 
       // Skip binary files if null bytes are present
-      if (content.includes('\0')) {
+      if (content.includes("\0")) {
         continue;
       }
 
@@ -234,28 +265,53 @@ export async function scanTarGzipStream(
         if (newPatterns.length > 0) {
           dynamicIgnorePatterns.push(...newPatterns);
           for (let i = files.length - 1; i >= 0; i--) {
-            if (!isExplicitlyIncluded(files[i].path) && matchesIgnorePattern(files[i].path, dynamicIgnorePatterns)) {
-              totalCollectedBytes = Math.max(0, totalCollectedBytes - (files[i].bytes ?? new TextEncoder().encode(files[i].content).length));
+            if (
+              !isExplicitlyIncluded(files[i].path) &&
+              matchesIgnorePattern(files[i].path, dynamicIgnorePatterns)
+            ) {
+              totalCollectedBytes = Math.max(
+                0,
+                totalCollectedBytes -
+                  (files[i].bytes ??
+                    new TextEncoder().encode(files[i].content).length),
+              );
               files.splice(i, 1);
             }
           }
           for (let i = fileTreeEntries.length - 1; i >= 0; i--) {
-            const entryPath = fileTreeEntries[i].replace(/\s+\[SKIPPED:.*\]$/, '');
-            if (!isExplicitlyIncluded(entryPath) && matchesIgnorePattern(entryPath, dynamicIgnorePatterns)) {
+            const entryPath = fileTreeEntries[i].replace(
+              /\s+\[SKIPPED:.*\]$/,
+              "",
+            );
+            if (
+              !isExplicitlyIncluded(entryPath) &&
+              matchesIgnorePattern(entryPath, dynamicIgnorePatterns)
+            ) {
               fileTreeEntries.splice(i, 1);
             }
           }
           for (let i = relatedTestCandidates.length - 1; i >= 0; i--) {
-            if (matchesIgnorePattern(relatedTestCandidates[i].path, dynamicIgnorePatterns)) {
+            if (
+              matchesIgnorePattern(
+                relatedTestCandidates[i].path,
+                dynamicIgnorePatterns,
+              )
+            ) {
               relatedTestCandidates.splice(i, 1);
             }
           }
         }
         if (
-          !matchesSelectionFilters(relPath, includePaths, options?.onlyPaths, options?.includeFiles, {
-            onlyIncludePaths: options?.onlyIncludePaths,
-            onlyIncludeFiles: options?.onlyIncludeFiles,
-          })
+          !matchesSelectionFilters(
+            relPath,
+            includePaths,
+            options?.onlyPaths,
+            options?.includeFiles,
+            {
+              onlyIncludePaths: options?.onlyIncludePaths,
+              onlyIncludeFiles: options?.onlyIncludeFiles,
+            },
+          )
         ) {
           continue;
         }
@@ -270,13 +326,23 @@ export async function scanTarGzipStream(
       }
 
       if (relatedTestScore > 0) {
-        if (evictRelatedIdx !== -1 && evictRelatedIdx < relatedTestCandidates.length) {
+        if (
+          evictRelatedIdx !== -1 &&
+          evictRelatedIdx < relatedTestCandidates.length
+        ) {
           const evicted = relatedTestCandidates[evictRelatedIdx];
-          relatedTestCandidates[evictRelatedIdx] = { path: relPath, score: relatedTestScore, bytes: size };
+          relatedTestCandidates[evictRelatedIdx] = {
+            path: relPath,
+            score: relatedTestScore,
+            bytes: size,
+          };
           const evictedCanon = normalizeRepoPath(evicted.path);
           for (let i = files.length - 1; i >= 0; i--) {
             if (normalizeRepoPath(files[i].path) === evictedCanon) {
-              totalCollectedBytes = Math.max(0, totalCollectedBytes - (files[i].bytes ?? evicted.bytes));
+              totalCollectedBytes = Math.max(
+                0,
+                totalCollectedBytes - (files[i].bytes ?? evicted.bytes),
+              );
               files.splice(i, 1);
               break;
             }
@@ -288,7 +354,11 @@ export async function scanTarGzipStream(
             }
           }
         } else {
-          relatedTestCandidates.push({ path: relPath, score: relatedTestScore, bytes: size });
+          relatedTestCandidates.push({
+            path: relPath,
+            score: relatedTestScore,
+            bytes: size,
+          });
         }
       }
       totalCollectedBytes += size;
@@ -296,7 +366,10 @@ export async function scanTarGzipStream(
       files.push({ path: relPath, content, bytes: size });
     }
   } catch (err: any) {
-    throw new TarScanError(`Error processing tarball stream: ${err.message}`, headOid);
+    throw new TarScanError(
+      `Error processing tarball stream: ${err.message}`,
+      headOid,
+    );
   } finally {
     try {
       reader.releaseLock();
@@ -308,7 +381,7 @@ export async function scanTarGzipStream(
   const matchedRelatedTestPaths = pruneRelatedTestCandidates(
     relatedTestCandidates,
     files,
-    fileTreeEntries
+    fileTreeEntries,
   );
 
   return {
@@ -316,8 +389,12 @@ export async function scanTarGzipStream(
     fileTreeEntries,
     files,
     skippedFiles: skippedFiles.length > 0 ? skippedFiles : undefined,
-    ...(pendingIncludes.size > 0 ? { missingIncludePaths: [...pendingIncludes] } : {}),
-    ...(dynamicIgnorePatterns.length > 0 ? { ignorePatterns: dynamicIgnorePatterns } : {}),
+    ...(pendingIncludes.size > 0
+      ? { missingIncludePaths: [...pendingIncludes] }
+      : {}),
+    ...(dynamicIgnorePatterns.length > 0
+      ? { ignorePatterns: dynamicIgnorePatterns }
+      : {}),
     ...(matchedRelatedTestPaths ? { matchedRelatedTestPaths } : {}),
   };
 }

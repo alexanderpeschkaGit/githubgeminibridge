@@ -38,7 +38,7 @@ Orientation: root `agents.md`, `plans/STATE.md`, last 25 lines of `plans/EXECUTI
    - `.agents/rules/edge-worker-architecture.md`;
    - `.agents/rules/userscript-shadow-hud.md`;
    - `REPOMIX_INSTRUCTIONS.md` and `gemini_prompt_instructions.txt` only if they still describe the legacy JSON schema or a default-on recent-commits behavior.
-   Do not restate the same rule in multiple files beyond each file's existing role.
+     Do not restate the same rule in multiple files beyond each file's existing role.
 5. Record the completed review-fix work in the project protocol:
    - append one `EXECUTION_LOG.md` entry for the consolidated review-fix wave, covering Steps 1–5 with the decisions the user confirmed (existing target branches supported safely; recent commits opt-in with one-time migration);
    - append a corresponding `TEST_LOG.md` entry with the actual commands and real results you observed (mark any external probe failure honestly);
