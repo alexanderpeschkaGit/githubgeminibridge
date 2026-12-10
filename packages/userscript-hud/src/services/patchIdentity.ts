@@ -1,4 +1,4 @@
-import type { GeminiPatchPayload, HarvestedPatch } from "../types";
+import type { GeminiPatchPayload, HarvestedPatch } from '../types';
 
 /**
  * Recursively sorts object keys so that JSON key order cannot change the identity of a payload.
@@ -7,7 +7,7 @@ export function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map((entry) => canonicalize(entry));
   }
-  if (value && typeof value === "object") {
+  if (value && typeof value === 'object') {
     const record = value as Record<string, unknown>;
     const sorted: Record<string, unknown> = {};
     for (const key of Object.keys(record).sort()) {
@@ -24,14 +24,10 @@ export function canonicalize(value: unknown): unknown {
  * Content-derived signature of a harvested patch (mode + commit message + canonical patch list).
  */
 export function computePatchSignature(
-  mode: HarvestedPatch["mode"],
-  payload: GeminiPatchPayload,
+  mode: HarvestedPatch['mode'],
+  payload: GeminiPatchPayload
 ): string {
-  return JSON.stringify([
-    mode,
-    payload.commitMessage,
-    canonicalize(payload.patches),
-  ]);
+  return JSON.stringify([mode, payload.commitMessage, canonicalize(payload.patches)]);
 }
 
 function djb2Hash(input: string): number {
@@ -47,8 +43,8 @@ function djb2Hash(input: string): number {
  * so the HUD queue can never hold duplicates of one distinct patch.
  */
 export function createStablePatchId(
-  mode: HarvestedPatch["mode"],
-  payload: GeminiPatchPayload,
+  mode: HarvestedPatch['mode'],
+  payload: GeminiPatchPayload
 ): string {
-  return "patch-" + djb2Hash(computePatchSignature(mode, payload)).toString(36);
+  return 'patch-' + djb2Hash(computePatchSignature(mode, payload)).toString(36);
 }

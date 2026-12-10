@@ -1,7 +1,6 @@
 # Plan 33: Configurable Post-Update GitHub Actions Quality Checks, Head-OID Sync & Closed-Loop CI Failure Repair
 
 ## Execution Metadata
-
 - **Plan ID:** plan-20261209185240-tdfb
 - **Artifact Path:** .tmp/plans/plan-20261209185240-tdfb.md (mirrored at `plans/33_POST_UPDATE_GITHUB_ACTIONS_CHECKS_PLAN.md`)
 - **Base SHA:** no-git
@@ -15,11 +14,9 @@
 ## 1. Architecture & Logic
 
 ### Overview
-
 Enable any repository connected to the Gemini-to-GitHub-Bridge to run selectable post-update quality checks via GitHub Actions (`npm run check` / `typecheck`, `npm test`, and `prettier` in `off` | `check` | `write` modes), monitor the live workflow run in the Shadow-DOM HUD, automatically synchronize the HUD's optimistic concurrency token (`headOid` / `targetHeadOid`) whenever `prettier --write` pushes an auto-format commit, and inject a structured `#solve` repair prompt with the failing step's log excerpt into the Gemini / AI Studio chat composer on CI failure (`autoSubmit = false`).
 
 ### Key Architectural Safeguards
-
 1. **Zero Command Injection (Allowlisted Workflow Inputs Only):**
    - Never pass raw shell strings to `eval` in GitHub Actions.
    - `.github/workflows/bridge-checks.yml` triggers exclusively via `workflow_dispatch` with strictly typed inputs (`run_check: boolean`, `run_test: boolean`, `prettier_mode: choice ['off', 'check', 'write']`), avoiding duplicate runs when `Auto on Apply` is enabled while retaining a job-level `[skip ci]` guard against formatting loops.
@@ -33,7 +30,6 @@ Enable any repository connected to the Gemini-to-GitHub-Bridge to run selectable
    - The HUD displays `🔧 Send CI Failure to Chat`, which builds a `#solve CI Workflow Failure Repair Prompt` containing the repo, branch, evaluated commit SHA, failed step name, and log excerpt, and inserts it into the chat composer without auto-submitting.
 
 ### Sequenced Execution Steps
-
 - **Step 1 — Shared Wire Contracts & Safe GitHub Actions Workflow Template (`[Score: 4/10 | Tier: FLASH | Independent]`):**
   - Extend `shared/types.ts` with `CiPrettierMode` (`'off' | 'check' | 'write'`), `CiCheckSelection` (`runCheck: boolean`, `runTest: boolean`, `prettierMode: CiPrettierMode`), `WorkerCiChecksRequest` (`action: 'status' | 'dispatch'`, `repo`, `branch`, `workflowFile?`, `headSha?`, `checks?`, `includeFailureLogs?`), and `WorkerCiChecksResponse` (`status`, `actionsAccess`, `run`, `latestBranchHeadOid?`, `failedStepName?`, `failureLogExcerpt?`, `dispatched?`, `errorMessage?`).
   - Create `.github/workflows/bridge-checks.yml` implementing `workflow_dispatch` (with `run_check`, `run_test`, `prettier_mode`) and `[skip ci]` loop protection.
@@ -65,65 +61,63 @@ Enable any repository connected to the Gemini-to-GitHub-Bridge to run selectable
 
 ## 2. File Inventory
 
-1. `shared/types.ts` _(modify)_
+1. `shared/types.ts` *(modify)*
    - Anchor: `// 3d. RELEASE & DEPLOY STATUS (/api/release-status)` -> add Section `3e. CONFIGURABLE CI CHECKS (/api/ci-checks)` with `CiPrettierMode`, `CiCheckSelection`, `WorkerCiChecksRequest`, and `WorkerCiChecksResponse`.
-2. `.github/workflows/bridge-checks.yml` _(create)_
+2. `.github/workflows/bridge-checks.yml` *(create)*
    - Reusable GitHub Actions workflow with `workflow_dispatch` inputs (`run_check`, `run_test`, `prettier_mode`) and safe `package.json` script execution.
-3. `packages/edge-worker/src/modules/ciChecks.ts` _(create)_
+3. `packages/edge-worker/src/modules/ciChecks.ts` *(create)*
    - Pure Web-API handler `handleCiChecksRequest` + `sanitizeCiLogExcerpt`.
-4. `packages/edge-worker/src/index.ts` _(modify)_
+4. `packages/edge-worker/src/index.ts` *(modify)*
    - Anchor: `if (request.method === 'POST' && path === '/api/release-status') {` -> add `POST /api/ci-checks` route delegating to `handleCiChecksRequest`.
-5. `packages/userscript-hud/src/types.ts` _(modify)_
+5. `packages/userscript-hud/src/types.ts` *(modify)*
    - Anchor: `disableRepomixIgnoreCf: boolean;` -> add `ciRunCheck: boolean;`, `ciRunTest: boolean;`, `ciPrettierMode: 'off' | 'check' | 'write';`, `ciAutoTriggerOnCommit: boolean;`.
-6. `packages/userscript-hud/src/services/storage.ts` _(modify)_
+6. `packages/userscript-hud/src/services/storage.ts` *(modify)*
    - Anchor: `disableRepomixIgnoreCf: false,` in `DEFAULT_HUD_CONFIG`, `loadHudConfig`, and `saveHudConfig` -> persist `ci_run_check` (default `true`), `ci_run_test` (default `true`), `ci_prettier_mode` (default `'off'`), and `ci_auto_trigger_on_commit` (default `false`).
-7. `packages/userscript-hud/src/services/workerClient.ts` _(modify)_
+7. `packages/userscript-hud/src/services/workerClient.ts` *(modify)*
    - Anchor: `export async function requestReleaseStatus(` -> add `export async function requestCiChecks(cfg: HudConfig, req: WorkerCiChecksRequest): Promise<WorkerCiChecksResponse>`.
-8. `packages/userscript-hud/src/services/ciChecksMonitor.ts` _(create)_
+8. `packages/userscript-hud/src/services/ciChecksMonitor.ts` *(create)*
    - Pure evaluation helpers `evaluateCiCheckRun`, `buildCiFailureRepairPrompt`, and `BRIDGE_CHECKS_WORKFLOW_TEMPLATE`.
-9. `packages/userscript-hud/src/ui/hudStylesAndDom.ts` _(modify)_
+9. `packages/userscript-hud/src/ui/hudStylesAndDom.ts` *(modify)*
    - Anchor: `deployMonitorSlot?: HTMLDivElement;` -> add `ciChecksSlot?: HTMLDivElement;` and compact `.hud-ci-checks-*` CSS rules.
-10. `packages/userscript-hud/src/ui/hudDomSections.ts` _(modify)_
+10. `packages/userscript-hud/src/ui/hudDomSections.ts` *(modify)*
     - Anchor: `const deployMonitorSlot = createHudElement('div', 'hud-deploy-slot');` -> create and append `ciChecksSlot` (`div.hud-ci-checks-slot`).
-11. `packages/userscript-hud/src/ui/hudDomTree.ts` _(modify)_
+11. `packages/userscript-hud/src/ui/hudDomTree.ts` *(modify)*
     - Anchor: `deployMonitorSlot: shell.deployMonitorSlot,` -> forward `ciChecksSlot: shell.ciChecksSlot,`.
-12. `packages/userscript-hud/src/ui/hudCiChecks.ts` _(create)_
+12. `packages/userscript-hud/src/ui/hudCiChecks.ts` *(create)*
     - Shadow-DOM controller `initHudCiChecks` (zero `innerHTML`, `cycleToken` guard, command checkboxes, `▶️ Run`, `↻`, `🔧 Send CI Failure to Chat`, and `prettier --write` OID auto-sync).
-13. `packages/userscript-hud/src/ui/hudApplyPatch.ts` _(modify)_
+13. `packages/userscript-hud/src/ui/hudApplyPatch.ts` *(modify)*
     - Anchor: `onConversationRepoBound?: () => void;` -> add optional `onPatchCommitted?: (info: { branch: string; newHeadOid?: string }) => void;` and invoke after `COMMITTED` in `applyHudPatch` and `runHolisticQueuePatch`.
-14. `packages/userscript-hud/src/ui/hudQueueActions.ts` _(modify)_
+14. `packages/userscript-hud/src/ui/hudQueueActions.ts` *(modify)*
     - Anchor: `onConversationRepoBound?: () => void;` -> thread `onPatchCommitted` to `applyHudPatch` and `runHolisticQueuePatch`.
-15. `packages/userscript-hud/src/ui/shadowHud.ts` _(modify)_
+15. `packages/userscript-hud/src/ui/shadowHud.ts` *(modify)*
     - Anchor: `deployMonitor = initHudDeployMonitor({` -> initialize `initHudCiChecks` and pass `onPatchCommitted` into `bindHudQueueActions`.
-16. `scripts/patches_and_tests/test-ci-checks.mjs` _(create)_
+16. `scripts/patches_and_tests/test-ci-checks.mjs` *(create)*
     - Comprehensive regression test suite for workflow YAML safety, Edge Worker `/api/ci-checks`, log sanitization, HUD toggles, OID auto-sync, and `#solve` failure repair prompt injection.
-17. `scripts/patches_and_tests/run-regressions.mjs` _(modify)_
+17. `scripts/patches_and_tests/run-regressions.mjs` *(modify)*
     - Anchor: `id: 'merge-fallback-and-deploy-monitor',` -> register `ci-checks` (`test-ci-checks.mjs`).
-18. `agents.md`, `.agents/rules/edge-worker-architecture.md`, `.agents/rules/userscript-shadow-hud.md` _(modify)_
+18. `agents.md`, `.agents/rules/edge-worker-architecture.md`, `.agents/rules/userscript-shadow-hud.md` *(modify)*
     - Sync module inventory and architectural rules.
 
 ---
 
 ## 3. Risk & Complexity
 
-| Step                                                          | Score |  Tier   | Risk & Mitigation                                                                                                                          |
-| :------------------------------------------------------------ | :---: | :-----: | :----------------------------------------------------------------------------------------------------------------------------------------- |
-| Step 1 (Shared types & `bridge-checks.yml`)                   | 4/10  | `FLASH` | Enforce zero `eval`, `[skip ci]` guard, and `[no-bump]` on `prettier --write` commits.                                                     |
-| Step 2 (Worker `ciChecks.ts` & `/api/ci-checks`)              | 6/10  | `FLASH` | Keep `ciChecks.ts` `< 350` lines, pure Web APIs only, rate-limit `403` guard before fallback, and strict token/ANSI scrubbing on job logs. |
-| Step 3 (HUD storage, `workerClient.ts`, `ciChecksMonitor.ts`) | 5/10  | `FLASH` | Keep pure state machine and `#solve` prompt builder isolated in `ciChecksMonitor.ts` for fast Node testing.                                |
-| Step 4 (Shadow-DOM `hudCiChecks.ts` & OID sync)               | 6/10  | `FLASH` | `hudStylesAndDom.ts` is 450 lines — keep new CSS concise (`<= 25` lines) so it stays `< 500` lines; zero `innerHTML`.                      |
-| Step 5 (Regression suite & docs sync)                         | 5/10  | `FLASH` | Test all error paths, OID sync after `prettier --write`, and `cycleToken` race cancellation deterministically.                             |
+| Step | Score | Tier | Risk & Mitigation |
+| :--- | :---: | :---: | :--- |
+| Step 1 (Shared types & `bridge-checks.yml`) | 4/10 | `FLASH` | Enforce zero `eval`, `[skip ci]` guard, and `[no-bump]` on `prettier --write` commits. |
+| Step 2 (Worker `ciChecks.ts` & `/api/ci-checks`) | 6/10 | `FLASH` | Keep `ciChecks.ts` `< 350` lines, pure Web APIs only, rate-limit `403` guard before fallback, and strict token/ANSI scrubbing on job logs. |
+| Step 3 (HUD storage, `workerClient.ts`, `ciChecksMonitor.ts`) | 5/10 | `FLASH` | Keep pure state machine and `#solve` prompt builder isolated in `ciChecksMonitor.ts` for fast Node testing. |
+| Step 4 (Shadow-DOM `hudCiChecks.ts` & OID sync) | 6/10 | `FLASH` | `hudStylesAndDom.ts` is 450 lines — keep new CSS concise (`<= 25` lines) so it stays `< 500` lines; zero `innerHTML`. |
+| Step 5 (Regression suite & docs sync) | 5/10 | `FLASH` | Test all error paths, OID sync after `prettier --write`, and `cycleToken` race cancellation deterministically. |
 
 ---
 
 ## 4. Optimization Hint
-
 - Can be executed in a single `#exec plan-20261209185240-tdfb all` pass or split into 2 chats (Chat 1: Steps 1–2 Worker + Workflow; Chat 2: Steps 3–5 HUD + Tests + Docs). The standalone `output.md` prompt provides the complete end-to-end execution specification for a fresh chat.
 
 ---
 
 ## 5. Checkpoint Policy
-
 - **Touched Packages:** `shared`, `packages/edge-worker`, `packages/userscript-hud`, `.github/workflows`, `scripts/patches_and_tests`, `.agents`, `plans`.
 - **Verification Gates (Run Sequentially):**
   1. `npm run typecheck`
@@ -134,7 +128,6 @@ Enable any repository connected to the Gemini-to-GitHub-Bridge to run selectable
 ---
 
 ## 6. Acceptance & Invariant Checklist
-
 1. **Zero Command Injection:** `.github/workflows/bridge-checks.yml` uses only boolean/choice inputs (`run_check`, `run_test`, `prettier_mode`) and never interpolates untrusted strings into shell commands.
 2. **Prettier `--write` Concurrency Token Sync:** When a workflow run pushes a formatting commit (`latestBranchHeadOid !== triggerHeadSha`), the HUD automatically updates its active branch OID (`headOid` or `targetHeadOid`) so subsequent patches never fail with a stale `GIT_CONFLICT`.
 3. **Sanitized Closed-Loop CI Failure Repair:** Failed runs extract `failedStepName` and an ANSI-stripped, token-redacted `failureLogExcerpt` (`<= 4,000` chars), and clicking `🔧 Send CI Failure to Chat` injects a `#solve` repair prompt with `autoSubmit = false`.

@@ -3,6 +3,6 @@
   "instructions": [
     "agents.md",
     ".agents/WORKFLOWS.md",
-    ".agents/rules/kilo-code.md",
-  ],
+    ".agents/rules/kilo-code.md"
+  ]
 }

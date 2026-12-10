@@ -27,7 +27,6 @@ Read-only: inspect context, never modify project files or run state-changing act
 
 ```markdown
 ## Execution Metadata
-
 - **Plan ID:** [plan-YYYYMMDDHHmmss-xxxx]
 - **Artifact Path:** [.tmp/plans/<planId>.md]
 - **Base SHA:** [git rev-parse HEAD]
@@ -41,11 +40,11 @@ Read-only: inspect context, never modify project files or run state-changing act
 
 ## 3. 3-Tier Routing & Flash-First Slicing (lockstep)
 
-| Tier                | Score | Model        | Scope                                                                                                                                                             |
-| :------------------ | :---- | :----------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1 `FLASH_LITE`      | 1–3   | `flash_lite` | Copy, simple types, static config, minor CSS; files < 300 lines, ≤ 2–3 files (4+ files ⇒ `FLASH` or split)                                                        |
-| 2 `FLASH` (default) | 4–6   | `flash`      | Scoped batches ≤ 3–4 files, clear interfaces, < 500 lines                                                                                                         |
-| 3 `PRO`             | 7–10  | `pro`        | Edge-worker request/commit pipeline, HUD patch-queue/OID state, GitHub GraphQL/tarball contracts, unsliced files ≥ 500 lines, high blast radius (Reviewer at ≥ 8) |
+| Tier | Score | Model | Scope |
+| :--- | :--- | :--- | :--- |
+| 1 `FLASH_LITE` | 1–3 | `flash_lite` | Copy, simple types, static config, minor CSS; files < 300 lines, ≤ 2–3 files (4+ files ⇒ `FLASH` or split) |
+| 2 `FLASH` (default) | 4–6 | `flash` | Scoped batches ≤ 3–4 files, clear interfaces, < 500 lines |
+| 3 `PRO` | 7–10 | `pro` | Edge-worker request/commit pipeline, HUD patch-queue/OID state, GitHub GraphQL/tarball contracts, unsliced files ≥ 500 lines, high blast radius (Reviewer at ≥ 8) |
 
 - Slice by default into micro-steps (≤ 3–4 files, Score ≤ 6). `#plan #flash` ⇒ **no** step may exceed Score 6.
 - `Flash-Only Viability: NO` only for indivisible high-risk refactors. ≥ 500-line targets do not force `NO` if micro-batched with Anchor Snippets (e.g. via `#deep-refactor`).

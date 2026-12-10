@@ -118,7 +118,6 @@ jobs:
           packages/*/dist/
           build/
           .wrangler/
-          .github/workflows/
           coverage/
           package-lock.json
           *.min.*
@@ -127,9 +126,9 @@ jobs:
             IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
           fi
           if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "${IGNORE_ARGS[@]}" --check . '!.github/workflows/**'
+            ./node_modules/.bin/prettier "${IGNORE_ARGS[@]}" --check .
           else
-            npx --yes prettier@3.4.2 "${IGNORE_ARGS[@]}" --check . '!.github/workflows/**'
+            npx --yes prettier@3.4.2 "${IGNORE_ARGS[@]}" --check .
           fi
 
       - name: Run Prettier (Write & Commit)
@@ -145,7 +144,6 @@ jobs:
           packages/*/dist/
           build/
           .wrangler/
-          .github/workflows/
           coverage/
           package-lock.json
           *.min.*
@@ -154,11 +152,10 @@ jobs:
             IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
           fi
           if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
+            ./node_modules/.bin/prettier "${IGNORE_ARGS[@]}" --write .
           else
-            npx --yes prettier@3.4.2 "${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
+            npx --yes prettier@3.4.2 "${IGNORE_ARGS[@]}" --write .
           fi
-          git checkout -- .github/workflows/ 2>/dev/null || true
           if ! git diff --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

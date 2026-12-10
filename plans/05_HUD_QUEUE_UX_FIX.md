@@ -1,7 +1,6 @@
 # HUD Queue UX Fix — Execution Plan (Artifact)
 
 ## Context / Findings
-
 - The E2E retest commit landed successfully on GitHub: `78fd7d0cd7d30d628db1b5f9ae8f12230b33b08c`
   (`feat: add optional label field to SocialLink interface`, diff `+1/-0` in `src/types.ts` only).
   The user's "no change on GitHub" observation was a stale browser view — NOT a code bug. Do not fix anything there.
@@ -14,7 +13,6 @@
     not visible. Fix: show the file path(s) as the item title and the commit message as a sub-line.
 
 ## Mandatory Rules (Flash / Single-Action Protocol)
-
 - Perform exactly ONE state-changing shell command per step. Never chain with `&&` or `;`.
 - Wait for the exit code of each command before the next. If a step fails, run a diagnostic command first.
 - Windows PowerShell; use native tools only (no `sed`/`awk`/`grep`/`cat`/`rm`).
@@ -24,18 +22,14 @@
 ## Step 1 — Edit `packages/userscript-hud/src/ui/hudStylesAndDom.ts`
 
 ### 1a. Disabled-state CSS (replace the hover rule)
-
 old_str:
-
 ```
   .hud-btn-primary:hover {
     background: #0284c7;
     box-shadow: 0 4px 14px rgba(2, 132, 199, 0.4);
   }
 ```
-
 new_str:
-
 ```
   .hud-btn-primary:hover:not(:disabled) {
     background: #0284c7;
@@ -54,9 +48,7 @@ new_str:
 ```
 
 ### 1b. Larger queue list
-
 old_str:
-
 ```
     padding: 8px;
     max-height: 150px;
@@ -65,9 +57,7 @@ old_str:
     flex-direction: column;
     gap: 6px;
 ```
-
 new_str:
-
 ```
     padding: 8px;
     max-height: 280px;
@@ -78,9 +68,7 @@ new_str:
 ```
 
 ### 1c. Item meta/sub classes
-
 old_str:
-
 ```
   .hud-patch-item-title {
     overflow: hidden;
@@ -90,9 +78,7 @@ old_str:
     flex: 1;
   }
 ```
-
 new_str:
-
 ```
   .hud-patch-item-title {
     overflow: hidden;
@@ -123,7 +109,6 @@ new_str:
 
 Replace the queue-item rendering block inside `renderState`:
 old_str:
-
 ```
       state.harvestedPatches.forEach((patch) => {
         const item = createHudElement('div', 'hud-patch-item');
@@ -146,9 +131,7 @@ old_str:
         dom.patchQueueEl.appendChild(item);
       });
 ```
-
 new_str:
-
 ```
       state.harvestedPatches.forEach((patch) => {
         const item = createHudElement('div', 'hud-patch-item');
@@ -214,7 +197,6 @@ new_str:
 - Append an `EXECUTION_LOG.md` entry: `DONE`, changes, validation, `Overall: PASS`, no push/deploy.
 
 ## Deterministic Invariants (verify before finishing)
-
 1. `.hud-btn:disabled` and `.hud-btn-primary:disabled` exist in `hudStylesAndDom.ts`.
 2. Queue item renders file path(s) from `patch.payload.patches[].path` as title, `commitMessage` as sub-line.
 3. `tsc --noEmit` = 0 errors; `test-harvest-dedupe` PASS; `run-regressions` = 7/7 PASS.

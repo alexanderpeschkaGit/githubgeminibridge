@@ -20,7 +20,6 @@
 ## Tasks
 
 ### Task 1.1 — Extend Shared Mix Contract (`shared/types.ts`)
-
 - **Line Budget:** `253 -> ~255` lines (limit `< 500`).
 - **Anchor Snippets:**
   ```ts
@@ -38,7 +37,6 @@
   2. Add `onlyIncludeFiles?: boolean;` to `MixResponse['stats']` directly beneath `diffTruncated?: boolean;`.
 
 ### Task 1.2 — Extract Pure Request Options & Tarball Error Diagnostics (`packages/edge-worker/src/modules/mixRequestOptions.ts` — NEW)
-
 - **Line Budget:** `< 160` lines (limit `< 500`; zero Node.js imports).
 - **Rationale:** Live `v1.0.4` `mixer.ts` is 486 lines (14 lines below the hard `< 500`-line `worker-smoke.mjs` Probe #10 limit). Moving request option resolution plus `describeTarballNotFound` and `describeTarballAuthFailure` into a cohesive helper module brings `mixer.ts` safely down to `~415–425` lines while making option precedence purely unit-testable.
 - **Implementation:**
@@ -50,21 +48,20 @@
   2. Move `describeTarballNotFound(owner, repo, branch, token)` and `describeTarballAuthFailure(status, errorBody, owner, repo)` verbatim from `mixer.ts` and export them from `mixRequestOptions.ts` (preserving all `githubError.ts` auth/rate-limit/forbidden handling from `v1.0.4`).
 
 ### Task 1.3 — Wire Strict `onlyIncludeFiles` Mode in `packages/edge-worker/src/modules/mixer.ts`
-
 - **Line Budget:** `486 -> ~420` lines (strictly `< 500`, zero Node.js imports).
 - **Anchor Snippets (live `v1.0.4`):**
   ```ts
   const resolvedBranch =
-    (req.branch || "").trim().replace(/^refs\/heads\//, "") || "main";
+    (req.branch || '').trim().replace(/^refs\/heads\//, '') || 'main';
   const requestedIncludeFiles = normalizeIncludeFileList(req.includeFiles);
   ```
   ```ts
-  scan = await scanTarGzipStream(res.body, req.includePaths, {
-    disableRepomixIgnore: req.disableRepomixIgnore === true,
-    disableRepomixIgnoreCf: req.disableRepomixIgnoreCf === true,
-    onlyPaths,
-    includeFiles: includeFileSet,
-  });
+    scan = await scanTarGzipStream(res.body, req.includePaths, {
+      disableRepomixIgnore: req.disableRepomixIgnore === true,
+      disableRepomixIgnoreCf: req.disableRepomixIgnoreCf === true,
+      onlyPaths,
+      includeFiles: includeFileSet,
+    });
   ```
 - **Implementation:**
   1. Replace the local `describeTarballNotFound` / `describeTarballAuthFailure` definitions and unused `githubError` / `clampLastCommitsCount` imports with imports from `./mixRequestOptions`.
@@ -75,7 +72,6 @@
   6. Include `...(onlyIncludeFiles ? { onlyIncludeFiles: true } : {})` in `baseResponse.stats`.
 
 ### Task 1.4 — Prevent Inactive `.repomixignore*` Leak in `packages/edge-worker/src/modules/mixerTarScan.ts`
-
 - **Line Budget:** `312 -> ~326` lines (limit `< 500`).
 - **Root Cause:** `shouldSkipTarEntry` in `mixerTarFilters.ts` unconditionally exempts `.repomixignore` and `.repomixignore.cf` from `onlyPaths` so dynamic ignore rules still load in `onlyLastCommits` mode. When both ignore files are disabled (as in `onlyIncludeFiles: true`), they would pass `shouldSkipTarEntry` and leak into `fileTreeEntries` and `files`.
 - **Anchor Snippet:**
@@ -89,7 +85,6 @@
   3. Do **not** alter `shouldSkipTarEntry`'s 5-arg / 6-arg signature in `mixerTarFilters.ts`.
 
 ### Task 1.5 — Create Offline Worker Tests (`scripts/patches_and_tests/test-only-include-files.mjs` — NEW)
-
 - **Implementation:**
   1. Write a `node:test` + `node:assert/strict` suite using esbuild bundling (resolving `packages/edge-worker/node_modules/esbuild` with fallback to `require('esbuild')`) covering:
      - `resolveMixRequestOptions`: fail-fast on empty/invalid paths (`../`, `C:/`), strict filter suppression when `onlyIncludeFiles: true`, normal pass-through when false/omitted.

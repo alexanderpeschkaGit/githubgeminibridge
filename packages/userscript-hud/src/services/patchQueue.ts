@@ -1,29 +1,19 @@
-import type { HarvestedPatch } from "../types";
-import {
-  findRepoPathIssue,
-  normalizeRepoPath,
-} from "../../../../shared/repoPaths";
-import { createStablePatchId, computePatchSignature } from "./patchIdentity";
-import type {
-  GeminiPatchPayload,
-  FilePatchOperation,
-  LinterError,
-} from "../../../../shared/types";
+import type { HarvestedPatch } from '../types';
+import { findRepoPathIssue, normalizeRepoPath } from '../../../../shared/repoPaths';
+import { createStablePatchId, computePatchSignature } from './patchIdentity';
+import type { GeminiPatchPayload, FilePatchOperation, LinterError } from '../../../../shared/types';
 
 export const MAX_QUEUED_PATCHES = 20;
 
 /**
  * Returns the id of an existing queued patch matching by id or canonical payload signature.
  */
-export function findDuplicatePatchId(
-  queue: HarvestedPatch[],
-  candidate: HarvestedPatch,
-): string | null {
+export function findDuplicatePatchId(queue: HarvestedPatch[], candidate: HarvestedPatch): string | null {
   const signature = computePatchSignature(candidate.mode, candidate.payload);
   const found = queue.find(
     (existing) =>
       existing.id === candidate.id ||
-      computePatchSignature(existing.mode, existing.payload) === signature,
+      computePatchSignature(existing.mode, existing.payload) === signature
   );
   return found ? found.id : null;
 }
@@ -31,25 +21,19 @@ export function findDuplicatePatchId(
 /**
  * A patch is a duplicate when it was already harvested by id or carries an identical payload.
  */
-export function isDuplicatePatch(
-  queue: HarvestedPatch[],
-  candidate: HarvestedPatch,
-): boolean {
+export function isDuplicatePatch(queue: HarvestedPatch[], candidate: HarvestedPatch): boolean {
   return findDuplicatePatchId(queue, candidate) !== null;
 }
 
 export function enqueueHarvestedPatch(
   queue: HarvestedPatch[],
-  patch: HarvestedPatch,
+  patch: HarvestedPatch
 ): HarvestedPatch[] {
   if (isDuplicatePatch(queue, patch)) return queue;
   return [patch, ...queue].slice(0, MAX_QUEUED_PATCHES);
 }
 
-export function removeHarvestedPatch(
-  queue: HarvestedPatch[],
-  patchId: string,
-): HarvestedPatch[] {
+export function removeHarvestedPatch(queue: HarvestedPatch[], patchId: string): HarvestedPatch[] {
   return queue.filter((entry) => entry.id !== patchId);
 }
 
@@ -63,28 +47,22 @@ export function fifoQueue(queue: HarvestedPatch[]): HarvestedPatch[] {
  * checked or committed until restored.
  */
 export function activeQueue(queue: HarvestedPatch[]): HarvestedPatch[] {
-  return queue.filter((entry) => entry.reviewStatus !== "revision-pending");
+  return queue.filter((entry) => entry.reviewStatus !== 'revision-pending');
 }
 
 /**
  * Normalizes and deduplicates batch commit messages so retried batches never stack `batch: batch: `.
  */
-export function formatBatchCommitMessage(
-  commitMessages: string[],
-  fallbackCount: number,
-): string {
+export function formatBatchCommitMessage(commitMessages: string[], fallbackCount: number): string {
   const seen = new Set<string>();
   const cleaned: string[] = [];
   for (const raw of commitMessages) {
-    const normalized = (raw || "")
-      .trim()
-      .replace(/^(?:batch:\s*)+/i, "")
-      .trim();
+    const normalized = (raw || '').trim().replace(/^(?:batch:\s*)+/i, '').trim();
     if (!normalized || seen.has(normalized)) continue;
     seen.add(normalized);
     cleaned.push(normalized);
   }
-  return `batch: ${cleaned.join(" | ") || `${fallbackCount} harvested patches`}`;
+  return `batch: ${cleaned.join(' | ') || `${fallbackCount} harvested patches`}`;
 }
 
 /**
@@ -96,9 +74,7 @@ export function formatBatchCommitMessage(
  * Returns null when fewer than two entries exist or any patch lacks a resolved
  * repo-relative path, so the caller can fall back to the sequential prompt flow.
  */
-export function coalescePatchesIntoBatch(
-  queue: HarvestedPatch[],
-): HarvestedPatch | null {
+export function coalescePatchesIntoBatch(queue: HarvestedPatch[]): HarvestedPatch | null {
   const ordered = fifoQueue(activeQueue(queue));
   if (ordered.length < 2) return null;
 
@@ -123,9 +99,7 @@ export function coalescePatchesIntoBatch(
       if (!forbidPatterns.includes(pattern)) forbidPatterns.push(pattern);
     }
 
-    for (const [filePath, symbols] of Object.entries(
-      entry.payload.preflight?.requireExports ?? {},
-    )) {
+    for (const [filePath, symbols] of Object.entries(entry.payload.preflight?.requireExports ?? {})) {
       const normExportPath = normalizeRepoPath(filePath) || filePath;
       const merged = requireExports[normExportPath] ?? [];
       for (const symbol of symbols) {
@@ -146,15 +120,13 @@ export function coalescePatchesIntoBatch(
 
   if (forbidPatterns.length > 0 || Object.keys(requireExports).length > 0) {
     payload.preflight = {};
-    if (forbidPatterns.length > 0)
-      payload.preflight.forbidPatterns = forbidPatterns;
-    if (Object.keys(requireExports).length > 0)
-      payload.preflight.requireExports = requireExports;
+    if (forbidPatterns.length > 0) payload.preflight.forbidPatterns = forbidPatterns;
+    if (Object.keys(requireExports).length > 0) payload.preflight.requireExports = requireExports;
   }
 
   return {
-    id: createStablePatchId("v2_json", payload),
-    mode: "v2_json",
+    id: createStablePatchId('v2_json', payload),
+    mode: 'v2_json',
     commitMessage: payload.commitMessage,
     payload,
     timestamp: new Date().toISOString(),
@@ -168,7 +140,7 @@ export function coalescePatchesIntoBatch(
 export async function runPatchQueue(
   queue: HarvestedPatch[],
   apply: (patch: HarvestedPatch) => Promise<boolean>,
-  onProgress: (patch: HarvestedPatch, index: number, total: number) => void,
+  onProgress: (patch: HarvestedPatch, index: number, total: number) => void
 ): Promise<{ applied: number; total: number }> {
   const ordered = fifoQueue(activeQueue(queue));
   const total = ordered.length;
@@ -191,7 +163,7 @@ export interface HolisticQueuePartition {
   totalSnippets: number;
   patchIdsByPath: Record<string, string[]>;
   localErrorPatchIds: string[];
-  attribution: Record<string, "exact" | "file-match" | "batch">;
+  attribution: Record<string, 'exact' | 'file-match' | 'batch'>;
 }
 
 /**
@@ -200,11 +172,9 @@ export interface HolisticQueuePartition {
  */
 export function partitionQueueForHolisticCheck(
   queue: HarvestedPatch[],
-  options?: { includeRevisionPending?: boolean },
+  options?: { includeRevisionPending?: boolean }
 ): HolisticQueuePartition {
-  const sourceQueue = options?.includeRevisionPending
-    ? queue
-    : activeQueue(queue);
+  const sourceQueue = options?.includeRevisionPending ? queue : activeQueue(queue);
   const ordered = fifoQueue(sourceQueue);
   const totalSnippets = ordered.length;
   const localErrors: LinterError[] = [];
@@ -215,7 +185,7 @@ export function partitionQueueForHolisticCheck(
   const commitMessages: string[] = [];
   const patchIdsByPath: Record<string, string[]> = {};
   const localErrorPatchIdsSet = new Set<string>();
-  const attribution: Record<string, "exact" | "file-match" | "batch"> = {}; // keyed by error index or synthetic
+  const attribution: Record<string, 'exact' | 'file-match' | 'batch'> = {}; // keyed by error index or synthetic
 
   for (let snippetIndex = 0; snippetIndex < ordered.length; snippetIndex++) {
     const entry = ordered[snippetIndex];
@@ -223,31 +193,25 @@ export function partitionQueueForHolisticCheck(
     if (operations.length === 0) {
       localErrors.push({
         file: `(empty snippet #${snippetIndex + 1})`,
-        stage: "SEARCH_REPLACE",
-        message: "Code snippet contains no valid patch operations.",
+        stage: 'SEARCH_REPLACE',
+        message: 'Code snippet contains no valid patch operations.'
       });
       localErrorPatchIdsSet.add(entry.id);
-      attribution[localErrors.length - 1] = "exact";
+      attribution[localErrors.length - 1] = 'exact';
     }
 
     for (const op of operations) {
       const issue = findRepoPathIssue(op.path);
       if (issue !== null) {
-        const preview = (
-          op.blocks?.[0]?.search ||
-          op.fullContent ||
-          entry.commitMessage ||
-          ""
-        ).slice(0, 120);
+        const preview = (op.blocks?.[0]?.search || op.fullContent || entry.commitMessage || '').slice(0, 120);
         localErrors.push({
-          file:
-            op.path?.trim() || `(missing path in snippet #${snippetIndex + 1})`,
-          stage: "SEARCH_REPLACE",
+          file: op.path?.trim() || `(missing path in snippet #${snippetIndex + 1})`,
+          stage: 'SEARCH_REPLACE',
           message: `${issue} Provide a repo-relative path (e.g. "src/App.tsx") in the consolidated patch.`,
-          codeSnippet: preview || undefined,
+          codeSnippet: preview || undefined
         });
         localErrorPatchIdsSet.add(entry.id);
-        attribution[localErrors.length - 1] = "exact";
+        attribution[localErrors.length - 1] = 'exact';
         continue;
       }
 
@@ -263,7 +227,7 @@ export function partitionQueueForHolisticCheck(
       const clonedOp: FilePatchOperation = {
         ...op,
         path: normPath,
-        ...(op.blocks ? { blocks: op.blocks.map((b) => ({ ...b })) } : {}),
+        ...(op.blocks ? { blocks: op.blocks.map((b) => ({ ...b })) } : {})
       };
 
       let lastIdx = -1;
@@ -277,12 +241,12 @@ export function partitionQueueForHolisticCheck(
 
       if (
         existingOp &&
-        existingOp.action === "modify" &&
-        clonedOp.action === "modify" &&
+        existingOp.action === 'modify' &&
+        clonedOp.action === 'modify' &&
         existingOp.blocks &&
         clonedOp.blocks &&
-        typeof existingOp.fullContent !== "string" &&
-        typeof clonedOp.fullContent !== "string"
+        typeof existingOp.fullContent !== 'string' &&
+        typeof clonedOp.fullContent !== 'string'
       ) {
         existingOp.blocks.push(...clonedOp.blocks);
       } else {
@@ -296,9 +260,7 @@ export function partitionQueueForHolisticCheck(
       if (!forbidPatterns.includes(pattern)) forbidPatterns.push(pattern);
     }
 
-    for (const [filePath, symbols] of Object.entries(
-      entry.payload?.preflight?.requireExports ?? {},
-    )) {
+    for (const [filePath, symbols] of Object.entries(entry.payload?.preflight?.requireExports ?? {})) {
       const normExportPath = normalizeRepoPath(filePath) || filePath;
       const merged = requireExports[normExportPath] ?? [];
       for (const symbol of symbols) {
@@ -316,23 +278,21 @@ export function partitionQueueForHolisticCheck(
   if (validOperations.length > 0) {
     const payload: GeminiPatchPayload = {
       commitMessage: formatBatchCommitMessage(commitMessages, ordered.length),
-      patches: validOperations,
+      patches: validOperations
     };
 
     if (forbidPatterns.length > 0 || Object.keys(requireExports).length > 0) {
       payload.preflight = {};
-      if (forbidPatterns.length > 0)
-        payload.preflight.forbidPatterns = forbidPatterns;
-      if (Object.keys(requireExports).length > 0)
-        payload.preflight.requireExports = requireExports;
+      if (forbidPatterns.length > 0) payload.preflight.forbidPatterns = forbidPatterns;
+      if (Object.keys(requireExports).length > 0) payload.preflight.requireExports = requireExports;
     }
 
     validBatch = {
-      id: createStablePatchId("v2_json", payload),
-      mode: "v2_json",
+      id: createStablePatchId('v2_json', payload),
+      mode: 'v2_json',
       commitMessage: payload.commitMessage,
       payload,
-      timestamp: new Date().toISOString(),
+      timestamp: new Date().toISOString()
     };
   }
 
@@ -343,6 +303,6 @@ export function partitionQueueForHolisticCheck(
     totalSnippets,
     patchIdsByPath,
     localErrorPatchIds: Array.from(localErrorPatchIdsSet),
-    attribution,
+    attribution
   };
 }

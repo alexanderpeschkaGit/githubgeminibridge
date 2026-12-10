@@ -16,14 +16,11 @@
 ## 1. Context & Objective
 
 ### 1.1 Ausgangslage & Bestätigung
-
 Das `scripts/`-Verzeichnis wurde wiederhergestellt und verifiziert:
-
 - `scripts/patches_and_tests/worker-smoke.mjs` besteht alle 14 Probes fehlerfrei (`PASS`).
 - `scripts/plan-registry.mjs` ist betriebsbereit für Plan-Generierung, Locking und Statusverwaltung.
 
 Die verbliebenen Schwächen aus dem Review-Bericht betreffen nun ausschließlich **inhaltliche Drift, veraltete Framework-Relikte, ungenaue CLI-Flags und fehlende Sicherheitsprüfungen**:
-
 1. **SSOT-Drift bei der 3-Tier-Modellmatrix:** 5 Skills (`plan`, `exec`, `exec-wave`, `delegate`, `solve`) verweisen für die 3-Tier-Routing-Tabelle auf `multi-ide-setup.md`, obwohl die Tabelle in `.agents/rules/orchestrator-protocol.md` verankert ist.
 2. **React / JSX Altlasten:** `deep-refactor` und `refactor` fordern `useEffect`, `useMemo`, `JSX sub-trees`, `store/` und `hooks/`, obwohl dieses Monorepo aus reinem Vanilla-TypeScript, Web Workers und DOM-Injektion besteht.
 3. **CLI-Flag-Inkonsistenzen in `repomix`:** Aufruf von `npx repomix --non-interactive` (Flag existiert im Repomix-CLI nicht) und fehlende Warnung vor `--compress --remove-comments` (zerstört Zeilenanker für Patches).
@@ -35,21 +32,20 @@ Die verbliebenen Schwächen aus dem Review-Bericht betreffen nun ausschließlich
 9. **`ask/SKILL.md` Nuance:** Widerspruch bzgl. Fenced Codeblocks vs. kurze Snippets harmonisieren.
 
 ### 1.2 Ziel
-
 Gezielte Bereinigung aller 14 Skills und `AGENTS.md` bei Beibehaltung der wiederhergestellten Verifikations-Gates (`worker-smoke.mjs` + Paket-`typecheck`).
 
 ---
 
 ## 2. Verbindliche Verifikations-Gates (Bestätigte Monorepo-Matrix)
 
-| Funktion                           | Ausführender Befehl                                  | Zweck                                                                           |
-| :--------------------------------- | :--------------------------------------------------- | :------------------------------------------------------------------------------ |
-| **Monorepo Smoke Suite**           | `node scripts/patches_and_tests/worker-smoke.mjs`    | 14 Probes (Monorepo-Integrität, Tarball, Patcher, Linter, HUD, Limits, Webhook) |
-| **Typ-Prüfung Edge-Worker**        | `npm run --prefix packages/edge-worker typecheck`    | Cloudflare Worker TS-Typen (`workers-types`)                                    |
-| **Typ-Prüfung Userscript-HUD**     | `npm run --prefix packages/userscript-hud typecheck` | Tampermonkey HUD DOM-Typen                                                      |
-| **Typ-Prüfung Local-CLI**          | `npm run --prefix packages/local-cli typecheck`      | Node.js CLI Runner Typen                                                        |
-| **Userscript-Build & Bundle-Sync** | `npm run --prefix packages/userscript-hud build`     | Erzeugt `gemini-bridge.user.js` und gleicht `@version` ab                       |
-| **Plan-Lifecycle**                 | `node scripts/plan-registry.mjs <command>`           | Plan-ID-Generierung, Locking und Status in `.tmp/plans/`                        |
+| Funktion | Ausführender Befehl | Zweck |
+| :--- | :--- | :--- |
+| **Monorepo Smoke Suite** | `node scripts/patches_and_tests/worker-smoke.mjs` | 14 Probes (Monorepo-Integrität, Tarball, Patcher, Linter, HUD, Limits, Webhook) |
+| **Typ-Prüfung Edge-Worker** | `npm run --prefix packages/edge-worker typecheck` | Cloudflare Worker TS-Typen (`workers-types`) |
+| **Typ-Prüfung Userscript-HUD** | `npm run --prefix packages/userscript-hud typecheck` | Tampermonkey HUD DOM-Typen |
+| **Typ-Prüfung Local-CLI** | `npm run --prefix packages/local-cli typecheck` | Node.js CLI Runner Typen |
+| **Userscript-Build & Bundle-Sync** | `npm run --prefix packages/userscript-hud build` | Erzeugt `gemini-bridge.user.js` und gleicht `@version` ab |
+| **Plan-Lifecycle** | `node scripts/plan-registry.mjs <command>` | Plan-ID-Generierung, Locking und Status in `.tmp/plans/` |
 
 ---
 
@@ -68,7 +64,6 @@ flowchart TD
 ### Welle 1: SSOT & Routing-Harmonisierung
 
 - **Schritt 1.1: Lockstep-Verweise in den Workflow-Skills**
-
   - **Dateien:** [`.agents/skills/plan/SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/plan/SKILL.md), [`.agents/skills/exec/SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/exec/SKILL.md), [`.agents/skills/exec-wave/SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/exec-wave/SKILL.md), [`.agents/skills/delegate/SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/delegate/SKILL.md), [`.agents/skills/solve/SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/solve/SKILL.md).
   - **Änderung:** Den Lockstep-Hinweis präzisieren: Die autoritative 3-Tier-Routing-Tabelle liegt in [`.agents/rules/orchestrator-protocol.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/rules/orchestrator-protocol.md#L40); [`.agents/rules/multi-ide-setup.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/rules/multi-ide-setup.md) definiert die Multi-IDE-Modi A–E.
 
@@ -80,12 +75,10 @@ flowchart TD
 ### Welle 2: Domänen-Bereinigung (No-React Monorepo)
 
 - **Schritt 2.1: [`deep-refactor/SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/deep-refactor/SKILL.md)**
-
   - Zeile 38: Entferne `Keep useEffect, useMemo, and useCallback dependency arrays semantically identical.` Ersetze durch Erhalt von Event-Listenern, Web Worker Messages, async Promise-Kaskaden und State-Mutationen.
   - Zeile 48: Entferne `Extract isolated JSX sub-trees into leaf components...`. Ersetze durch modulare DOM-Builder, HTML-Template-Funktionen, Services und Hilfsfunktionen (`utils/`).
 
 - **Schritt 2.2: [`refactor/SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/refactor/SKILL.md)**
-
   - Zeile 18–19: Ersetze `store/`, `hooks/` und React-Schichten durch die tatsächliche Monorepo-Struktur:
     1. Schnittstellen & Verträge (`shared/types.ts`, `shared/hybridTypes.ts`)
     2. Edge-Worker Module (`packages/edge-worker/src/modules/`, `src/utils/`)
@@ -102,21 +95,17 @@ flowchart TD
 ### Welle 3: Tool-Härtung & Modularisierung
 
 - **Schritt 3.1: [`repomix/SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/repomix/SKILL.md)**
-
   - Zeile 33: Ungültiges Flag `--non-interactive` entfernen (durch Standardbefehl `npx --yes repomix` ersetzen).
   - Option C (Zeile 75): Warnung ergänzen, dass `--compress --remove-comments` Leerzeilen und Kommentare entfernt, wodurch der Output als Basis für zielgenaue V1/V2-Patches unbrauchbar wird (verfälscht Zeilenanker).
 
 - **Schritt 3.2: [`zip-clean/scripts/zip-clean.ps1`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/zip-clean/scripts/zip-clean.ps1) & [`SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/zip-clean/SKILL.md)**
-
   - In `zip-clean.ps1` (Zeilen 90–103): Monorepo-Fallback ergänzen: Falls im Root keine `package.json` existiert, Version aus `packages/userscript-hud/package.json` oder `git describe --tags --always 2>$null` ermitteln.
 
 - **Schritt 3.3: [`flash/SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/flash/SKILL.md) & Modularisierung**
-
   - Erstelle `.agents/skills/flash/references/dflash.md` und lagere die Kilo/DeepSeek-Details (Zeilen 21–46) dorthin aus.
   - In `flash/SKILL.md` nur einen schlanken Verweis auf `references/dflash.md` und `.agents/rules/kilo-code.md` belassen.
 
 - **Schritt 3.4: [`fetch-skill/SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/fetch-skill/SKILL.md)**
-
   - Phase 4 um Sicherheitsfilter erweitern: Verwerfen von gefährlichen Shell-Download-Pipes (`curl | sh`, `iwr | iex`, `wget | bash`), Blockieren von Token-Abgriffen und Verhindern von `AGENTS.md`-Overrides.
 
 - **Schritt 3.5: [`ask/SKILL.md`](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/.agents/skills/ask/SKILL.md)**

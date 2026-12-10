@@ -4,25 +4,20 @@
  * so the rollout state machine is deterministically testable in Node.
  */
 
-import type { MergeBumpKind, WorkflowRunSummary } from "../types";
-import { formatFullRepoName, getStoredValue, setStoredValue } from "./storage";
-import { compareVersions } from "./updateChecker";
+import type { MergeBumpKind, WorkflowRunSummary } from '../types';
+import { formatFullRepoName, getStoredValue, setStoredValue } from './storage';
+import { compareVersions } from './updateChecker';
 
-export const SELF_BRIDGE_REPO_SLUG = "alexanderpeschkaGit/githubgeminibridge";
+export const SELF_BRIDGE_REPO_SLUG = 'alexanderpeschkaGit/githubgeminibridge';
 export const DEPLOY_POLL_INTERVAL_MS = 8_000;
 export const DEPLOY_INITIAL_DELAY_MS = 2_500;
 export const DEPLOY_MAX_POLLS = 45; // ~6 minutes ceiling (exceeds 5m raw.githubusercontent.com branch cache)
 export const POST_CI_NO_BUMP_GRACE_POLLS = 2;
 export const DEPLOY_CI_HANG_WARN_MS = 5 * 60 * 1000;
-export const DEPLOY_TRACKING_STATE_KEY = "self_deploy_tracking_state";
+export const DEPLOY_TRACKING_STATE_KEY = 'self_deploy_tracking_state';
 export const DEPLOY_TRACKING_TTL_MS = 10 * 60 * 1000;
 
-export type DeployMonitorPhase =
-  | "idle"
-  | "watching"
-  | "ready"
-  | "failed"
-  | "timeout";
+export type DeployMonitorPhase = 'idle' | 'watching' | 'ready' | 'failed' | 'timeout';
 
 export interface PersistedDeployTrackingSession {
   mergeCommitOid: string;
@@ -32,11 +27,9 @@ export interface PersistedDeployTrackingSession {
   startedAt: number;
 }
 
-let fallbackTrackingStateRaw = "";
+let fallbackTrackingStateRaw = '';
 
-export function saveDeployTrackingSession(
-  session: PersistedDeployTrackingSession,
-): void {
+export function saveDeployTrackingSession(session: PersistedDeployTrackingSession): void {
   const serialized = JSON.stringify(session);
   fallbackTrackingStateRaw = serialized;
   try {
@@ -47,31 +40,27 @@ export function saveDeployTrackingSession(
 }
 
 export function clearDeployTrackingSession(): void {
-  fallbackTrackingStateRaw = "";
+  fallbackTrackingStateRaw = '';
   try {
-    setStoredValue(DEPLOY_TRACKING_STATE_KEY, "");
+    setStoredValue(DEPLOY_TRACKING_STATE_KEY, '');
   } catch {
     // Ignore storage write errors in non-browser harnesses
   }
 }
 
-export function loadDeployTrackingSession(
-  nowMs = Date.now(),
-): PersistedDeployTrackingSession | null {
+export function loadDeployTrackingSession(nowMs = Date.now()): PersistedDeployTrackingSession | null {
   try {
     const hasPersistentStorage =
-      typeof GM_getValue === "function" || typeof localStorage !== "undefined";
+      typeof GM_getValue === 'function' || typeof localStorage !== 'undefined';
     const raw = (
-      getStoredValue(DEPLOY_TRACKING_STATE_KEY, "") ||
-      (!hasPersistentStorage ? fallbackTrackingStateRaw : "")
+      getStoredValue(DEPLOY_TRACKING_STATE_KEY, '') ||
+      (!hasPersistentStorage ? fallbackTrackingStateRaw : '')
     ).trim();
     if (!raw) return null;
-    const parsed = JSON.parse(
-      raw,
-    ) as Partial<PersistedDeployTrackingSession> | null;
-    if (!parsed || typeof parsed !== "object") return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedDeployTrackingSession> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
     const startedAt =
-      typeof parsed.startedAt === "number" && Number.isFinite(parsed.startedAt)
+      typeof parsed.startedAt === 'number' && Number.isFinite(parsed.startedAt)
         ? parsed.startedAt
         : 0;
     if (startedAt <= 0 || nowMs - startedAt > DEPLOY_TRACKING_TTL_MS) {
@@ -79,26 +68,19 @@ export function loadDeployTrackingSession(
       return null;
     }
     const validBump =
-      parsed.expectedBump === "auto" ||
-      parsed.expectedBump === "patch" ||
-      parsed.expectedBump === "minor" ||
-      parsed.expectedBump === "major" ||
-      parsed.expectedBump === "none"
+      parsed.expectedBump === 'auto' ||
+      parsed.expectedBump === 'patch' ||
+      parsed.expectedBump === 'minor' ||
+      parsed.expectedBump === 'major' ||
+      parsed.expectedBump === 'none'
         ? parsed.expectedBump
         : undefined;
     return {
-      mergeCommitOid:
-        typeof parsed.mergeCommitOid === "string"
-          ? parsed.mergeCommitOid.trim()
-          : "",
+      mergeCommitOid: typeof parsed.mergeCommitOid === 'string' ? parsed.mergeCommitOid.trim() : '',
       baselineWorkerVersion:
-        typeof parsed.baselineWorkerVersion === "string"
-          ? parsed.baselineWorkerVersion.trim()
-          : "",
+        typeof parsed.baselineWorkerVersion === 'string' ? parsed.baselineWorkerVersion.trim() : '',
       baselineScriptVersion:
-        typeof parsed.baselineScriptVersion === "string"
-          ? parsed.baselineScriptVersion.trim()
-          : "",
+        typeof parsed.baselineScriptVersion === 'string' ? parsed.baselineScriptVersion.trim() : '',
       ...(validBump ? { expectedBump: validBump } : {}),
       startedAt,
     };
@@ -109,7 +91,7 @@ export function loadDeployTrackingSession(
 
 export interface DeployProgressInput {
   ciRun: WorkflowRunSummary | null;
-  actionsAccess?: "ok" | "public_fallback" | "unavailable";
+  actionsAccess?: 'ok' | 'public_fallback' | 'unavailable';
   actionsError?: string;
   liveWorkerVersion: string;
   publishedScriptVersion: string;
@@ -126,49 +108,40 @@ export interface DeployProgressInput {
 export interface DeployProgressEvaluation {
   phase: DeployMonitorPhase;
   ciBadgeText: string;
-  ciBadgeTone: "idle" | "info" | "success" | "warn" | "error";
+  ciBadgeTone: 'idle' | 'info' | 'success' | 'warn' | 'error';
   workerBadgeText: string;
-  workerBadgeTone: "idle" | "info" | "success" | "warn" | "error";
+  workerBadgeTone: 'idle' | 'info' | 'success' | 'warn' | 'error';
   hudBadgeText: string;
-  hudBadgeTone: "idle" | "info" | "success" | "warn" | "error";
+  hudBadgeTone: 'idle' | 'info' | 'success' | 'warn' | 'error';
   summaryMessage: string;
   shouldStopPolling: boolean;
   hasNewPublishedScript: boolean;
 }
 
 /** True only when the active HUD repository is this bridge repo itself. */
-export function isSelfBridgeRepo(
-  repo: string | undefined,
-  owner?: string,
-): boolean {
-  const full = formatFullRepoName(repo || "", owner || "")
-    .trim()
-    .toLowerCase();
+export function isSelfBridgeRepo(repo: string | undefined, owner?: string): boolean {
+  const full = formatFullRepoName(repo || '', owner || '').trim().toLowerCase();
   return full === SELF_BRIDGE_REPO_SLUG.toLowerCase();
 }
 
 /** Strictly restricts external CI links to https://github.com/ URLs. */
 export function isSafeGithubRunUrl(rawUrl: string | undefined): boolean {
-  if (!rawUrl || typeof rawUrl !== "string") return false;
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
   try {
     const parsed = new URL(rawUrl.trim());
-    return parsed.protocol === "https:" && parsed.hostname === "github.com";
+    return parsed.protocol === 'https:' && parsed.hostname === 'github.com';
   } catch {
     return false;
   }
 }
 
 function isCiFailure(conclusion: string | null | undefined): boolean {
-  return (
-    conclusion === "failure" ||
-    conclusion === "timed_out" ||
-    conclusion === "cancelled"
-  );
+  return conclusion === 'failure' || conclusion === 'timed_out' || conclusion === 'cancelled';
 }
 
 function isVersionHigher(candidate: string, baseline: string): boolean {
-  const a = (candidate || "").trim();
-  const b = (baseline || "").trim();
+  const a = (candidate || '').trim();
+  const b = (baseline || '').trim();
   if (!a || !b) return false;
   return compareVersions(a, b) > 0;
 }
@@ -177,9 +150,7 @@ function isVersionHigher(candidate: string, baseline: string): boolean {
  * Computes the tri-signal rollout status (CI, Live Edge Worker, Published HUD)
  * and decides whether active post-merge polling can conclude.
  */
-export function evaluateDeployProgress(
-  input: DeployProgressInput,
-): DeployProgressEvaluation {
+export function evaluateDeployProgress(input: DeployProgressInput): DeployProgressEvaluation {
   const {
     ciRun,
     actionsAccess,
@@ -196,39 +167,37 @@ export function evaluateDeployProgress(
     nowMs,
   } = input;
 
-  const liveVer = (liveWorkerVersion || "").trim();
-  const pubVer = (publishedScriptVersion || "").trim();
-  const runVer = (runningScriptVersion || "").trim();
-  const baseWorkerVer = (baselineWorkerVersion || "").trim();
+  const liveVer = (liveWorkerVersion || '').trim();
+  const pubVer = (publishedScriptVersion || '').trim();
+  const runVer = (runningScriptVersion || '').trim();
+  const baseWorkerVer = (baselineWorkerVersion || '').trim();
   const baseScriptVer = (baselineScriptVersion || runVer).trim();
 
   const workerAdvanced = isVersionHigher(liveVer, baseWorkerVer);
   const scriptAdvanced = isVersionHigher(pubVer, baseScriptVer);
   const hasNewPublishedScript = isVersionHigher(pubVer, runVer);
   const scriptCaughtUpToWorker = Boolean(
-    pubVer && liveVer && compareVersions(pubVer, liveVer) >= 0,
+    pubVer && liveVer && compareVersions(pubVer, liveVer) >= 0
   );
   const workerAheadOfPublished = Boolean(
-    liveVer && pubVer && compareVersions(liveVer, pubVer) > 0,
+    liveVer && pubVer && compareVersions(liveVer, pubVer) > 0
   );
   const scriptAheadOfWorker = Boolean(
-    liveVer && pubVer && compareVersions(pubVer, liveVer) > 0,
+    liveVer && pubVer && compareVersions(pubVer, liveVer) > 0
   );
 
   const runMatchesMerge = Boolean(
     mergeCommitOid &&
       ciRun?.headSha &&
-      ciRun.headSha
-        .toLowerCase()
-        .startsWith(mergeCommitOid.slice(0, 7).toLowerCase()),
+      ciRun.headSha.toLowerCase().startsWith(mergeCommitOid.slice(0, 7).toLowerCase())
   );
-  const ciCompleted = ciRun?.status === "completed";
-  const ciSucceeded = ciCompleted && ciRun?.conclusion === "success";
+  const ciCompleted = ciRun?.status === 'completed';
+  const ciSucceeded = ciCompleted && ciRun?.conclusion === 'success';
   const ciFailed = ciCompleted && isCiFailure(ciRun?.conclusion);
   const ciRunning = Boolean(ciRun && !ciCompleted);
 
   const effectiveNowMs =
-    typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
+    typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
   const ciCreatedMs = ciRun?.createdAt ? Date.parse(ciRun.createdAt) : NaN;
   const ciElapsedMs =
     ciRunning && Number.isFinite(ciCreatedMs) && effectiveNowMs > ciCreatedMs
@@ -238,83 +207,68 @@ export function evaluateDeployProgress(
   const ciElapsedMin = Math.floor(ciElapsedMs / 60000);
 
   // 1. CI badge
-  let ciBadgeText = "CI: idle";
-  let ciBadgeTone: DeployProgressEvaluation["ciBadgeTone"] = "idle";
-  if (actionsAccess === "unavailable") {
-    ciBadgeText = "CI: n/a";
-    ciBadgeTone = "warn";
+  let ciBadgeText = 'CI: idle';
+  let ciBadgeTone: DeployProgressEvaluation['ciBadgeTone'] = 'idle';
+  if (actionsAccess === 'unavailable') {
+    ciBadgeText = 'CI: n/a';
+    ciBadgeTone = 'warn';
   } else if (ciFailed) {
-    ciBadgeText = `CI: ${ciRun?.conclusion || "failed"}`;
-    ciBadgeTone = "error";
+    ciBadgeText = `CI: ${ciRun?.conclusion || 'failed'}`;
+    ciBadgeTone = 'error';
   } else if (ciRunning) {
     if (ciStuck) {
       ciBadgeText = `CI: ${ciElapsedMin}m ⏳`;
-      ciBadgeTone = "warn";
+      ciBadgeTone = 'warn';
     } else {
-      ciBadgeText = ciRun?.status === "queued" ? "CI: queued" : "CI: running";
-      ciBadgeTone = "info";
+      ciBadgeText = ciRun?.status === 'queued' ? 'CI: queued' : 'CI: running';
+      ciBadgeTone = 'info';
     }
   } else if (ciSucceeded) {
-    ciBadgeText = "CI: passed";
-    ciBadgeTone = "success";
+    ciBadgeText = 'CI: passed';
+    ciBadgeTone = 'success';
   } else if (watching) {
-    ciBadgeText = "CI: waiting";
-    ciBadgeTone = "info";
+    ciBadgeText = 'CI: waiting';
+    ciBadgeTone = 'info';
   }
 
   // 2. Live Worker badge
-  let workerBadgeText = liveVer ? `Worker: v${liveVer}` : "Worker: ?";
-  let workerBadgeTone: DeployProgressEvaluation["workerBadgeTone"] = liveVer
-    ? "idle"
-    : "warn";
+  let workerBadgeText = liveVer ? `Worker: v${liveVer}` : 'Worker: ?';
+  let workerBadgeTone: DeployProgressEvaluation['workerBadgeTone'] = liveVer ? 'idle' : 'warn';
   if (workerAdvanced && !scriptAheadOfWorker) {
     workerBadgeText = `Worker: v${liveVer} ✓`;
-    workerBadgeTone = "success";
+    workerBadgeTone = 'success';
   } else if (scriptAheadOfWorker) {
-    workerBadgeText =
-      watching || ciRunning
-        ? `Worker: v${liveVer} ⏳`
-        : `Worker: v${liveVer} (behind)`;
-    workerBadgeTone = watching || ciRunning ? "info" : "warn";
+    workerBadgeText = watching || ciRunning ? `Worker: v${liveVer} ⏳` : `Worker: v${liveVer} (behind)`;
+    workerBadgeTone = watching || ciRunning ? 'info' : 'warn';
   } else if ((watching || ciRunning) && liveVer) {
-    workerBadgeTone = "info";
-  } else if (
-    !watching &&
-    !ciRunning &&
-    liveVer &&
-    pubVer &&
-    compareVersions(liveVer, pubVer) === 0
-  ) {
+    workerBadgeTone = 'info';
+  } else if (!watching && !ciRunning && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
     workerBadgeText = `Worker: v${liveVer} ✓`;
-    workerBadgeTone = "success";
+    workerBadgeTone = 'success';
   } else if (!watching && workerAheadOfPublished) {
     workerBadgeText = `Worker: v${liveVer} ✓`;
-    workerBadgeTone = "success";
+    workerBadgeTone = 'success';
   }
 
   // 3. Published Userscript badge
-  let hudBadgeText = pubVer ? `HUD: v${pubVer}` : "HUD: ?";
-  let hudBadgeTone: DeployProgressEvaluation["hudBadgeTone"] = pubVer
-    ? "idle"
-    : "warn";
+  let hudBadgeText = pubVer ? `HUD: v${pubVer}` : 'HUD: ?';
+  let hudBadgeTone: DeployProgressEvaluation['hudBadgeTone'] = pubVer ? 'idle' : 'warn';
   if (hasNewPublishedScript) {
     hudBadgeText = `HUD: ⬆ v${pubVer}`;
-    hudBadgeTone = "warn";
+    hudBadgeTone = 'warn';
   } else if (workerAheadOfPublished) {
     hudBadgeText = watching ? `HUD: v${pubVer} ⏳` : `HUD: v${pubVer} (behind)`;
-    hudBadgeTone = watching ? "info" : "warn";
+    hudBadgeTone = watching ? 'info' : 'warn';
   } else if (pubVer && runVer && compareVersions(pubVer, runVer) === 0) {
     hudBadgeText = `HUD: v${pubVer} ✓`;
-    hudBadgeTone = "success";
+    hudBadgeTone = 'success';
   }
 
   // 4. Overall phase & summary
   if (ciFailed && (!watching || runMatchesMerge || !mergeCommitOid)) {
-    const stepSuffix = ciRun?.failedStepName
-      ? ` at "${ciRun.failedStepName}"`
-      : "";
+    const stepSuffix = ciRun?.failedStepName ? ` at "${ciRun.failedStepName}"` : '';
     return {
-      phase: "failed",
+      phase: 'failed',
       ciBadgeText,
       ciBadgeTone,
       workerBadgeText,
@@ -328,14 +282,9 @@ export function evaluateDeployProgress(
   }
 
   if (watching) {
-    if (
-      !ciRunning &&
-      workerAdvanced &&
-      scriptAdvanced &&
-      scriptCaughtUpToWorker
-    ) {
+    if (!ciRunning && workerAdvanced && scriptAdvanced && scriptCaughtUpToWorker) {
       return {
-        phase: "ready",
+        phase: 'ready',
         ciBadgeText,
         ciBadgeTone,
         workerBadgeText,
@@ -352,7 +301,7 @@ export function evaluateDeployProgress(
 
     if (workerAdvanced && (!scriptAdvanced || !scriptCaughtUpToWorker)) {
       return {
-        phase: "watching",
+        phase: 'watching',
         ciBadgeText,
         ciBadgeTone,
         workerBadgeText,
@@ -365,23 +314,18 @@ export function evaluateDeployProgress(
       };
     }
 
-    if (
-      ciSucceeded &&
-      runMatchesMerge &&
-      liveVer &&
-      (!pubVer || compareVersions(pubVer, liveVer) <= 0)
-    ) {
+    if (ciSucceeded && runMatchesMerge && liveVer && (!pubVer || compareVersions(pubVer, liveVer) <= 0)) {
       const canConcludeNoBump =
-        expectedBump === "none" ||
-        ((!expectedBump || expectedBump === "auto") &&
+        expectedBump === 'none' ||
+        ((!expectedBump || expectedBump === 'auto') &&
           (postCiStablePolls ?? 0) >= POST_CI_NO_BUMP_GRACE_POLLS);
       if (canConcludeNoBump) {
         return {
-          phase: "ready",
+          phase: 'ready',
           ciBadgeText,
           ciBadgeTone,
           workerBadgeText: `Worker: v${liveVer} ✓`,
-          workerBadgeTone: "success",
+          workerBadgeTone: 'success',
           hudBadgeText,
           hudBadgeTone,
           summaryMessage: `✅ CI deploy finished — Worker v${liveVer} live (no version bump).`,
@@ -390,7 +334,7 @@ export function evaluateDeployProgress(
         };
       }
       return {
-        phase: "watching",
+        phase: 'watching',
         ciBadgeText,
         ciBadgeTone,
         workerBadgeText,
@@ -408,15 +352,15 @@ export function evaluateDeployProgress(
       : ciRunning && scriptAheadOfWorker
         ? `⚙️ HUD v${pubVer} published — waiting for Worker v${liveVer} → v${pubVer} deploy…`
         : ciRunning
-          ? "⚙️ GitHub Actions building bundle & deploying Edge Worker…"
+          ? '⚙️ GitHub Actions building bundle & deploying Edge Worker…'
           : ciSucceeded && scriptAheadOfWorker
             ? `⏳ Userscript v${pubVer} published — waiting for Worker v${liveVer} → v${pubVer}…`
-            : actionsAccess === "unavailable" && actionsError
+            : actionsAccess === 'unavailable' && actionsError
               ? `⏳ Watching Worker /health & userscript (CI API unavailable)…`
-              : "⏳ Waiting for GitHub Actions release-and-deploy…";
+              : '⏳ Waiting for GitHub Actions release-and-deploy…';
 
     return {
-      phase: "watching",
+      phase: 'watching',
       ciBadgeText,
       ciBadgeTone,
       workerBadgeText,
@@ -437,9 +381,9 @@ export function evaluateDeployProgress(
         ? `⚙️ HUD v${pubVer} published — waiting for Worker v${liveVer} → v${pubVer} deploy…`
         : workerAheadOfPublished
           ? `⚙️ Worker v${liveVer} is live while CI finishes building/publishing HUD (currently v${pubVer})…`
-          : "⚙️ GitHub Actions release-and-deploy is currently running…";
+          : '⚙️ GitHub Actions release-and-deploy is currently running…';
     return {
-      phase: "watching",
+      phase: 'watching',
       ciBadgeText,
       ciBadgeTone,
       workerBadgeText,
@@ -452,17 +396,11 @@ export function evaluateDeployProgress(
     };
   }
 
-  let idleSummary =
-    "Self-dev monitor active (auto-tracks after Merge into main).";
-  if (
-    hasNewPublishedScript &&
-    liveVer &&
-    pubVer &&
-    compareVersions(liveVer, pubVer) === 0
-  ) {
+  let idleSummary = 'Self-dev monitor active (auto-tracks after Merge into main).';
+  if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
     idleSummary = `✅ Worker v${liveVer} is live — HUD v${pubVer} ready to install.`;
   } else if (hasNewPublishedScript && pubVer) {
-    idleSummary = `⬆ HUD v${pubVer} is ready to install${liveVer ? ` (Worker: v${liveVer})` : ""}.`;
+    idleSummary = `⬆ HUD v${pubVer} is ready to install${liveVer ? ` (Worker: v${liveVer})` : ''}.`;
   } else if (workerAheadOfPublished) {
     idleSummary = `⏳ Worker v${liveVer} is live, but published HUD is still v${pubVer} (CDN cache lag or release bundle missing — click ↻).`;
   } else if (scriptAheadOfWorker) {
@@ -473,22 +411,16 @@ export function evaluateDeployProgress(
     compareVersions(liveVer, runVer) === 0 &&
     (!pubVer || compareVersions(pubVer, liveVer) === 0)
   ) {
-    const shortSha = ciRun?.headSha ? ciRun.headSha.trim().slice(0, 7) : "";
+    const shortSha = ciRun?.headSha ? ciRun.headSha.trim().slice(0, 7) : '';
     idleSummary = shortSha
       ? `✅ Self-deploy in sync (Worker & HUD v${liveVer} · CI @${shortSha}).`
       : `✅ Self-deploy in sync (Worker & HUD v${liveVer}).`;
-  } else if (actionsAccess === "unavailable" && actionsError) {
+  } else if (actionsAccess === 'unavailable' && actionsError) {
     idleSummary = actionsError;
   }
 
   return {
-    phase:
-      hasNewPublishedScript &&
-      liveVer &&
-      pubVer &&
-      compareVersions(liveVer, pubVer) === 0
-        ? "ready"
-        : "idle",
+    phase: hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0 ? 'ready' : 'idle',
     ciBadgeText,
     ciBadgeTone,
     workerBadgeText,

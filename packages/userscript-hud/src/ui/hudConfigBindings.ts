@@ -1,15 +1,9 @@
-import type { HudConfig, HudState } from "../types";
-import { normalizeIncludeFileList } from "../../../../shared/repoPaths";
-import { getActivePlatformLimits } from "../services/platform";
-import {
-  clampLastCommitsCount,
-  formatFullRepoName,
-  saveHudConfig,
-  sanitizeNoGithubPat,
-  sanitizeRepo,
-} from "../services/storage";
+import type { HudConfig, HudState } from '../types';
+import { normalizeIncludeFileList } from '../../../../shared/repoPaths';
+import { getActivePlatformLimits } from '../services/platform';
+import { clampLastCommitsCount, formatFullRepoName, saveHudConfig, sanitizeNoGithubPat, sanitizeRepo } from '../services/storage';
 
-import type { HudDomElements } from "./hudStylesAndDom";
+import type { HudDomElements } from './hudStylesAndDom';
 
 let refreshRepoHistorySelect: (() => void) | null = null;
 
@@ -25,63 +19,44 @@ export function refreshRepoHistorySelectNow(): void {
 export interface HudConfigBindingDeps {
   dom: HudDomElements;
   config: HudConfig;
-  state: Pick<HudState, "headOid" | "targetHeadOid" | "targetHeadBranch">;
+  state: Pick<HudState, 'headOid' | 'targetHeadOid' | 'targetHeadBranch'>;
   /** Config changes invalidate every snapshot OID, so the caller owns the reset. */
   resetPatchOidState: (reason: string) => void;
-  clearTargetOidState: (
-    state: Pick<HudState, "headOid" | "targetHeadOid" | "targetHeadBranch">,
-  ) => void;
+  clearTargetOidState: (state: Pick<HudState, 'headOid' | 'targetHeadOid' | 'targetHeadBranch'>) => void;
   renderState: () => void;
   onRepoConfigChanged?: () => void;
 }
 
 /** Persists every config input of the HUD panel and keeps `config` in sync. */
 export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
-  const {
-    dom,
-    config,
-    state,
-    resetPatchOidState,
-    clearTargetOidState,
-    renderState,
-    onRepoConfigChanged,
-  } = deps;
+  const { dom, config, state, resetPatchOidState, clearTargetOidState, renderState, onRepoConfigChanged } = deps;
 
   const recordCurrentHistory = () => {
     refreshRepoHistorySelect?.();
   };
 
   const updateRepoTooltips = () => {
-    const full = formatFullRepoName(
-      dom.repoInput.value || config.repo,
-      dom.ownerInput.value || config.owner,
-    );
-    const tip = full ? `Repository: ${full}` : "GitHub Repository (owner/repo)";
+    const full = formatFullRepoName(dom.repoInput.value || config.repo, dom.ownerInput.value || config.owner);
+    const tip = full ? `Repository: ${full}` : 'GitHub Repository (owner/repo)';
     dom.repoInput.title = tip;
     dom.inputCombo.title = tip;
     const branchVal = dom.branchInput.value || config.branch;
     const baseTitle = full
-      ? `Gemini Edge HUD (${full}${branchVal ? ` @ ${branchVal}` : ""})`
-      : "Gemini Edge HUD";
-    const waiting =
-      dom.trigger.getAttribute?.("data-update-version")?.trim() || "";
-    dom.trigger.title = waiting
-      ? `${baseTitle} — ⬆ Update v${waiting} available`
-      : baseTitle;
+      ? `Gemini Edge HUD (${full}${branchVal ? ` @ ${branchVal}` : ''})`
+      : 'Gemini Edge HUD';
+    const waiting = dom.trigger.getAttribute?.('data-update-version')?.trim() || '';
+    dom.trigger.title = waiting ? `${baseTitle} — ⬆ Update v${waiting} available` : baseTitle;
   };
 
   dom.repoInput.onchange = () => {
     try {
-      const sanitized = sanitizeRepo(
-        sanitizeNoGithubPat(dom.repoInput.value.trim(), "repo"),
-      );
+      const sanitized = sanitizeRepo(sanitizeNoGithubPat(dom.repoInput.value.trim(), 'repo'));
       const previousRepo = config.repo;
       saveHudConfig({ repo: sanitized });
       config.repo = sanitized;
       dom.repoInput.value = sanitized;
       updateRepoTooltips();
-      if (sanitized !== previousRepo)
-        resetPatchOidState(`Repository changed to "${sanitized}".`);
+      if (sanitized !== previousRepo) resetPatchOidState(`Repository changed to "${sanitized}".`);
       recordCurrentHistory();
       onRepoConfigChanged?.();
     } catch (e: any) {
@@ -91,24 +66,20 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     }
   };
 
-  dom.repoInput.addEventListener("input", updateRepoTooltips);
-  dom.repoInput.addEventListener("mouseenter", updateRepoTooltips);
-  dom.inputCombo.addEventListener("mouseenter", updateRepoTooltips);
+  dom.repoInput.addEventListener('input', updateRepoTooltips);
+  dom.repoInput.addEventListener('mouseenter', updateRepoTooltips);
+  dom.inputCombo.addEventListener('mouseenter', updateRepoTooltips);
 
   dom.ownerInput.onchange = () => {
     try {
-      const sanitized = sanitizeNoGithubPat(
-        dom.ownerInput.value.trim(),
-        "owner",
-      );
+      const sanitized = sanitizeNoGithubPat(dom.ownerInput.value.trim(), 'owner');
       const prevFullRepo = formatFullRepoName(config.repo, config.owner);
       const nextFullRepo = formatFullRepoName(config.repo, sanitized);
       saveHudConfig({ owner: sanitized });
       config.owner = sanitized;
       dom.ownerInput.value = sanitized;
       updateRepoTooltips();
-      if (nextFullRepo !== prevFullRepo)
-        resetPatchOidState(`Repository changed to "${nextFullRepo}".`);
+      if (nextFullRepo !== prevFullRepo) resetPatchOidState(`Repository changed to "${nextFullRepo}".`);
       recordCurrentHistory();
       onRepoConfigChanged?.();
     } catch (e: any) {
@@ -118,21 +89,17 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     }
   };
 
-  dom.ownerInput.addEventListener("input", updateRepoTooltips);
+  dom.ownerInput.addEventListener('input', updateRepoTooltips);
 
   dom.branchInput.onchange = () => {
     try {
-      const sanitized = sanitizeNoGithubPat(
-        dom.branchInput.value.trim(),
-        "branch",
-      );
+      const sanitized = sanitizeNoGithubPat(dom.branchInput.value.trim(), 'branch');
       const previousBranch = config.branch;
       saveHudConfig({ branch: sanitized });
       config.branch = sanitized;
       dom.branchInput.value = sanitized;
       updateRepoTooltips();
-      if (sanitized !== previousBranch)
-        resetPatchOidState(`Branch changed to "${sanitized}".`);
+      if (sanitized !== previousBranch) resetPatchOidState(`Branch changed to "${sanitized}".`);
       recordCurrentHistory();
     } catch (e: any) {
       alert(e.message);
@@ -141,15 +108,12 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     }
   };
 
-  dom.branchInput.addEventListener?.("input", updateRepoTooltips);
+  dom.branchInput.addEventListener?.('input', updateRepoTooltips);
 
   dom.targetBranchInput.onchange = () => {
     try {
-      const sanitized = sanitizeNoGithubPat(
-        dom.targetBranchInput.value.trim(),
-        "targetBranch",
-      );
-      const previousTarget = config.targetBranch || "";
+      const sanitized = sanitizeNoGithubPat(dom.targetBranchInput.value.trim(), 'targetBranch');
+      const previousTarget = config.targetBranch || '';
       saveHudConfig({ targetBranch: sanitized });
       config.targetBranch = sanitized;
       dom.targetBranchInput.value = sanitized;
@@ -158,7 +122,7 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
       renderState();
     } catch (e: any) {
       alert(e.message);
-      dom.targetBranchInput.value = config.targetBranch || "";
+      dom.targetBranchInput.value = config.targetBranch || '';
     }
   };
 
@@ -166,7 +130,7 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     const onlyPaths = config.onlyIncludePaths !== false;
     const onlyFiles = config.onlyIncludeFiles === true;
     const liveFiles = normalizeIncludeFileList(
-      dom.includeFilesInput ? dom.includeFilesInput.value : config.includeFiles,
+      dom.includeFilesInput ? dom.includeFilesInput.value : config.includeFiles
     );
     const hasFiles = liveFiles.length > 0;
     const emptyFilesWarning = onlyFiles && !hasFiles;
@@ -174,39 +138,36 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     if (dom.onlyIncludePathsLabel) {
       dom.onlyIncludePathsLabel.title = onlyPaths
         ? onlyFiles
-          ? "Exclusive union: mix only Include Paths folders OR Additional Files (folders still intersect Only Last Commits)"
-          : "Exclusive folder filter: mix only files inside Include Paths (intersects Only Last Commits)"
+          ? 'Exclusive union: mix only Include Paths folders OR Additional Files (folders still intersect Only Last Commits)'
+          : 'Exclusive folder filter: mix only files inside Include Paths (intersects Only Last Commits)'
         : onlyFiles && hasFiles
           ? 'Additive folders bypassed while "Only these files" is active'
-          : "Additive folders: add positive Include Paths on top of repo / Only Last Commits (negative ! rules still exclude)";
+          : 'Additive folders: add positive Include Paths on top of repo / Only Last Commits (negative ! rules still exclude)';
     }
 
     if (dom.onlyIncludeFilesLabel) {
-      dom.onlyIncludeFilesLabel.classList?.toggle("warning", emptyFilesWarning);
+      dom.onlyIncludeFilesLabel.classList?.toggle('warning', emptyFilesWarning);
       dom.onlyIncludeFilesLabel.title = emptyFilesWarning
         ? '⚠️ Additional Files is empty — "Only these files" has no effect until you enter at least one exact file path'
         : onlyFiles
           ? onlyPaths
-            ? "Union mode: mix only Additional Files + Include Paths folders (bypasses .repomixignore for Additional Files; falls back to Additional Files only if Include Paths is empty)"
-            : "Files-only mode: mix strictly Additional Files (bypasses Include Paths, Only Last Commits, and .repomixignore)"
-          : "Additive files: force-include Additional Files alongside the rest of the mix (bypasses .repomixignore)";
+            ? 'Union mode: mix only Additional Files + Include Paths folders (bypasses .repomixignore for Additional Files; falls back to Additional Files only if Include Paths is empty)'
+            : 'Files-only mode: mix strictly Additional Files (bypasses Include Paths, Only Last Commits, and .repomixignore)'
+          : 'Additive files: force-include Additional Files alongside the rest of the mix (bypasses .repomixignore)';
     }
   };
 
   dom.includePathsInput.onchange = () => {
     try {
       const raw = dom.includePathsInput.value.trim();
-      const paths = raw
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const paths = raw.split(',').map((s) => s.trim()).filter(Boolean);
       const saved = saveHudConfig({ includePaths: paths });
       config.includePaths = saved.includePaths;
-      dom.includePathsInput.value = saved.includePaths.join(", ");
+      dom.includePathsInput.value = saved.includePaths.join(', ');
       syncScopeCheckTooltips();
     } catch (e: any) {
       alert(e.message);
-      dom.includePathsInput.value = (config.includePaths || []).join(", ");
+      dom.includePathsInput.value = (config.includePaths || []).join(', ');
     }
   };
 
@@ -223,15 +184,15 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
       const normalized = normalizeIncludeFileList(dom.includeFilesInput.value);
       const saved = saveHudConfig({ includeFiles: normalized });
       config.includeFiles = saved.includeFiles;
-      dom.includeFilesInput.value = saved.includeFiles.join(", ");
+      dom.includeFilesInput.value = saved.includeFiles.join(', ');
       syncScopeCheckTooltips();
     } catch (e: any) {
       alert(e.message);
-      dom.includeFilesInput.value = (config.includeFiles || []).join(", ");
+      dom.includeFilesInput.value = (config.includeFiles || []).join(', ');
       syncScopeCheckTooltips();
     }
   };
-  dom.includeFilesInput?.addEventListener?.("input", syncScopeCheckTooltips);
+  dom.includeFilesInput?.addEventListener?.('input', syncScopeCheckTooltips);
 
   if (dom.onlyIncludeFilesCheck) {
     dom.onlyIncludeFilesCheck.onchange = () => {
@@ -247,31 +208,20 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     const limits = getActivePlatformLimits();
     try {
       const val = parseInt(dom.maxChunkCharsInput.value, 10);
-      const safe = Math.max(
-        10_000,
-        Math.min(
-          limits.hardLimit,
-          Number.isFinite(val) ? val : limits.defaultChars,
-        ),
-      );
+      const safe = Math.max(10_000, Math.min(limits.hardLimit, Number.isFinite(val) ? val : limits.defaultChars));
       saveHudConfig({ maxChunkChars: safe });
       config.maxChunkChars = safe;
       dom.maxChunkCharsInput.value = String(safe);
     } catch (e: any) {
       alert(e.message);
-      dom.maxChunkCharsInput.value = String(
-        config.maxChunkChars || limits.defaultChars,
-      );
+      dom.maxChunkCharsInput.value = String(config.maxChunkChars || limits.defaultChars);
     }
   };
 
   dom.workerUrlInput.onchange = () => {
     try {
-      const sanitized = sanitizeNoGithubPat(
-        dom.workerUrlInput.value.trim(),
-        "workerUrl",
-      );
-      const normalized = sanitized.replace(/\/+$/, "");
+      const sanitized = sanitizeNoGithubPat(dom.workerUrlInput.value.trim(), 'workerUrl');
+      const normalized = sanitized.replace(/\/+$/, '');
       saveHudConfig({ workerUrl: normalized });
       config.workerUrl = normalized;
       dom.workerUrlInput.value = normalized;
@@ -283,10 +233,7 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
 
   dom.secretInput.onchange = () => {
     try {
-      const sanitized = sanitizeNoGithubPat(
-        dom.secretInput.value.trim(),
-        "workerSecret",
-      );
+      const sanitized = sanitizeNoGithubPat(dom.secretInput.value.trim(), 'workerSecret');
       saveHudConfig({ workerSecret: sanitized });
       config.workerSecret = sanitized;
     } catch (e: any) {
@@ -312,8 +259,7 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
       config.disableRepomixIgnoreCf = true;
     } else {
       config.disableRepomixIgnore = savedNormalIgnoreState.disableRepomixIgnore;
-      config.disableRepomixIgnoreCf =
-        savedNormalIgnoreState.disableRepomixIgnoreCf;
+      config.disableRepomixIgnoreCf = savedNormalIgnoreState.disableRepomixIgnoreCf;
     }
     dom.disableRepomixIgnoreCheck.checked = config.disableRepomixIgnore;
     dom.disableRepomixIgnoreCfCheck.checked = config.disableRepomixIgnoreCf;
@@ -328,17 +274,17 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     dom.lastCommitsCountInput.disabled = !config.onlyLastCommits;
     dom.includeDiffsCheck.disabled = disabled;
     dom.includeRelatedFilesCheck.disabled = disabled;
-    dom.includeDiffsLabel?.classList?.toggle("disabled", disabled);
-    dom.includeRelatedFilesLabel?.classList?.toggle("disabled", disabled);
+    dom.includeDiffsLabel?.classList?.toggle('disabled', disabled);
+    dom.includeRelatedFilesLabel?.classList?.toggle('disabled', disabled);
     if (dom.disableRepomixIgnoreLabel) {
       dom.disableRepomixIgnoreLabel.title = config.onlyLastCommits
-        ? "Auto-enabled in Only Last Commits mode: skips .repomixignore so changed files are not hidden (uncheck to re-apply)"
-        : "Disable .repomixignore rules when loading Repo Mix";
+        ? 'Auto-enabled in Only Last Commits mode: skips .repomixignore so changed files are not hidden (uncheck to re-apply)'
+        : 'Disable .repomixignore rules when loading Repo Mix';
     }
     if (dom.disableRepomixIgnoreCfLabel) {
       dom.disableRepomixIgnoreCfLabel.title = config.onlyLastCommits
-        ? "Auto-enabled in Only Last Commits mode: skips .repomixignore.cf so changed files are not hidden (uncheck to re-apply; generated bundles stay blocked)"
-        : "Disable .repomixignore.cf rules when loading Repo Mix";
+        ? 'Auto-enabled in Only Last Commits mode: skips .repomixignore.cf so changed files are not hidden (uncheck to re-apply; generated bundles stay blocked)'
+        : 'Disable .repomixignore.cf rules when loading Repo Mix';
     }
   };
 
@@ -395,10 +341,7 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
 
   if (config.onlyLastCommits) {
     applyIgnoreOverridesForOnlyMode(true);
-    savedNormalIgnoreState = {
-      disableRepomixIgnore: false,
-      disableRepomixIgnoreCf: false,
-    };
+    savedNormalIgnoreState = { disableRepomixIgnore: false, disableRepomixIgnoreCf: false };
   }
   syncOnlyLastCommitsUi();
 
@@ -413,8 +356,7 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
   dom.disableRepomixIgnoreCfCheck.onchange = () => {
     config.disableRepomixIgnoreCf = dom.disableRepomixIgnoreCfCheck.checked;
     if (!config.onlyLastCommits) {
-      savedNormalIgnoreState.disableRepomixIgnoreCf =
-        config.disableRepomixIgnoreCf;
+      savedNormalIgnoreState.disableRepomixIgnoreCf = config.disableRepomixIgnoreCf;
     }
     saveHudConfig({ disableRepomixIgnoreCf: config.disableRepomixIgnoreCf });
   };

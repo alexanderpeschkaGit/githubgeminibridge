@@ -1,7 +1,7 @@
-import { getStoredValue, setStoredValue } from "../services/storage";
+import { getStoredValue, setStoredValue } from '../services/storage';
 
 export const DRAG_THRESHOLD_PX = 5;
-export const HUD_TRIGGER_POS_KEY = "hud_trigger_pos";
+export const HUD_TRIGGER_POS_KEY = 'hud_trigger_pos';
 
 const DEFAULT_MARGIN_PX = 8;
 const FALLBACK_TRIGGER_SIZE = 36;
@@ -35,16 +35,10 @@ export function clampTriggerPosition(
   triggerH: number,
   viewportW: number,
   viewportH: number,
-  margin = DEFAULT_MARGIN_PX,
+  margin = DEFAULT_MARGIN_PX
 ): TriggerPosition {
-  const safeW =
-    Number.isFinite(triggerW) && triggerW > 0
-      ? triggerW
-      : FALLBACK_TRIGGER_SIZE;
-  const safeH =
-    Number.isFinite(triggerH) && triggerH > 0
-      ? triggerH
-      : FALLBACK_TRIGGER_SIZE;
+  const safeW = Number.isFinite(triggerW) && triggerW > 0 ? triggerW : FALLBACK_TRIGGER_SIZE;
+  const safeH = Number.isFinite(triggerH) && triggerH > 0 ? triggerH : FALLBACK_TRIGGER_SIZE;
   const safeVW = Number.isFinite(viewportW) && viewportW > 0 ? viewportW : 1280;
   const safeVH = Number.isFinite(viewportH) && viewportH > 0 ? viewportH : 800;
   const maxLeft = Math.max(margin, safeVW - safeW - margin);
@@ -64,14 +58,12 @@ export function computePanelPosition(
   panelH: number,
   viewportW: number,
   viewportH: number,
-  margin = DEFAULT_MARGIN_PX,
+  margin = DEFAULT_MARGIN_PX
 ): TriggerPosition {
   const safeVW = Number.isFinite(viewportW) && viewportW > 0 ? viewportW : 1280;
   const safeVH = Number.isFinite(viewportH) && viewportH > 0 ? viewportH : 800;
-  const safePanelW =
-    Number.isFinite(panelW) && panelW > 0 ? panelW : FALLBACK_PANEL_WIDTH;
-  const safePanelH =
-    Number.isFinite(panelH) && panelH > 0 ? panelH : FALLBACK_PANEL_HEIGHT;
+  const safePanelW = Number.isFinite(panelW) && panelW > 0 ? panelW : FALLBACK_PANEL_WIDTH;
+  const safePanelH = Number.isFinite(panelH) && panelH > 0 ? panelH : FALLBACK_PANEL_HEIGHT;
 
   const triggerCenterY = triggerRect.top + triggerRect.height / 2;
   const isUpperHalf = triggerCenterY <= safeVH / 2;
@@ -95,15 +87,15 @@ export function computePanelPosition(
 }
 
 export function loadTriggerPosition(): TriggerPosition | null {
-  const raw = getStoredValue(HUD_TRIGGER_POS_KEY, "");
+  const raw = getStoredValue(HUD_TRIGGER_POS_KEY, '');
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<TriggerPosition> | null;
     if (
       parsed &&
-      typeof parsed === "object" &&
-      typeof parsed.left === "number" &&
-      typeof parsed.top === "number" &&
+      typeof parsed === 'object' &&
+      typeof parsed.left === 'number' &&
+      typeof parsed.top === 'number' &&
       Number.isFinite(parsed.left) &&
       Number.isFinite(parsed.top)
     ) {
@@ -117,46 +109,37 @@ export function loadTriggerPosition(): TriggerPosition | null {
 
 export function saveTriggerPosition(pos: TriggerPosition | null): void {
   if (!pos) {
-    setStoredValue(HUD_TRIGGER_POS_KEY, "");
+    setStoredValue(HUD_TRIGGER_POS_KEY, '');
     return;
   }
   setStoredValue(
     HUD_TRIGGER_POS_KEY,
-    JSON.stringify({ left: Math.round(pos.left), top: Math.round(pos.top) }),
+    JSON.stringify({ left: Math.round(pos.left), top: Math.round(pos.top) })
   );
 }
 
-export function applyTriggerPosition(
-  trigger: HTMLElement,
-  pos: TriggerPosition | null,
-): void {
+export function applyTriggerPosition(trigger: HTMLElement, pos: TriggerPosition | null): void {
   if (!pos) {
-    trigger.style.left = "";
-    trigger.style.top = "";
-    trigger.style.right = "";
-    trigger.style.bottom = "";
+    trigger.style.left = '';
+    trigger.style.top = '';
+    trigger.style.right = '';
+    trigger.style.bottom = '';
     return;
   }
   trigger.style.left = `${pos.left}px`;
   trigger.style.top = `${pos.top}px`;
   // Clear CSS right/bottom anchors so dynamic left/top coordinates never conflict.
-  trigger.style.right = "auto";
-  trigger.style.bottom = "auto";
+  trigger.style.right = 'auto';
+  trigger.style.bottom = 'auto';
 }
 
 export function positionPanelRelativeToTrigger(
   trigger: HTMLElement,
   panel: HTMLElement,
-  margin = DEFAULT_MARGIN_PX,
+  margin = DEFAULT_MARGIN_PX
 ): void {
-  const viewportW =
-    typeof window !== "undefined" && window.innerWidth > 0
-      ? window.innerWidth
-      : 1280;
-  const viewportH =
-    typeof window !== "undefined" && window.innerHeight > 0
-      ? window.innerHeight
-      : 800;
+  const viewportW = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280;
+  const viewportH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800;
   const triggerRect = trigger.getBoundingClientRect();
   const panelRect = panel.getBoundingClientRect();
   const rawPanelW =
@@ -188,14 +171,14 @@ export function positionPanelRelativeToTrigger(
     panelH,
     viewportW,
     viewportH,
-    margin,
+    margin
   );
 
   panel.style.left = `${pos.left}px`;
   panel.style.top = `${pos.top}px`;
   // Clear CSS bottom/right from .hud-panel so dynamic coordinates remain conflict-free.
-  panel.style.right = "auto";
-  panel.style.bottom = "auto";
+  panel.style.right = 'auto';
+  panel.style.bottom = 'auto';
 }
 
 export function bindHudTriggerDrag({
@@ -206,14 +189,8 @@ export function bindHudTriggerDrag({
   onSyncPanel,
 }: BindHudTriggerDragOptions): () => void {
   const getViewport = () => ({
-    width:
-      typeof window !== "undefined" && window.innerWidth > 0
-        ? window.innerWidth
-        : 1280,
-    height:
-      typeof window !== "undefined" && window.innerHeight > 0
-        ? window.innerHeight
-        : 800,
+    width: typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 800,
   });
 
   const getTriggerSize = () => {
@@ -227,14 +204,7 @@ export function bindHudTriggerDrag({
   const applyClamped = (x: number, y: number): TriggerPosition => {
     const vp = getViewport();
     const size = getTriggerSize();
-    const clamped = clampTriggerPosition(
-      x,
-      y,
-      size.width,
-      size.height,
-      vp.width,
-      vp.height,
-    );
+    const clamped = clampTriggerPosition(x, y, size.width, size.height, vp.width, vp.height);
     applyTriggerPosition(trigger, clamped);
     return clamped;
   };
@@ -243,7 +213,7 @@ export function bindHudTriggerDrag({
     if (onTriggerReposition) {
       onTriggerReposition();
     } else {
-      setStoredValue("hud_panel_pos", "");
+      setStoredValue('hud_panel_pos', '');
     }
   };
 
@@ -251,7 +221,7 @@ export function bindHudTriggerDrag({
     applyTriggerPosition(trigger, null);
     saveTriggerPosition(null);
     clearCustomPanelPos();
-    if (panel.classList.contains("open")) {
+    if (panel.classList.contains('open')) {
       positionPanelRelativeToTrigger(trigger, panel);
     }
   };
@@ -283,7 +253,7 @@ export function bindHudTriggerDrag({
   };
 
   const onPointerDown = (e: PointerEvent) => {
-    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     const rect = trigger.getBoundingClientRect();
     activePointerId = e.pointerId;
     startX = e.clientX;
@@ -307,11 +277,11 @@ export function bindHudTriggerDrag({
     if (!hasDragged && Math.hypot(dx, dy) <= DRAG_THRESHOLD_PX) return;
     if (!hasDragged) {
       hasDragged = true;
-      trigger.classList.add("dragging");
+      trigger.classList.add('dragging');
       clearCustomPanelPos();
     }
     lastPos = applyClamped(originLeft + dx, originTop + dy);
-    if (panel.classList.contains("open")) {
+    if (panel.classList.contains('open')) {
       positionPanelRelativeToTrigger(trigger, panel);
     }
   };
@@ -324,20 +294,17 @@ export function bindHudTriggerDrag({
     } catch {
       // Ignore environments without pointer capture support.
     }
-    trigger.classList.remove("dragging");
+    trigger.classList.remove('dragging');
 
     if (hasDragged) {
       hasDragged = false;
       scheduleClickSuppression();
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
-      const finalPos =
-        isCancel && lastPos
-          ? lastPos
-          : applyClamped(originLeft + dx, originTop + dy);
+      const finalPos = isCancel && lastPos ? lastPos : applyClamped(originLeft + dx, originTop + dy);
       saveTriggerPosition(finalPos);
       clearCustomPanelPos();
-      if (panel.classList.contains("open")) {
+      if (panel.classList.contains('open')) {
         positionPanelRelativeToTrigger(trigger, panel);
       }
       return;
@@ -381,7 +348,7 @@ export function bindHudTriggerDrag({
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === "Enter" || e.key === " ") {
+    if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       onToggle();
     }
@@ -394,28 +361,28 @@ export function bindHudTriggerDrag({
       const rect = trigger.getBoundingClientRect();
       const pos = applyClamped(
         Number.isFinite(parsedLeft) ? parsedLeft : rect.left,
-        Number.isFinite(parsedTop) ? parsedTop : rect.top,
+        Number.isFinite(parsedTop) ? parsedTop : rect.top
       );
       saveTriggerPosition(pos);
     }
-    if (panel.classList.contains("open")) {
+    if (panel.classList.contains('open')) {
       if (onSyncPanel) {
         onSyncPanel();
-      } else if (!getStoredValue("hud_panel_pos", "")) {
+      } else if (!getStoredValue('hud_panel_pos', '')) {
         positionPanelRelativeToTrigger(trigger, panel);
       }
     }
   };
 
-  trigger.addEventListener("pointerdown", onPointerDown);
-  trigger.addEventListener("pointermove", onPointerMove);
-  trigger.addEventListener("pointerup", onPointerUp);
-  trigger.addEventListener("pointercancel", onPointerCancel);
-  trigger.addEventListener("click", onClick);
-  trigger.addEventListener("dblclick", onDblClick);
-  trigger.addEventListener("keydown", onKeyDown);
-  if (typeof window !== "undefined") {
-    window.addEventListener("resize", onResize);
+  trigger.addEventListener('pointerdown', onPointerDown);
+  trigger.addEventListener('pointermove', onPointerMove);
+  trigger.addEventListener('pointerup', onPointerUp);
+  trigger.addEventListener('pointercancel', onPointerCancel);
+  trigger.addEventListener('click', onClick);
+  trigger.addEventListener('dblclick', onDblClick);
+  trigger.addEventListener('keydown', onKeyDown);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', onResize);
   }
 
   return () => {
@@ -423,15 +390,15 @@ export function bindHudTriggerDrag({
       clearTimeout(suppressTimer);
       suppressTimer = null;
     }
-    trigger.removeEventListener("pointerdown", onPointerDown);
-    trigger.removeEventListener("pointermove", onPointerMove);
-    trigger.removeEventListener("pointerup", onPointerUp);
-    trigger.removeEventListener("pointercancel", onPointerCancel);
-    trigger.removeEventListener("click", onClick);
-    trigger.removeEventListener("dblclick", onDblClick);
-    trigger.removeEventListener("keydown", onKeyDown);
-    if (typeof window !== "undefined") {
-      window.removeEventListener("resize", onResize);
+    trigger.removeEventListener('pointerdown', onPointerDown);
+    trigger.removeEventListener('pointermove', onPointerMove);
+    trigger.removeEventListener('pointerup', onPointerUp);
+    trigger.removeEventListener('pointercancel', onPointerCancel);
+    trigger.removeEventListener('click', onClick);
+    trigger.removeEventListener('dblclick', onDblClick);
+    trigger.removeEventListener('keydown', onKeyDown);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('resize', onResize);
     }
   };
 }

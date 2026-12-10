@@ -1,21 +1,21 @@
-import type { WorkerEnv } from "./types";
+import type { WorkerEnv } from './types';
 
 // ==========================================
 // 1. EXECUTION MODE & HYBRID ROUTING
 // ==========================================
-export type ExecutionMode = "local" | "worker";
+export type ExecutionMode = 'local' | 'worker';
 
 export interface HybridTaskInput {
   prompt: string;
-  repo: string; // Format: "owner/repository"
-  branch: string; // e.g. "main"
-  targetPaths?: string[]; // Subpath filters or files to include
-  issueOrPrNumber?: number; // Optional issue/PR number for status commenting
+  repo: string;                 // Format: "owner/repository"
+  branch: string;               // e.g. "main"
+  targetPaths?: string[];       // Subpath filters or files to include
+  issueOrPrNumber?: number;     // Optional issue/PR number for status commenting
 }
 
 export interface HybridTaskResult {
   mode: ExecutionMode;
-  status: "SUCCESS" | "PREFLIGHT_FAILED" | "ERROR" | "LOCAL_HEAD_MISMATCH";
+  status: 'SUCCESS' | 'PREFLIGHT_FAILED' | 'ERROR' | 'LOCAL_HEAD_MISMATCH';
   commitSha?: string;
   errors?: any[];
   message?: string;

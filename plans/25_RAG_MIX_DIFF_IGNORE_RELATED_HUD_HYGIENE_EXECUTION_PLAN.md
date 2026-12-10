@@ -1,7 +1,6 @@
 # Plan 25 — `#exec-wave` Execution Roadmap: RAG-Mix Diff Headroom, Ignore-File Isolation, Related Tests, HUD Busy/OID & API Hygiene
 
 ## Execution Metadata
-
 - **Plan ID:** `plan-20261201105637-1sac`
 - **Artifact Path:** `.tmp/plans/plan-20261201105637-1sac.md` (tracked copy: `plans/25_RAG_MIX_DIFF_IGNORE_RELATED_HUD_HYGIENE_EXECUTION_PLAN.md`)
 - **Base SHA:** `46855cbf2e8f8fcf9d99beb8aa0e7c18be22f048`
@@ -45,7 +44,6 @@ flowchart TD
 ```
 
 ### Disjointness Verification Matrix
-
 - **Phase 1 (`Batch_1A` ∥ `Batch_1B` ∥ `Batch_1C`):**
   - `Batch_1A`: `mixerTarErrors.ts`, `mixDiff.ts`, `mixSerializer.ts`, `mixChunker.ts`, `mixer.ts`
   - `Batch_1B`: `hudRender.ts`, `hudMixAction.ts`
@@ -66,9 +64,7 @@ flowchart TD
 ### Phase 1 — Parallel Wave 1
 
 #### `Batch_1A` — Tarball-Error Extraction, Headroom-Aware Diff Budget & Honest `diffDropped` Stats
-
 `[Score: 5/10 | Tier: FLASH | Model: flash | Independent]`
-
 - **Preflight Findings:**
   - `packages/edge-worker/src/modules/mixer.ts` is `485` lines (only 14 lines below Probe 10's 500-line hard limit).
   - `diffPriorityTier` is already implemented in `mixDiff.ts:249–263` and tested in `test-only-last-commits-diff.mjs:260–266` (`package.json` = Tier 0). Do **not** alter `diffPriorityTier`.
@@ -86,9 +82,7 @@ flowchart TD
 - **Exit Condition:** `mixer.ts < 440` lines, `mixDiff.ts < 475` lines, `mixChunker.ts < 460` lines, `edge-worker` typecheck passes.
 
 #### `Batch_1B` — HUD Queue Button `isBusy` Locks & Explicit `HEAD OID` State Sync
-
 `[Score: 4/10 | Tier: FLASH | Model: flash | Independent]`
-
 - **Preflight Findings:**
   - `packages/userscript-hud/src/ui/hudRender.ts:219–260` sets `applyBtn.disabled = isBusy` only; `restoreBtn`, `checkBtn`, and `reviseBtn` stay clickable during `MIXING` / `PATCHING`.
   - `packages/userscript-hud/src/ui/hudMixAction.ts:48,106,114` updates `state.headOid` via `setSourceHeadOid`, then calls `updateState({...})` without passing `headOid: state.headOid`.
@@ -98,9 +92,7 @@ flowchart TD
 - **Exit Condition:** All 4 queue buttons disable on `MIXING`/`PATCHING`, `userscript-hud` typecheck passes, zero `.innerHTML`.
 
 #### `Batch_1C` — Narrow `@google/genai` SDK Fallback & Configurable Webhook `GEMINI_MODEL`
-
 `[Score: 4/10 | Tier: FLASH | Model: flash | Independent]`
-
 - **Preflight Findings:**
   - `x-goog-api-key` header migration is **already complete** in both `localRunner.ts:82–85` and `webhookHandler.ts:256–259`.
   - `localRunner.ts:65–80` wraps `import('@google/genai')` AND `ai.models.generateContent(...)` + JSON parsing in one silent `try/catch {}`, causing duplicate paid REST calls when the SDK throws at runtime.
@@ -119,9 +111,7 @@ flowchart TD
 ### Phase 2 — Serial Wave 2
 
 #### `Batch_2A` — `.repomixignore*` Parse-Only Isolation & 1-Pass Streaming Related-Test Discovery
-
 `[Score: 6/10 | Tier: FLASH | Model: flash | Depends on: Batch_1A]`
-
 - **Preflight Findings:**
   - `mixerTarFilters.ts:146,161` unconditionally exempts `.repomixignore` and `.repomixignore.cf` from `includePaths`/`onlyPaths`; `mixerTarScan.ts:289–291` emits them unconditionally.
   - `mixRelated.ts` (74 lines) runs before TAR scanning; conventional non-colocated test directories (`scripts/patches_and_tests/test-*.mjs`, `tests/`, `test/`, `__tests__/`) must be matched against TAR headers in 1 streaming pass with 0 extra GitHub API subrequests.
@@ -155,9 +145,7 @@ flowchart TD
 ### Phase 3 — Parallel Wave 3
 
 #### `Batch_3A` — Regression Test Coverage (4 Suites)
-
 `[Score: 5/10 | Tier: FLASH | Model: flash | Depends on: Phase 1, Phase 2]`
-
 - **Design:**
   1. `scripts/patches_and_tests/test-only-last-commits-diff.mjs`:
      - Headroom expansion in `computeEffectiveDiffBudget` / `buildScopedDiffXmlForMix` expands up to `min(2x, 40%)` when `filesTotalChars` is small and leaves tight/omitted cases unchanged.
@@ -175,9 +163,7 @@ flowchart TD
 - **Exit Condition:** All 4 suites pass individually and inside `run-regressions.mjs`.
 
 #### `Batch_3B` — Documentation, Architecture Rules & `AGENTS.md` Link Hygiene
-
 `[Score: 3/10 | Tier: FLASH (auto-upgraded from FLASH_LITE at 4 files) | Model: flash | Depends on: Phase 1, Phase 2]`
-
 - **Design:**
   1. `AGENTS.md`: replace every `file:///y:/projekte2026/website/gitTrans/githubgeminibridge/` URL with its clean repo-relative path (verify 0 `file:///y:` matches); include `mixerTarErrors.ts` in the Edge-Worker module index.
   2. `.agents/rules/edge-worker-architecture.md`: document `mixerTarErrors.ts`, headroom-aware diff budget & honest `diffDropped` stats, `.repomixignore*` parse-only isolation, `mixRelated.ts` 1-pass streaming conventional test matcher (`MAX_RELATED_TEST_FILES = 8`), `GEMINI_MODEL` env var, and narrow `@google/genai` fallback in `localRunner.ts`.
@@ -190,61 +176,56 @@ flowchart TD
 ## 2. File Inventory (Exact Anchor Snippets for Anti-Phantom Diff Audit)
 
 ### `Batch_1A` (5 files)
-
-1. **`packages/edge-worker/src/modules/mixerTarErrors.ts`** _(NEW, ~70 lines)_
+1. **`packages/edge-worker/src/modules/mixerTarErrors.ts`** *(NEW, ~70 lines)*
    - Instruction: Extract `describeTarballNotFound` and `describeTarballAuthFailure` from `mixer.ts:31–88` with their `github.ts` / `githubError.ts` imports.
-2. **`packages/edge-worker/src/modules/mixDiff.ts`** _(449 lines → ~470 lines)_
+2. **`packages/edge-worker/src/modules/mixDiff.ts`** *(449 lines → ~470 lines)*
    - Anchor L83–99: `export function computeEffectiveDiffBudget(params: {`
    - Anchor L373–448: `export interface ScopedDiffForMixParams {` / `export function buildScopedDiffXmlForMix(`
    - Instruction: Add optional `filesTotalChars?: number` for bounded headroom expansion (`<= min(2x, 40% remaining)`). Keep `diffPriorityTier` unchanged.
-3. **`packages/edge-worker/src/modules/mixSerializer.ts`** _(292 lines → ~296 lines)_
+3. **`packages/edge-worker/src/modules/mixSerializer.ts`** *(292 lines → ~296 lines)*
    - Anchor L117–122: `if (xml.length > params.hardLimit && diffText) { diffText = ''; xml = build(metadata, diffText); } return { xml, entries: params.fileEntries, metadata };`
    - Instruction: Return `diffDropped: Boolean(params.diffText) && !diffText`.
-4. **`packages/edge-worker/src/modules/mixChunker.ts`** _(445 lines → ~452 lines)_
+4. **`packages/edge-worker/src/modules/mixChunker.ts`** *(445 lines → ~452 lines)*
    - Anchor L96–108 (`export interface ChunkMixResult`) and L381–444 (`const fitted = fitPart(...)`, `return { ... }`).
    - Instruction: Propagate `diffDropped?: boolean` from Part 1's `fitted.diffDropped`.
-5. **`packages/edge-worker/src/modules/mixer.ts`** _(485 lines → ~435 lines)_
+5. **`packages/edge-worker/src/modules/mixer.ts`** *(485 lines → ~435 lines)*
    - Anchor L31–88 (`describeTarballNotFound`, `describeTarballAuthFailure`), L353–371 (`buildScopedDiffXmlForMix`), L426–432 (`diffFileCount: diffResult.fileCount`).
    - Instruction: Import tarball error helpers from `./mixerTarErrors`, pass `filesTotalChars`, and zero out diff stats with `diffTruncated: true` when `mixResult.diffDropped === true`.
 
 ### `Batch_1B` (2 files)
-
-6. **`packages/userscript-hud/src/ui/hudRender.ts`** _(268 lines → ~271 lines)_
+6. **`packages/userscript-hud/src/ui/hudRender.ts`** *(268 lines → ~271 lines)*
    - Anchor L219–260 (`restoreBtn`, `checkBtn`, `applyBtn`, `reviseBtn`).
    - Instruction: Add `restoreBtn.disabled = isBusy;`, `checkBtn.disabled = isBusy;`, and `reviseBtn.disabled = isBusy;`.
-7. **`packages/userscript-hud/src/ui/hudMixAction.ts`** _(246 lines → ~248 lines)_
+7. **`packages/userscript-hud/src/ui/hudMixAction.ts`** *(246 lines → ~248 lines)*
    - Anchor L106–119 (`updateState({ status: 'IDLE', continuationQueue: nextContinuation, ... })`).
    - Instruction: Pass `headOid: state.headOid` explicitly in both `updateState` calls.
 
 ### `Batch_1C` (3 files)
-
-8. **`packages/local-cli/src/localRunner.ts`** _(291 lines → ~302 lines)_
+8. **`packages/local-cli/src/localRunner.ts`** *(291 lines → ~302 lines)*
    - Anchor L51–81 (`export async function callGeminiForPatch(` and `try { const genaiMod = await import('@google/genai' as any)... } catch {}`).
    - Instruction: Isolate module loading via optional `loadGenAiModule`; let SDK runtime/parse errors throw without falling back to REST `fetch`.
-9. **`shared/hybridTypes.ts`** _(99 lines → ~100 lines)_
+9. **`shared/hybridTypes.ts`** *(99 lines → ~100 lines)*
    - Anchor L30–35 (`export interface HybridWorkerEnv extends WorkerEnv {`).
    - Instruction: Add `GEMINI_MODEL?: string;`.
-10. **`packages/edge-worker/src/modules/webhookHandler.ts`** _(417 lines → ~430 lines)_
+10. **`packages/edge-worker/src/modules/webhookHandler.ts`** *(417 lines → ~430 lines)*
     - Anchor L255–260 (`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent`).
     - Instruction: Read & validate `env.GEMINI_MODEL`, default `'gemini-2.0-flash'`, interpolate via `encodeURIComponent(model)`.
 
 ### `Batch_2A` (4 files)
-
-11. **`packages/edge-worker/src/modules/mixRelated.ts`** _(74 lines → ~195 lines)_
+11. **`packages/edge-worker/src/modules/mixRelated.ts`** *(74 lines → ~195 lines)*
     - Anchor L14 (`export function expandRelatedPaths(changedPaths: readonly string[]): string[]`).
     - Instruction: Export `MAX_RELATED_TEST_FILES = 8`, `MAX_RELATED_TEST_SCAN_CANDIDATES = 24`, and `createRelatedTestMatcher(changedPaths)`.
-12. **`packages/edge-worker/src/modules/mixerTarFilters.ts`** _(183 lines → ~230 lines)_
+12. **`packages/edge-worker/src/modules/mixerTarFilters.ts`** *(183 lines → ~230 lines)*
     - Anchor L10–24 (`TarScanOptions`, `TarScanResult`), L102–175 (`export function shouldSkipTarEntry(...)`).
     - Instruction: Export `isIgnoreConfigPath` & `matchesSelectionFilters`; add optional 7th `options` param to `shouldSkipTarEntry` for active-only ignore-config exemption and `matchRelatedTest` allow-pass.
-13. **`packages/edge-worker/src/modules/mixerTarScan.ts`** _(311 lines → ~360 lines)_
+13. **`packages/edge-worker/src/modules/mixerTarScan.ts`** *(311 lines → ~360 lines)*
     - Anchor L223–230 (`shouldSkipTarEntry(...)`), L261–292 (active ignore parsing & file emit), L303–310 (`return { ... }`).
     - Instruction: Enforce parse-only `.repomixignore*` suppression via `matchesSelectionFilters`; track, cap (`MAX_RELATED_TEST_SCAN_CANDIDATES`), deterministically prune to top `MAX_RELATED_TEST_FILES`, and return `matchedRelatedTestPaths`.
-14. **`packages/edge-worker/src/modules/mixer.ts`** _(~435 lines → ~448 lines)_
+14. **`packages/edge-worker/src/modules/mixer.ts`** *(~435 lines → ~448 lines)*
     - Anchor L23 (`import { expandRelatedPaths } from './mixRelated';`), L173–175 (`relatedSet = ...`), L226–231 (`scanTarGzipStream(...)`), L413–420 (`relatedFileCount`).
     - Instruction: Pass `matchRelatedTest` to `scanTarGzipStream` and merge `scan.matchedRelatedTestPaths` into `relatedSet`.
 
 ### `Batch_3A` (4 files)
-
 15. **`scripts/patches_and_tests/test-only-last-commits-diff.mjs`**
     - Instruction: Add headroom expansion, `diffDropped` honest stats, `.repomixignore*` parse-only isolation, and `mixRelated.ts` conventional test-directory matching tests.
 16. **`scripts/patches_and_tests/test-hud-canvas-and-review.mjs`**
@@ -255,7 +236,6 @@ flowchart TD
     - Instruction: Add `env.GEMINI_MODEL` override, default fallback, invalid-model guard, and `x-goog-api-key` header verification.
 
 ### `Batch_3B` (4 files)
-
 19. **`AGENTS.md`**
     - Anchor L6–19, L50–56, L63 (`file:///y:/projekte2026/website/gitTrans/githubgeminibridge/...`).
     - Instruction: Replace all `file:///y:` links with repo-relative paths; add `mixerTarErrors.ts` to the Edge-Worker module index.
@@ -267,7 +247,6 @@ flowchart TD
     - Instruction: Sync active version to `v1.0.4` (`46855cb`) and append Plan 25 completion entry.
 
 ### Phase 4 — Coordinator Only (Bundles & Test Log)
-
 23. **`packages/userscript-hud/dist/gemini-bridge.user.js`**, **`gemini-bridge.user.js`**, **`packages/edge-worker/dist/worker.mjs`**, **`packages/local-cli/dist/cli.mjs`**, **`plans/TEST_LOG.md`**
     - Instruction: Rebuilt in-place (`v1.0.4`, no `--bump`) and logged by the Coordinator in Phase 4.
 
@@ -275,15 +254,15 @@ flowchart TD
 
 ## 3. Risk & Complexity Matrix
 
-| Phase / Batch                                                                     | Blast Radius & Risk                         |   Score    |    Tier     |    Model    | Red-Team (`>= 8`) |
-| :-------------------------------------------------------------------------------- | :------------------------------------------ | :--------: | :---------: | :---------: | :---------------: |
-| **Phase 1 — `Batch_1A`** (Tarball errors extract, diff headroom, `diffDropped`)   | Medium — touches `mixer.ts`/`mixChunker.ts` |   `5/10`   |   `FLASH`   |   `flash`   |        No         |
-| **Phase 1 — `Batch_1B`** (HUD `isBusy` locks + `headOid` sync)                    | Low — localized 2-file UI polish            |   `4/10`   |   `FLASH`   |   `flash`   |        No         |
-| **Phase 1 — `Batch_1C`** (CLI narrow SDK catch + Webhook `GEMINI_MODEL`)          | Low — isolated API wrappers                 |   `4/10`   |   `FLASH`   |   `flash`   |        No         |
-| **Phase 2 — `Batch_2A`** (`.repomixignore*` parse-only + streaming related tests) | Medium — TAR header filter & stream pruning |   `6/10`   |   `FLASH`   |   `flash`   |        No         |
-| **Phase 3 — `Batch_3A`** (4 regression test suites)                               | Low — test-only additions                   |   `5/10`   |   `FLASH`   |   `flash`   |        No         |
-| **Phase 3 — `Batch_3B`** (`AGENTS.md` links, rules, `STATE.md`)                   | Low — documentation & link hygiene          |   `3/10`   |   `FLASH`   |   `flash`   |        No         |
-| **Combined**                                                                      | **Medium (safely micro-batched)**           | **`6/10`** | **`FLASH`** | **`flash`** |      **No**       |
+| Phase / Batch | Blast Radius & Risk | Score | Tier | Model | Red-Team (`>= 8`) |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **Phase 1 — `Batch_1A`** (Tarball errors extract, diff headroom, `diffDropped`) | Medium — touches `mixer.ts`/`mixChunker.ts` | `5/10` | `FLASH` | `flash` | No |
+| **Phase 1 — `Batch_1B`** (HUD `isBusy` locks + `headOid` sync) | Low — localized 2-file UI polish | `4/10` | `FLASH` | `flash` | No |
+| **Phase 1 — `Batch_1C`** (CLI narrow SDK catch + Webhook `GEMINI_MODEL`) | Low — isolated API wrappers | `4/10` | `FLASH` | `flash` | No |
+| **Phase 2 — `Batch_2A`** (`.repomixignore*` parse-only + streaming related tests) | Medium — TAR header filter & stream pruning | `6/10` | `FLASH` | `flash` | No |
+| **Phase 3 — `Batch_3A`** (4 regression test suites) | Low — test-only additions | `5/10` | `FLASH` | `flash` | No |
+| **Phase 3 — `Batch_3B`** (`AGENTS.md` links, rules, `STATE.md`) | Low — documentation & link hygiene | `3/10` | `FLASH` | `flash` | No |
+| **Combined** | **Medium (safely micro-batched)** | **`6/10`** | **`FLASH`** | **`flash`** | **No** |
 
 ---
 
@@ -306,15 +285,14 @@ flowchart TD
 ## 5. Phase 4 — Final Verification & Checkpoint Policy (Single-Action Protocol)
 
 Execute strictly sequentially in Coordinator terminal:
-
 1. `npm --prefix packages/edge-worker run typecheck`
 2. `npm --prefix packages/userscript-hud run typecheck`
 3. `npm --prefix packages/local-cli run typecheck`
-4. `node packages/userscript-hud/scripts/build-userscript.mjs` _(in-place `v1.0.4`, no `--bump` unless requested)_
+4. `node packages/userscript-hud/scripts/build-userscript.mjs` *(in-place `v1.0.4`, no `--bump` unless requested)*
 5. `node packages/edge-worker/scripts/build-worker.mjs`
 6. `node packages/local-cli/scripts/build-cli.mjs`
-7. `node scripts/patches_and_tests/run-regressions.mjs` _(expect `29/29 PASS`)_
-8. `node scripts/patches_and_tests/worker-smoke.mjs` _(expect `14/14 PASS`; Probe 10: 0 files `>= 500` lines + root/dist userscript SHA256 identical)_
+7. `node scripts/patches_and_tests/run-regressions.mjs` *(expect `29/29 PASS`)*
+8. `node scripts/patches_and_tests/worker-smoke.mjs` *(expect `14/14 PASS`; Probe 10: 0 files `>= 500` lines + root/dist userscript SHA256 identical)*
 9. `git diff --check`
 10. Verify 0 matches for `file:///y:` in `AGENTS.md` and 0 matches for `?key=` in `packages/edge-worker/src` and `packages/local-cli/src`.
 11. Append verification record to `plans/TEST_LOG.md`, run `node scripts/plan-registry.mjs complete plan-20261201105637-1sac` and `release plan-20261201105637-1sac`, and create final local Conventional Commit.

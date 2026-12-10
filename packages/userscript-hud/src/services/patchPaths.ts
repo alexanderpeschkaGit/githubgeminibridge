@@ -1,8 +1,5 @@
-import type { GeminiPatchPayload } from "../types";
-import {
-  findRepoPathIssue,
-  normalizeRepoPath,
-} from "../../../../shared/repoPaths";
+import type { GeminiPatchPayload } from '../types';
+import { findRepoPathIssue, normalizeRepoPath } from '../../../../shared/repoPaths';
 
 /** Asks for a missing path. Returning `null` cancels the apply. */
 export type PathPrompt = (index: number, total: number) => string | null;
@@ -21,15 +18,13 @@ export interface ResolvedPatchPaths {
  */
 export function resolvePatchPaths(
   payload: GeminiPatchPayload,
-  prompt: PathPrompt,
+  prompt: PathPrompt
 ): ResolvedPatchPaths {
   const patches = (payload.patches || []).map((patch) => ({
     ...patch,
     path: normalizeRepoPath(patch.path),
   }));
-  const missing = patches.filter(
-    (patch) => findRepoPathIssue(patch.path) !== null,
-  );
+  const missing = patches.filter((patch) => findRepoPathIssue(patch.path) !== null);
 
   for (let index = 0; index < missing.length; index++) {
     const answer = prompt(index + 1, missing.length);
@@ -37,8 +32,7 @@ export function resolvePatchPaths(
       return {
         payload,
         cancelled: true,
-        reason:
-          'Patch cancelled — no file path provided. Add a "// filepath: src/your-file.ts" hint to the code block and harvest it again.',
+        reason: 'Patch cancelled — no file path provided. Add a "// filepath: src/your-file.ts" hint to the code block and harvest it again.',
       };
     }
     const candidate = normalizeRepoPath(answer);

@@ -4,7 +4,7 @@
 
 function findFirstVisible(selectors: string[]): HTMLElement | null {
   for (const sel of selectors) {
-    if (typeof document.querySelectorAll === "function") {
+    if (typeof document.querySelectorAll === 'function') {
       const list = document.querySelectorAll<HTMLElement>(sel);
       for (let i = 0; i < list.length; i += 1) {
         const el = list[i];
@@ -25,31 +25,19 @@ function findFirstVisible(selectors: string[]): HTMLElement | null {
 function isEditablePasteTarget(el: Element | null): el is HTMLElement {
   if (!el) return false;
   if (el === document.body || el === document.documentElement) return false;
-  if (
-    typeof HTMLTextAreaElement !== "undefined" &&
-    el instanceof HTMLTextAreaElement
-  ) {
+  if (typeof HTMLTextAreaElement !== 'undefined' && el instanceof HTMLTextAreaElement) {
     return true;
   }
   const htmlEl = el as HTMLElement;
   if (htmlEl.isContentEditable) return true;
-  const ce =
-    typeof htmlEl.getAttribute === "function"
-      ? htmlEl.getAttribute("contenteditable")
-      : null;
-  if (ce !== null && ce !== "false") return true;
-  const role =
-    typeof htmlEl.getAttribute === "function"
-      ? htmlEl.getAttribute("role")
-      : null;
-  return role === "textbox";
+  const ce = typeof htmlEl.getAttribute === 'function' ? htmlEl.getAttribute('contenteditable') : null;
+  if (ce !== null && ce !== 'false') return true;
+  const role = typeof htmlEl.getAttribute === 'function' ? htmlEl.getAttribute('role') : null;
+  return role === 'textbox';
 }
 
-export function findPromptInputElement():
-  | HTMLElement
-  | HTMLTextAreaElement
-  | null {
-  if (typeof document === "undefined") return null;
+export function findPromptInputElement(): HTMLElement | HTMLTextAreaElement | null {
+  if (typeof document === 'undefined') return null;
 
   // 1. Gemini Web (gemini.google.com)
   const geminiSelectors = [
@@ -66,16 +54,16 @@ export function findPromptInputElement():
 
   // 2. Google AI Studio (aistudio.google.com — Playground, /apps Build start, /apps/<id>)
   const aiStudioSelectors = [
-    "ms-autosize-textarea textarea",
-    "textarea[msfilecopypaste]",
+    'ms-autosize-textarea textarea',
+    'textarea[msfilecopypaste]',
     'ms-autocomplete-textarea div[role="textbox"]',
-    "ms-autocomplete-textarea [contenteditable]",
+    'ms-autocomplete-textarea [contenteditable]',
     'div.prompt-textarea[role="textbox"]',
     'div[contenteditable="plaintext-only"][role="textbox"]',
     'textarea[aria-label*="prompt" i]',
     'textarea[placeholder*="prompt" i]',
-    "textarea.prompt-textarea",
-    "textarea",
+    'textarea.prompt-textarea',
+    'textarea',
   ];
 
   const aiStudioEl = findFirstVisible(aiStudioSelectors);
@@ -85,7 +73,7 @@ export function findPromptInputElement():
 
   // 3. Fallback
   return document.querySelector<HTMLElement>(
-    'textarea, div[contenteditable="true"], div[contenteditable="plaintext-only"], ms-autocomplete-textarea [role="textbox"]',
+    'textarea, div[contenteditable="true"], div[contenteditable="plaintext-only"], ms-autocomplete-textarea [role="textbox"]'
   );
 }
 
@@ -112,7 +100,7 @@ function yieldToMainThread(fallbackDelayMs = 50): Promise<void> {
         clearTimeout(timerId);
         timerId = undefined;
       }
-      if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+      if (rafId !== undefined && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(rafId);
         rafId = undefined;
       }
@@ -120,8 +108,8 @@ function yieldToMainThread(fallbackDelayMs = 50): Promise<void> {
     };
 
     const canUseRaf =
-      typeof requestAnimationFrame === "function" &&
-      (typeof document === "undefined" || document.hidden !== true);
+      typeof requestAnimationFrame === 'function' &&
+      (typeof document === 'undefined' || document.hidden !== true);
 
     timerId = setTimeout(finish, canUseRaf ? fallbackDelayMs : 0);
 
@@ -139,12 +127,8 @@ function yieldToMainThread(fallbackDelayMs = 50): Promise<void> {
 /**
  * Injects multiple repo-mix parts as a virtual file paste into the chat prompt area.
  */
-export async function injectRepoMixParts(
-  parts: MixFileItem[],
-  batchSize = DEFAULT_PASTE_BATCH_SIZE,
-): Promise<boolean> {
-  if (typeof window === "undefined" || typeof document === "undefined")
-    return false;
+export async function injectRepoMixParts(parts: MixFileItem[], batchSize = DEFAULT_PASTE_BATCH_SIZE): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
   if (!parts || parts.length === 0) return false;
 
   const safeBatchSize =
@@ -155,10 +139,7 @@ export async function injectRepoMixParts(
   const resolvePasteTarget = (): EventTarget | null => {
     const promptEl = findPromptInputElement();
     if (promptEl) return promptEl;
-    const active =
-      typeof document.activeElement !== "undefined"
-        ? document.activeElement
-        : null;
+    const active = typeof document.activeElement !== 'undefined' ? document.activeElement : null;
     return isEditablePasteTarget(active) ? active : null;
   };
 
@@ -168,23 +149,18 @@ export async function injectRepoMixParts(
   try {
     for (let i = 0; i < parts.length; i += safeBatchSize) {
       const maybeNode = target as { isConnected?: unknown };
-      if (
-        typeof maybeNode.isConnected === "boolean" &&
-        !maybeNode.isConnected
-      ) {
+      if (typeof maybeNode.isConnected === 'boolean' && !maybeNode.isConnected) {
         target = resolvePasteTarget() || target;
       }
 
       const batch = parts.slice(i, i + safeBatchSize);
       const dataTransfer = new DataTransfer();
       for (const part of batch) {
-        const file = new File([part.xmlContent], part.fileName, {
-          type: "text/plain",
-        });
+        const file = new File([part.xmlContent], part.fileName, { type: 'text/plain' });
         dataTransfer.items.add(file);
       }
 
-      const pasteEvent = new ClipboardEvent("paste", {
+      const pasteEvent = new ClipboardEvent('paste', {
         clipboardData: dataTransfer,
         bubbles: true,
         cancelable: true,
@@ -198,10 +174,7 @@ export async function injectRepoMixParts(
     }
     return true;
   } catch (err) {
-    console.error(
-      "[Gemini Bridge Injector] Failed to inject repo mix parts:",
-      err,
-    );
+    console.error('[Gemini Bridge Injector] Failed to inject repo mix parts:', err);
     return false;
   }
 }
@@ -209,10 +182,7 @@ export async function injectRepoMixParts(
 /**
  * Injects repo-mix.txt as a virtual file paste into the chat prompt area.
  */
-export async function injectRepoMixFile(
-  xmlContent: string,
-  fileName = "repo-mix.txt",
-): Promise<boolean> {
+export async function injectRepoMixFile(xmlContent: string, fileName = 'repo-mix.txt'): Promise<boolean> {
   return injectRepoMixParts([{ fileName, xmlContent }]);
 }
 
@@ -227,7 +197,7 @@ export interface InjectPromptOptions {
 export function replaceOrAppendPromptText(
   existingText: string,
   promptText: string,
-  replacePrefix?: string,
+  replacePrefix?: string
 ): { nextText: string; replaced: boolean } {
   if (replacePrefix && existingText.includes(replacePrefix)) {
     const markerIndex = existingText.indexOf(replacePrefix);
@@ -237,8 +207,7 @@ export function replaceOrAppendPromptText(
       replaced: true,
     };
   }
-  const needsLeadingNewline =
-    existingText.length > 0 && !/\r?\n$/.test(existingText);
+  const needsLeadingNewline = existingText.length > 0 && !/\r?\n$/.test(existingText);
   return {
     nextText: needsLeadingNewline ? `\n\n${promptText}` : promptText,
     replaced: false,
@@ -252,43 +221,39 @@ export function replaceOrAppendPromptText(
 export function injectPromptText(
   promptText: string,
   autoSubmit = false,
-  options?: InjectPromptOptions,
+  options?: InjectPromptOptions
 ): boolean {
-  if (typeof document === "undefined") return false;
+  if (typeof document === 'undefined') return false;
 
   const inputEl = findPromptInputElement();
   if (!inputEl) {
-    console.warn("[Gemini Bridge Injector] Prompt input element not found");
+    console.warn('[Gemini Bridge Injector] Prompt input element not found');
     return false;
   }
 
   inputEl.focus();
 
   const isTextArea =
-    (typeof HTMLTextAreaElement !== "undefined" &&
-      inputEl instanceof HTMLTextAreaElement) ||
-    "value" in inputEl;
+    (typeof HTMLTextAreaElement !== 'undefined' && inputEl instanceof HTMLTextAreaElement) ||
+    'value' in inputEl;
   const existingText = isTextArea
     ? (inputEl as HTMLTextAreaElement).value
-    : inputEl.textContent || "";
+    : inputEl.textContent || '';
 
   const { nextText, replaced } = replaceOrAppendPromptText(
     existingText,
     promptText,
-    options?.replacePrefix,
+    options?.replacePrefix
   );
-  const cleanPromptText = nextText.replace(/\u200B/g, "");
+  const cleanPromptText = nextText.replace(/\u200B/g, '');
 
   if (replaced) {
     if (isTextArea) {
       const textarea = inputEl as HTMLTextAreaElement;
       textarea.value = cleanPromptText;
-      if (typeof textarea.setSelectionRange === "function") {
+      if (typeof textarea.setSelectionRange === 'function') {
         try {
-          textarea.setSelectionRange(
-            cleanPromptText.length,
-            cleanPromptText.length,
-          );
+          textarea.setSelectionRange(cleanPromptText.length, cleanPromptText.length);
         } catch {
           // Ignore selection errors in minimal DOM shims
         }
@@ -296,19 +261,15 @@ export function injectPromptText(
         textarea.selectionStart = cleanPromptText.length;
         textarea.selectionEnd = cleanPromptText.length;
       }
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-      textarea.dispatchEvent(new Event("change", { bubbles: true }));
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      textarea.dispatchEvent(new Event('change', { bubbles: true }));
     } else {
       let replacedViaExec = false;
       try {
-        if (typeof document.execCommand === "function") {
-          const selected = document.execCommand("selectAll", false);
+        if (typeof document.execCommand === 'function') {
+          const selected = document.execCommand('selectAll', false);
           if (selected) {
-            replacedViaExec = document.execCommand(
-              "insertText",
-              false,
-              cleanPromptText,
-            );
+            replacedViaExec = document.execCommand('insertText', false, cleanPromptText);
           }
         }
       } catch {
@@ -317,20 +278,20 @@ export function injectPromptText(
       if (!replacedViaExec) {
         inputEl.textContent = cleanPromptText;
         const inputEvent =
-          typeof InputEvent !== "undefined"
-            ? new InputEvent("input", {
+          typeof InputEvent !== 'undefined'
+            ? new InputEvent('input', {
                 bubbles: true,
-                inputType: "insertReplacementText",
+                inputType: 'insertReplacementText',
                 data: cleanPromptText,
               })
-            : new Event("input", { bubbles: true });
+            : new Event('input', { bubbles: true });
         inputEl.dispatchEvent(inputEvent);
       }
     }
   } else {
     let inserted = false;
     try {
-      inserted = document.execCommand("insertText", false, cleanPromptText);
+      inserted = document.execCommand('insertText', false, cleanPromptText);
     } catch (e) {
       inserted = false;
     }
@@ -340,20 +301,13 @@ export function injectPromptText(
         const textarea = inputEl as HTMLTextAreaElement;
         const start = textarea.selectionStart ?? textarea.value.length;
         const end = textarea.selectionEnd ?? textarea.value.length;
-        textarea.value =
-          textarea.value.slice(0, start) +
-          cleanPromptText +
-          textarea.value.slice(end);
-        textarea.dispatchEvent(new Event("input", { bubbles: true }));
-        textarea.dispatchEvent(new Event("change", { bubbles: true }));
+        textarea.value = textarea.value.slice(0, start) + cleanPromptText + textarea.value.slice(end);
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        textarea.dispatchEvent(new Event('change', { bubbles: true }));
       } else {
-        inputEl.textContent = (inputEl.textContent || "") + cleanPromptText;
+        inputEl.textContent = (inputEl.textContent || '') + cleanPromptText;
         inputEl.dispatchEvent(
-          new InputEvent("input", {
-            bubbles: true,
-            inputType: "insertText",
-            data: cleanPromptText,
-          }),
+          new InputEvent('input', { bubbles: true, inputType: 'insertText', data: cleanPromptText })
         );
       }
     }
@@ -362,11 +316,11 @@ export function injectPromptText(
   if (autoSubmit) {
     setTimeout(() => {
       const sendButtonSelectors = [
-        "button.send-button",
+        'button.send-button',
         'button[aria-label*="Send" i]',
         'button[aria-label*="Senden" i]',
-        "ms-run-button button",
-        "button.run-button",
+        'ms-run-button button',
+        'button.run-button',
         'button[aria-label="Run" i]',
       ];
 

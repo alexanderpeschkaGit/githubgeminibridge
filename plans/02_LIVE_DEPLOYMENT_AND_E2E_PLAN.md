@@ -3,7 +3,6 @@
 > **Status:** Als ausführungsfertiger Plan gespeichert (`PLAN_DONE`). Wird nach erfolgreichem Abschluss des 3-Punkte-Reviews ([plans/01_PROJECT_REVIEW_AND_HANDOFF.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/plans/01_PROJECT_REVIEW_AND_HANDOFF.md)) und expliziter User-Freigabe für den Hard-Stop-Befehl `npx wrangler deploy` ausgeführt.
 
 ## Execution Metadata
-
 - **Recommended Execution Model:** FLASH (`Model: 'flash'` für die deterministischen Build-/Deploy-/Smoke-Einzelbefehle mit `Complexity: 4/10 < 6`, gesteuert durch den Master-Orchestrator auf **Argon Medium**).
 - **Complexity Assessment:** Isolierte Deployment- und Live-Endpunkt-Verifikationsschritte (`GET /health`, `POST /api/mix`, `POST /api/patch` Preflight/Idempotenz-Dry-Run) auf dem bereits vollständig getesteten Stand (`10/10 PASS`).
 
@@ -34,20 +33,20 @@
 
 ### 2. Datei-Inventar
 
-- [packages/edge-worker/wrangler.jsonc](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/edge-worker/wrangler.jsonc) & [packages/edge-worker/src/index.ts](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/edge-worker/src/index.ts) _(Bereits fertiggestellt – Deployment-Quelle)_
-- [gemini-bridge.user.js](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/gemini-bridge.user.js) _(Bereits fertiggestellt & synchronisiert – Userscript-Release)_
-- [scripts/patches_and_tests/worker-smoke.mjs](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/scripts/patches_and_tests/worker-smoke.mjs) _(Optional erweiterbar um Live-`/api/mix` & `/api/patch`-Dry-Run-Probe nach Deployment)_
-- [plans/TEST_LOG.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/plans/TEST_LOG.md), [plans/EXECUTION_LOG.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/plans/EXECUTION_LOG.md), [plans/STATE.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/plans/STATE.md) _(Live-Verifikations-Logging)_
+- [packages/edge-worker/wrangler.jsonc](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/edge-worker/wrangler.jsonc) & [packages/edge-worker/src/index.ts](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/packages/edge-worker/src/index.ts) *(Bereits fertiggestellt – Deployment-Quelle)*
+- [gemini-bridge.user.js](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/gemini-bridge.user.js) *(Bereits fertiggestellt & synchronisiert – Userscript-Release)*
+- [scripts/patches_and_tests/worker-smoke.mjs](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/scripts/patches_and_tests/worker-smoke.mjs) *(Optional erweiterbar um Live-`/api/mix` & `/api/patch`-Dry-Run-Probe nach Deployment)*
+- [plans/TEST_LOG.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/plans/TEST_LOG.md), [plans/EXECUTION_LOG.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/plans/EXECUTION_LOG.md), [plans/STATE.md](file:///y:/projekte2026/website/gitTrans/githubgeminibridge/plans/STATE.md) *(Live-Verifikations-Logging)*
 
 ---
 
 ### 3. Risiko- & Komplexitäts-Check
 
-| Teilschritt                                   | Komplexität (`1–10`) | Risiko & Absicherung                                                                                                                                                  | Ausführungs-Modell                              |
-| :-------------------------------------------- | :------------------: | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------- |
-| **1. Pre-Deploy Smoke & Wrangler Deploy**     |     **`3 / 10`**     | Bestehende Cloudflare-Secrets bleiben durch identischen Worker-Namen `gemini-git-bridge` erhalten; Rollback jederzeit über `_v1_backup/cf-gemini-git-bridge` möglich. | **Flash (`Model: 'flash'`)** nach User-Freigabe |
-| **2. Live `/api/mix` & `/api/patch` Dry-Run** |     **`4 / 10`**     | Rein lesender `/api/mix`-Test (`persistToGitHub: false`) und absichtlicher `PREFLIGHT_FAILED`-Dry-Run erzeugen **keine** Commits auf GitHub.                          | **Flash (`Model: 'flash'`)**                    |
-| **Gesamtausführung Deployment-Plan**          |     **`4 / 10`**     | Unterhalb `Complexity < 6` -> vollständig über `/flash` Single-Action Protocol ausführbar.                                                                            | **Flash (`Model: 'flash'`)**                    |
+| Teilschritt | Komplexität (`1–10`) | Risiko & Absicherung | Ausführungs-Modell |
+| :--- | :---: | :--- | :--- |
+| **1. Pre-Deploy Smoke & Wrangler Deploy** | **`3 / 10`** | Bestehende Cloudflare-Secrets bleiben durch identischen Worker-Namen `gemini-git-bridge` erhalten; Rollback jederzeit über `_v1_backup/cf-gemini-git-bridge` möglich. | **Flash (`Model: 'flash'`)** nach User-Freigabe |
+| **2. Live `/api/mix` & `/api/patch` Dry-Run** | **`4 / 10`** | Rein lesender `/api/mix`-Test (`persistToGitHub: false`) und absichtlicher `PREFLIGHT_FAILED`-Dry-Run erzeugen **keine** Commits auf GitHub. | **Flash (`Model: 'flash'`)** |
+| **Gesamtausführung Deployment-Plan** | **`4 / 10`** | Unterhalb `Complexity < 6` -> vollständig über `/flash` Single-Action Protocol ausführbar. | **Flash (`Model: 'flash'`)** |
 
 ---
 

@@ -11,10 +11,10 @@
  * allows multi-step undo/redo to work identically across clean ref-pointer moves
  * AND protected-branch forward revert commits.
  */
-import type { HudConfig } from "../types";
-import { formatFullRepoName, getStoredValue, setStoredValue } from "./storage";
+import type { HudConfig } from '../types';
+import { formatFullRepoName, getStoredValue, setStoredValue } from './storage';
 
-export const APPLY_HISTORY_STORAGE_KEY = "apply_history_v1";
+export const APPLY_HISTORY_STORAGE_KEY = 'apply_history_v1';
 export const MAX_HISTORY_DEPTH_PER_SCOPE = 10;
 export const MAX_HISTORY_SCOPES = 15;
 
@@ -48,15 +48,12 @@ export interface ApplyHistorySummary {
 }
 
 export function normalizeHistoryBranchName(branch: string | undefined): string {
-  return (branch || "")
-    .trim()
-    .replace(/^refs\/heads\//, "")
-    .trim();
+  return (branch || '').trim().replace(/^refs\/heads\//, '').trim();
 }
 
 export function resolveEffectiveTargetBranch(
-  config: Pick<HudConfig, "branch" | "targetBranch">,
-  explicitBranch?: string,
+  config: Pick<HudConfig, 'branch' | 'targetBranch'>,
+  explicitBranch?: string
 ): string {
   const explicit = normalizeHistoryBranchName(explicitBranch);
   if (explicit) return explicit;
@@ -65,54 +62,41 @@ export function resolveEffectiveTargetBranch(
   return normalizeHistoryBranchName(config.branch);
 }
 
-export function buildHistoryScopeKey(
-  repo: string,
-  branch: string,
-  owner?: string,
-): string {
+export function buildHistoryScopeKey(repo: string, branch: string, owner?: string): string {
   const fullRepo = formatFullRepoName(repo, owner).trim().toLowerCase();
   const cleanBranch = normalizeHistoryBranchName(branch).toLowerCase();
-  if (!fullRepo || !cleanBranch) return "";
+  if (!fullRepo || !cleanBranch) return '';
   return `${fullRepo}#${cleanBranch}`;
 }
 
 export function buildConfigHistoryScopeKey(
-  config: Pick<HudConfig, "repo" | "owner" | "branch" | "targetBranch">,
-  explicitBranch?: string,
+  config: Pick<HudConfig, 'repo' | 'owner' | 'branch' | 'targetBranch'>,
+  explicitBranch?: string
 ): string {
   const effectiveBranch = resolveEffectiveTargetBranch(config, explicitBranch);
   return buildHistoryScopeKey(config.repo, effectiveBranch, config.owner);
 }
 
 function isValidOid(value: unknown): value is string {
-  return typeof value === "string" && OID_REGEX.test(value.trim());
+  return typeof value === 'string' && OID_REGEX.test(value.trim());
 }
 
 function sanitizeEntry(raw: unknown): ApplyHistoryEntry | null {
-  if (!raw || typeof raw !== "object") return null;
+  if (!raw || typeof raw !== 'object') return null;
   const candidate = raw as Record<string, unknown>;
-  if (!isValidOid(candidate.beforeOid) || !isValidOid(candidate.afterOid))
-    return null;
+  if (!isValidOid(candidate.beforeOid) || !isValidOid(candidate.afterOid)) return null;
   const beforeOid = candidate.beforeOid.trim().toLowerCase();
   const afterOid = candidate.afterOid.trim().toLowerCase();
   if (beforeOid === afterOid) return null;
-  const id =
-    typeof candidate.id === "string" && candidate.id.trim()
-      ? candidate.id.trim()
-      : `${beforeOid.slice(0, 7)}-${afterOid.slice(0, 7)}`;
-  const commitMessage =
-    typeof candidate.commitMessage === "string"
-      ? candidate.commitMessage.trim()
-      : "";
-  const timestamp =
-    typeof candidate.timestamp === "number" &&
-    Number.isFinite(candidate.timestamp)
-      ? candidate.timestamp
-      : 0;
+  const id = typeof candidate.id === 'string' && candidate.id.trim()
+    ? candidate.id.trim()
+    : `${beforeOid.slice(0, 7)}-${afterOid.slice(0, 7)}`;
+  const commitMessage = typeof candidate.commitMessage === 'string' ? candidate.commitMessage.trim() : '';
+  const timestamp = typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
+    ? candidate.timestamp
+    : 0;
   const filesChanged =
-    typeof candidate.filesChanged === "number" &&
-    Number.isFinite(candidate.filesChanged) &&
-    candidate.filesChanged >= 0
+    typeof candidate.filesChanged === 'number' && Number.isFinite(candidate.filesChanged) && candidate.filesChanged >= 0
       ? Math.floor(candidate.filesChanged)
       : undefined;
   return {
@@ -126,11 +110,9 @@ function sanitizeEntry(raw: unknown): ApplyHistoryEntry | null {
 }
 
 function sanitizeScope(raw: unknown): ScopedApplyHistory | null {
-  if (!raw || typeof raw !== "object") return null;
+  if (!raw || typeof raw !== 'object') return null;
   const candidate = raw as Record<string, unknown>;
-  const headOid = isValidOid(candidate.headOid)
-    ? candidate.headOid.trim().toLowerCase()
-    : "";
+  const headOid = isValidOid(candidate.headOid) ? candidate.headOid.trim().toLowerCase() : '';
   const undoStack = Array.isArray(candidate.undoStack)
     ? candidate.undoStack
         .map(sanitizeEntry)
@@ -146,25 +128,20 @@ function sanitizeScope(raw: unknown): ScopedApplyHistory | null {
   if (!headOid || (undoStack.length === 0 && redoStack.length === 0)) {
     return null;
   }
-  const updatedAt =
-    typeof candidate.updatedAt === "number" &&
-    Number.isFinite(candidate.updatedAt)
-      ? candidate.updatedAt
-      : 0;
+  const updatedAt = typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt)
+    ? candidate.updatedAt
+    : 0;
   return { headOid, undoStack, redoStack, updatedAt };
 }
 
 function loadHistoryMap(): ApplyHistoryMap {
   try {
-    const raw = getStoredValue(APPLY_HISTORY_STORAGE_KEY, "");
+    const raw = getStoredValue(APPLY_HISTORY_STORAGE_KEY, '');
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-      return {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     const result: ApplyHistoryMap = {};
-    for (const [key, value] of Object.entries(
-      parsed as Record<string, unknown>,
-    )) {
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
       const cleanKey = key.trim().toLowerCase();
       if (!cleanKey) continue;
       const sanitized = sanitizeScope(value);
@@ -180,9 +157,7 @@ function loadHistoryMap(): ApplyHistoryMap {
 
 function saveHistoryMap(map: ApplyHistoryMap): void {
   const entries = Object.entries(map)
-    .filter(
-      ([, scope]) => scope.undoStack.length > 0 || scope.redoStack.length > 0,
-    )
+    .filter(([, scope]) => scope.undoStack.length > 0 || scope.redoStack.length > 0)
     .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
     .slice(0, MAX_HISTORY_SCOPES);
 
@@ -199,32 +174,26 @@ function saveHistoryMap(map: ApplyHistoryMap): void {
 }
 
 function emptyScope(): ScopedApplyHistory {
-  return { headOid: "", undoStack: [], redoStack: [], updatedAt: 0 };
+  return { headOid: '', undoStack: [], redoStack: [], updatedAt: 0 };
 }
 
 export function loadScopedApplyHistory(scopeKey: string): ScopedApplyHistory {
-  const normalized = (scopeKey || "").trim().toLowerCase();
+  const normalized = (scopeKey || '').trim().toLowerCase();
   if (!normalized) return emptyScope();
   const map = loadHistoryMap();
   return map[normalized] || emptyScope();
 }
 
 export function getApplyHistorySummary(scopeKey: string): ApplyHistorySummary {
-  const normalized = (scopeKey || "").trim().toLowerCase();
+  const normalized = (scopeKey || '').trim().toLowerCase();
   const scope = loadScopedApplyHistory(normalized);
   return {
     scopeKey: normalized,
     headOid: scope.headOid,
     undoCount: scope.undoStack.length,
     redoCount: scope.redoStack.length,
-    nextUndo:
-      scope.undoStack.length > 0
-        ? scope.undoStack[scope.undoStack.length - 1]
-        : null,
-    nextRedo:
-      scope.redoStack.length > 0
-        ? scope.redoStack[scope.redoStack.length - 1]
-        : null,
+    nextUndo: scope.undoStack.length > 0 ? scope.undoStack[scope.undoStack.length - 1] : null,
+    nextRedo: scope.redoStack.length > 0 ? scope.redoStack[scope.redoStack.length - 1] : null,
   };
 }
 
@@ -236,14 +205,10 @@ export function recordAppliedCommit(
     commitMessage: string;
     filesChanged?: number;
     nowMs?: number;
-  },
+  }
 ): ScopedApplyHistory | null {
-  const normalized = (scopeKey || "").trim().toLowerCase();
-  if (
-    !normalized ||
-    !isValidOid(input.beforeOid) ||
-    !isValidOid(input.afterOid)
-  ) {
+  const normalized = (scopeKey || '').trim().toLowerCase();
+  if (!normalized || !isValidOid(input.beforeOid) || !isValidOid(input.afterOid)) {
     return null;
   }
   const beforeOid = input.beforeOid.trim().toLowerCase();
@@ -257,19 +222,14 @@ export function recordAppliedCommit(
     id: `${now.toString(36)}-${afterOid.slice(0, 7)}`,
     beforeOid,
     afterOid,
-    commitMessage:
-      (input.commitMessage || "").trim() || `Commit ${afterOid.slice(0, 7)}`,
-    ...(input.filesChanged !== undefined
-      ? { filesChanged: input.filesChanged }
-      : {}),
+    commitMessage: (input.commitMessage || '').trim() || `Commit ${afterOid.slice(0, 7)}`,
+    ...(input.filesChanged !== undefined ? { filesChanged: input.filesChanged } : {}),
     timestamp: now,
   };
 
   const nextScope: ScopedApplyHistory = {
     headOid: afterOid,
-    undoStack: [...existing.undoStack, entry].slice(
-      -MAX_HISTORY_DEPTH_PER_SCOPE,
-    ),
+    undoStack: [...existing.undoStack, entry].slice(-MAX_HISTORY_DEPTH_PER_SCOPE),
     redoStack: [],
     updatedAt: now,
   };
@@ -283,9 +243,9 @@ export function commitUndoTransition(
   scopeKey: string,
   entryId: string,
   newHeadOid: string,
-  nowMs: number = Date.now(),
+  nowMs: number = Date.now()
 ): ScopedApplyHistory | null {
-  const normalized = (scopeKey || "").trim().toLowerCase();
+  const normalized = (scopeKey || '').trim().toLowerCase();
   if (!normalized || !isValidOid(newHeadOid)) return null;
 
   const map = loadHistoryMap();
@@ -311,9 +271,9 @@ export function commitRedoTransition(
   scopeKey: string,
   entryId: string,
   newHeadOid: string,
-  nowMs: number = Date.now(),
+  nowMs: number = Date.now()
 ): ScopedApplyHistory | null {
-  const normalized = (scopeKey || "").trim().toLowerCase();
+  const normalized = (scopeKey || '').trim().toLowerCase();
   if (!normalized || !isValidOid(newHeadOid)) return null;
 
   const map = loadHistoryMap();
@@ -336,7 +296,7 @@ export function commitRedoTransition(
 }
 
 export function clearHistoryScope(scopeKey: string): void {
-  const normalized = (scopeKey || "").trim().toLowerCase();
+  const normalized = (scopeKey || '').trim().toLowerCase();
   if (!normalized) return;
   const map = loadHistoryMap();
   if (!(normalized in map)) return;

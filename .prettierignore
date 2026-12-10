@@ -4,7 +4,6 @@ packages/*/dist/
 build/
 coverage/
 .wrangler/
-.github/workflows/
 gemini-bridge.user.js
 package-lock.json
 *.min.js

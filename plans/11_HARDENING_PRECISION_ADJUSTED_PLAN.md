@@ -17,23 +17,23 @@ sinnvollen Punkte, korrigiert aber die Stellen, an denen der Plan vom Ist-Code a
 
 ## 0. Review-Ergebnis gegen den Ist-Code
 
-| #   | Plan-Aussage                                                                                                            | Ist-Code                                                                                                                                                                                                                                                                                                         | Bewertung / Anpassung                                                                                                                                                                                                                    |
-| :-- | :---------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | Webhook-Auth fail-closed „nur blockieren, wenn `author_association` vorhanden und nicht in {OWNER,MEMBER,COLLABORATOR}" | `packages/edge-worker/src/modules/webhookHandler.ts:317-328` implementiert exakt das (`if (authorAssociation) { ... }`).                                                                                                                                                                                         | **Kein Code-Change nötig.** Nur die im Plan geforderten 5 Testfälle fehlen (`scripts/patches_and_tests/test-webhook-worker.mjs`, aktuell 10 Tests, 196 Zeilen).                                                                          |
-| 2   | `contextText` aus allen `mixResult.parts`                                                                               | `webhookHandler.ts:172-174` fällt bereits auf `parts[].xmlContent` zurück, bevorzugt aber `xmlContent`.                                                                                                                                                                                                          | **Optional.** Empfehlung: `parts.length > 0 ? join(parts) : xmlContent`, damit Chunking deterministisch Vorrang hat. Kein Risiko, aber testbar nur über Refactor (Funktion exportieren).                                                 |
-| 3   | V1 `/push` + `/commit` geben bei Client-Validierungsfehlern 400 statt 500                                               | `packages/edge-worker/src/index.ts:255-259` fängt **jeden** Fehler und gibt 500 zurück; auch `throw new Error('Malformed JSON payload')` (`index.ts:126-128`) und `findRepoPathIssue`/`resolveFileContent` (`index.ts:169-197`) landen dort.                                                                     | **Echter Verhaltenswechsel, höchste Priorität in Batch 1.** Explizite `ClientValidationError`-Klasse einführen und getrennt behandeln.                                                                                                   |
-| 4   | `skippedFiles` nur für Ausnahmen (`too_large`, `over_hard_limit`, `would_exceed_parts`)                                 | `mixerTarScan.ts:300-309` pusht `'ignored'` für `GENERATED_BUNDLE`, `IGNORED_PATH`, `DIR_OR_NON_FILE`, `NOT_INCLUDED`. `mixChunker.ts:191-206` pusht `over_hard_limit` und **wirft danach**; `would_exceed_parts` (`mixChunker.ts:92,175`) wird **nie** gepusht — Part-Overflow wirft (`mixChunker.ts:368-374`). | **Präzisieren:** Routine-Filter-Pushes entfernen. Für `over_hard_limit`/`would_exceed_parts` entscheiden: entweder aus der Union streichen (weil sie nur als Throw existieren) **oder** in die `ERROR`-Antwort heben. Nicht beides halb. |
-| 5   | `search: ""` ablehnen + mehrere `modify`-Ops derselben Datei sequenziell verketten                                      | `patchInMemory.ts:197-281`: kein Leer-Check; jede `modify`-Op liest `existingFiles[op.path]` (`:215`) und schreibt nie in einen gemeinsamen Puffer; `additions` kann pro Pfad mehrfach entstehen.                                                                                                                | **Korrekt und notwendig.** `workingFiles`-Map + Guard vor `isInsertStyleBlockApplied` + genau **ein** `additions`-Eintrag pro Pfad am Ende.                                                                                              |
-| 6   | JSX-Scanner: `>` und `\n` aus `regexPreceders` entfernen; Kontraktionen auf `[A-Za-z0-9]`                               | `syntaxScanner.ts:234`: `regexPreceders = '=([{:;,?!&                                                                                                                                                                                                                                                            | +-\*^~<>%\n'`enthält **beides**. Kontraktion prüft`:246`nur`[A-Za-z]`links/rechts →`1990's` schlägt fehl.                                                                                                                                | **Korrekt.** `>` und `\n` entfernen, Kontraktion beidseitig auf `[A-Za-z0-9]` erweitern; `</tag`-Vorrang (`:231-233`) bleibt. Test um `1990's` und Regex nach `>` erweitern. |
-| 7   | `workerClient.ts` löst V2-Fehlerobjekte auch bei HTTP 400 auf                                                           | `workerClient.ts:49-51, 84, 110` verwerfen den Body und werfen `new Error(msg)` in allen drei Transports (GM_xmlhttpRequest, GM.xmlHttpRequest, fetch).                                                                                                                                                          | **Korrekt, aber Transport-spezifisch:** alle drei Pfade angleichen, nur bei erkannter V2-Struktur (`status`/`errors`/`errorMessage`) auflösen, sonst weiter werfen.                                                                      |
-| 8   | `hudApplyPatch.ts`: Foreign-Owner-Guard vor `resolvePatchPaths` + `PATCHING`                                            | `hudApplyPatch.ts:47-71` promptet und setzt `PATCHING`, Guard erst `:73-82`.                                                                                                                                                                                                                                     | **Bestätigt.** Guard + `classifyRepoOwner` + ggf. `loadHudConfig` vor Zeile 47 ziehen.                                                                                                                                                   |
-| 9   | `hudConfigBindings.ts` normalisiert `config.repo` über `sanitizeRepo`                                                   | `hudConfigBindings.ts:21-24` nutzt `sanitizeNoGithubPat(..., 'repo')`; `sanitizeRepo` existiert (`services/storage.ts:45`) und wird beim Laden gesetzt (`storage.ts:166`).                                                                                                                                       | **Teilweise korrekt.** Beim `onchange` zusätzlich `sanitizeRepo` anwenden; kein neuer Helper nötig.                                                                                                                                      |
-| 10  | Probe 10 normalisiert „In-Memory-esbuild-Build" und `dist/*.mjs` gegen CRLF                                             | `worker-smoke.mjs:381-397` vergleicht **`packages/userscript-hud/dist/gemini-bridge.user.js`** mit Root-`gemini-bridge.user.js` per `Buffer.equals`. Es gibt in Probe 10 **keinen** esbuild-Build und **kein** `dist/*.mjs`.                                                                                     | **Faktisch falsch im Plan.** CRLF-Fix gehört auf den HUD-Bundle-Vergleich: beide Dateien als UTF-8 lesen, `\r\n → \n`, dann String-Vergleich. Byte-Identität wird dadurch bewusst aufgegeben (Kommentar im Probe-Text).                  |
-| 11  | Registry-Umzug nach `.tmp/plan-registry.json`, `.tmp/` sei bereits ignoriert                                            | `scripts/plan-registry.mjs:9` nutzt `plans/PLAN_REGISTRY.json`; `plans/PLAN_REGISTRY.json` ist **getrackt** (`git ls-files` bestätigt, Inhalt `{}`); `.gitignore:60` ist `*.tmp` und matcht das Verzeichnis (via `git check-ignore` bestätigt).                                                                  | **Korrekt, aber `.tmp/` explizit ergänzen** (klarer als der `*.tmp`-Zufallstreffer).                                                                                                                                                     |
-| 12  | `localRunner.ts` gehört zu Batch 4                                                                                      | `packages/local-cli/src/localRunner.ts` enthält **keine** Registry-Referenz.                                                                                                                                                                                                                                     | **Aus dem Inventar streichen**, außer es gibt einen konkreten Grund (dann im Plan benennen).                                                                                                                                             |
-| 13  | Skill-/Regel-Sync für `plan`, `exec`, `exec-wave`, `delegate`, `solve`, `edge-worker-architecture.md`, `agents.md`      | Registry-Referenzen existieren nur in `plan/SKILL.md:13`, `exec/SKILL.md:10,44`, `exec-wave/SKILL.md:18`. `delegate`, `solve`, `edge-worker-architecture.md`, `agents.md` enthalten keine.                                                                                                                       | **Reduzieren auf die 3 Skills mit echten Referenzen.** Doku in `edge-worker-architecture.md`/`agents.md` nur anpassen, wenn Batch 1/2-Verhalten dort beschrieben ist.                                                                    |
-| 14  | Verifikationsschritt `npm --prefix packages/userscript-hud run release:patch`                                           | Script existiert, **bumpt aber die HUD-Version** und schreibt `package.json` + beide Bundles.                                                                                                                                                                                                                    | **Für reine Verifikation `run build` verwenden.** `release:patch` nur, wenn der Versionsbump Teil des Vorhabens ist.                                                                                                                     |
-| 15  | `worker-smoke.mjs` als Schritt 8                                                                                        | Läuft `run-regressions` bereits optional via `--include-smoke`; Probe 5 fragt den **Live-Worker** `/health` ab.                                                                                                                                                                                                  | Netzwerkabhängigkeit im Plan kennzeichnen; offline nur `run-regressions` (Batch-Suiten) ausführen.                                                                                                                                       |
+| # | Plan-Aussage | Ist-Code | Bewertung / Anpassung |
+| :-- | :--- | :--- | :--- |
+| 1 | Webhook-Auth fail-closed „nur blockieren, wenn `author_association` vorhanden und nicht in {OWNER,MEMBER,COLLABORATOR}" | `packages/edge-worker/src/modules/webhookHandler.ts:317-328` implementiert exakt das (`if (authorAssociation) { ... }`). | **Kein Code-Change nötig.** Nur die im Plan geforderten 5 Testfälle fehlen (`scripts/patches_and_tests/test-webhook-worker.mjs`, aktuell 10 Tests, 196 Zeilen). |
+| 2 | `contextText` aus allen `mixResult.parts` | `webhookHandler.ts:172-174` fällt bereits auf `parts[].xmlContent` zurück, bevorzugt aber `xmlContent`. | **Optional.** Empfehlung: `parts.length > 0 ? join(parts) : xmlContent`, damit Chunking deterministisch Vorrang hat. Kein Risiko, aber testbar nur über Refactor (Funktion exportieren). |
+| 3 | V1 `/push` + `/commit` geben bei Client-Validierungsfehlern 400 statt 500 | `packages/edge-worker/src/index.ts:255-259` fängt **jeden** Fehler und gibt 500 zurück; auch `throw new Error('Malformed JSON payload')` (`index.ts:126-128`) und `findRepoPathIssue`/`resolveFileContent` (`index.ts:169-197`) landen dort. | **Echter Verhaltenswechsel, höchste Priorität in Batch 1.** Explizite `ClientValidationError`-Klasse einführen und getrennt behandeln. |
+| 4 | `skippedFiles` nur für Ausnahmen (`too_large`, `over_hard_limit`, `would_exceed_parts`) | `mixerTarScan.ts:300-309` pusht `'ignored'` für `GENERATED_BUNDLE`, `IGNORED_PATH`, `DIR_OR_NON_FILE`, `NOT_INCLUDED`. `mixChunker.ts:191-206` pusht `over_hard_limit` und **wirft danach**; `would_exceed_parts` (`mixChunker.ts:92,175`) wird **nie** gepusht — Part-Overflow wirft (`mixChunker.ts:368-374`). | **Präzisieren:** Routine-Filter-Pushes entfernen. Für `over_hard_limit`/`would_exceed_parts` entscheiden: entweder aus der Union streichen (weil sie nur als Throw existieren) **oder** in die `ERROR`-Antwort heben. Nicht beides halb. |
+| 5 | `search: ""` ablehnen + mehrere `modify`-Ops derselben Datei sequenziell verketten | `patchInMemory.ts:197-281`: kein Leer-Check; jede `modify`-Op liest `existingFiles[op.path]` (`:215`) und schreibt nie in einen gemeinsamen Puffer; `additions` kann pro Pfad mehrfach entstehen. | **Korrekt und notwendig.** `workingFiles`-Map + Guard vor `isInsertStyleBlockApplied` + genau **ein** `additions`-Eintrag pro Pfad am Ende. |
+| 6 | JSX-Scanner: `>` und `\n` aus `regexPreceders` entfernen; Kontraktionen auf `[A-Za-z0-9]` | `syntaxScanner.ts:234`: `regexPreceders = '=([{:;,?!&|+-*^~<>%\n'` enthält **beides**. Kontraktion prüft `:246` nur `[A-Za-z]` links/rechts → `1990's` schlägt fehl. | **Korrekt.** `>` und `\n` entfernen, Kontraktion beidseitig auf `[A-Za-z0-9]` erweitern; `</tag`-Vorrang (`:231-233`) bleibt. Test um `1990's` und Regex nach `>` erweitern. |
+| 7 | `workerClient.ts` löst V2-Fehlerobjekte auch bei HTTP 400 auf | `workerClient.ts:49-51, 84, 110` verwerfen den Body und werfen `new Error(msg)` in allen drei Transports (GM_xmlhttpRequest, GM.xmlHttpRequest, fetch). | **Korrekt, aber Transport-spezifisch:** alle drei Pfade angleichen, nur bei erkannter V2-Struktur (`status`/`errors`/`errorMessage`) auflösen, sonst weiter werfen. |
+| 8 | `hudApplyPatch.ts`: Foreign-Owner-Guard vor `resolvePatchPaths` + `PATCHING` | `hudApplyPatch.ts:47-71` promptet und setzt `PATCHING`, Guard erst `:73-82`. | **Bestätigt.** Guard + `classifyRepoOwner` + ggf. `loadHudConfig` vor Zeile 47 ziehen. |
+| 9 | `hudConfigBindings.ts` normalisiert `config.repo` über `sanitizeRepo` | `hudConfigBindings.ts:21-24` nutzt `sanitizeNoGithubPat(..., 'repo')`; `sanitizeRepo` existiert (`services/storage.ts:45`) und wird beim Laden gesetzt (`storage.ts:166`). | **Teilweise korrekt.** Beim `onchange` zusätzlich `sanitizeRepo` anwenden; kein neuer Helper nötig. |
+| 10 | Probe 10 normalisiert „In-Memory-esbuild-Build" und `dist/*.mjs` gegen CRLF | `worker-smoke.mjs:381-397` vergleicht **`packages/userscript-hud/dist/gemini-bridge.user.js`** mit Root-`gemini-bridge.user.js` per `Buffer.equals`. Es gibt in Probe 10 **keinen** esbuild-Build und **kein** `dist/*.mjs`. | **Faktisch falsch im Plan.** CRLF-Fix gehört auf den HUD-Bundle-Vergleich: beide Dateien als UTF-8 lesen, `\r\n → \n`, dann String-Vergleich. Byte-Identität wird dadurch bewusst aufgegeben (Kommentar im Probe-Text). |
+| 11 | Registry-Umzug nach `.tmp/plan-registry.json`, `.tmp/` sei bereits ignoriert | `scripts/plan-registry.mjs:9` nutzt `plans/PLAN_REGISTRY.json`; `plans/PLAN_REGISTRY.json` ist **getrackt** (`git ls-files` bestätigt, Inhalt `{}`); `.gitignore:60` ist `*.tmp` und matcht das Verzeichnis (via `git check-ignore` bestätigt). | **Korrekt, aber `.tmp/` explizit ergänzen** (klarer als der `*.tmp`-Zufallstreffer). |
+| 12 | `localRunner.ts` gehört zu Batch 4 | `packages/local-cli/src/localRunner.ts` enthält **keine** Registry-Referenz. | **Aus dem Inventar streichen**, außer es gibt einen konkreten Grund (dann im Plan benennen). |
+| 13 | Skill-/Regel-Sync für `plan`, `exec`, `exec-wave`, `delegate`, `solve`, `edge-worker-architecture.md`, `agents.md` | Registry-Referenzen existieren nur in `plan/SKILL.md:13`, `exec/SKILL.md:10,44`, `exec-wave/SKILL.md:18`. `delegate`, `solve`, `edge-worker-architecture.md`, `agents.md` enthalten keine. | **Reduzieren auf die 3 Skills mit echten Referenzen.** Doku in `edge-worker-architecture.md`/`agents.md` nur anpassen, wenn Batch 1/2-Verhalten dort beschrieben ist. |
+| 14 | Verifikationsschritt `npm --prefix packages/userscript-hud run release:patch` | Script existiert, **bumpt aber die HUD-Version** und schreibt `package.json` + beide Bundles. | **Für reine Verifikation `run build` verwenden.** `release:patch` nur, wenn der Versionsbump Teil des Vorhabens ist. |
+| 15 | `worker-smoke.mjs` als Schritt 8 | Läuft `run-regressions` bereits optional via `--include-smoke`; Probe 5 fragt den **Live-Worker** `/health` ab. | Netzwerkabhängigkeit im Plan kennzeichnen; offline nur `run-regressions` (Batch-Suiten) ausführen. |
 
 ---
 
@@ -57,8 +57,8 @@ Datei: `packages/edge-worker/src/modules/webhookHandler.ts:172-174`
 ```ts
 const contextText =
   Array.isArray(mixResult.parts) && mixResult.parts.length > 0
-    ? mixResult.parts.map((p) => p.xmlContent || "").join("\n\n")
-    : mixResult.xmlContent || "";
+    ? mixResult.parts.map((p) => p.xmlContent || '').join('\n\n')
+    : (mixResult.xmlContent || '');
 ```
 
 **1.3 V1-Statuscodes (Kernänderung)**
@@ -150,11 +150,8 @@ Datei: `packages/userscript-hud/src/ui/hudApplyPatch.ts:43-82`
 Datei: `packages/userscript-hud/src/ui/hudConfigBindings.ts:19-29`
 
 ```ts
-const sanitized = sanitizeRepo(
-  sanitizeNoGithubPat(dom.repoInput.value.trim(), "repo"),
-);
+const sanitized = sanitizeRepo(sanitizeNoGithubPat(dom.repoInput.value.trim(), 'repo'));
 ```
-
 - Import aus `../services/storage`.
 - Bei Fehler: `alert`, Input auf `config.repo` zurücksetzen (bestehendes Verhalten).
 
@@ -178,7 +175,6 @@ const sanitized = sanitizeRepo(
 - CLI-Usage-Text unverändert.
 
 **4.2 `.gitignore`**
-
 - Explizite Zeile `.tmp/` ergänzen (heute nur `*.tmp`, das zufällig matcht).
 - `git rm plans/PLAN_REGISTRY.json` bleibt Ausführungsschritt (Datei ist getrackt, Inhalt `{}`).
 
@@ -187,9 +183,9 @@ Datei: `scripts/patches_and_tests/worker-smoke.mjs:381-397`
 
 - Statt `Buffer.equals`:
   ```js
-  const norm = (s) => s.replace(/\r\n/g, "\n");
-  const distText = norm(fs.readFileSync(distBundlePath, "utf-8"));
-  const rootText = norm(fs.readFileSync(rootBundlePath, "utf-8"));
+  const norm = (s) => s.replace(/\r\n/g, '\n');
+  const distText = norm(fs.readFileSync(distBundlePath, 'utf-8'));
+  const rootText = norm(fs.readFileSync(rootBundlePath, 'utf-8'));
   bundleByteIdentical = distText.length > 0 && distText === rootText;
   bundleSize = rootText.length;
   ```
@@ -197,7 +193,6 @@ Datei: `scripts/patches_and_tests/worker-smoke.mjs:381-397`
 - **Kein** esbuild-/`dist/*.mjs`-Vergleich einbauen — den gibt es in Probe 10 nicht (siehe Review #10).
 
 **4.4 Doku-Sync (reduziert)**
-
 - `.agents/skills/plan/SKILL.md:13`: `plans/PLAN_REGISTRY.json` → `.tmp/plan-registry.json`.
 - `.agents/skills/exec/SKILL.md:10,44`: dito.
 - `.agents/skills/exec-wave/SKILL.md:18`: dito.
@@ -209,12 +204,12 @@ Datei: `scripts/patches_and_tests/worker-smoke.mjs:381-397`
 
 ## 2. Korrigiertes Datei-Inventar
 
-| Batch | Dateien                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| :---- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | `scripts/patches_and_tests/test-webhook-worker.mjs`, `packages/edge-worker/src/modules/webhookHandler.ts` (nur 1.2, optional), `packages/edge-worker/src/index.ts`                                                                                                                                                                                                                                                                  |
-| 2     | `packages/edge-worker/src/modules/mixerTarScan.ts`, `packages/edge-worker/src/modules/mixChunker.ts`, `packages/edge-worker/src/modules/mixer.ts` (nur falls Aggregation angepasst wird), `shared/types.ts`, `packages/edge-worker/src/modules/patchInMemory.ts`, `packages/edge-worker/src/modules/syntaxScanner.ts`, `scripts/patches_and_tests/test-patch-idempotence.mjs`, `scripts/patches_and_tests/test-jsx-syntax-scan.mjs` |
-| 3     | `packages/userscript-hud/src/services/workerClient.ts`, `packages/userscript-hud/src/ui/hudApplyPatch.ts`, `packages/userscript-hud/src/ui/hudConfigBindings.ts`                                                                                                                                                                                                                                                                    |
-| 4     | `scripts/plan-registry.mjs`, `.gitignore`, `.agents/skills/plan/SKILL.md`, `.agents/skills/exec/SKILL.md`, `.agents/skills/exec-wave/SKILL.md`, `scripts/patches_and_tests/worker-smoke.mjs` (+ `git rm plans/PLAN_REGISTRY.json`)                                                                                                                                                                                                  |
+| Batch | Dateien |
+| :--- | :--- |
+| 1 | `scripts/patches_and_tests/test-webhook-worker.mjs`, `packages/edge-worker/src/modules/webhookHandler.ts` (nur 1.2, optional), `packages/edge-worker/src/index.ts` |
+| 2 | `packages/edge-worker/src/modules/mixerTarScan.ts`, `packages/edge-worker/src/modules/mixChunker.ts`, `packages/edge-worker/src/modules/mixer.ts` (nur falls Aggregation angepasst wird), `shared/types.ts`, `packages/edge-worker/src/modules/patchInMemory.ts`, `packages/edge-worker/src/modules/syntaxScanner.ts`, `scripts/patches_and_tests/test-patch-idempotence.mjs`, `scripts/patches_and_tests/test-jsx-syntax-scan.mjs` |
+| 3 | `packages/userscript-hud/src/services/workerClient.ts`, `packages/userscript-hud/src/ui/hudApplyPatch.ts`, `packages/userscript-hud/src/ui/hudConfigBindings.ts` |
+| 4 | `scripts/plan-registry.mjs`, `.gitignore`, `.agents/skills/plan/SKILL.md`, `.agents/skills/exec/SKILL.md`, `.agents/skills/exec-wave/SKILL.md`, `scripts/patches_and_tests/worker-smoke.mjs` (+ `git rm plans/PLAN_REGISTRY.json`) |
 
 **Entfernt gegenüber Original:** `packages/local-cli/src/localRunner.ts`, `shared/hybridTypes.ts`, `.agents/skills/delegate/SKILL.md`, `.agents/skills/solve/SKILL.md`, `.agents/rules/edge-worker-architecture.md`, `agents.md` (jeweils ohne belegten Änderungsbedarf).
 **Hinzu:** `shared/types.ts`, `scripts/patches_and_tests/test-jsx-syntax-scan.mjs`, `.gitignore`.
@@ -223,13 +218,13 @@ Datei: `scripts/patches_and_tests/worker-smoke.mjs:381-397`
 
 ## 3. Risiko- & Komplexitäts-Check
 
-| Batch      | Komplexität | Tier      | Hauptrisiko & Absicherung                                                                                                                                                                      |
-| :--------- | :---------- | :-------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1          | 5/10        | FLASH     | 400/500-Trennung: `instanceof ClientValidationError` + Test mit kaputtem Repo-Pfad (400) und simuliertem GraphQL-Fehler (500). Background-Promises in Webhook-Tests immer `.catch`.            |
-| 2          | 7/10        | FLASH     | Verkettung ändert Auswertungsreihenfolge: `workingFiles`-Map, ein `additions`-Eintrag pro Pfad, Preflight auf finalem Puffer; 3 neue Idempotenz-Fälle. `mixChunker`-Skip-Union ehrlich halten. |
-| 3          | 5/10        | FLASH     | Nur echte V2-Strukturen auflösen; Transportfehler weiter werfen. Guard vor Prompt.                                                                                                             |
-| 4          | 5/10        | FLASH     | Atomares Registry-Write + einmaliger Legacy-Fallback; CRLF-Normalisierung im HUD-Bundle-Vergleich (nicht esbuild).                                                                             |
-| **Gesamt** | **6/10**    | **FLASH** | Flash-Only machbar; Batch 2 ist der einzige Batch mit echtem Logikrisiko.                                                                                                                      |
+| Batch | Komplexität | Tier | Hauptrisiko & Absicherung |
+| :--- | :--- | :--- | :--- |
+| 1 | 5/10 | FLASH | 400/500-Trennung: `instanceof ClientValidationError` + Test mit kaputtem Repo-Pfad (400) und simuliertem GraphQL-Fehler (500). Background-Promises in Webhook-Tests immer `.catch`. |
+| 2 | 7/10 | FLASH | Verkettung ändert Auswertungsreihenfolge: `workingFiles`-Map, ein `additions`-Eintrag pro Pfad, Preflight auf finalem Puffer; 3 neue Idempotenz-Fälle. `mixChunker`-Skip-Union ehrlich halten. |
+| 3 | 5/10 | FLASH | Nur echte V2-Strukturen auflösen; Transportfehler weiter werfen. Guard vor Prompt. |
+| 4 | 5/10 | FLASH | Atomares Registry-Write + einmaliger Legacy-Fallback; CRLF-Normalisierung im HUD-Bundle-Vergleich (nicht esbuild). |
+| **Gesamt** | **6/10** | **FLASH** | Flash-Only machbar; Batch 2 ist der einzige Batch mit echtem Logikrisiko. |
 
 ---
 
@@ -269,16 +264,13 @@ Regeln:
 ## 5. Offene Entscheidungen (vor `#exec` klären)
 
 **A. `SkippedFile.reason`-Union**
-
 - Option A1 (empfohlen): Union auf `'too_large'` reduzieren; `over_hard_limit`/`would_exceed_parts` bleiben Throws mit klarer Fehlermeldung (Status `ERROR`).
 - Option A2: Overflow-Fälle zusätzlich in `skippedFiles` der `ERROR`-Antwort melden (erfordert Umbau von `mixChunker`-Throws in Rückgabewerte — größerer Eingriff).
 
 **B. HUD-Bundle-Vergleich in Probe 10**
-
 - Option B1 (empfohlen): CRLF-normalisierter String-Vergleich, Feldname `bundleContentIdentical`.
 - Option B2: Byte-Vergleich behalten und CRLF bereits im Build (`build-userscript.mjs`) vereinheitlichen — größerer Scope, nicht Teil dieses Plans.
 
 **C. `contextText`-Vorrang (`parts` vs. `xmlContent`)**
-
 - Option C1 (empfohlen): `parts` bevorzugen.
 - Option C2: Ist-Verhalten belassen (kein Code-Change, Plan-Punkt streichen).

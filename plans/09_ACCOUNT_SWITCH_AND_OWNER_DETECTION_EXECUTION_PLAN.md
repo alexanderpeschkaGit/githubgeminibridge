@@ -5,15 +5,15 @@
 
 ## Entscheidungen (fixiert)
 
-| Frage                          | Entscheidung                                                                                         |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| Owner-Quelle                   | Eigenes „GitHub Owner"-Feld pro Profil (nicht aus repo-Feld ableiten)                                |
-| Repo gehört dem anderen Profil | Inline-Hinweis + Button „🔁 Zu Account N wechseln" (kein Auto-Switch)                                |
-| Repo-Wechsel via Hinweis       | `typed_wins`: das getippte Repo wird ins Zielprofil übernommen                                       |
-| Fremd-Owner                    | Mix erlaubt, Patch im HUD blockiert (kein Netzwerk-Call)                                             |
-| Warnung-Platzierung            | Statusbox + Inline-Hinweis am Repo-Feld, nicht-blockierend                                           |
-| Manuelle Buttons               | Bleiben zusätzlich bestehen (`👤 Account 1` / `👤 Account 2`)                                        |
-| Default-Owner                  | Account 1 = `alexanderpeschkaGit` (aus migriertem `owner_repo` geseedet), Account 2 = `vijaysikanda` |
+| Frage | Entscheidung |
+|---|---|
+| Owner-Quelle | Eigenes „GitHub Owner"-Feld pro Profil (nicht aus repo-Feld ableiten) |
+| Repo gehört dem anderen Profil | Inline-Hinweis + Button „🔁 Zu Account N wechseln" (kein Auto-Switch) |
+| Repo-Wechsel via Hinweis | `typed_wins`: das getippte Repo wird ins Zielprofil übernommen |
+| Fremd-Owner | Mix erlaubt, Patch im HUD blockiert (kein Netzwerk-Call) |
+| Warnung-Platzierung | Statusbox + Inline-Hinweis am Repo-Feld, nicht-blockierend |
+| Manuelle Buttons | Bleiben zusätzlich bestehen (`👤 Account 1` / `👤 Account 2`) |
+| Default-Owner | Account 1 = `alexanderpeschkaGit` (aus migriertem `owner_repo` geseedet), Account 2 = `vijaysikanda` |
 
 ## Harte Constraints (P1)
 
@@ -47,21 +47,12 @@ owner: string;
 1. Exporte ergänzen:
 
 ```ts
-export type AccountProfileId = "account1" | "account2";
-const PROFILE_FIELDS = [
-  "worker_url",
-  "worker_secret",
-  "owner",
-  "owner_repo",
-  "branch",
-  "target_branch",
-] as const;
-const PROFILE_MIGRATION_KEY = "account_profiles_migration_v1";
+export type AccountProfileId = 'account1' | 'account2';
+const PROFILE_FIELDS = ['worker_url', 'worker_secret', 'owner', 'owner_repo', 'branch', 'target_branch'] as const;
+const PROFILE_MIGRATION_KEY = 'account_profiles_migration_v1';
 
 export function getActiveProfileId(): AccountProfileId {
-  return getStoredValue("active_profile", "account1") === "account2"
-    ? "account2"
-    : "account1";
+  return getStoredValue('active_profile', 'account1') === 'account2' ? 'account2' : 'account1';
 }
 ```
 
@@ -69,20 +60,20 @@ export function getActiveProfileId(): AccountProfileId {
 
 ```ts
 function migrateAccountProfiles(): void {
-  if (getStoredValue(PROFILE_MIGRATION_KEY, "") === "true") return;
+  if (getStoredValue(PROFILE_MIGRATION_KEY, '') === 'true') return;
   for (const key of PROFILE_FIELDS) {
-    const legacy = getStoredValue(key, "");
+    const legacy = getStoredValue(key, '');
     if (legacy) setStoredValue(`account1_${key}`, legacy);
   }
-  if (!getStoredValue("account1_owner", "")) {
-    const legacyRepo = sanitizeRepo(getStoredValue("owner_repo", ""));
-    const ownerFromRepo = legacyRepo.split("/")[0].trim();
-    setStoredValue("account1_owner", ownerFromRepo || "alexanderpeschkaGit");
+  if (!getStoredValue('account1_owner', '')) {
+    const legacyRepo = sanitizeRepo(getStoredValue('owner_repo', ''));
+    const ownerFromRepo = legacyRepo.split('/')[0].trim();
+    setStoredValue('account1_owner', ownerFromRepo || 'alexanderpeschkaGit');
   }
-  if (!getStoredValue("account2_owner", "")) {
-    setStoredValue("account2_owner", "vijaysikanda");
+  if (!getStoredValue('account2_owner', '')) {
+    setStoredValue('account2_owner', 'vijaysikanda');
   }
-  setStoredValue(PROFILE_MIGRATION_KEY, "true");
+  setStoredValue(PROFILE_MIGRATION_KEY, 'true');
 }
 ```
 
@@ -93,9 +84,9 @@ function migrateAccountProfiles(): void {
 ```ts
 const profile = getActiveProfileId();
 const readProfile = (key: string, fallback: string) => {
-  const stored = getStoredValue(`${profile}_${key}`, "");
+  const stored = getStoredValue(`${profile}_${key}`, '');
   if (stored) return stored;
-  if (profile === "account1") return getStoredValue(key, fallback);
+  if (profile === 'account1') return getStoredValue(key, fallback);
   return fallback; // account2: KEIN Legacy-Fallback → keine Account-1-Werte!
 };
 ```
@@ -103,24 +94,13 @@ const readProfile = (key: string, fallback: string) => {
 Alle 6 Profilfelder umstellen (Fallbacks wie bisher aus `DEFAULT_HUD_CONFIG`, **außer für `account2`, dort `''`** — auch `workerUrl` und `repo`!):
 
 ```ts
-const a2 = profile === "account2";
-const workerUrl = readProfile(
-  "worker_url",
-  a2 ? "" : DEFAULT_HUD_CONFIG.workerUrl,
-);
-const workerSecret = readProfile(
-  "worker_secret",
-  a2 ? "" : DEFAULT_HUD_CONFIG.workerSecret,
-);
-const owner = readProfile("owner", a2 ? "" : DEFAULT_HUD_CONFIG.owner);
-const repo = sanitizeRepo(
-  readProfile("owner_repo", a2 ? "" : DEFAULT_HUD_CONFIG.repo),
-);
-const branch = readProfile("branch", a2 ? "" : DEFAULT_HUD_CONFIG.branch);
-const targetBranch = readProfile(
-  "target_branch",
-  a2 ? "" : DEFAULT_HUD_CONFIG.targetBranch,
-);
+const a2 = profile === 'account2';
+const workerUrl = readProfile('worker_url', a2 ? '' : DEFAULT_HUD_CONFIG.workerUrl);
+const workerSecret = readProfile('worker_secret', a2 ? '' : DEFAULT_HUD_CONFIG.workerSecret);
+const owner = readProfile('owner', a2 ? '' : DEFAULT_HUD_CONFIG.owner);
+const repo = sanitizeRepo(readProfile('owner_repo', a2 ? '' : DEFAULT_HUD_CONFIG.repo));
+const branch = readProfile('branch', a2 ? '' : DEFAULT_HUD_CONFIG.branch);
+const targetBranch = readProfile('target_branch', a2 ? '' : DEFAULT_HUD_CONFIG.targetBranch);
 ```
 
 Nicht-Profilfelder (`include_paths`, `auto_pilot`, `persist_to_github`, `max_chunk_chars`, `include_recent_commits`) bleiben global/flat. Rückgabe-Objekt enthält zusätzlich `owner`.
@@ -132,10 +112,7 @@ Nicht-Profilfelder (`include_paths`, `auto_pilot`, `persist_to_github`, `max_chu
 ```ts
 const profile = getActiveProfileId();
 // Bsp. im workerUrl-Block:
-setStoredValue(
-  `${profile}_worker_url`,
-  sanitizeNoGithubPat(updated.workerUrl, "workerUrl"),
-);
+setStoredValue(`${profile}_worker_url`, sanitizeNoGithubPat(updated.workerUrl, 'workerUrl'));
 ```
 
 Zuordnung: `workerUrl→worker_url`, `workerSecret→worker_secret`, `owner→owner`, `repo→owner_repo`, `branch→branch`, `targetBranch→target_branch`.
@@ -145,27 +122,12 @@ Zuordnung: `workerUrl→worker_url`, `workerSecret→worker_secret`, `owner→ow
 Neue Datei `packages/userscript-hud/src/services/accountProfiles.ts` (~90 Zeilen). Nur Imports aus `../types` und `./storage`. Kein DOM.
 
 ```ts
-import type { HudConfig } from "../types";
-import {
-  getActiveProfileId,
-  getStoredValue,
-  loadHudConfig,
-  sanitizeRepo,
-  setStoredValue,
-  type AccountProfileId,
-} from "./storage";
+import type { HudConfig } from '../types';
+import { getActiveProfileId, getStoredValue, loadHudConfig, sanitizeRepo, setStoredValue, type AccountProfileId } from './storage';
 
 export const ACCOUNT_PROFILES = [
-  {
-    id: "account1" as const,
-    label: "Account 1",
-    workerName: "gemini-git-bridge",
-  },
-  {
-    id: "account2" as const,
-    label: "Account 2",
-    workerName: "gemini-git-bridge-account2",
-  },
+  { id: 'account1' as const, label: 'Account 1', workerName: 'gemini-git-bridge' },
+  { id: 'account2' as const, label: 'Account 2', workerName: 'gemini-git-bridge-account2' },
 ];
 
 export function isProfileConfigured(cfg: HudConfig): boolean {
@@ -173,45 +135,37 @@ export function isProfileConfigured(cfg: HudConfig): boolean {
 }
 
 export function switchAccountProfile(target: AccountProfileId): HudConfig {
-  setStoredValue("active_profile", target);
+  setStoredValue('active_profile', target);
   return loadHudConfig();
 }
 
 /** typed_wins: getipptes Repo wird vor dem Wechsel ins Zielprofil übernommen. */
-export function switchAccountProfileWithRepo(
-  target: AccountProfileId,
-  repo: string,
-): HudConfig {
+export function switchAccountProfileWithRepo(target: AccountProfileId, repo: string): HudConfig {
   const cleaned = sanitizeRepo(repo);
   if (cleaned) setStoredValue(`${target}_owner_repo`, cleaned);
-  setStoredValue("active_profile", target);
+  setStoredValue('active_profile', target);
   return loadHudConfig();
 }
 
 export function ownerOfRepo(repo: string): string {
-  const cleaned = (repo || "")
+  const cleaned = (repo || '')
     .trim()
-    .replace(/^https?:\/\/github\.com\//i, "")
-    .replace(/^git@github\.com:/i, "");
-  return cleaned.split("/")[0].trim().toLowerCase();
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/^git@github\.com:/i, '');
+  return cleaned.split('/')[0].trim().toLowerCase();
 }
 
-export type RepoOwnerMatch =
-  | "active"
-  | "account1"
-  | "account2"
-  | "foreign"
-  | "empty";
+export type RepoOwnerMatch = 'active' | 'account1' | 'account2' | 'foreign' | 'empty';
 
 export function classifyRepoOwner(cfg: HudConfig): RepoOwnerMatch {
   const owner = ownerOfRepo(cfg.repo);
-  if (!owner) return "empty";
-  if (owner === (cfg.owner || "").trim().toLowerCase()) return "active";
+  if (!owner) return 'empty';
+  if (owner === (cfg.owner || '').trim().toLowerCase()) return 'active';
   const active = getActiveProfileId();
-  const other = active === "account1" ? "account2" : "account1";
-  const otherOwner = getStoredValue(`${other}_owner`, "").trim().toLowerCase();
+  const other = active === 'account1' ? 'account2' : 'account1';
+  const otherOwner = getStoredValue(`${other}_owner`, '').trim().toLowerCase();
   if (otherOwner && owner === otherOwner) return other;
-  return "foreign";
+  return 'foreign';
 }
 ```
 
@@ -223,12 +177,12 @@ Neue Datei `packages/userscript-hud/src/ui/hudAccountSwitch.ts` (~110 Zeilen). K
 export interface AccountSwitchDeps {
   dom: HudDomElements;
   config: HudConfig;
-  state: Pick<HudState, "harvestedPatches">;
+  state: Pick<HudState, 'harvestedPatches'>;
   resetPatchOidState: (reason: string) => void;
   renderState: () => void;
 }
 
-export function bindAccountSwitch(deps: AccountSwitchDeps): () => void;
+export function bindAccountSwitch(deps: AccountSwitchDeps): () => void
 ```
 
 Verhalten:
@@ -242,7 +196,7 @@ Verhalten:
    - Hint-Text **nur via `textContent`** setzen (kein innerHTML).
 3. **`switchViaHint(target)`:** Falls `state.harvestedPatches.length > 0` → `confirm('… N geerntete Patches gehören zum aktiven Account und werden verworfen. Trotzdem wechseln?')`; bei Abbruch return. Dann `applySwitched(switchAccountProfileWithRepo(target, dom.repoInput.value), target)`.
 4. **Manuelle Buttons:** `dom.accountBtn1/2.onclick` → gleicher Confirm-Guard, dann `applySwitched(switchAccountProfile(target), target)` (ohne Repo-Override).
-5. **`applySwitched(next: HudConfig, target: AccountProfileId)`:** `Object.assign(config, next)`; DOM-Felder synchronisieren: `ownerInput, workerUrlInput, secretInput, repoInput, branchInput, targetBranchInput` aus `next`; `state.harvestedPatches = []`; `resetPatchOidState(\`Account gewechselt zu ${label} (${workerName}) — Snapshot-OIDs zurückgesetzt.\`)`; bei `!isProfileConfigured(next)`stattdessen`resetPatchOidState(\`⚠️ ${label} ist noch nicht konfiguriert — Worker URL, Secret, Owner und Repo eintragen (Felder speichern beim Verlassen).\`)`; danach `refreshAccountHint()`+`renderState()`.
+5. **`applySwitched(next: HudConfig, target: AccountProfileId)`:** `Object.assign(config, next)`; DOM-Felder synchronisieren: `ownerInput, workerUrlInput, secretInput, repoInput, branchInput, targetBranchInput` aus `next`; `state.harvestedPatches = []`; `resetPatchOidState(\`Account gewechselt zu ${label} (${workerName}) — Snapshot-OIDs zurückgesetzt.\`)`; bei `!isProfileConfigured(next)` stattdessen `resetPatchOidState(\`⚠️ ${label} ist noch nicht konfiguriert — Worker URL, Secret, Owner und Repo eintragen (Felder speichern beim Verlassen).\`)`; danach `refreshAccountHint()` + `renderState()`.
 6. **`dom.repoInput`-Listener:** zusätzlich `addEventListener('change', refreshAccountHint)` registrieren (nach dem bestehenden `onchange`-Handler; kein Konflikt).
 
 ## Schritt 5 — `hudDomTree.ts`: Owner-Feld, Account-Buttons, Hint
@@ -269,15 +223,8 @@ Verhalten:
   background: rgba(56, 189, 248, 0.08);
   color: #e2e8f0;
 }
-.hud-account-hint.foreign {
-  border-color: #fbbf24;
-  background: rgba(251, 191, 36, 0.08);
-}
-.hud-account-hint .hud-btn {
-  margin-left: 6px;
-  padding: 2px 6px;
-  font-size: 10px;
-}
+.hud-account-hint.foreign { border-color: #fbbf24; background: rgba(251, 191, 36, 0.08); }
+.hud-account-hint .hud-btn { margin-left: 6px; padding: 2px 6px; font-size: 10px; }
 ```
 
 ## Schritt 7 — `shadowHud.ts`: Binden + Patch-Guard
@@ -285,13 +232,7 @@ Verhalten:
 1. Nach dem `bindHudConfigInputs({...})`-Block:
 
 ```ts
-const applyAccountSwitch = bindAccountSwitch({
-  dom,
-  config,
-  state,
-  resetPatchOidState,
-  renderState,
-});
+const applyAccountSwitch = bindAccountSwitch({ dom, config, state, resetPatchOidState, renderState });
 applyAccountSwitch();
 ```
 
@@ -302,9 +243,9 @@ applyAccountSwitch();
 
 ```ts
 const ownerMatch = classifyRepoOwner(config);
-if (ownerMatch === "foreign") {
+if (ownerMatch === 'foreign') {
   controller.updateState({
-    status: "ERROR",
+    status: 'ERROR',
     statusMessage: `❌ Patch blockiert: "${ownerOfRepo(config.repo)}" ist keiner der registrierten GitHub-Accounts. Öffentliche Repos können weiterhin gemischt werden, aber Commits brauchen einen PAT für diesen Owner.`,
   });
   return false;

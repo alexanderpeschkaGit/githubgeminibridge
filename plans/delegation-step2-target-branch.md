@@ -39,7 +39,7 @@ Fix target-branch patching so an existing target branch's content is never overw
    - new target branch creation from the validated source OID;
    - FIFO follow-up request using the returned target OID while source OID remains unchanged;
    - no-op / failure paths leaving OID state consistent.
-     Prefer executable behavior tests with mocked GitHub calls over only checking for source substrings. Update the worker smoke probe only as one layer of coverage.
+   Prefer executable behavior tests with mocked GitHub calls over only checking for source substrings. Update the worker smoke probe only as one layer of coverage.
 8. Synchronize `.agents/rules/edge-worker-architecture.md`, `.agents/rules/userscript-shadow-hud.md`, and root `agents.md` where their branch/OID invariants are now inaccurate. Keep all active TS files under 500 lines; extract a small helper if necessary rather than breaching the limit.
 9. Run the relevant edge-worker and HUD type checks, focused tests, worker smoke suite (report live-health failure separately if the unrelated endpoint is unavailable), userscript build if source changes require it, and `git diff --check`. Verify generated bundle identity if rebuilt.
 10. Review the final diff and report changed paths, behavioral guarantees, tests, and any blocked checks. Do not commit, push, or deploy.

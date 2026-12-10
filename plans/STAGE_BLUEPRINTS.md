@@ -11,18 +11,16 @@
 # Aufgabe: Stufe 0.5a – Vorab-Test Bestandsprojekt (`#flash`)
 
 Beachte strikt das `/flash`-Protokoll:
-
 - **Single-Action Protocol:** Führe immer nur exakt EINEN Shell-Befehl pro Schritt aus.
 - **Kein Command-Chaining:** Verwende niemals `&&` oder `;` in Shell-Befehlen.
 - **Minimaler Kontext:** Lies nur die nötigsten Dateien.
 
 ## Schritte
-
 1. Trage in `plans/EXECUTION_LOG.md` einen `START`-Eintrag für `Stufe 0.5a (Test-Agent)` ein.
 2. Prüfe in `cf-gemini-git-bridge` die TypeScript-Kompilierung mit `npx tsc --noEmit` (Arbeitsverzeichnis: `cf-gemini-git-bridge`).
 3. Prüfe den Live-Health-Endpunkt `https://gemini-git-bridge.sikanda.workers.dev/health`.
 4. Führe über den bestehenden Worker (`POST https://gemini-git-bridge.sikanda.workers.dev/graphql`) mit dem `BRIDGE_SECRET` aus `gemini-bridge.user.js` eine rein lesende GraphQL-Testabfrage (`query { viewer { login } }`) aus, um sicherzustellen, dass `BRIDGE_SECRET` und `GITHUB_TOKEN` auf Cloudflare gültig sind.
-   _(Wichtig: Gib niemals die Secrets im Klartext im Log aus!)_
+   *(Wichtig: Gib niemals die Secrets im Klartext im Log aus!)*
 5. Schreibe einen übersichtlichen Bericht nach `plans/TEST_LOG.md` mit:
    - `TypeScript Check`: `PASS` / `FAIL`
    - `Live Health Check`: `PASS` / `FAIL`
@@ -42,7 +40,6 @@ Beachte strikt das `/flash`-Protokoll (Single-Action Protocol, kein `&&` oder `;
 Voraussetzung: `GESAMTSTATUS: PASS` in `plans/TEST_LOG.md`. Falls dort `BLOCKED_NEEDS_USER_INPUT` steht, brich sofort ab!
 
 ## Schritte
-
 1. Trage in `plans/EXECUTION_LOG.md` einen `START`-Eintrag für `Stufe 0.5b (Merger-Agent)` ein.
 2. Erstelle das Backup-Verzeichnis `_v1_backup/` und sichere dahinein:
    - `gemini-bridge.user.js`
@@ -127,5 +124,7 @@ Voraussetzung: `GESAMTSTATUS: PASS` in `plans/TEST_LOG.md`. Falls dort `BLOCKED_
 - **Arbeitspaket 7 (Self-Healing Manual-Repair Loop im HUD & End-to-End Smoke-Probes 8–9 | Complexity: `4/10` | `Model: 'flash'`):**
   1. Implementiere `packages/userscript-hud/src/services/selfHealing.ts` und binde es in `shadowHud.ts` ein:
      - Erzeugt bei `status === "PREFLIGHT_FAILED"` aus `errors: LinterError[]` einen kompakten `#solve`-Korrektur-Prompt mit Datei, Zeile, Spalte, Fehlermeldung und Snippet.
-     - Manuelle Ground-Truth-Reparatur: `injectManualRepairPrompt` baut aus `errors` und den `fileContexts` (Live-Baseline + Post-Patch-Diff) einen `#solve`-Prompt und fügt ihn nur auf expliziten Klick mit `autoSubmit = false` ein (kein automatischer Versand); `retryCount` wird bei `status === "COMMITTED"` auf `0` zurückgesetzt.
+      - Manuelle Ground-Truth-Reparatur: `injectManualRepairPrompt` baut aus `errors` und den `fileContexts` (Live-Baseline + Post-Patch-Diff) einen `#solve`-Prompt und fügt ihn nur auf expliziten Klick mit `autoSubmit = false` ein (kein automatischer Versand); `retryCount` wird bei `status === "COMMITTED"` auf `0` zurückgesetzt.
   2. Erweitere `scripts/patches_and_tests/worker-smoke.mjs` um **Probe 8 (`linter.ts` Syntax & Custom Rules Aggregation)** und **Probe 9 (`userscript-hud` Bundle, Trusted-Types Shadow-DOM & Self-Healing Loop)** und führe den vollständigen End-to-End-Verifikationslauf (`tsc --noEmit` + `worker-smoke.mjs` `9/9 PASS`) durch.
+
+

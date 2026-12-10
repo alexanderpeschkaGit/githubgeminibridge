@@ -1,4 +1,4 @@
-export type ClientPlatform = "gemini" | "aistudio";
+export type ClientPlatform = 'gemini' | 'aistudio';
 
 export interface PlatformMixLimits {
   platform: ClientPlatform;
@@ -17,8 +17,8 @@ export interface PlatformMixLimits {
 
 export const PLATFORM_MIX_LIMITS: Record<ClientPlatform, PlatformMixLimits> = {
   gemini: {
-    platform: "gemini",
-    label: "Gemini",
+    platform: 'gemini',
+    label: 'Gemini',
     defaultChars: 85_000,
     escalateChars: 95_000,
     hardLimit: 100_000,
@@ -30,8 +30,8 @@ export const PLATFORM_MIX_LIMITS: Record<ClientPlatform, PlatformMixLimits> = {
     maxDiffHeadroomChars: 48_000,
   },
   aistudio: {
-    platform: "aistudio",
-    label: "AI Studio",
+    platform: 'aistudio',
+    label: 'AI Studio',
     defaultChars: 950_000,
     escalateChars: 980_000,
     hardLimit: 1_000_000,
@@ -46,10 +46,6 @@ export const PLATFORM_MIX_LIMITS: Record<ClientPlatform, PlatformMixLimits> = {
 };
 
 /** Resolves platform-specific RepoMix limits, defaulting omitted or unknown values to Gemini. */
-export function getPlatformMixLimits(
-  platform?: ClientPlatform,
-): PlatformMixLimits {
-  return platform === "aistudio"
-    ? PLATFORM_MIX_LIMITS.aistudio
-    : PLATFORM_MIX_LIMITS.gemini;
+export function getPlatformMixLimits(platform?: ClientPlatform): PlatformMixLimits {
+  return platform === 'aistudio' ? PLATFORM_MIX_LIMITS.aistudio : PLATFORM_MIX_LIMITS.gemini;
 }

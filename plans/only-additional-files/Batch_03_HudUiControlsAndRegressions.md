@@ -24,32 +24,27 @@
 ## Tasks
 
 ### Task 3.1 — Add Disabled Input Style & DOM Element Refs (`packages/userscript-hud/src/ui/hudStylesAndDom.ts`)
-
 - **Line Budget:** `301 -> ~308` lines (limit `< 500`).
 - **Anchor Snippets:**
   ```css
-  .hud-input:focus {
-    border-color: #38bdf8;
-    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
-  }
+    .hud-input:focus { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2); }
   ```
   ```ts
-  includePathsInput: HTMLInputElement;
-  includeFilesInput: HTMLInputElement;
-  maxChunkCharsInput: HTMLInputElement;
+    includePathsInput: HTMLInputElement;
+    includeFilesInput: HTMLInputElement;
+    maxChunkCharsInput: HTMLInputElement;
   ```
 - **Implementation:**
   1. Add `.hud-input:disabled { opacity: 0.45; cursor: not-allowed; }` and `.hud-only-files-row { display: flex; align-items: center; padding-top: 2px; }` to `HUD_STYLES`.
   2. Add `onlyIncludeFilesRow: HTMLDivElement;`, `onlyIncludeFilesLabel: HTMLLabelElement;`, `onlyIncludeFilesCheck: HTMLInputElement;`, `onlyIncludeFilesText: HTMLSpanElement;`, `recentCommitsLabel: HTMLLabelElement;`, and `onlyLastCommitsLabel: HTMLLabelElement;` to `HudDomElements`.
 
 ### Task 3.2 — Render Conditional Checkbox & Export Labels (`hudDomSections.ts` + `hudDomTree.ts`)
-
 - **Line Budgets:** `hudDomSections.ts` `256 -> ~277` lines; `hudDomTree.ts` `214 -> ~216` lines (limit `< 500`, strictly zero raw `innerHTML`).
 - **Anchor Snippet (`hudDomSections.ts`):**
   ```ts
-  includeFilesRow.appendChild(includeFilesLabel);
-  includeFilesRow.appendChild(includeFilesInput);
-  body.appendChild(includeFilesRow);
+    includeFilesRow.appendChild(includeFilesLabel);
+    includeFilesRow.appendChild(includeFilesInput);
+    body.appendChild(includeFilesRow);
   ```
 - **Implementation:**
   1. Inside `buildHudRepoAndAccountFormSection` (`hudDomSections.ts`), directly beneath `includeFilesInput` inside `includeFilesRow`, create via `createHudElement`:
@@ -62,7 +57,6 @@
   4. Preserve the exact label `'Additional Files (comma-separated, exact paths)'` and identifier `includeFilesInput` checked by `test-mix-extra-files.mjs`.
 
 ### Task 3.3 — Wire Live Visibility, Non-Destructive Dimming & Dynamic Mix Label (`packages/userscript-hud/src/ui/hudConfigBindings.ts`)
-
 - **Line Budget:** `296 -> ~388` lines (limit `< 500`).
 - **Anchor Snippet:**
   ```ts
@@ -87,7 +81,6 @@
   5. Invoke `syncOnlyIncludeFilesUi(config.includeFiles || [])` on initial bind right after `syncOnlyLastCommitsUi()`.
 
 ### Task 3.4 — Surface Mode in Mix Status Summary (`packages/userscript-hud/src/ui/hudMixAction.ts`)
-
 - **Line Budget:** `246 -> ~248` lines (limit `< 500`).
 - **Anchor Snippet:**
   ```ts
@@ -99,7 +92,6 @@
   2. Preserve `res.missingIncludeFiles`, `'Additional file(s) not included:'`, and `${missingIncludeFilesNotice}` verbatim.
 
 ### Task 3.5 — Complete Interactive DOM Tests, Register Suite & Rebuild Bundles
-
 - **Implementation:**
   1. Append interactive `bindHudConfigInputs` tests to `scripts/patches_and_tests/test-only-include-files.mjs` covering: initial hidden state -> live `input` reveal with `(2)` -> check disables competing controls while preserving `includePathsInput.value` and updating `mixBtn` -> uncheck restores controls -> re-check + clear auto-unchecks, hides, persists `false`, and restores controls.
   2. Register `{ id: 'mix-only-include-files', script: 'test-only-include-files.mjs', finding: '...' }` directly after `mix-include-files` in `scripts/patches_and_tests/run-regressions.mjs`.

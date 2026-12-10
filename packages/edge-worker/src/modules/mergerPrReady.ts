@@ -8,14 +8,12 @@
  * Pure Web APIs only — zero Node.js imports (Cloudflare Edge Worker invariant).
  */
 
-import type { WorkerMergeResponse } from "../types";
-import { classifyGitHubError } from "../utils/github";
-import { extractGithubApiMessage } from "../utils/githubRest";
+import type { WorkerMergeResponse } from '../types';
+import { classifyGitHubError } from '../utils/github';
+import { extractGithubApiMessage } from '../utils/githubRest';
 
 /** Escalating backoff delays (~7.2s total) keeping well within Worker limits. */
-export const DEFAULT_MERGE_RETRY_DELAYS_MS: readonly number[] = [
-  1_200, 1_500, 2_000, 2_500,
-];
+export const DEFAULT_MERGE_RETRY_DELAYS_MS: readonly number[] = [1_200, 1_500, 2_000, 2_500];
 export const DEFAULT_MERGE_RETRY_AFTER_MS = 4_000;
 export const BLOCKED_MERGE_RETRY_AFTER_MS = 5_000;
 
@@ -65,17 +63,17 @@ function defaultSleep(ms: number): Promise<void> {
 }
 
 export function isTransientMergeRetryDetail(detail: string): boolean {
-  return TRANSIENT_BRANCH_MODIFIED_RX.test(detail || "");
+  return TRANSIENT_BRANCH_MODIFIED_RX.test(detail || '');
 }
 
 async function attemptPrSquashMerge(
   repoApiBase: string,
   prNumber: number,
   writeHeaders: Record<string, string>,
-  mergePayload: Record<string, string>,
+  mergePayload: Record<string, string>
 ): Promise<Response> {
   return fetch(`${repoApiBase}/pulls/${prNumber}/merge`, {
-    method: "PUT",
+    method: 'PUT',
     headers: writeHeaders,
     body: JSON.stringify(mergePayload),
   });
@@ -84,7 +82,7 @@ async function attemptPrSquashMerge(
 async function fetchPrReadiness(
   repoApiBase: string,
   prNumber: number,
-  readHeaders: Record<string, string>,
+  readHeaders: Record<string, string>
 ): Promise<
   | {
       ok: true;
@@ -96,21 +94,16 @@ async function fetchPrReadiness(
 > {
   try {
     const res = await fetch(`${repoApiBase}/pulls/${prNumber}`, {
-      method: "GET",
+      method: 'GET',
       headers: readHeaders,
     });
     if (!res.ok) return { ok: false };
-    const data = (await res
-      .json()
-      .catch(() => null)) as GitHubPrReadinessPayload | null;
-    if (!data || typeof data !== "object") return { ok: false };
-    const mergeable =
-      typeof data.mergeable === "boolean" ? data.mergeable : null;
+    const data = (await res.json().catch(() => null)) as GitHubPrReadinessPayload | null;
+    if (!data || typeof data !== 'object') return { ok: false };
+    const mergeable = typeof data.mergeable === 'boolean' ? data.mergeable : null;
     const mergeableState =
-      typeof data.mergeable_state === "string"
-        ? data.mergeable_state.trim().toLowerCase()
-        : "";
-    const isDraft = data.draft === true || mergeableState === "draft";
+      typeof data.mergeable_state === 'string' ? data.mergeable_state.trim().toLowerCase() : '';
+    const isDraft = data.draft === true || mergeableState === 'draft';
     return { ok: true, mergeable, mergeableState, isDraft };
   } catch {
     return { ok: false };
@@ -120,19 +113,15 @@ async function fetchPrReadiness(
 function buildErrorResponse(
   res: Response,
   errBody: string,
-  params: ExecutePrMergeParams,
+  params: ExecutePrMergeParams
 ): WorkerMergeResponse {
   const detail = extractGithubApiMessage(errBody) || res.statusText;
   const classified = classifyGitHubError(
     new Error(`GitHub REST merge PR HTTP error ${res.status}: ${detail}`),
-    {
-      repo: params.repoSlug,
-      branch: params.baseBranch,
-      operation: "pull_request",
-    },
+    { repo: params.repoSlug, branch: params.baseBranch, operation: 'pull_request' }
   );
   return {
-    status: "ERROR",
+    status: 'ERROR',
     pullRequestNumber: params.prNumber,
     pullRequestUrl: params.pullRequestUrl,
     changedFileCount: params.changedFileCount,
@@ -144,10 +133,10 @@ function buildConflictResponse(
   params: ExecutePrMergeParams,
   detail: string,
   waitAttempts: number,
-  mergeableState?: string,
+  mergeableState?: string
 ): WorkerMergeResponse {
   return {
-    status: "GIT_CONFLICT",
+    status: 'GIT_CONFLICT',
     pullRequestNumber: params.prNumber,
     pullRequestUrl: params.pullRequestUrl,
     changedFileCount: params.changedFileCount,
@@ -162,20 +151,20 @@ function buildPendingStateResponse(
   params: ExecutePrMergeParams,
   mergeableState: string,
   detail: string,
-  waitAttempts: number,
+  waitAttempts: number
 ): WorkerMergeResponse {
   let errorMessage: string;
   let retryable = true;
   let retryAfterMs: number | undefined = DEFAULT_MERGE_RETRY_AFTER_MS;
 
-  if (mergeableState === "draft") {
+  if (mergeableState === 'draft') {
     errorMessage = `PR #${params.prNumber} is still a draft on GitHub — mark it ready for review before merging.`;
     retryable = false;
     retryAfterMs = undefined;
-  } else if (mergeableState === "blocked") {
+  } else if (mergeableState === 'blocked') {
     errorMessage = `PR #${params.prNumber} is waiting on required GitHub checks or branch protection (${detail}). Wait for checks to finish and click Merge again.`;
     retryAfterMs = BLOCKED_MERGE_RETRY_AFTER_MS;
-  } else if (mergeableState === "behind") {
+  } else if (mergeableState === 'behind') {
     errorMessage = `PR #${params.prNumber} is behind "${params.baseBranch}" and requires an update before merging (${detail}).`;
     retryAfterMs = undefined;
   } else {
@@ -183,7 +172,7 @@ function buildPendingStateResponse(
   }
 
   return {
-    status: "MERGE_PENDING",
+    status: 'MERGE_PENDING',
     pullRequestNumber: params.prNumber,
     pullRequestUrl: params.pullRequestUrl,
     changedFileCount: params.changedFileCount,
@@ -201,24 +190,19 @@ function buildPendingStateResponse(
  * backoff schedule when GitHub is still computing mergeability.
  */
 export async function executePrSquashMergeWithRetry(
-  params: ExecutePrMergeParams,
+  params: ExecutePrMergeParams
 ): Promise<ExecutePrMergeResult> {
-  const retryDelaysMs =
-    params.options?.retryDelaysMs ?? DEFAULT_MERGE_RETRY_DELAYS_MS;
+  const retryDelaysMs = params.options?.retryDelaysMs ?? DEFAULT_MERGE_RETRY_DELAYS_MS;
   const sleep = params.options?.sleep ?? defaultSleep;
 
-  const mergePayload: Record<string, string> = { merge_method: "squash" };
+  const mergePayload: Record<string, string> = { merge_method: 'squash' };
   if (params.commitTitle) {
     mergePayload.commit_title = params.commitTitle;
   }
 
-  const parseSuccessOid = async (
-    res: Response,
-  ): Promise<string | undefined> => {
-    const mergeData = (await res.json().catch(() => null)) as {
-      sha?: unknown;
-    } | null;
-    return typeof mergeData?.sha === "string" && mergeData.sha.trim()
+  const parseSuccessOid = async (res: Response): Promise<string | undefined> => {
+    const mergeData = (await res.json().catch(() => null)) as { sha?: unknown } | null;
+    return typeof mergeData?.sha === 'string' && mergeData.sha.trim()
       ? mergeData.sha.trim()
       : undefined;
   };
@@ -228,7 +212,7 @@ export async function executePrSquashMergeWithRetry(
     params.repoApiBase,
     params.prNumber,
     params.writeHeaders,
-    mergePayload,
+    mergePayload
   );
 
   if (initialRes.ok) {
@@ -240,38 +224,31 @@ export async function executePrSquashMergeWithRetry(
   }
 
   if (initialRes.status !== 405 && initialRes.status !== 409) {
-    const errBody = await initialRes.text().catch(() => "");
-    return {
-      ok: false,
-      response: buildErrorResponse(initialRes, errBody, params),
-    };
+    const errBody = await initialRes.text().catch(() => '');
+    return { ok: false, response: buildErrorResponse(initialRes, errBody, params) };
   }
 
-  const initialErrBody = await initialRes.text().catch(() => "");
+  const initialErrBody = await initialRes.text().catch(() => '');
   let lastDetail =
-    extractGithubApiMessage(initialErrBody) ||
-    "Pull Request is not mergeable or has conflicts.";
+    extractGithubApiMessage(initialErrBody) || 'Pull Request is not mergeable or has conflicts.';
   let waitAttempts = 0;
 
   for (let pollIndex = 0; pollIndex <= retryDelaysMs.length; pollIndex++) {
     const readiness = await fetchPrReadiness(
       params.repoApiBase,
       params.prNumber,
-      params.readHeaders,
+      params.readHeaders
     );
 
     if (!readiness.ok) {
-      if (
-        isTransientMergeRetryDetail(lastDetail) &&
-        pollIndex < retryDelaysMs.length
-      ) {
+      if (isTransientMergeRetryDetail(lastDetail) && pollIndex < retryDelaysMs.length) {
         await sleep(retryDelaysMs[pollIndex]);
         waitAttempts += 1;
         const retryRes = await attemptPrSquashMerge(
           params.repoApiBase,
           params.prNumber,
           params.writeHeaders,
-          mergePayload,
+          mergePayload
         );
         if (retryRes.ok) {
           return {
@@ -281,13 +258,10 @@ export async function executePrSquashMergeWithRetry(
           };
         }
         if (retryRes.status !== 405 && retryRes.status !== 409) {
-          const errBody = await retryRes.text().catch(() => "");
-          return {
-            ok: false,
-            response: buildErrorResponse(retryRes, errBody, params),
-          };
+          const errBody = await retryRes.text().catch(() => '');
+          return { ok: false, response: buildErrorResponse(retryRes, errBody, params) };
         }
-        const retryErrBody = await retryRes.text().catch(() => "");
+        const retryErrBody = await retryRes.text().catch(() => '');
         lastDetail = extractGithubApiMessage(retryErrBody) || lastDetail;
         continue;
       }
@@ -295,12 +269,7 @@ export async function executePrSquashMergeWithRetry(
       if (isTransientMergeRetryDetail(lastDetail)) {
         return {
           ok: false,
-          response: buildPendingStateResponse(
-            params,
-            "unknown",
-            lastDetail,
-            waitAttempts,
-          ),
+          response: buildPendingStateResponse(params, 'unknown', lastDetail, waitAttempts),
         };
       }
       return {
@@ -310,14 +279,14 @@ export async function executePrSquashMergeWithRetry(
     }
 
     // Confirmed conflict: fail fast without wasting retries.
-    if (readiness.mergeable === false || readiness.mergeableState === "dirty") {
+    if (readiness.mergeable === false || readiness.mergeableState === 'dirty') {
       return {
         ok: false,
         response: buildConflictResponse(
           params,
           lastDetail,
           waitAttempts,
-          readiness.mergeableState || "dirty",
+          readiness.mergeableState || 'dirty'
         ),
       };
     }
@@ -325,18 +294,13 @@ export async function executePrSquashMergeWithRetry(
     // Non-transient PR gate (draft / required checks / branch behind): surface actionable pending warning immediately.
     if (
       readiness.isDraft ||
-      readiness.mergeableState === "blocked" ||
-      readiness.mergeableState === "behind"
+      readiness.mergeableState === 'blocked' ||
+      readiness.mergeableState === 'behind'
     ) {
-      const stateKey = readiness.isDraft ? "draft" : readiness.mergeableState;
+      const stateKey = readiness.isDraft ? 'draft' : readiness.mergeableState;
       return {
         ok: false,
-        response: buildPendingStateResponse(
-          params,
-          stateKey,
-          lastDetail,
-          waitAttempts,
-        ),
+        response: buildPendingStateResponse(params, stateKey, lastDetail, waitAttempts),
       };
     }
 
@@ -346,7 +310,7 @@ export async function executePrSquashMergeWithRetry(
         params.repoApiBase,
         params.prNumber,
         params.writeHeaders,
-        mergePayload,
+        mergePayload
       );
       if (retryRes.ok) {
         return {
@@ -356,20 +320,14 @@ export async function executePrSquashMergeWithRetry(
         };
       }
       if (retryRes.status !== 405 && retryRes.status !== 409) {
-        const errBody = await retryRes.text().catch(() => "");
-        return {
-          ok: false,
-          response: buildErrorResponse(retryRes, errBody, params),
-        };
+        const errBody = await retryRes.text().catch(() => '');
+        return { ok: false, response: buildErrorResponse(retryRes, errBody, params) };
       }
 
-      const retryErrBody = await retryRes.text().catch(() => "");
+      const retryErrBody = await retryRes.text().catch(() => '');
       lastDetail = extractGithubApiMessage(retryErrBody) || lastDetail;
 
-      if (
-        isTransientMergeRetryDetail(lastDetail) &&
-        pollIndex < retryDelaysMs.length
-      ) {
+      if (isTransientMergeRetryDetail(lastDetail) && pollIndex < retryDelaysMs.length) {
         await sleep(retryDelaysMs[pollIndex]);
         waitAttempts += 1;
         continue;
@@ -379,21 +337,16 @@ export async function executePrSquashMergeWithRetry(
           ok: false,
           response: buildPendingStateResponse(
             params,
-            readiness.mergeableState || "unknown",
+            readiness.mergeableState || 'unknown',
             lastDetail,
-            waitAttempts,
+            waitAttempts
           ),
         };
       }
       if (REQUIRED_CHECK_OR_PROTECTION_RX.test(lastDetail)) {
         return {
           ok: false,
-          response: buildPendingStateResponse(
-            params,
-            "blocked",
-            lastDetail,
-            waitAttempts,
-          ),
+          response: buildPendingStateResponse(params, 'blocked', lastDetail, waitAttempts),
         };
       }
       return {
@@ -402,7 +355,7 @@ export async function executePrSquashMergeWithRetry(
           params,
           lastDetail,
           waitAttempts,
-          readiness.mergeableState || undefined,
+          readiness.mergeableState || undefined
         ),
       };
     }
@@ -418,20 +371,15 @@ export async function executePrSquashMergeWithRetry(
       ok: false,
       response: buildPendingStateResponse(
         params,
-        readiness.mergeableState || "unknown",
+        readiness.mergeableState || 'unknown',
         lastDetail,
-        waitAttempts,
+        waitAttempts
       ),
     };
   }
 
   return {
     ok: false,
-    response: buildPendingStateResponse(
-      params,
-      "unknown",
-      lastDetail,
-      waitAttempts,
-    ),
+    response: buildPendingStateResponse(params, 'unknown', lastDetail, waitAttempts),
   };
 }

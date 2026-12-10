@@ -26,11 +26,11 @@ Execute multi-batch plans (`plans/NN_*.md` or `.tmp/plans/<planId>.md`) in seria
 
 Triggering `#exec-wave` authorizes per-batch `Model` overrides in Mode A (Kilo/Cursor still inherit unless the user names a model).
 
-| Tier                | Score | Model        | Scope                                                                                                                                            |
-| :------------------ | :---- | :----------- | :----------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1 `FLASH_LITE`      | 1–3   | `flash_lite` | Copy, simple types, static config, minor CSS; files < 300 lines, ≤ 2–3 files. **Auto-upgrade to `flash` at ≥ 4 files.**                          |
-| 2 `FLASH` (default) | 4–6   | `flash`      | Scoped batches ≤ 3–4 files, clear interfaces, < 500 lines. Untagged batches with only < 500-line files ⇒ `flash`.                                |
-| 3 `PRO`             | 7–10  | `pro`        | Edge-worker request/commit pipeline, HUD patch-queue/OID state, GitHub GraphQL/tarball contracts, unsliced files ≥ 500 lines, high blast radius. |
+| Tier | Score | Model | Scope |
+| :--- | :--- | :--- | :--- |
+| 1 `FLASH_LITE` | 1–3 | `flash_lite` | Copy, simple types, static config, minor CSS; files < 300 lines, ≤ 2–3 files. **Auto-upgrade to `flash` at ≥ 4 files.** |
+| 2 `FLASH` (default) | 4–6 | `flash` | Scoped batches ≤ 3–4 files, clear interfaces, < 500 lines. Untagged batches with only < 500-line files ⇒ `flash`. |
+| 3 `PRO` | 7–10 | `pro` | Edge-worker request/commit pipeline, HUD patch-queue/OID state, GitHub GraphQL/tarball contracts, unsliced files ≥ 500 lines, high blast radius. |
 
 **Flash Wave Exemption:** with `#flash` in trigger or roadmap, ≥ 500-line batches route to `flash` if File Inventory ≤ 3 files and score ≤ 6.
 
@@ -47,9 +47,8 @@ Triggering `#exec-wave` authorizes per-batch `Model` overrides in Mode A (Kilo/C
 
   ```markdown
   ### 🌊 Parallel Wave Launched: Wave X
-
-  | Batch      | Tier & Model      | Scope                      | Live Stream                                        |
-  | :--------- | :---------------- | :------------------------- | :------------------------------------------------- |
+  | Batch | Tier & Model | Scope | Live Stream |
+  | :-- | :-- | :-- | :-- |
   | `Batch_02` | `FLASH` (`flash`) | `packages/edge-worker/...` | [⚡ Watch Batch_02 Stream](conversation://<id-02>) |
   ```
 

@@ -41,12 +41,10 @@ Run these commands individually from the repository root before pushing or trigg
 ## Stage 2 — Live GitHub Actions Execution (`workflow_dispatch`, `bump: patch`)
 
 ### Prerequisites (Check Once in GitHub Settings)
-
 - **Settings -> Actions -> General -> Workflow permissions**: set to **Read and write permissions** (required for `contents: write` bot push).
 - **Settings -> Secrets and variables -> Actions**: confirm **`CLOUDFLARE_API_TOKEN`** exists and has **Workers Scripts: Edit** permission for Cloudflare account `9b109aa9587252172ccb60f664f603f0`.
 
 ### Trigger & Watch Checklist
-
 1. Open **Actions -> Release Userscript & Deploy Edge Worker -> Run workflow**.
 2. Confirm **Use workflow from** is set to **`main`** (never run this workflow from a feature branch — the bot pushes to `origin HEAD:main`).
 3. Set **Version bump type (`bump`)** to **`patch`** and click **Run workflow**.
@@ -71,7 +69,7 @@ Run these commands individually from the repository root before pushing or trigg
    ```powershell
    node scripts/patches_and_tests/worker-smoke.mjs --match-local-version --check-account2
    ```
-   _(If Account 2 uses a custom Workers subdomain, pass `--account2-url https://<your-account2-worker>.workers.dev` or set `TEST_ACCOUNT2_URL`.)_
+   *(If Account 2 uses a custom Workers subdomain, pass `--account2-url https://<your-account2-worker>.workers.dev` or set `TEST_ACCOUNT2_URL`.)*
    - [ ] **Probe 5 (Worker 1 `/health`)**: `PASS`, `status: 200`, `hasBridgeSecret: true`, `hasGithubToken: true`, `versionMatches: true`.
    - [ ] **Probe 15 (Account 2 `/health`)**: `PASS`, `status: 200`, `hasBridgeSecret: true`, `hasGithubToken: true`, `versionMatches: true`.
    - [ ] All 15/15 smoke probes report `PASS`.
@@ -86,9 +84,9 @@ Run these commands individually from the repository root before pushing or trigg
 
 ## Failure & Recovery Playbook
 
-| Failure Point                                                   | Likely Cause                                                                        | Safe Recovery Action                                                                                                                                                        |
-| :-------------------------------------------------------------- | :---------------------------------------------------------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Stage 1 (`test-release-workflow.mjs` fails)**                 | Invalid YAML `if: secrets.*`, missing `git add` artifact, or broken lockstep sync   | Fix locally and re-run Stage 1 before pushing.                                                                                                                              |
-| **Bot Commit step fails (`403` / branch protection)**           | Actions lacks `Read and write` permission or `main` blocks `github-actions[bot]`    | Enable `Read and write permissions` (or bot bypass), then re-run `workflow_dispatch` with **`bump: patch`** (nothing was pushed yet).                                       |
+| Failure Point | Likely Cause | Safe Recovery Action |
+| :--- | :--- | :--- |
+| **Stage 1 (`test-release-workflow.mjs` fails)** | Invalid YAML `if: secrets.*`, missing `git add` artifact, or broken lockstep sync | Fix locally and re-run Stage 1 before pushing. |
+| **Bot Commit step fails (`403` / branch protection)** | Actions lacks `Read and write` permission or `main` blocks `github-actions[bot]` | Enable `Read and write permissions` (or bot bypass), then re-run `workflow_dispatch` with **`bump: patch`** (nothing was pushed yet). |
 | **Cloudflare Deploy fails or logs `skipping` AFTER bot commit** | `CLOUDFLARE_API_TOKEN` missing, expired, or lacking Workers Scripts Edit permission | **Do NOT use `bump: patch`** (that would double-bump). Fix `CLOUDFLARE_API_TOKEN` and re-run `workflow_dispatch` with **`bump: none`** to deploy the already-bumped commit. |
-| **Probe 5 passes but Probe 15 (Account 2) fails**               | Account 2 Worker stale or missing its own `GITHUB_PAT` / `WORKER_SECRET`            | Inspect `--env account2` CI logs and run `npx wrangler secret put GITHUB_PAT --env account2` / `WORKER_SECRET --env account2` if bindings report `false`.                   |
+| **Probe 5 passes but Probe 15 (Account 2) fails** | Account 2 Worker stale or missing its own `GITHUB_PAT` / `WORKER_SECRET` | Inspect `--env account2` CI logs and run `npx wrangler secret put GITHUB_PAT --env account2` / `WORKER_SECRET --env account2` if bindings report `false`. |

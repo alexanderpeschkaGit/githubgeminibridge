@@ -1,27 +1,24 @@
-import { mountShadowHud, ShadowHudController } from "./ui/shadowHud";
-import { startDomHarvester } from "./dom/harvester";
-import { resolveHudMountParent, startHudMountGuard } from "./dom/spaMountGuard";
-import { loadHudConfig } from "./services/storage";
-import {
-  getRunningScriptVersion,
-  reportHudInitFailure,
-} from "./services/runtimeInfo";
+import { mountShadowHud, ShadowHudController } from './ui/shadowHud';
+import { startDomHarvester } from './dom/harvester';
+import { resolveHudMountParent, startHudMountGuard } from './dom/spaMountGuard';
+import { loadHudConfig } from './services/storage';
+import { getRunningScriptVersion, reportHudInitFailure } from './services/runtimeInfo';
 
-export * from "./types";
-export * from "./services/storage";
-export * from "./services/workerClient";
-export * from "./services/selfHealing";
-export * from "./dom/injector";
-export * from "./dom/harvester";
-export * from "./dom/spaMountGuard";
-export * from "./ui/shadowHud";
+export * from './types';
+export * from './services/storage';
+export * from './services/workerClient';
+export * from './services/selfHealing';
+export * from './dom/injector';
+export * from './dom/harvester';
+export * from './dom/spaMountGuard';
+export * from './ui/shadowHud';
 
 let controllerInstance: ShadowHudController | null = null;
 let stopMountGuard: (() => void) | null = null;
 let pendingBootListener = false;
 
 export function initGeminiEdgeHud(): ShadowHudController | null {
-  if (typeof window === "undefined" || typeof document === "undefined") {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
     return null;
   }
 
@@ -37,18 +34,15 @@ export function initGeminiEdgeHud(): ShadowHudController | null {
   }
 
   if (!resolveHudMountParent()) {
-    if (
-      !pendingBootListener &&
-      typeof document.addEventListener === "function"
-    ) {
+    if (!pendingBootListener && typeof document.addEventListener === 'function') {
       pendingBootListener = true;
       document.addEventListener(
-        "DOMContentLoaded",
+        'DOMContentLoaded',
         () => {
           pendingBootListener = false;
           initGeminiEdgeHud();
         },
-        { once: true },
+        { once: true }
       );
     }
     return null;
@@ -58,14 +52,11 @@ export function initGeminiEdgeHud(): ShadowHudController | null {
 
   try {
     const cfg = loadHudConfig();
-    console.log(
-      `[Gemini Edge HUD] Initializing (script v${runningVersion || "unknown"}) with config:`,
-      {
-        workerUrl: cfg.workerUrl,
-        repo: cfg.repo,
-        branch: cfg.branch,
-      },
-    );
+    console.log(`[Gemini Edge HUD] Initializing (script v${runningVersion || 'unknown'}) with config:`, {
+      workerUrl: cfg.workerUrl,
+      repo: cfg.repo,
+      branch: cfg.branch,
+    });
 
     controllerInstance = mountShadowHud();
 
@@ -79,7 +70,7 @@ export function initGeminiEdgeHud(): ShadowHudController | null {
       (patch) => {
         // Trigger focused check via controller if available
         (controllerInstance as any)?.handleCheckPatch?.(patch);
-      },
+      }
     );
 
     stopMountGuard?.();
@@ -96,16 +87,14 @@ export function initGeminiEdgeHud(): ShadowHudController | null {
     return null;
   }
 
-  console.log(
-    `⚡ [Gemini Edge HUD] Successfully mounted v${runningVersion || "unknown"} in Shadow DOM.`,
-  );
+  console.log(`⚡ [Gemini Edge HUD] Successfully mounted v${runningVersion || 'unknown'} in Shadow DOM.`);
   return controllerInstance;
 }
 
 // Auto-run if in browser environment
-if (typeof window !== "undefined" && typeof document !== "undefined") {
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => initGeminiEdgeHud());
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => initGeminiEdgeHud());
   } else {
     initGeminiEdgeHud();
   }

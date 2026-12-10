@@ -15,11 +15,11 @@ description: >-
 
 The skill provides three modes of operation via its bundled PowerShell script `.agents/skills/zip-clean/scripts/zip-clean.ps1`:
 
-| Mode                          | Command Flag        | Inclusions                                              | Best For                                                                                 |
-| :---------------------------- | :------------------ | :------------------------------------------------------ | :--------------------------------------------------------------------------------------- |
-| **`WorkingTree`** _(Default)_ | `-Mode WorkingTree` | Tracked files + newly added untracked non-ignored files | Sharing current work-in-progress, backups, code handoffs with active uncommitted changes |
-| **`Head`**                    | `-Mode Head`        | Strictly committed files at `HEAD` (via `git archive`)  | Clean release packaging, tagged version snapshots without dirty working tree state       |
-| **`TrackedOnly`**             | `-Mode TrackedOnly` | Tracked files only (reflecting current file content)    | Excluding all untracked files while preserving uncommitted edits to tracked files        |
+| Mode | Command Flag | Inclusions | Best For |
+| :--- | :--- | :--- | :--- |
+| **`WorkingTree`** *(Default)* | `-Mode WorkingTree` | Tracked files + newly added untracked non-ignored files | Sharing current work-in-progress, backups, code handoffs with active uncommitted changes |
+| **`Head`** | `-Mode Head` | Strictly committed files at `HEAD` (via `git archive`) | Clean release packaging, tagged version snapshots without dirty working tree state |
+| **`TrackedOnly`** | `-Mode TrackedOnly` | Tracked files only (reflecting current file content) | Excluding all untracked files while preserving uncommitted edits to tracked files |
 
 ### Unicode & Non-ASCII Path Support
 
@@ -34,30 +34,23 @@ The script natively supports paths with Unicode characters, spaces, and umlauts.
 When the user asks to create a zip or triggers `#zip-clean`:
 
 1. **Resolve Destination Path & Naming:**
-
    - Default filename: `<RepoName>_<Version>_<Timestamp>.zip` in the repository root or parent directory (with version resolved from root `package.json`, `packages/userscript-hud/package.json`, or `git describe`).
    - If user specified a custom path (e.g., `dist/backup.zip` or desktop), resolve the absolute path.
 
 2. **Execute the Bundled Script via PowerShell:**
-
    ```powershell
    powershell -ExecutionPolicy Bypass -File .agents/skills/zip-clean/scripts/zip-clean.ps1 -Mode WorkingTree
    ```
-
-   _Custom path example:_
-
+   *Custom path example:*
    ```powershell
    powershell -ExecutionPolicy Bypass -File .agents/skills/zip-clean/scripts/zip-clean.ps1 -OutputPath "C:\Backups\Project_Clean.zip" -Force
    ```
-
-   _Dry-run example:_
-
+   *Dry-run example:*
    ```powershell
    powershell -ExecutionPolicy Bypass -File .agents/skills/zip-clean/scripts/zip-clean.ps1 -DryRun
    ```
 
 3. **Verify Archive Integrity:**
-
    - Confirm file exists and size is greater than 0 bytes.
    - Verify that excluded paths (`node_modules`, `.git`, `.env*`, `dist`, `.wrangler`, `.tmp`, `repomix*`) and secret artifacts (`*.pem`, `*.key`) are absent from the archive entries.
    - Note file count, uncompressed size, compressed size, and elapsed time.
@@ -84,20 +77,16 @@ If desired, an optional npm script shortcut can be added to `package.json`:
 ```
 
 When configured, users can directly run from PowerShell:
-
 ```powershell
 npm run zip
 ```
-
 Or with custom arguments passed through npm:
-
 ```powershell
 npm run zip -- -DryRun
 npm run zip -- -OutputPath "release.zip" -Mode Head -Force
 ```
 
 Alternatively, invoke the PowerShell script directly:
-
 ```powershell
 powershell -ExecutionPolicy Bypass -File .agents/skills/zip-clean/scripts/zip-clean.ps1 -DryRun
 powershell -ExecutionPolicy Bypass -File .agents/skills/zip-clean/scripts/zip-clean.ps1 -OutputPath "release.zip" -Mode Head -Force
@@ -108,25 +97,23 @@ powershell -ExecutionPolicy Bypass -File .agents/skills/zip-clean/scripts/zip-cl
 ### Option 3: Pure Git CLI Alternative (Committed HEAD only)
 
 If running in environments without PowerShell access:
-
 ```bash
 git archive -o "archive_HEAD.zip" HEAD
 ```
-
-_Note: `git archive` only bundles committed files at HEAD and will omit uncommitted modifications or new untracked files._
+*Note: `git archive` only bundles committed files at HEAD and will omit uncommitted modifications or new untracked files.*
 
 ---
 
 ## Parameter Reference (`.agents/skills/zip-clean/scripts/zip-clean.ps1`)
 
-| Parameter             | Type       | Default                                          | Description                                                    |
-| :-------------------- | :--------- | :----------------------------------------------- | :------------------------------------------------------------- |
-| `-OutputPath`         | `string`   | `<Repo>_v<Ver>_<Timestamp>.zip`                  | Target `.zip` path. Relative or absolute.                      |
-| `-Mode`               | `string`   | `'WorkingTree'`                                  | Selection mode: `'WorkingTree'`, `'Head'`, or `'TrackedOnly'`. |
-| `-Prefix`             | `string`   | `''`                                             | Optional root directory folder name inside the archive.        |
-| `-AdditionalExcludes` | `string[]` | `@('*.zip', '*.tmp', '.env*', '*.pem', '*.key')` | Extra glob patterns to exclude from packaging.                 |
-| `-DryRun`             | `switch`   | `false`                                          | Lists files and counts without writing any file to disk.       |
-| `-Force`              | `switch`   | `false`                                          | Overwrites destination `.zip` if it already exists.            |
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `-OutputPath` | `string` | `<Repo>_v<Ver>_<Timestamp>.zip` | Target `.zip` path. Relative or absolute. |
+| `-Mode` | `string` | `'WorkingTree'` | Selection mode: `'WorkingTree'`, `'Head'`, or `'TrackedOnly'`. |
+| `-Prefix` | `string` | `''` | Optional root directory folder name inside the archive. |
+| `-AdditionalExcludes` | `string[]` | `@('*.zip', '*.tmp', '.env*', '*.pem', '*.key')` | Extra glob patterns to exclude from packaging. |
+| `-DryRun` | `switch` | `false` | Lists files and counts without writing any file to disk. |
+| `-Force` | `switch` | `false` | Overwrites destination `.zip` if it already exists. |
 
 > [!NOTE] **Git Repository vs. Directory Fallback:** The script checks `git rev-parse --is-inside-work-tree`. If inside a Git repository but the queried mode returns zero files (e.g. `Head` mode before the initial commit), the script throws an error rather than incorrectly archiving the unignored directory tree. The directory fallback (`Get-ChildItem -Recurse -File`) only activates when the script is executed outside of a Git repository entirely, skipping `.git`, `node_modules`, `dist`, `.wrangler`, `.tmp`, and every `repomix*` directory before applying `-AdditionalExcludes`.
 

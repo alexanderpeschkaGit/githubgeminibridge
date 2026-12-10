@@ -1,6 +1,7 @@
 # Global Workflow Commands
 
-> [!NOTE] > `#tags` (e.g. `#plan`, `#grillme`) take priority because `/plan` and `/grill-me` may be intercepted by host IDE slash commands.
+> [!NOTE]
+> `#tags` (e.g. `#plan`, `#grillme`) take priority because `/plan` and `/grill-me` may be intercepted by host IDE slash commands.
 
 When a user request begins with a command or tag, read the corresponding local skill file in addition to `AGENTS.md`. In Kilo the `#...` tags below are prompt markers. The matching skill is also listed as `/skill-name` (here `/flash`) and loads through the `skill` tool; `#dflash` must load the `flash` skill and apply its DeepSeek profile.
 
@@ -22,3 +23,4 @@ When a user request begins with a command or tag, read the corresponding local s
 - `#patch` (or `/patch`, `#hud-patch`, `/hud-patch`): `.agents/skills/patch/SKILL.md` — Emits HUD-compatible V2 `GeminiPatchPayload` JSON block(s) (single or multi-batch onto a Target Branch) so the Shadow-DOM HUD can verify (`🔍 Check All`) and commit (`⚡ Apply All`) without leaking generated bundles or host scaffolding.
 - `#update` (or `/update`, `#bump`, `/bump`, `#release`, `/release`): `.agents/skills/bump/SKILL.md` — Guides `githubgeminibridge` GitHub updates & lockstep releases (CI auto-bump or explicit version bump via HUD batches + Target Branch Squash & Merge, CI bundle rebuild, single-Worker deploy, and Tampermonkey update).
 - `#merge` (or `/merge-release`, `#merge-release`): `.agents/skills/merge-release/SKILL.md` — Merges a HUD/AI Studio Target Branch into `main` via `scripts/merge-release.mjs` (preflight forbidden-file audit, PR Squash & Merge, GitHub Actions watch, and live Cloudflare Worker `/health` version verification).
+
