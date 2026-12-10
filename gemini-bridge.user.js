@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.5.4
+// @version      3.5.5
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -1101,73 +1101,8 @@
     });
   }
 
-  // src/services/chatRepoContext.ts
-  var CONVO_REPO_MAP_KEY = "convo_repo_map_v1";
-  var MAX_CONVO_BINDINGS = 100;
-  var CONVO_BINDING_TTL_MS = 90 * 24 * 60 * 60 * 1e3;
+  // src/services/chatRepoContextDom.ts
   var DEFAULT_MAX_DOM_CHARS = 12e4;
-  var MIN_BARE_REPO_LEN = 6;
-  var SLUG_RE = "([A-Za-z0-9][A-Za-z0-9-]{0,38}\\/[A-Za-z0-9._-]{1,100})";
-  var SOURCE_RANK = {
-    conversation_binding: 4,
-    bridge_signature: 3,
-    known_repo_mention: 2,
-    github_url: 1
-  };
-  var NON_REPO_GITHUB_OWNERS = /* @__PURE__ */ new Set([
-    "settings",
-    "features",
-    "orgs",
-    "topics",
-    "login",
-    "marketplace",
-    "sponsors",
-    "explore",
-    "search",
-    "issues",
-    "pulls",
-    "notifications",
-    "pricing",
-    "about",
-    "security",
-    "docs",
-    "enterprise",
-    "apps",
-    "collections",
-    "events",
-    "trending",
-    "new",
-    "signup",
-    "join",
-    "contact",
-    "site",
-    "solutions",
-    "resources",
-    "team",
-    "mobile",
-    "codespaces",
-    "copilot",
-    "actions",
-    "packages",
-    "discussions",
-    "users",
-    "organizations",
-    "repositories",
-    "account",
-    "sessions",
-    "logout"
-  ]);
-  var PLACEHOLDER_REPO_SLUGS = /* @__PURE__ */ new Set([
-    "owner/repo",
-    "your-owner/your-repo",
-    "username/reponame",
-    "user/repo",
-    "org/repo",
-    "my-org/my-repo",
-    "example/repo",
-    "foo/bar"
-  ]);
-  var REJECTED_CONVO_SEGMENTS = /* @__PURE__ */ new Set(["new", "new_chat", "create"]);
   var EXCLUDED_TAG_NAMES = /* @__PURE__ */ new Set([
     "NAV",
     "ASIDE",
@@ -1205,6 +1140,112 @@
     "ms-system-instructions"
   ].join(", ");
   var FALLBACK_CONVERSATION_SELECTOR = "main";
+  function isExcludedElement(node) {
+    if (!node || typeof node !== "object") return false;
+    const el = node;
+    if (el.id === "gemini-edge-hud-root") return true;
+    if (typeof el.tagName === "string" && EXCLUDED_TAG_NAMES.has(el.tagName.toUpperCase())) return true;
+    const classStr = `${typeof el.className === "string" ? el.className : ""} ${typeof el.getAttribute === "function" ? el.getAttribute("class") || "" : ""}`.trim();
+    if (classStr && classStr.split(/\s+/).some((cls) => EXCLUDED_CLASS_NAMES.has(cls.toLowerCase()))) return true;
+    if (typeof el.getAttribute === "function") {
+      const role = (el.getAttribute("role") || "").trim().toLowerCase();
+      if (role === "navigation" || role === "code" || role === "textbox") return true;
+      const contentEditable = (el.getAttribute("contenteditable") || "").trim().toLowerCase();
+      if (contentEditable === "true" || contentEditable === "plaintext-only") return true;
+      if ((el.getAttribute("aria-label") || "").toLowerCase().includes("sidebar")) return true;
+    }
+    return false;
+  }
+  function appendText(raw, chunks, state) {
+    if (!raw || state.len >= state.max) return;
+    const remaining = state.max - state.len;
+    const prefix = chunks.length > 0 ? "\n" : "";
+    if (remaining <= prefix.length) {
+      state.len = state.max;
+      return;
+    }
+    const slice = raw.slice(0, remaining - prefix.length);
+    if (prefix) chunks.push(prefix);
+    chunks.push(slice);
+    state.len += prefix.length + slice.length;
+  }
+  function collectNodeText(node, chunks, state) {
+    if (!node || state.len >= state.max) return;
+    if (typeof node === "string") {
+      appendText(node, chunks, state);
+      return;
+    }
+    const el = node;
+    if (el.nodeType === 3) {
+      if (el.nodeValue) appendText(el.nodeValue, chunks, state);
+      return;
+    }
+    if (isExcludedElement(el)) return;
+    const kids = el.childNodes?.length ? el.childNodes : el.children?.length ? el.children : null;
+    if (kids) {
+      if (typeof el.nodeType !== "number" && el.textContent) appendText(el.textContent, chunks, state);
+      for (let i = 0; i < kids.length && state.len < state.max; i++) collectNodeText(kids[i], chunks, state);
+      return;
+    }
+    if (el.textContent) appendText(el.textContent, chunks, state);
+  }
+  function collectConversationTextFromDom(root, maxChars = DEFAULT_MAX_DOM_CHARS) {
+    const safeMax = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : DEFAULT_MAX_DOM_CHARS;
+    const searchRoot = root ?? (typeof document !== "undefined" ? document.body || document.documentElement : null);
+    if (!searchRoot) return "";
+    const chunks = [];
+    const state = { len: 0, max: safeMax };
+    const filterValid = (nodes) => nodes.filter((el) => {
+      for (let cur = el; cur; cur = cur === searchRoot ? null : cur.parentNode) {
+        if (isExcludedElement(cur)) return false;
+      }
+      return true;
+    });
+    let valid = [];
+    if (typeof searchRoot.querySelectorAll === "function") {
+      valid = filterValid(Array.from(searchRoot.querySelectorAll(SPECIFIC_CONVERSATION_SELECTOR)));
+      if (valid.length === 0) {
+        valid = filterValid(Array.from(searchRoot.querySelectorAll(FALLBACK_CONVERSATION_SELECTOR)));
+      }
+    }
+    if (valid.length > 0) {
+      const validSet = new Set(valid);
+      for (const container of valid) {
+        let nested = false;
+        for (let cur = container.parentNode; cur; cur = cur.parentNode)
+          if (validSet.has(cur)) {
+            nested = true;
+            break;
+          }
+        if (!nested && state.len < state.max) collectNodeText(container, chunks, state);
+      }
+      return chunks.join("");
+    }
+    collectNodeText(searchRoot, chunks, state);
+    return chunks.join("");
+  }
+
+  // src/services/chatRepoContext.ts
+  var CONVO_REPO_MAP_KEY = "convo_repo_map_v1";
+  var MAX_CONVO_BINDINGS = 100;
+  var CONVO_BINDING_TTL_MS = 90 * 24 * 60 * 60 * 1e3;
+  var MIN_BARE_REPO_LEN = 6;
+  var SLUG_RE = "([A-Za-z0-9][A-Za-z0-9-]{0,38}\\/[A-Za-z0-9._-]{1,100})";
+  var SOURCE_RANK = {
+    conversation_binding: 4,
+    bridge_signature: 3,
+    known_repo_mention: 2,
+    github_url: 1
+  };
+  var NON_REPO_GITHUB_OWNERS = new Set(
+    "settings features orgs topics login marketplace sponsors explore search issues pulls notifications pricing about security docs enterprise apps collections events trending new signup join contact site solutions resources team mobile codespaces copilot actions packages discussions users organizations repositories account sessions logout".split(
+      " "
+    )
+  );
+  var PLACEHOLDER_REPO_SLUGS = new Set(
+    "owner/repo your-owner/your-repo username/reponame user/repo org/repo my-org/my-repo example/repo foo/bar".split(" ")
+  );
+  var REJECTED_CONVO_SEGMENTS = /* @__PURE__ */ new Set(["new", "new_chat", "create"]);
   function normalizeCandidateSlug(raw) {
     const cleaned = sanitizeRepo(raw || "").replace(/[.,;:!?)\]>'"`]+$/, "");
     const parts = cleaned.split("/");
@@ -1412,90 +1453,6 @@
       score: b.score,
       matches: b.matches
     }));
-  }
-  function isExcludedElement(node) {
-    if (!node || typeof node !== "object") return false;
-    const el = node;
-    if (el.id === "gemini-edge-hud-root") return true;
-    if (typeof el.tagName === "string" && EXCLUDED_TAG_NAMES.has(el.tagName.toUpperCase())) return true;
-    const classStr = `${typeof el.className === "string" ? el.className : ""} ${typeof el.getAttribute === "function" ? el.getAttribute("class") || "" : ""}`.trim();
-    if (classStr && classStr.split(/\s+/).some((cls) => EXCLUDED_CLASS_NAMES.has(cls.toLowerCase()))) return true;
-    if (typeof el.getAttribute === "function") {
-      const role = (el.getAttribute("role") || "").trim().toLowerCase();
-      if (role === "navigation" || role === "code" || role === "textbox") return true;
-      const contentEditable = (el.getAttribute("contenteditable") || "").trim().toLowerCase();
-      if (contentEditable === "true" || contentEditable === "plaintext-only") return true;
-      if ((el.getAttribute("aria-label") || "").toLowerCase().includes("sidebar")) return true;
-    }
-    return false;
-  }
-  function appendText(raw, chunks, state) {
-    if (!raw || state.len >= state.max) return;
-    const remaining = state.max - state.len;
-    const prefix = chunks.length > 0 ? "\n" : "";
-    if (remaining <= prefix.length) {
-      state.len = state.max;
-      return;
-    }
-    const slice = raw.slice(0, remaining - prefix.length);
-    if (prefix) chunks.push(prefix);
-    chunks.push(slice);
-    state.len += prefix.length + slice.length;
-  }
-  function collectNodeText(node, chunks, state) {
-    if (!node || state.len >= state.max) return;
-    if (typeof node === "string") {
-      appendText(node, chunks, state);
-      return;
-    }
-    const el = node;
-    if (el.nodeType === 3) {
-      if (el.nodeValue) appendText(el.nodeValue, chunks, state);
-      return;
-    }
-    if (isExcludedElement(el)) return;
-    const kids = el.childNodes?.length ? el.childNodes : el.children?.length ? el.children : null;
-    if (kids) {
-      if (typeof el.nodeType !== "number" && el.textContent) appendText(el.textContent, chunks, state);
-      for (let i = 0; i < kids.length && state.len < state.max; i++) collectNodeText(kids[i], chunks, state);
-      return;
-    }
-    if (el.textContent) appendText(el.textContent, chunks, state);
-  }
-  function collectConversationTextFromDom(root, maxChars = DEFAULT_MAX_DOM_CHARS) {
-    const safeMax = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : DEFAULT_MAX_DOM_CHARS;
-    const searchRoot = root ?? (typeof document !== "undefined" ? document.body || document.documentElement : null);
-    if (!searchRoot) return "";
-    const chunks = [];
-    const state = { len: 0, max: safeMax };
-    const filterValid = (nodes) => nodes.filter((el) => {
-      for (let cur = el; cur; cur = cur === searchRoot ? null : cur.parentNode) {
-        if (isExcludedElement(cur)) return false;
-      }
-      return true;
-    });
-    let valid = [];
-    if (typeof searchRoot.querySelectorAll === "function") {
-      valid = filterValid(Array.from(searchRoot.querySelectorAll(SPECIFIC_CONVERSATION_SELECTOR)));
-      if (valid.length === 0) {
-        valid = filterValid(Array.from(searchRoot.querySelectorAll(FALLBACK_CONVERSATION_SELECTOR)));
-      }
-    }
-    if (valid.length > 0) {
-      const validSet = new Set(valid);
-      for (const container of valid) {
-        let nested = false;
-        for (let cur = container.parentNode; cur; cur = cur.parentNode)
-          if (validSet.has(cur)) {
-            nested = true;
-            break;
-          }
-        if (!nested && state.len < state.max) collectNodeText(container, chunks, state);
-      }
-      return chunks.join("");
-    }
-    collectNodeText(searchRoot, chunks, state);
-    return chunks.join("");
   }
   function reposMatch(a, b) {
     const la = a.trim().toLowerCase(), lb = b.trim().toLowerCase();
@@ -4684,6 +4641,7 @@ jobs:
     let cycleToken = 0;
     let activeRunUrl = "";
     let baselineBranchHeadOid = "";
+    let dispatchedHeadSha = "";
     let baselineRunId;
     let dispatchedAt = "";
     let trackedBranch = "";
@@ -4695,6 +4653,11 @@ jobs:
         clearTimeout(pollTimer);
         pollTimer = null;
       }
+    };
+    const clearDispatchState = () => {
+      dispatchedHeadSha = "";
+      baselineRunId = void 0;
+      dispatchedAt = "";
     };
     const resolveBranchPair = () => ({
       baseBranch: ((dom.branchInput?.value ?? config.branch) || "main").trim().replace(/^refs\/heads\//, "") || "main",
@@ -4772,8 +4735,7 @@ jobs:
       lastFailureLogExcerpt = "";
       lastFailedHeadSha = "";
       baselineBranchHeadOid = "";
-      baselineRunId = void 0;
-      dispatchedAt = "";
+      clearDispatchState();
       trackedBranch = "";
       runBtn.disabled = false;
       checkBtn.disabled = false;
@@ -4809,21 +4771,27 @@ jobs:
       checkBtn.disabled = true;
       try {
         const branch = resolveActiveBranch();
-        if (trackedBranch && trackedBranch !== branch) baselineBranchHeadOid = "";
+        if (trackedBranch && trackedBranch !== branch) {
+          baselineBranchHeadOid = "";
+          clearDispatchState();
+        }
         trackedBranch = branch;
+        const pollHeadSha = dispatchedHeadSha || baselineBranchHeadOid;
         const res = await fetchCi(config, {
           action: "status",
           repo: resolveActiveRepo(),
           branch,
           includeFailureLogs: true,
-          ...polling && baselineBranchHeadOid ? { headSha: baselineBranchHeadOid } : {},
+          ...polling && pollHeadSha ? { headSha: pollHeadSha } : {},
           ...polling && baselineRunId !== void 0 ? { afterRunId: baselineRunId } : {},
           ...polling && dispatchedAt ? { minCreatedAt: dispatchedAt } : {}
         });
         if (token !== cycleToken) return;
         const run = res.status === "OK" ? res.run ?? null : null;
         setRunLink(run);
-        const comparisonBaseOid = baselineBranchHeadOid || resolveKnownBranchOid(branch);
+        const latestOid = (res.latestBranchHeadOid || "").trim();
+        const currentOid = baselineBranchHeadOid || resolveKnownBranchOid(branch);
+        const comparisonBaseOid = polling && dispatchedHeadSha || currentOid;
         const evalResult = evaluateCiCheckRun({
           run,
           actionsAccess: res.actionsAccess,
@@ -4836,10 +4804,17 @@ jobs:
           polling,
           prettierMode: config.ciPrettierMode
         });
+        const isFullSha = (v) => /^[0-9a-f]{40}$/i.test(v);
+        const midRunMoved = Boolean(
+          polling && !evalResult.shouldStopPolling && isFullSha(latestOid) && isFullSha(currentOid) && latestOid.toLowerCase() !== currentOid.toLowerCase()
+        );
         if (evalResult.headMoved && evalResult.newBranchHeadOid) {
-          syncBranchOidIfMoved(branch, evalResult.newBranchHeadOid);
-        } else if (!baselineBranchHeadOid && res.latestBranchHeadOid) {
-          baselineBranchHeadOid = res.latestBranchHeadOid;
+          if (evalResult.newBranchHeadOid.toLowerCase() !== currentOid.toLowerCase())
+            syncBranchOidIfMoved(branch, evalResult.newBranchHeadOid);
+        } else if (midRunMoved) {
+          syncBranchOidIfMoved(branch, latestOid);
+        } else if (!baselineBranchHeadOid && latestOid) {
+          baselineBranchHeadOid = latestOid;
         }
         ciPill.className = `hud-deploy-pill ${evalResult.badgeTone}`;
         ciPill.textContent = evalResult.badgeText;
@@ -4859,10 +4834,12 @@ jobs:
           if (evalResult.shouldStopPolling) {
             clearTimer();
             polling = false;
+            clearDispatchState();
             applyPhaseStyle(evalResult.phase);
           } else if (fromPoll && pollCount >= maxPolls) {
             clearTimer();
             polling = false;
+            clearDispatchState();
             applyPhaseStyle("idle");
             msgEl.textContent = `\u23F1\uFE0F CI check polling timed out after ${maxPolls} polls \u2014 click \u21BB to refresh.`;
             applyExpandedUi(true);
@@ -4881,6 +4858,7 @@ jobs:
           scheduleNextPoll(pollIntervalMs);
         } else {
           polling = false;
+          clearDispatchState();
           applyPhaseStyle("idle");
         }
       } finally {
@@ -4898,6 +4876,8 @@ jobs:
         return;
       }
       clearTimer();
+      polling = false;
+      clearDispatchState();
       cycleToken += 1;
       const token = cycleToken;
       inFlight = true;
@@ -4930,6 +4910,7 @@ jobs:
         }
         trackedBranch = branch;
         baselineBranchHeadOid = res.latestBranchHeadOid || resolveKnownBranchOid(branch);
+        dispatchedHeadSha = baselineBranchHeadOid;
         baselineRunId = typeof res.baselineRunId === "number" ? res.baselineRunId : void 0;
         dispatchedAt = typeof res.dispatchedAt === "string" ? res.dispatchedAt : "";
         polling = true;
@@ -8506,6 +8487,7 @@ Fix Instructions:
       state,
       updateState: (partial) => updateState(partial),
       onMergeSucceeded: ({ baseBranch, mergeCommitOid, bump }) => {
+        ciChecks?.stopPolling();
         if (baseBranch === "main") {
           deployMonitor?.startTracking({ mergeCommitOid, expectedBump: bump });
         }

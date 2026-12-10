@@ -4621,6 +4621,7 @@ function buildContinuationParts(params) {
 }
 
 // packages/edge-worker/src/modules/mixChunkerHelpers.ts
+var HARD_GEMINI_CHAR_LIMIT = PLATFORM_MIX_LIMITS.gemini.hardLimit;
 function filterFilesWithinPartBudget(params) {
   const { owner, repo, branch, headOid, maxParts, maxPackBudget, files } = params;
   const validFiles = [];
@@ -4680,34 +4681,7 @@ function packBucketsWithBudgetLadder(params) {
   };
 }
 function buildContinuationOutcome(params) {
-  const {
-    owner,
-    repo,
-    branch,
-    headOid,
-    basePartCount,
-    omittedEntries,
-    effectiveMaxChars,
-    maxPackBudget,
-    canEscalateBudget,
-    hardLimit,
-    maxContinuationParts,
-    escalateChars
-  } = params;
-  const contRes = buildContinuationParts({
-    owner,
-    repo,
-    branch,
-    headOid,
-    basePartCount,
-    omittedEntries,
-    effectiveMaxChars,
-    maxPackBudget,
-    canEscalateBudget,
-    hardLimit,
-    maxContinuationParts,
-    escalateChars
-  });
+  const contRes = buildContinuationParts(params);
   return {
     continuationParts: contRes.continuationParts,
     continuationCoveredPaths: contRes.coveredPaths,
@@ -4725,10 +4699,136 @@ function resolvePart1OmittedManifest(params) {
   }
   return manifestBudget >= 120 || part1ReserveChars >= manifestMaxChars + 1200 ? buildOmittedManifest(unrecoverableOmitted, manifestBudget) : "";
 }
+function resolvePart1OverheadAndMetadata(params) {
+  let part1DiffText = params.diffText || void 0;
+  let prePackDiffDropped = false;
+  let part1OverheadChars = params.measurePart1Overhead(part1DiffText);
+  if (part1DiffText && (params.splitOutput === true || params.omittedCount > 0 || params.splitOutput !== false && params.validFilesCount > 1 && part1OverheadChars + params.rawFilesChars > params.effectiveMaxChars) && part1OverheadChars > Math.floor(params.maxPackBudget * 0.65)) {
+    part1DiffText = void 0;
+    prePackDiffDropped = true;
+    part1OverheadChars = params.measurePart1Overhead(void 0);
+  }
+  const metadataBudget = Math.max(0, Math.min(params.recentCommitsMaxChars, params.maxPackBudget - part1OverheadChars));
+  return { part1DiffText, prePackDiffDropped, part1OverheadChars, metadataBudget };
+}
+function tryBuildSinglePartResult(params) {
+  const singleRawXml = buildPartXml({
+    owner: params.owner,
+    repo: params.repo,
+    branch: params.branch,
+    headOid: params.headOid,
+    instructionsText: params.part1Instructions,
+    recentCommitsText: params.cappedRecentCommitsText || void 0,
+    diffText: params.part1DiffText,
+    treeText: params.fullTreeXml,
+    fileXmlList: params.validFiles.map((f) => f.fileXml)
+  });
+  const single = params.fitPart({
+    instructionsText: params.part1Instructions,
+    metadata: params.cappedRecentCommitsText,
+    diffText: params.part1DiffText,
+    treeText: params.fullTreeXml,
+    fileEntries: params.validFiles
+  });
+  const shouldSplit = (params.limits.platform === "gemini" ? single.xml.length > HARD_GEMINI_CHAR_LIMIT : single.xml.length > params.limits.hardLimit) || single.xml.length > params.maxPackBudget || params.splitOutput !== false && params.validFiles.length > 1 && singleRawXml.length > params.effectiveMaxChars;
+  if (shouldSplit) return null;
+  return {
+    xmlContent: single.xml,
+    isChunked: false,
+    ...params.prePackDiffDropped || single.diffDropped ? { diffDropped: true } : {},
+    stats: {
+      fileCount: single.entries.length,
+      totalFileCount: params.totalFileCount,
+      estimatedTokens: Math.ceil(single.xml.length / 4),
+      charCount: single.xml.length
+    }
+  };
+}
+function assembleChunkedMixResult(params) {
+  const { chunkBuckets, limits, maxPackBudget } = params;
+  const totalParts = chunkBuckets.length;
+  const parts = [];
+  let totalChars = 0;
+  let emittedFileCount = 0;
+  let part1DiffDropped = false;
+  for (let i = 0; i < totalParts; i++) {
+    const partNum = i + 1;
+    const fitted = params.fitPart({
+      partNum,
+      totalParts,
+      instructionsText: partNum === 1 ? params.part1Instructions : CONTINUATION_MIX_INSTRUCTIONS(partNum, totalParts),
+      truncationNoticeText: partNum === 1 ? params.part1Extras.notice || void 0 : void 0,
+      metadata: partNum === 1 ? params.cappedRecentCommitsText : "",
+      diffText: partNum === 1 ? params.part1DiffText : void 0,
+      treeText: i === 0 ? params.fullTreeXml : "",
+      omittedManifestText: partNum === 1 ? params.part1Extras.manifest || void 0 : void 0,
+      fileEntries: chunkBuckets[i]
+    });
+    if (partNum === 1) part1DiffDropped = params.prePackDiffDropped || fitted.diffDropped;
+    const partXml = fitted.xml;
+    if (limits.platform === "gemini" && partXml.length > HARD_GEMINI_CHAR_LIMIT) {
+      throw new Error(
+        `RepoMix part ${partNum} serialized to ${partXml.length} characters, exceeding the ${HARD_GEMINI_CHAR_LIMIT}-character limit.`
+      );
+    }
+    if (partXml.length > limits.hardLimit) {
+      throw new Error(
+        `RepoMix part ${partNum} serialized to ${partXml.length} characters, exceeding the ${limits.hardLimit}-character limit.`
+      );
+    }
+    if (partXml.length > maxPackBudget) {
+      throw new Error(
+        `RepoMix part ${partNum} serialized to ${partXml.length} characters, exceeding the ${maxPackBudget}-character budget.`
+      );
+    }
+    totalChars += partXml.length;
+    emittedFileCount += fitted.entries.length;
+    parts.push({
+      partIndex: partNum,
+      totalParts,
+      fileName: totalParts === 1 ? "repo-mix.txt" : `repo-mix.part${partNum}.txt`,
+      xmlContent: partXml,
+      stats: {
+        fileCount: fitted.entries.length,
+        estimatedTokens: Math.ceil(partXml.length / 4),
+        charCount: partXml.length
+      }
+    });
+  }
+  if (parts.length > limits.maxParts || emittedFileCount + params.omitted.length !== params.totalFileCount) {
+    throw new Error(
+      `RepoMix output could not preserve the file accounting within ${limits.maxParts} conforming parts.`
+    );
+  }
+  const truncation = buildMixTruncation({
+    omitted: params.omitted,
+    requiredParts: params.requiredParts,
+    maxParts: limits.maxParts,
+    includedFiles: emittedFileCount,
+    totalFiles: params.totalFileCount,
+    enableContinuation: params.enableContinuation,
+    continuationPartsCount: params.continuationPartsCount,
+    continuationFilesCount: params.continuationFilesCount
+  });
+  return {
+    xmlContent: parts[0]?.xmlContent ?? "",
+    parts,
+    ...params.continuationParts.length > 0 ? { continuationParts: params.continuationParts } : {},
+    isChunked: true,
+    ...part1DiffDropped ? { diffDropped: true } : {},
+    ...truncation ? { truncation } : {},
+    stats: {
+      fileCount: emittedFileCount,
+      totalFileCount: params.totalFileCount,
+      estimatedTokens: Math.ceil(totalChars / 4),
+      charCount: totalChars
+    }
+  };
+}
 
 // packages/edge-worker/src/modules/mixChunker.ts
 var DEFAULT_MAX_CHUNK_CHARS = PLATFORM_MIX_LIMITS.gemini.defaultChars;
-var HARD_GEMINI_CHAR_LIMIT = PLATFORM_MIX_LIMITS.gemini.hardLimit;
+var HARD_GEMINI_CHAR_LIMIT2 = PLATFORM_MIX_LIMITS.gemini.hardLimit;
 var MAX_GEMINI_PARTS = PLATFORM_MIX_LIMITS.gemini.maxParts;
 var DEFAULT_MAX_CHUNK_BYTES = 512 * 1024;
 var MAX_RECENT_COMMITS_CHARS = 8e3;
@@ -4750,8 +4850,6 @@ var DEFAULT_MIX_INSTRUCTIONS = buildDefaultMixInstructions();
 function buildChunkedMixXml(input) {
   const limits = getPlatformMixLimits(input.clientPlatform);
   const part1Instructions = appendMixInstructions(DEFAULT_MIX_INSTRUCTIONS, input.extraInstructions);
-  let part1DiffText = input.diffText || void 0;
-  let prePackDiffDropped = false;
   const {
     owner,
     repo,
@@ -4792,16 +4890,17 @@ function buildChunkedMixXml(input) {
     fileXmlList: []
   }).length;
   const rawFilesChars = validFiles.reduce((sum, f) => sum + f.fileXml.length + 1, 0);
-  let part1OverheadChars = measurePart1Overhead(part1DiffText);
-  if (part1DiffText && (splitOutput === true || omitted.length > 0 || splitOutput !== false && validFiles.length > 1 && part1OverheadChars + rawFilesChars > effectiveMaxChars) && part1OverheadChars > Math.floor(maxPackBudget * 0.65)) {
-    part1DiffText = void 0;
-    prePackDiffDropped = true;
-    part1OverheadChars = measurePart1Overhead(void 0);
-  }
-  const metadataBudget = Math.max(
-    0,
-    Math.min(input.recentCommitsMaxChars ?? MAX_RECENT_COMMITS_CHARS, maxPackBudget - part1OverheadChars)
-  );
+  let { part1DiffText, prePackDiffDropped, part1OverheadChars, metadataBudget } = resolvePart1OverheadAndMetadata({
+    measurePart1Overhead,
+    diffText: input.diffText,
+    splitOutput,
+    omittedCount: omitted.length,
+    validFilesCount: validFiles.length,
+    rawFilesChars,
+    effectiveMaxChars,
+    maxPackBudget,
+    recentCommitsMaxChars: input.recentCommitsMaxChars ?? MAX_RECENT_COMMITS_CHARS
+  });
   const cappedRecentCommitsText = capRecentCommitsText(input.recentCommitsText, metadataBudget);
   function fitPart(params) {
     return fitPartXml({
@@ -4809,57 +4908,33 @@ function buildChunkedMixXml(input) {
       repo,
       branch,
       headOid,
-      partNum: params.partNum,
-      totalParts: params.totalParts,
-      instructionsText: params.instructionsText,
-      truncationNoticeText: params.truncationNoticeText,
-      metadata: params.metadata,
-      diffText: params.diffText,
-      treeText: params.treeText,
-      omittedManifestText: params.omittedManifestText,
-      fileEntries: params.fileEntries,
+      ...params,
       hardLimit: Math.min(maxPackBudget, limits.hardLimit),
       capMetadataFn: capRecentCommitsText
     });
   }
   if (splitOutput !== true && omitted.length === 0 && part1OverheadChars + rawFilesChars <= limits.hardLimit) {
-    const singleRawXml = buildPartXml({
+    const singleResult = tryBuildSinglePartResult({
       owner,
       repo,
       branch,
       headOid,
-      instructionsText: part1Instructions,
-      recentCommitsText: cappedRecentCommitsText || void 0,
-      diffText: part1DiffText,
-      treeText: fullTreeXml,
-      fileXmlList: validFiles.map((f) => f.fileXml)
+      limits,
+      effectiveMaxChars,
+      maxPackBudget,
+      splitOutput,
+      part1Instructions,
+      cappedRecentCommitsText,
+      part1DiffText,
+      prePackDiffDropped,
+      fullTreeXml,
+      validFiles,
+      totalFileCount: files.length,
+      fitPart
     });
-    const single = fitPart({
-      instructionsText: part1Instructions,
-      metadata: cappedRecentCommitsText,
-      diffText: part1DiffText,
-      treeText: fullTreeXml,
-      fileEntries: validFiles
-    });
-    const shouldSplit = (limits.platform === "gemini" ? single.xml.length > HARD_GEMINI_CHAR_LIMIT : single.xml.length > limits.hardLimit) || single.xml.length > maxPackBudget || splitOutput !== false && validFiles.length > 1 && singleRawXml.length > effectiveMaxChars;
-    if (!shouldSplit) {
-      return {
-        xmlContent: single.xml,
-        isChunked: false,
-        ...prePackDiffDropped || single.diffDropped ? { diffDropped: true } : {},
-        stats: {
-          fileCount: single.entries.length,
-          totalFileCount: files.length,
-          estimatedTokens: Math.ceil(single.xml.length / 4),
-          charCount: single.xml.length
-        }
-      };
-    }
+    if (singleResult) return singleResult;
   }
-  let part1Extras = {
-    notice: "",
-    manifest: ""
-  };
+  let part1Extras = { notice: "", manifest: "" };
   function partitionFiles(budgetChars, source = validFiles, part1ReserveChars2 = 0) {
     const partBudget = Math.min(budgetChars, maxPackBudget, limits.hardLimit);
     return packFilesIntoBuckets({
@@ -4997,89 +5072,25 @@ function buildChunkedMixXml(input) {
     });
     part1Extras = { notice, manifest };
   }
-  const totalParts = chunkBuckets.length;
-  const parts = [];
-  let totalChars = 0;
-  let emittedFileCount = 0;
-  let part1DiffDropped = false;
-  for (let i = 0; i < totalParts; i++) {
-    const bucket = chunkBuckets[i];
-    const partNum = i + 1;
-    const partTreeText = i === 0 ? fullTreeXml : "";
-    const partInstructions = partNum === 1 ? part1Instructions : CONTINUATION_MIX_INSTRUCTIONS(partNum, totalParts);
-    const fitted = fitPart({
-      partNum,
-      totalParts,
-      instructionsText: partInstructions,
-      truncationNoticeText: partNum === 1 ? part1Extras.notice || void 0 : void 0,
-      metadata: partNum === 1 ? cappedRecentCommitsText : "",
-      diffText: partNum === 1 ? part1DiffText : void 0,
-      treeText: partTreeText,
-      omittedManifestText: partNum === 1 ? part1Extras.manifest || void 0 : void 0,
-      fileEntries: bucket
-    });
-    if (partNum === 1) {
-      part1DiffDropped = prePackDiffDropped || fitted.diffDropped;
-    }
-    const partXml = fitted.xml;
-    if (limits.platform === "gemini" && partXml.length > HARD_GEMINI_CHAR_LIMIT) {
-      throw new Error(
-        `RepoMix part ${partNum} serialized to ${partXml.length} characters, exceeding the ${HARD_GEMINI_CHAR_LIMIT}-character limit.`
-      );
-    }
-    if (partXml.length > limits.hardLimit) {
-      throw new Error(
-        `RepoMix part ${partNum} serialized to ${partXml.length} characters, exceeding the ${limits.hardLimit}-character limit.`
-      );
-    }
-    if (partXml.length > maxPackBudget) {
-      throw new Error(
-        `RepoMix part ${partNum} serialized to ${partXml.length} characters, exceeding the ${maxPackBudget}-character budget.`
-      );
-    }
-    totalChars += partXml.length;
-    emittedFileCount += fitted.entries.length;
-    parts.push({
-      partIndex: partNum,
-      totalParts,
-      fileName: totalParts === 1 ? "repo-mix.txt" : `repo-mix.part${partNum}.txt`,
-      xmlContent: partXml,
-      stats: {
-        fileCount: fitted.entries.length,
-        estimatedTokens: Math.ceil(partXml.length / 4),
-        charCount: partXml.length
-      }
-    });
-  }
-  if (parts.length > limits.maxParts || emittedFileCount + omitted.length !== files.length) {
-    throw new Error(
-      `RepoMix output could not preserve the file accounting within ${limits.maxParts} conforming parts.`
-    );
-  }
-  const truncation = buildMixTruncation({
+  return assembleChunkedMixResult({
+    chunkBuckets,
+    totalFileCount: files.length,
     omitted,
     requiredParts,
-    maxParts: limits.maxParts,
-    includedFiles: emittedFileCount,
-    totalFiles: files.length,
+    limits,
+    maxPackBudget,
+    part1Instructions,
+    part1Extras,
+    cappedRecentCommitsText,
+    part1DiffText,
+    prePackDiffDropped,
+    fullTreeXml,
+    fitPart,
     enableContinuation: input.enableContinuation,
+    continuationParts,
     continuationPartsCount,
     continuationFilesCount
   });
-  return {
-    xmlContent: parts[0]?.xmlContent ?? "",
-    parts,
-    ...continuationParts.length > 0 ? { continuationParts } : {},
-    isChunked: true,
-    ...part1DiffDropped ? { diffDropped: true } : {},
-    ...truncation ? { truncation } : {},
-    stats: {
-      fileCount: emittedFileCount,
-      totalFileCount: files.length,
-      estimatedTokens: Math.ceil(totalChars / 4),
-      charCount: totalChars
-    }
-  };
 }
 
 // packages/edge-worker/src/modules/mixRequestHelpers.ts
@@ -7704,7 +7715,8 @@ async function handleCiChecksRequest(req, githubToken) {
     const payload = await res.json().catch(() => null);
     const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
     const filteredRuns = afterRunId !== void 0 ? runs.filter((r) => typeof r?.id === "number" && Number.isInteger(r.id) && r.id > afterRunId) : minCreatedAtMs !== void 0 ? runs.filter((r) => typeof r?.created_at === "string" && Date.parse(r.created_at) >= minCreatedAtMs - 5e3) : runs;
-    const selected = selectRelevantRun(filteredRuns, headSha);
+    const hasPostDispatchFilter = afterRunId !== void 0 || minCreatedAtMs !== void 0;
+    const selected = selectRelevantRun(filteredRuns, headSha) ?? (hasPostDispatchFilter ? filteredRuns[0] ?? null : null);
     if (!selected) {
       const latestBranchHeadOid2 = await branchHeadPromise;
       return {
@@ -8206,7 +8218,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // shared/version.ts
-var BRIDGE_VERSION = "3.5.4";
+var BRIDGE_VERSION = "3.5.5";
 
 // packages/edge-worker/src/index.ts
 var CORS_HEADERS = {
