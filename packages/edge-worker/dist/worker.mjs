@@ -7112,33 +7112,10 @@ async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
   }
 }
 
-// packages/edge-worker/src/modules/ciChecks.ts
-var SAFE_WORKFLOW_FILE_PATTERN2 = /^[a-zA-Z0-9._-]+\.ya?ml$/;
-var SAFE_SHA_PATTERN2 = /^[0-9a-f]{7,40}$/i;
-var FULL_SHA_PATTERN2 = /^[0-9a-f]{40}$/i;
-var DEFAULT_BRANCH2 = "main";
-var RATE_LIMIT_MSG = "GitHub Actions API rate limit reached \u2014 wait 30-60 seconds and retry.";
-var DEFAULT_CI_WORKFLOW_FILE = "bridge-checks.yml";
+// packages/edge-worker/src/modules/ciChecksLogs.ts
 var MAX_FAILURE_LOG_CHARS = 4e3;
-function sanitizeGithubHtmlUrl2(rawUrl) {
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
-  try {
-    const parsed = new URL(rawUrl.trim());
-    return parsed.protocol === "https:" && parsed.hostname === "github.com" ? parsed.toString() : "";
-  } catch {
-    return "";
-  }
-}
 function isFailureConclusion2(conclusion) {
   return conclusion === "failure" || conclusion === "timed_out" || conclusion === "cancelled";
-}
-function isRateLimitedResponse(res, bodyText) {
-  const rateRemaining = res.headers?.get?.("x-ratelimit-remaining");
-  const detail = extractGithubApiMessage(bodyText);
-  return rateRemaining === "0" || isRateLimitBody(detail) || isRateLimitBody(bodyText);
-}
-function normalizePrettierMode(mode) {
-  return mode === "check" || mode === "write" ? mode : "off";
 }
 function sanitizeCiLogExcerpt(rawLog, maxChars = MAX_FAILURE_LOG_CHARS) {
   if (typeof rawLog !== "string" || !rawLog.trim()) return "";
@@ -7152,24 +7129,59 @@ function sanitizeCiLogExcerpt(rawLog, maxChars = MAX_FAILURE_LOG_CHARS) {
   return `...[truncated earlier CI log lines]
 ${aligned}`;
 }
-async function fetchLatestBranchHeadOid(repoApiBase, branch, githubToken) {
-  const refUrl = `${repoApiBase}/git/ref/heads/${encodeBranchPath(branch)}`;
+async function readResponseTailText(res, maxTailBytes = 65536, maxReadBytes = 10 * 1024 * 1024) {
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const text = await res.text().catch(() => "");
+    return text.length > maxTailBytes ? text.slice(text.length - maxTailBytes) : text;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let buffered = 0;
+  let totalRead = 0;
   try {
-    let refRes = await fetch(refUrl, { method: "GET", headers: buildGithubRestHeaders(githubToken) });
-    if (refRes.status === 403 && githubToken) {
-      const body = await refRes.text().catch(() => "");
-      if (!isRateLimitedResponse(refRes, body)) {
-        const publicRes = await fetch(refUrl, { method: "GET", headers: buildGithubRestHeaders() });
-        if (publicRes.ok) refRes = publicRes;
+    while (totalRead < maxReadBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value?.byteLength) continue;
+      const slice = value.byteLength > maxReadBytes - totalRead ? value.subarray(0, maxReadBytes - totalRead) : value;
+      totalRead += slice.byteLength;
+      if (slice.byteLength >= maxTailBytes) {
+        chunks.splice(0, chunks.length, slice.subarray(slice.byteLength - maxTailBytes));
+        buffered = maxTailBytes;
+      } else {
+        chunks.push(slice);
+        buffered += slice.byteLength;
+        while (buffered > maxTailBytes && chunks.length > 0) {
+          const excess = buffered - maxTailBytes;
+          if (chunks[0].byteLength <= excess) {
+            buffered -= chunks[0].byteLength;
+            chunks.shift();
+          } else {
+            chunks[0] = chunks[0].subarray(excess);
+            buffered = maxTailBytes;
+          }
+        }
+      }
+      if (totalRead >= maxReadBytes) {
+        await reader.cancel().catch(() => {
+        });
+        break;
       }
     }
-    if (!refRes.ok) return void 0;
-    const data = await refRes.json().catch(() => null);
-    const sha = typeof data?.object?.sha === "string" ? data.object.sha.trim() : "";
-    return FULL_SHA_PATTERN2.test(sha) ? sha : void 0;
-  } catch {
-    return void 0;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+    }
   }
+  if (buffered === 0) return "";
+  const merged = new Uint8Array(buffered);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(merged);
 }
 async function fetchFailedJobDetails(repoApiBase, runId, headers, includeLogs) {
   try {
@@ -7205,7 +7217,7 @@ async function fetchFailedJobDetails(repoApiBase, runId, headers, includeLogs) {
           redirect: "follow"
         });
         if (logRes.ok) {
-          const rawLog = await logRes.text().catch(() => "");
+          const rawLog = await readResponseTailText(logRes).catch(() => "");
           const sanitized = sanitizeCiLogExcerpt(rawLog, MAX_FAILURE_LOG_CHARS);
           if (sanitized) failureLogExcerpt = sanitized;
         }
@@ -7218,6 +7230,63 @@ async function fetchFailedJobDetails(repoApiBase, runId, headers, includeLogs) {
     };
   } catch {
     return {};
+  }
+}
+
+// packages/edge-worker/src/modules/ciChecks.ts
+var SAFE_WORKFLOW_FILE_PATTERN2 = /^[a-zA-Z0-9._-]+\.ya?ml$/;
+var SAFE_SHA_PATTERN2 = /^[0-9a-f]{7,40}$/i;
+var FULL_SHA_PATTERN2 = /^[0-9a-f]{40}$/i;
+var DEFAULT_BRANCH2 = "main";
+var RATE_LIMIT_MSG = "GitHub Actions API rate limit reached \u2014 wait 30-60 seconds and retry.";
+var DEFAULT_CI_WORKFLOW_FILE = "bridge-checks.yml";
+function sanitizeGithubHtmlUrl2(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === "https:" && parsed.hostname === "github.com" ? parsed.toString() : "";
+  } catch {
+    return "";
+  }
+}
+function isRateLimitedResponse(res, bodyText) {
+  const rateRemaining = res.headers?.get?.("x-ratelimit-remaining");
+  const detail = extractGithubApiMessage(bodyText);
+  return rateRemaining === "0" || isRateLimitBody(detail) || isRateLimitBody(bodyText);
+}
+function normalizePrettierMode(mode) {
+  return mode === "check" || mode === "write" ? mode : "off";
+}
+async function fetchLatestBranchHeadOid(repoApiBase, branch, githubToken) {
+  const refUrl = `${repoApiBase}/git/ref/heads/${encodeBranchPath(branch)}`;
+  try {
+    let refRes = await fetch(refUrl, { method: "GET", headers: buildGithubRestHeaders(githubToken) });
+    if (refRes.status === 403 && githubToken) {
+      const body = await refRes.text().catch(() => "");
+      if (!isRateLimitedResponse(refRes, body)) {
+        const publicRes = await fetch(refUrl, { method: "GET", headers: buildGithubRestHeaders() });
+        if (publicRes.ok) refRes = publicRes;
+      }
+    }
+    if (!refRes.ok) return void 0;
+    const data = await refRes.json().catch(() => null);
+    const sha = typeof data?.object?.sha === "string" ? data.object.sha.trim() : "";
+    return FULL_SHA_PATTERN2.test(sha) ? sha : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function fetchBaselineRunId(repoApiBase, workflowFile, branch, githubToken) {
+  const url = `${repoApiBase}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?branch=${encodeURIComponent(branch)}&per_page=1`;
+  try {
+    const res = await fetch(url, { method: "GET", headers: buildGithubRestHeaders(githubToken) });
+    if (!res.ok) return void 0;
+    const data = await res.json().catch(() => null);
+    const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+    const id = runs[0]?.id;
+    return runs.length === 0 ? 0 : typeof id === "number" && Number.isInteger(id) && id > 0 ? id : 0;
+  } catch {
+    return void 0;
   }
 }
 function toWorkflowRunSummary2(raw, failedStepName) {
@@ -7275,6 +7344,17 @@ async function handleCiChecksRequest(req, githubToken) {
   }
   const headSha = typeof req.headSha === "string" && req.headSha.trim() ? req.headSha.trim() : void 0;
   if (headSha && !SAFE_SHA_PATTERN2.test(headSha)) return { status: "ERROR", errorMessage: "Invalid headSha format." };
+  const afterRunId = req.afterRunId;
+  if (afterRunId !== void 0 && (typeof afterRunId !== "number" || !Number.isSafeInteger(afterRunId) || afterRunId < 0)) {
+    return { status: "ERROR", errorMessage: "Invalid afterRunId." };
+  }
+  let minCreatedAtMs;
+  if (req.minCreatedAt !== void 0 && req.minCreatedAt !== "") {
+    if (typeof req.minCreatedAt !== "string") return { status: "ERROR", errorMessage: "Invalid minCreatedAt format." };
+    const parsed = req.minCreatedAt.trim() ? Date.parse(req.minCreatedAt.trim()) : NaN;
+    if (req.minCreatedAt.trim() && !Number.isFinite(parsed)) return { status: "ERROR", errorMessage: "Invalid minCreatedAt format." };
+    if (Number.isFinite(parsed)) minCreatedAtMs = parsed;
+  }
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   if (action === "dispatch") {
     const runCheck = req.checks?.runCheck !== false;
@@ -7285,22 +7365,26 @@ async function handleCiChecksRequest(req, githubToken) {
     }
     const dispatchUrl = `${repoApiBase}/actions/workflows/${encodeURIComponent(rawWorkflow)}/dispatches`;
     try {
-      const [dispatchRes, latestBranchHeadOid] = await Promise.all([
-        fetch(dispatchUrl, {
-          method: "POST",
-          headers: { ...buildGithubRestHeaders(githubToken), "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ref: branch,
-            inputs: { run_check: String(runCheck), run_test: String(runTest), prettier_mode: prettierMode }
-          })
-        }),
+      const [baselineRunId, latestBranchHeadOid] = await Promise.all([
+        fetchBaselineRunId(repoApiBase, rawWorkflow, branch, githubToken),
         fetchLatestBranchHeadOid(repoApiBase, branch, githubToken)
       ]);
+      const dispatchedAt = (/* @__PURE__ */ new Date()).toISOString();
+      const dispatchRes = await fetch(dispatchUrl, {
+        method: "POST",
+        headers: { ...buildGithubRestHeaders(githubToken), "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ref: branch,
+          inputs: { run_check: String(runCheck), run_test: String(runTest), prettier_mode: prettierMode }
+        })
+      });
       if (dispatchRes.status === 204 || dispatchRes.ok) {
         return {
           status: "DISPATCHED",
           actionsAccess: "ok",
           dispatched: true,
+          ...baselineRunId !== void 0 ? { baselineRunId } : {},
+          dispatchedAt,
           workflowFile: rawWorkflow,
           branch,
           ...latestBranchHeadOid ? { latestBranchHeadOid } : {}
@@ -7351,10 +7435,17 @@ async function handleCiChecksRequest(req, githubToken) {
       if (githubToken) {
         const publicHeaders = buildGithubRestHeaders();
         const publicRes = await fetch(workflowRunsUrl, { method: "GET", headers: publicHeaders });
-        if (publicRes.ok || publicRes.status === 404) {
+        if (publicRes.ok) {
           res = publicRes;
           activeHeaders = publicHeaders;
           actionsAccess = "public_fallback";
+        } else if (publicRes.status === 404 && !isAutoWorkflow) {
+          const publicFallbackRes = await fetch(fallbackRunsUrl, { method: "GET", headers: publicHeaders });
+          if (publicFallbackRes.ok) {
+            res = publicFallbackRes;
+            activeHeaders = publicHeaders;
+            actionsAccess = "public_fallback";
+          }
         } else if (publicRes.status === 403) {
           const publicErrBody = await publicRes.text().catch(() => "");
           if (isRateLimitedResponse(publicRes, publicErrBody)) {
@@ -7373,7 +7464,8 @@ async function handleCiChecksRequest(req, githubToken) {
     }
     const payload = await res.json().catch(() => null);
     const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
-    const selected = selectRelevantRun(runs, headSha) || runs[0] || null;
+    const filteredRuns = afterRunId !== void 0 ? runs.filter((r) => typeof r?.id === "number" && Number.isInteger(r.id) && r.id > afterRunId) : minCreatedAtMs !== void 0 ? runs.filter((r) => typeof r?.created_at === "string" && Date.parse(r.created_at) >= minCreatedAtMs - 5e3) : runs;
+    const selected = selectRelevantRun(filteredRuns, headSha);
     if (!selected) {
       const latestBranchHeadOid2 = await branchHeadPromise;
       return {
@@ -7846,7 +7938,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // shared/version.ts
-var BRIDGE_VERSION = "3.5.2";
+var BRIDGE_VERSION = "3.5.3";
 
 // packages/edge-worker/src/index.ts
 var CORS_HEADERS = {

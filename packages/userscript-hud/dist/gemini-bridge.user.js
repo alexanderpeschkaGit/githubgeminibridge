@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.5.2
+// @version      3.5.3
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -217,7 +217,8 @@
     ciRunCheck: true,
     ciRunTest: true,
     ciPrettierMode: "off",
-    ciAutoTriggerOnCommit: false
+    ciAutoTriggerOnCommit: false,
+    ciChecksExpanded: false
   };
   var RECENT_COMMITS_MIGRATION_KEY = "recent_commits_opt_in_migration_v1";
   function migrateRecentCommitsOptIn() {
@@ -271,6 +272,7 @@
     const ciRunTestStr = getStoredValue("ci_run_test", "true");
     const ciPrettierModeStr = getStoredValue("ci_prettier_mode", "off");
     const ciAutoTriggerStr = getStoredValue("ci_auto_trigger_on_commit", "false");
+    const ciChecksExpandedStr = getStoredValue("ci_checks_expanded", "false");
     let includePaths = [];
     if (includePathsStr) {
       try {
@@ -324,7 +326,8 @@
       ciRunCheck: ciRunCheckStr !== "false",
       ciRunTest: ciRunTestStr !== "false",
       ciPrettierMode,
-      ciAutoTriggerOnCommit: ciAutoTriggerStr === "true"
+      ciAutoTriggerOnCommit: ciAutoTriggerStr === "true",
+      ciChecksExpanded: ciChecksExpandedStr === "true"
     };
   }
   function saveHudConfig(cfg) {
@@ -406,6 +409,9 @@
     }
     if (cfg.ciAutoTriggerOnCommit !== void 0) {
       setStoredValue("ci_auto_trigger_on_commit", updated.ciAutoTriggerOnCommit ? "true" : "false");
+    }
+    if (cfg.ciChecksExpanded !== void 0) {
+      setStoredValue("ci_checks_expanded", updated.ciChecksExpanded ? "true" : "false");
     }
     return updated;
   }
@@ -876,6 +882,114 @@
       }
       onAfterEnsure?.();
       return true;
+    };
+  }
+
+  // src/ui/hudCiChecksDom.ts
+  function createEl(tag, className, textContent) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (textContent !== void 0) el.textContent = textContent;
+    return el;
+  }
+  var HUD_CI_CHECKS_STYLES = `
+  .hud-ci-checks-slot { display: block; }
+  .hud-ci-title-cluster { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+  .hud-ci-toggle-btn {
+    background: transparent; border: none; color: #94a3b8; font-size: 11px; line-height: 1;
+    cursor: pointer; padding: 2px 4px; border-radius: 4px;
+  }
+  .hud-ci-toggle-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.1); }
+  .hud-ci-checks-body { display: flex; flex-direction: column; gap: 6px; }
+  .hud-ci-checks-body.collapsed { display: none; }
+  .hud-ci-secondary-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .hud-ci-checks-toggles { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .hud-ci-prettier-select {
+    padding: 2px 5px; font-size: 10px; font-weight: 600; border-radius: 5px;
+    background: #1e293b; color: #cbd5e1; border: 1px solid #334155; cursor: pointer; outline: none;
+  }
+  .hud-ci-repair-btn {
+    padding: 4px 8px; font-size: 10.5px; align-self: flex-start;
+  }
+`;
+  var DEFAULT_CI_MSG = "Select checks (check / test / prettier) and click \u25B6\uFE0F Run.";
+  function buildHudCiChecksDom(slot, config) {
+    const card = createEl("div", "hud-deploy-monitor idle");
+    const topRow = createEl("div", "hud-deploy-header");
+    const titleCluster = createEl("div", "hud-ci-title-cluster");
+    const titleEl = createEl("span", "hud-deploy-title", "\u{1F9EA} CI");
+    const controls = createEl("div", "hud-deploy-controls");
+    const ciPill = createEl("span", "hud-deploy-pill idle", "CI: idle");
+    const makeActionBtn = (className, label, title, ariaLabel) => {
+      const btn = createEl("button", className, label);
+      btn.type = "button";
+      btn.title = title;
+      if (ariaLabel) btn.setAttribute("aria-label", ariaLabel);
+      return btn;
+    };
+    const toggleBtn = makeActionBtn("hud-ci-toggle-btn", "\u25B8", "Expand or collapse CI checks options", "Toggle CI checks details");
+    const runBtn = makeActionBtn("hud-btn hud-btn-primary hud-deploy-mini-btn", "\u25B6\uFE0F Run", "Trigger selected GitHub Actions checks (workflow_dispatch)", "Run selected GitHub Actions checks");
+    const checkBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "\u21BB", "Refresh latest GitHub Actions check status", "Refresh GitHub Actions status");
+    const openRunBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "Logs \u2197", "Open GitHub Actions workflow run in browser");
+    openRunBtn.style.display = "none";
+    const templateBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "\u{1F4CB} +Workflow", "Queue .github/workflows/bridge-checks.yml patch for this repository", "Add bridge-checks workflow template to patch queue");
+    titleCluster.append(toggleBtn, titleEl);
+    controls.append(ciPill, runBtn, checkBtn);
+    topRow.append(titleCluster, controls);
+    const togglesRow = createEl("div", "hud-ci-checks-toggles");
+    const makeCheckboxToggle = (labelText, tooltip, initial) => {
+      const label = createEl("label", "hud-inline-check");
+      label.title = tooltip;
+      const input = createEl("input");
+      input.type = "checkbox";
+      input.checked = initial;
+      label.append(input, createEl("span", void 0, labelText));
+      return { label, input };
+    };
+    const { label: checkLabel, input: runCheckInput } = makeCheckboxToggle("check", "Run npm run check / typecheck / lint", config.ciRunCheck !== false);
+    const { label: testLabel, input: runTestInput } = makeCheckboxToggle("test", "Run npm test", config.ciRunTest !== false);
+    const { label: autoLabel, input: autoTriggerInput } = makeCheckboxToggle("Auto on Apply", "Automatically trigger selected checks after Apply / Apply All commits", config.ciAutoTriggerOnCommit === true);
+    const prettierSelect = createEl("select", "hud-ci-prettier-select");
+    prettierSelect.title = "Prettier mode: Off, Check (--check), or Write & Auto-Commit (--write)";
+    prettierSelect.setAttribute("aria-label", "Prettier check mode");
+    const prettierOptions = [
+      { value: "off", label: "Prettier: Off" },
+      { value: "check", label: "Prettier: Check" },
+      { value: "write", label: "Prettier: Write" }
+    ];
+    for (const opt of prettierOptions) {
+      const optEl = createEl("option", void 0, opt.label);
+      optEl.value = opt.value;
+      prettierSelect.appendChild(optEl);
+    }
+    prettierSelect.value = config.ciPrettierMode === "check" || config.ciPrettierMode === "write" ? config.ciPrettierMode : "off";
+    togglesRow.append(checkLabel, testLabel, prettierSelect, autoLabel);
+    const secondaryRow = createEl("div", "hud-ci-secondary-actions");
+    secondaryRow.append(openRunBtn, templateBtn);
+    const msgEl = createEl("div", "hud-deploy-msg", DEFAULT_CI_MSG);
+    const repairBtn = makeActionBtn("hud-btn hud-btn-primary hud-ci-repair-btn", "\u{1F527} Send CI Failure to Chat", "Insert #solve CI failure repair prompt into chat composer (manual send)");
+    repairBtn.style.display = "none";
+    const bodyEl = createEl("div", "hud-ci-checks-body collapsed");
+    bodyEl.append(togglesRow, secondaryRow, msgEl, repairBtn);
+    card.append(topRow, bodyEl);
+    slot.textContent = "";
+    slot.appendChild(card);
+    return {
+      card,
+      titleEl,
+      ciPill,
+      toggleBtn,
+      runBtn,
+      checkBtn,
+      openRunBtn,
+      templateBtn,
+      runCheckInput,
+      runTestInput,
+      autoTriggerInput,
+      prettierSelect,
+      msgEl,
+      repairBtn,
+      bodyEl
     };
   }
 
@@ -1485,7 +1599,7 @@
   }
 `;
   var DEFAULT_HYDRATION_DELAYS_MS = [800, 2500];
-  function createEl(tag, className, textContent) {
+  function createEl2(tag, className, textContent) {
     const el = document.createElement(tag);
     if (className) el.className = className;
     if (textContent !== void 0) el.textContent = textContent;
@@ -1517,39 +1631,39 @@
     const { dom, config, onSwitchRepo } = deps;
     const runEvaluation = deps.evaluateMismatch ?? (() => evaluateRepoMismatch(config));
     const hydrationDelays = deps.hydrationDelaysMs ?? DEFAULT_HYDRATION_DELAYS_MS;
-    const popup = createEl("div", "hud-mismatch-popup");
+    const popup = createEl2("div", "hud-mismatch-popup");
     popup.setAttribute("role", "status");
     popup.setAttribute("aria-live", "polite");
-    const header = createEl("div", "hud-mismatch-header");
-    const title = createEl("div", "hud-mismatch-title", "\u{1F6A8} WRONG REPOSITORY SELECTED!");
-    const closeBtn = createEl("button", "hud-mismatch-close", "\xD7");
+    const header = createEl2("div", "hud-mismatch-header");
+    const title = createEl2("div", "hud-mismatch-title", "\u{1F6A8} WRONG REPOSITORY SELECTED!");
+    const closeBtn = createEl2("button", "hud-mismatch-close", "\xD7");
     closeBtn.type = "button";
     closeBtn.title = "Dismiss popup warning (keeps inline HUD indicator)";
     closeBtn.setAttribute("aria-label", "Dismiss repository mismatch popup");
     header.appendChild(title);
     header.appendChild(closeBtn);
-    const grid = createEl("div", "hud-mismatch-grid");
-    const chatRow = createEl("div", "hud-mismatch-row");
-    chatRow.appendChild(createEl("span", "hud-mismatch-row-label", "This Chat / App"));
-    const chatRepoChip = createEl("span", "hud-mismatch-repo-chip detected", "");
+    const grid = createEl2("div", "hud-mismatch-grid");
+    const chatRow = createEl2("div", "hud-mismatch-row");
+    chatRow.appendChild(createEl2("span", "hud-mismatch-row-label", "This Chat / App"));
+    const chatRepoChip = createEl2("span", "hud-mismatch-repo-chip detected", "");
     chatRow.appendChild(chatRepoChip);
-    const hudRow = createEl("div", "hud-mismatch-row");
-    hudRow.appendChild(createEl("span", "hud-mismatch-row-label", "HUD Selected"));
-    const hudRepoChip = createEl("span", "hud-mismatch-repo-chip selected", "");
+    const hudRow = createEl2("div", "hud-mismatch-row");
+    hudRow.appendChild(createEl2("span", "hud-mismatch-row-label", "HUD Selected"));
+    const hudRepoChip = createEl2("span", "hud-mismatch-repo-chip selected", "");
     hudRow.appendChild(hudRepoChip);
     grid.appendChild(chatRow);
     grid.appendChild(hudRow);
-    const meta = createEl("div", "hud-mismatch-meta");
-    const sourceHint = createEl("div", "hud-mismatch-source", "");
-    const nonBlockingNote = createEl("div", "hud-mismatch-note", "Warning only \u2014 actions are NOT blocked.");
+    const meta = createEl2("div", "hud-mismatch-meta");
+    const sourceHint = createEl2("div", "hud-mismatch-source", "");
+    const nonBlockingNote = createEl2("div", "hud-mismatch-note", "Warning only \u2014 actions are NOT blocked.");
     meta.appendChild(sourceHint);
     meta.appendChild(nonBlockingNote);
-    const actions = createEl("div", "hud-mismatch-actions");
-    const switchBtn = createEl("button", "hud-mismatch-switch-btn", "\u{1F504} Switch HUD");
+    const actions = createEl2("div", "hud-mismatch-actions");
+    const switchBtn = createEl2("button", "hud-mismatch-switch-btn", "\u{1F504} Switch HUD");
     switchBtn.type = "button";
-    const bindBtn = createEl("button", "hud-mismatch-bind-btn", "\u{1F4CC} Always use here");
+    const bindBtn = createEl2("button", "hud-mismatch-bind-btn", "\u{1F4CC} Always use here");
     bindBtn.type = "button";
-    const dismissBtn = createEl("button", "hud-mismatch-dismiss-btn", "\u2713 Keep Current (Dismiss)");
+    const dismissBtn = createEl2("button", "hud-mismatch-dismiss-btn", "\u2713 Keep Current (Dismiss)");
     dismissBtn.type = "button";
     actions.appendChild(switchBtn);
     actions.appendChild(bindBtn);
@@ -1559,9 +1673,9 @@
     popup.appendChild(meta);
     popup.appendChild(actions);
     dom.shadowRoot.appendChild(popup);
-    const banner = createEl("div", "hud-mismatch-banner");
-    const bannerText = createEl("span", "hud-mismatch-banner-text", "");
-    const bannerSwitchBtn = createEl("button", "hud-mismatch-banner-btn", "\u{1F504} Switch");
+    const banner = createEl2("div", "hud-mismatch-banner");
+    const bannerText = createEl2("span", "hud-mismatch-banner-text", "");
+    const bannerSwitchBtn = createEl2("button", "hud-mismatch-banner-btn", "\u{1F504} Switch");
     bannerSwitchBtn.type = "button";
     banner.appendChild(bannerText);
     banner.appendChild(bannerSwitchBtn);
@@ -2040,15 +2154,7 @@
   .hud-deploy-pill.warn { background: #422006; border-color: #d97706; color: #fcd34d; }
   .hud-deploy-pill.error { background: #7f1d1d; border-color: #dc2626; color: #fca5a5; }
   .hud-deploy-msg { font-size: 10.5px; line-height: 1.35; color: #cbd5e1; word-break: break-word; }
-  .hud-ci-checks-slot { display: block; }
-  .hud-ci-checks-toggles { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .hud-ci-prettier-select {
-    padding: 2px 5px; font-size: 10px; font-weight: 600; border-radius: 5px;
-    background: #1e293b; color: #cbd5e1; border: 1px solid #334155; cursor: pointer; outline: none;
-  }
-  .hud-ci-repair-btn {
-    padding: 4px 8px; font-size: 10.5px; align-self: flex-start;
-  }
+${HUD_CI_CHECKS_STYLES}
 ${HUD_REPO_MISMATCH_STYLES}
 `;
   var HUD_SHADOW_STYLES = HUD_STYLES;
@@ -4318,6 +4424,30 @@ jobs:
           elif [ -f package.json ]; then
             npm install --no-package-lock
           fi
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const { execFileSync } = require("child_process");
+            if (!fs.existsSync("package.json")) process.exit(0);
+            const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (rootPkg && rootPkg.workspaces) process.exit(0);
+            if (!fs.existsSync("packages")) process.exit(0);
+            for (const entry of fs.readdirSync("packages", { withFileTypes: true })) {
+              if (!entry.isDirectory()) continue;
+              const pkgDir = path.join("packages", entry.name);
+              const pkgPath = path.join(pkgDir, "package.json");
+              if (!fs.existsSync(pkgPath)) continue;
+              const subPkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+              const hasDeps =
+                (subPkg.dependencies && Object.keys(subPkg.dependencies).length > 0) ||
+                (subPkg.devDependencies && Object.keys(subPkg.devDependencies).length > 0);
+              if (!hasDeps) continue;
+              execFileSync("npm", ["install", "--no-package-lock", "--no-audit", "--no-fund"], {
+                cwd: pkgDir,
+                stdio: "inherit",
+              });
+            }
+          '
 
       - name: Run Check / Typecheck
         if: \${{ inputs.run_check != false && inputs.run_check != 'false' }}
@@ -4348,14 +4478,53 @@ jobs:
 
       - name: Run Prettier (Check)
         if: \${{ inputs.prettier_mode == 'check' }}
-        run: npx --yes prettier --check .
+        run: |
+          IGNORE_ARGS=()
+          if [ ! -f .prettierignore ]; then
+            cat <<'EOF' > /tmp/.bridge-prettierignore
+          node_modules/
+          dist/
+          packages/*/dist/
+          build/
+          .wrangler/
+          coverage/
+          package-lock.json
+          *.min.*
+          gemini-bridge.user.js
+          EOF
+            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
+          fi
+          if [ -x ./node_modules/.bin/prettier ]; then
+            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --check .
+          else
+            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --check .
+          fi
 
       - name: Run Prettier (Write & Commit)
         if: \${{ inputs.prettier_mode == 'write' }}
         env:
           TARGET_BRANCH: \${{ github.ref_name }}
         run: |
-          npx --yes prettier --write .
+          IGNORE_ARGS=()
+          if [ ! -f .prettierignore ]; then
+            cat <<'EOF' > /tmp/.bridge-prettierignore
+          node_modules/
+          dist/
+          packages/*/dist/
+          build/
+          .wrangler/
+          coverage/
+          package-lock.json
+          *.min.*
+          gemini-bridge.user.js
+          EOF
+            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
+          fi
+          if [ -x ./node_modules/.bin/prettier ]; then
+            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --write .
+          else
+            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --write .
+          fi
           if ! git diff --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -4400,59 +4569,36 @@ jobs:
         isPolling: () => false
       };
     }
-    const card = createHudElement("div", "hud-deploy-monitor idle");
-    const topRow = createHudElement("div", "hud-deploy-header");
-    const titleEl = createHudElement("span", "hud-deploy-title", "\u{1F9EA} GitHub Actions Checks");
-    const controls = createHudElement("div", "hud-deploy-controls");
-    const ciPill = createHudElement("span", "hud-deploy-pill idle", "CI: idle");
-    const makeActionBtn = (className, label, title, ariaLabel) => {
-      const btn = createHudElement("button", className, label);
-      btn.type = "button";
-      btn.title = title;
-      if (ariaLabel) btn.setAttribute("aria-label", ariaLabel);
-      return btn;
+    const {
+      card,
+      titleEl,
+      ciPill,
+      toggleBtn,
+      runBtn,
+      checkBtn,
+      openRunBtn,
+      templateBtn,
+      runCheckInput,
+      runTestInput,
+      autoTriggerInput,
+      prettierSelect,
+      msgEl,
+      repairBtn,
+      bodyEl
+    } = buildHudCiChecksDom(slot, config);
+    let isExpanded = config.ciChecksExpanded === true;
+    const applyExpandedUi = (expanded) => {
+      isExpanded = expanded;
+      bodyEl.className = expanded ? "hud-ci-checks-body" : "hud-ci-checks-body collapsed";
+      toggleBtn.textContent = expanded ? "\u25BE" : "\u25B8";
+      toggleBtn.setAttribute("aria-expanded", String(expanded));
     };
-    const runBtn = makeActionBtn("hud-btn hud-btn-primary hud-deploy-mini-btn", "\u25B6\uFE0F Run", "Trigger selected GitHub Actions checks (workflow_dispatch)", "Run selected GitHub Actions checks");
-    const checkBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "\u21BB", "Refresh latest GitHub Actions check status", "Refresh GitHub Actions status");
-    const openRunBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "Logs \u2197", "Open GitHub Actions workflow run in browser");
-    openRunBtn.style.display = "none";
-    const templateBtn = makeActionBtn("hud-btn hud-btn-secondary hud-deploy-mini-btn", "\u{1F4CB} +Workflow", "Queue .github/workflows/bridge-checks.yml patch for this repository", "Add bridge-checks workflow template to patch queue");
-    controls.append(ciPill, runBtn, checkBtn, openRunBtn, templateBtn);
-    topRow.append(titleEl, controls);
-    const togglesRow = createHudElement("div", "hud-ci-checks-toggles");
-    const makeCheckboxToggle = (labelText, tooltip, initial) => {
-      const label = createHudElement("label", "hud-inline-check");
-      label.title = tooltip;
-      const input = createHudElement("input");
-      input.type = "checkbox";
-      input.checked = initial;
-      label.append(input, createHudElement("span", void 0, labelText));
-      return { label, input };
+    applyExpandedUi(isExpanded);
+    toggleBtn.onclick = () => {
+      const next = !isExpanded;
+      applyExpandedUi(next);
+      config.ciChecksExpanded = saveHudConfig({ ciChecksExpanded: next }).ciChecksExpanded;
     };
-    const { label: checkLabel, input: runCheckInput } = makeCheckboxToggle("check", "Run npm run check / typecheck / lint", config.ciRunCheck !== false);
-    const { label: testLabel, input: runTestInput } = makeCheckboxToggle("test", "Run npm test", config.ciRunTest !== false);
-    const { label: autoLabel, input: autoTriggerInput } = makeCheckboxToggle("Auto on Apply", "Automatically trigger selected checks after Apply / Apply All commits", config.ciAutoTriggerOnCommit === true);
-    const prettierSelect = createHudElement("select", "hud-ci-prettier-select");
-    prettierSelect.title = "Prettier mode: Off, Check (--check), or Write & Auto-Commit (--write)";
-    prettierSelect.setAttribute("aria-label", "Prettier check mode");
-    const prettierOptions = [
-      { value: "off", label: "Prettier: Off" },
-      { value: "check", label: "Prettier: Check" },
-      { value: "write", label: "Prettier: Write" }
-    ];
-    for (const opt of prettierOptions) {
-      const optEl = createHudElement("option", void 0, opt.label);
-      optEl.value = opt.value;
-      prettierSelect.appendChild(optEl);
-    }
-    prettierSelect.value = config.ciPrettierMode === "check" || config.ciPrettierMode === "write" ? config.ciPrettierMode : "off";
-    togglesRow.append(checkLabel, testLabel, prettierSelect, autoLabel);
-    const msgEl = createHudElement("div", "hud-deploy-msg", "Select checks (check / test / prettier) and click \u25B6\uFE0F Run.");
-    const repairBtn = makeActionBtn("hud-btn hud-btn-primary hud-ci-repair-btn", "\u{1F527} Send CI Failure to Chat", "Insert #solve CI failure repair prompt into chat composer (manual send)");
-    repairBtn.style.display = "none";
-    card.append(topRow, togglesRow, msgEl, repairBtn);
-    slot.textContent = "";
-    slot.appendChild(card);
     let polling = false;
     let pollTimer = null;
     let pollCount = 0;
@@ -4460,6 +4606,8 @@ jobs:
     let cycleToken = 0;
     let activeRunUrl = "";
     let baselineBranchHeadOid = "";
+    let baselineRunId;
+    let dispatchedAt = "";
     let trackedBranch = "";
     let lastFailedStepName = "";
     let lastFailureLogExcerpt = "";
@@ -4489,7 +4637,7 @@ jobs:
     const applyPhaseStyle = (phase) => {
       const mapped = phase === "running" ? "watching" : phase === "passed" ? "ready" : phase === "failed" ? "failed" : "idle";
       card.className = `hud-deploy-monitor ${mapped}`;
-      titleEl.textContent = polling ? `\u{1F9EA} GitHub Actions (${pollCount}/${maxPolls})` : "\u{1F9EA} GitHub Actions Checks";
+      titleEl.textContent = polling ? `\u{1F9EA} CI (${pollCount}/${maxPolls})` : "\u{1F9EA} CI";
     };
     const setRunLink = (run) => {
       const safeUrl = run?.htmlUrl && isSafeGithubRunUrl(run.htmlUrl) ? run.htmlUrl : "";
@@ -4524,17 +4672,28 @@ jobs:
         if (dom.oidBadge) dom.oidBadge.textContent = newOid;
       }
       baselineBranchHeadOid = newOid;
+      updateState({});
     };
     const stopPolling = (reason) => {
       clearTimer();
       cycleToken += 1;
       polling = false;
       inFlight = false;
+      activeRunUrl = "";
+      openRunBtn.style.display = "none";
+      repairBtn.style.display = "none";
+      lastFailedStepName = "";
+      lastFailureLogExcerpt = "";
+      lastFailedHeadSha = "";
       baselineBranchHeadOid = "";
+      baselineRunId = void 0;
+      dispatchedAt = "";
       trackedBranch = "";
       runBtn.disabled = false;
       checkBtn.disabled = false;
-      if (reason) msgEl.textContent = reason;
+      ciPill.className = "hud-deploy-pill idle";
+      ciPill.textContent = "CI: idle";
+      msgEl.textContent = reason || DEFAULT_CI_MSG;
       applyPhaseStyle("idle");
     };
     dom.targetBranchInput?.addEventListener?.("input", () => stopPolling());
@@ -4551,7 +4710,14 @@ jobs:
       }, delayMs);
     };
     const runStatusCycle = async (fromPoll) => {
-      if (inFlight || !config.workerSecret) return;
+      if (inFlight) return;
+      if (!config.workerSecret) {
+        if (!fromPoll) {
+          msgEl.textContent = "\u26A0\uFE0F Set your Worker Secret before checking GitHub Actions status.";
+          applyExpandedUi(true);
+        }
+        return;
+      }
       const token = cycleToken;
       inFlight = true;
       checkBtn.disabled = true;
@@ -4564,7 +4730,9 @@ jobs:
           repo: resolveActiveRepo(),
           branch,
           includeFailureLogs: true,
-          ...polling && baselineBranchHeadOid ? { headSha: baselineBranchHeadOid } : {}
+          ...polling && baselineBranchHeadOid ? { headSha: baselineBranchHeadOid } : {},
+          ...polling && baselineRunId !== void 0 ? { afterRunId: baselineRunId } : {},
+          ...polling && dispatchedAt ? { minCreatedAt: dispatchedAt } : {}
         });
         if (token !== cycleToken) return;
         const run = res.status === "OK" ? res.run ?? null : null;
@@ -4596,8 +4764,10 @@ jobs:
           lastFailedHeadSha = run?.headSha || res.latestBranchHeadOid || "";
           repairBtn.textContent = "\u{1F527} Send CI Failure to Chat";
           repairBtn.style.display = "inline-flex";
+          applyExpandedUi(true);
         } else {
           repairBtn.style.display = "none";
+          if (res.actionsAccess === "unavailable" && res.errorMessage) applyExpandedUi(true);
         }
         if (polling) {
           if (evalResult.shouldStopPolling) {
@@ -4609,6 +4779,7 @@ jobs:
             polling = false;
             applyPhaseStyle("idle");
             msgEl.textContent = `\u23F1\uFE0F CI check polling timed out after ${maxPolls} polls \u2014 click \u21BB to refresh.`;
+            applyExpandedUi(true);
           } else {
             applyPhaseStyle("running");
             scheduleNextPoll(pollIntervalMs);
@@ -4619,6 +4790,7 @@ jobs:
       } catch (err) {
         if (token !== cycleToken) return;
         msgEl.textContent = `\u26A0\uFE0F CI check error: ${err?.message || String(err)}`;
+        applyExpandedUi(true);
         if (polling && pollCount < maxPolls) {
           scheduleNextPoll(pollIntervalMs);
         } else {
@@ -4636,6 +4808,7 @@ jobs:
     const dispatchChecksNow = async () => {
       if (!config.workerSecret) {
         msgEl.textContent = "\u26A0\uFE0F Set your Worker Secret before triggering GitHub Actions checks.";
+        applyExpandedUi(true);
         return;
       }
       clearTimer();
@@ -4666,10 +4839,13 @@ jobs:
           ciPill.textContent = "CI: error";
           msgEl.textContent = `\u274C ${res.errorMessage || "Could not dispatch GitHub Actions checks."}`;
           applyPhaseStyle("idle");
+          applyExpandedUi(true);
           return;
         }
         trackedBranch = branch;
         baselineBranchHeadOid = res.latestBranchHeadOid || resolveKnownBranchOid(branch);
+        baselineRunId = typeof res.baselineRunId === "number" ? res.baselineRunId : void 0;
+        dispatchedAt = typeof res.dispatchedAt === "string" ? res.dispatchedAt : "";
         polling = true;
         pollCount = 0;
         ciPill.className = "hud-deploy-pill info";
@@ -4683,6 +4859,7 @@ jobs:
         ciPill.textContent = "CI: error";
         msgEl.textContent = `\u274C Dispatch error: ${err?.message || String(err)}`;
         applyPhaseStyle("idle");
+        applyExpandedUi(true);
       } finally {
         if (token === cycleToken) {
           inFlight = false;
@@ -4700,6 +4877,7 @@ jobs:
     templateBtn.onclick = () => {
       deps.onQueueWorkflowPatch?.(buildBridgeChecksWorkflowPatchPayload());
       msgEl.textContent = '\u{1F4CB} Added .github/workflows/bridge-checks.yml to Harvested Patches \u2014 click "\u26A1 Apply All" to commit.';
+      applyExpandedUi(true);
     };
     repairBtn.onclick = () => {
       const prompt = buildCiFailureRepairPrompt({
@@ -4802,10 +4980,13 @@ jobs:
     dom.ownerInput.onchange = () => {
       try {
         const sanitized = sanitizeNoGithubPat(dom.ownerInput.value.trim(), "owner");
+        const prevFullRepo = formatFullRepoName(config.repo, config.owner);
+        const nextFullRepo = formatFullRepoName(config.repo, sanitized);
         saveHudConfig({ owner: sanitized });
         config.owner = sanitized;
         dom.ownerInput.value = sanitized;
         updateRepoTooltips();
+        if (nextFullRepo !== prevFullRepo) resetPatchOidState(`Repository changed to "${nextFullRepo}".`);
         recordCurrentHistory();
         onRepoConfigChanged?.();
       } catch (e) {
@@ -8679,6 +8860,7 @@ Fix Instructions:
 
   // src/dom/harvesterGuards.ts
   var REPAIR_PROMPT_HEADER_MARKER = "#solve Linter & Preflight Repair Prompt";
+  var CI_FAILURE_PROMPT_HEADER_MARKER = "#solve CI Workflow Failure Repair Prompt";
   var USER_AUTHORED_SELECTOR = [
     "user-query",
     "user-query-content",
@@ -8725,7 +8907,8 @@ Fix Instructions:
       const tag = (current.tagName || "").toUpperCase();
       if (tag === "BODY" || tag === "HTML") break;
       if (typeof current.matches === "function" && current.matches(TURN_CONTAINER_SELECTOR)) {
-        if ((current.textContent || "").includes(REPAIR_PROMPT_HEADER_MARKER)) {
+        const trimmed = (current.textContent || "").trimStart();
+        if (trimmed.startsWith(REPAIR_PROMPT_HEADER_MARKER) || trimmed.startsWith(CI_FAILURE_PROMPT_HEADER_MARKER)) {
           return true;
         }
       }
