@@ -81,11 +81,7 @@ export function buildHudCiChecksDom(slot: HTMLDivElement, config: HudConfig) {
     'Refresh latest GitHub Actions check status',
     'Refresh GitHub Actions status',
   );
-  const openRunBtn = makeActionBtn(
-    WORKFLOW_BTN_BASE_CLASS,
-    'Logs ↗',
-    'Open GitHub Actions workflow run in browser',
-  );
+  const openRunBtn = makeActionBtn(WORKFLOW_BTN_BASE_CLASS, 'Logs ↗', 'Open GitHub Actions workflow run in browser');
   openRunBtn.style.display = 'none';
   const templateBtn = makeActionBtn(
     WORKFLOW_BTN_BASE_CLASS,
@@ -249,22 +245,12 @@ export function applyCiCardPhaseStyle(
   maxPolls: number,
 ): void {
   const mapped =
-    phase === 'running'
-      ? 'watching'
-      : phase === 'passed'
-        ? 'ready'
-        : phase === 'failed'
-          ? 'failed'
-          : 'idle';
+    phase === 'running' ? 'watching' : phase === 'passed' ? 'ready' : phase === 'failed' ? 'failed' : 'idle';
   card.className = `hud-deploy-monitor ${mapped}`;
   titleEl.textContent = polling ? `🧪 CI (${pollCount}/${maxPolls})` : '🧪 CI';
 }
 
-export function applyCiExpandedState(
-  bodyEl: HTMLDivElement,
-  toggleBtn: HTMLButtonElement,
-  expanded: boolean,
-): void {
+export function applyCiExpandedState(bodyEl: HTMLDivElement, toggleBtn: HTMLButtonElement, expanded: boolean): void {
   bodyEl.className = expanded ? 'hud-ci-checks-body' : 'hud-ci-checks-body collapsed';
   toggleBtn.textContent = expanded ? '▾' : '▸';
   toggleBtn.setAttribute('aria-expanded', String(expanded));

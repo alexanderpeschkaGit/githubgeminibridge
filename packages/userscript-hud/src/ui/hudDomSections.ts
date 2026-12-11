@@ -203,7 +203,10 @@ export function buildHudRepoFormSection(
   targetBranchClearBtn.style.display = initialTarget ? 'inline-flex' : 'none';
   targetBranchClearBtn.disabled = initialBusy;
 
-  const initialCanAdopt = isAdoptTargetButtonEnabled({ branch: initialBase, targetBranch: initialTarget }, state.status);
+  const initialCanAdopt = isAdoptTargetButtonEnabled(
+    { branch: initialBase, targetBranch: initialTarget },
+    state.status,
+  );
   const targetBranchAdoptBtn = createHudElement('button', 'hud-target-adopt-btn', '←');
   targetBranchAdoptBtn.type = 'button';
   targetBranchAdoptBtn.setAttribute('aria-label', 'Adopt Target Branch as active Branch');

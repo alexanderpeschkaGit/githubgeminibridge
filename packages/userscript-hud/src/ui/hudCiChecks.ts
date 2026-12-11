@@ -83,19 +83,8 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   }
 
   const domRefs = buildHudCiChecksDom(slot, config);
-  const {
-    card,
-    titleEl,
-    ciPill,
-    toggleBtn,
-    runBtn,
-    checkBtn,
-    openRunBtn,
-    templateBtn,
-    msgEl,
-    repairBtn,
-    bodyEl,
-  } = domRefs;
+  const { card, titleEl, ciPill, toggleBtn, runBtn, checkBtn, openRunBtn, templateBtn, msgEl, repairBtn, bodyEl } =
+    domRefs;
 
   let isExpanded = config.ciChecksExpanded === true;
   const applyExpandedUi = (expanded: boolean) => {

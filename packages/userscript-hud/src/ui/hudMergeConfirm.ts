@@ -172,11 +172,7 @@ export function buildMergeButtonTooltip(params: {
   return `Squash & Merge "${targetBranch}" → "${baseBranch}" (${bumpLabel}) — opens confirmation (deletes Target Branch on GitHub by default)`;
 }
 
-export function buildAdoptTargetTooltip(params: {
-  baseBranch: string;
-  targetBranch: string;
-  isBusy: boolean;
-}): string {
+export function buildAdoptTargetTooltip(params: { baseBranch: string; targetBranch: string; isBusy: boolean }): string {
   const { baseBranch, targetBranch, isBusy } = params;
   if (isBusy) {
     return 'Busy — wait for current operation to finish';

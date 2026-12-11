@@ -991,7 +991,11 @@ try {
       return Array.from(this._classes).join(' ');
     }
     set className(val) {
-      this._classes = new Set(String(val || '').split(/\s+/).filter(Boolean));
+      this._classes = new Set(
+        String(val || '')
+          .split(/\s+/)
+          .filter(Boolean),
+      );
     }
     get textContent() {
       return this._text;
@@ -1256,7 +1260,11 @@ try {
     dom.targetBranchInput.value = 'feat/track-1';
     dom.targetBranchInput.dispatchEvent({ type: 'input' });
     assert.equal(dom.mergeBranchBtn.disabled, false, 'enabled once targetBranch differs from branch');
-    assert.equal(dom.targetBranchAdoptBtn.disabled, false, 'adopt button enabled once targetBranch differs from branch');
+    assert.equal(
+      dom.targetBranchAdoptBtn.disabled,
+      false,
+      'adopt button enabled once targetBranch differs from branch',
+    );
     assert.equal(dom.mergeBumpSelect.disabled, false, 'bump selector enabled with merge button');
     assert.match(
       dom.mergeBranchBtn.title,
