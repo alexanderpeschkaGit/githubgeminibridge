@@ -13,7 +13,16 @@ import {
   restoreRevisionPending,
 } from '../services/patchReviewStore';
 import { activeQueue } from '../services/patchQueue';
-import { isMergeButtonEnabled } from './hudMixAction';
+import {
+  buildAdoptTargetTooltip,
+  buildMergeButtonTooltip,
+  buildMergeConfirmScopeKey,
+  dismissMergeConfirmBarDom,
+  isAdoptTargetButtonEnabled,
+  isMergeButtonEnabled,
+  normalizeBranchForMergeUi,
+  normalizeMergeBumpSelection,
+} from './hudMergeConfirm';
 import { syncHistoryButtons } from './hudHistoryAction';
 
 function formatCompactErrorText(err: LinterError): string {
@@ -244,27 +253,40 @@ export function renderHudState({
   }
 
   if (dom.mergeBranchBtn) {
-    const canMerge = isMergeButtonEnabled(config, state.status);
+    const baseLabel = normalizeBranchForMergeUi(dom.branchInput?.value || config.branch);
+    const targetLabel = normalizeBranchForMergeUi(dom.targetBranchInput?.value || config.targetBranch);
+    const selectedBump = dom.mergeBumpSelect ? normalizeMergeBumpSelection(dom.mergeBumpSelect.value) : 'auto';
+    const canMerge = isMergeButtonEnabled({ branch: baseLabel, targetBranch: targetLabel }, state.status);
+    const canAdopt = isAdoptTargetButtonEnabled({ branch: baseLabel, targetBranch: targetLabel }, state.status);
+
     dom.mergeBranchBtn.disabled = !canMerge;
-    const baseLabel = (config.branch || '')
-      .trim()
-      .replace(/^refs\/heads\//, '')
-      .trim();
-    const targetLabel = (config.targetBranch || '')
-      .trim()
-      .replace(/^refs\/heads\//, '')
-      .trim();
-    dom.mergeBranchBtn.title = canMerge
-      ? `Squash & Merge "${targetLabel}" into "${baseLabel}"`
-      : isBusy
-        ? 'Busy — wait for current operation to finish'
-        : 'Set a Target Branch different from Branch to Squash & Merge';
+    dom.mergeBranchBtn.title = buildMergeButtonTooltip({
+      baseBranch: baseLabel,
+      targetBranch: targetLabel,
+      bump: selectedBump,
+      isBusy,
+    });
     if (dom.mergeBumpSelect) {
       dom.mergeBumpSelect.disabled = !canMerge;
+    }
+    if (dom.targetBranchAdoptBtn) {
+      dom.targetBranchAdoptBtn.disabled = !canAdopt;
+      dom.targetBranchAdoptBtn.title = buildAdoptTargetTooltip({
+        baseBranch: baseLabel,
+        targetBranch: targetLabel,
+        isBusy,
+      });
     }
     if (dom.targetBranchClearBtn) {
       dom.targetBranchClearBtn.style.display = targetLabel ? 'inline-flex' : 'none';
       dom.targetBranchClearBtn.disabled = isBusy;
+    }
+    if (dom.mergeConfirmBar && dom.mergeConfirmBar.style.display !== 'none') {
+      const currentScope = buildMergeConfirmScopeKey(fullRepo, baseLabel, targetLabel);
+      const confirmScope = dom.mergeConfirmBar.getAttribute?.('data-confirm-scope') || '';
+      if (isBusy || !canMerge || (confirmScope && confirmScope !== currentScope)) {
+        dismissMergeConfirmBarDom(dom);
+      }
     }
   }
 

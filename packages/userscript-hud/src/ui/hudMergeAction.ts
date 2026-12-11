@@ -1,12 +1,24 @@
-import type { HudConfig, HudState, HudStatus, MergeBumpKind } from '../types';
+import type { HudConfig, HudState, MergeBumpKind } from '../types';
 import { requestBranchMerge } from '../services/workerClient';
-import { clearTargetOidState, setSourceHeadOid } from '../services/patchOidStore';
+import { clearPatchOidState, clearTargetOidState, setSourceHeadOid } from '../services/patchOidStore';
 import { formatFullRepoName, saveHudConfig } from '../services/storage';
 import { recordFromConfig } from '../services/repoHistory';
 import { recordConversationRepo } from '../services/chatRepoContext';
 import { buildHistoryScopeKey, clearHistoryScope } from '../services/applyHistoryStore';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
 import type { HudDomElements } from './hudStylesAndDom';
+import {
+  buildAdoptTargetTooltip,
+  buildMergeButtonTooltip,
+  createHudMergeConfirmController,
+  isAdoptTargetButtonEnabled,
+  isMergeButtonEnabled,
+  normalizeBranchForMergeUi,
+  normalizeMergeBumpSelection,
+  type MergeConfirmPayload,
+} from './hudMergeConfirm';
+
+export { isAdoptTargetButtonEnabled, isMergeButtonEnabled, normalizeMergeBumpSelection };
 
 export interface HudMergeSuccessInfo {
   repo: string;
@@ -15,6 +27,7 @@ export interface HudMergeSuccessInfo {
   mergeCommitOid?: string;
   mergeMethod?: 'pr_squash' | 'direct_squash';
   bump?: MergeBumpKind;
+  branchDeleted?: boolean;
 }
 
 export interface HudMergeActionDeps {
@@ -24,16 +37,14 @@ export interface HudMergeActionDeps {
   updateState: (partial: Partial<HudState>) => void;
   onMergeSucceeded?: (info: HudMergeSuccessInfo) => void;
   onConversationRepoBound?: () => void;
+  onStopCiPolling?: () => void;
 }
 
-const VALID_BUMP_VALUES: readonly MergeBumpKind[] = ['auto', 'patch', 'minor', 'major', 'none'];
-
-function normalizeBranchForMergeUi(value: string | undefined): string {
-  return (value || '')
-    .trim()
-    .replace(/^refs\/heads\//, '')
-    .trim();
+export interface HudMergeActionHandle {
+  dismissConfirm: () => void;
 }
+
+const FULL_OID_REGEX = /^[0-9a-f]{40}$/i;
 
 function formatSafeGithubPrSuffix(rawUrl: string | undefined): string {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
@@ -48,22 +59,33 @@ function formatSafeGithubPrSuffix(rawUrl: string | undefined): string {
   return '';
 }
 
-export function normalizeMergeBumpSelection(value: unknown): MergeBumpKind {
-  const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
-  return (VALID_BUMP_VALUES as readonly string[]).includes(normalized) ? (normalized as MergeBumpKind) : 'auto';
-}
+/** Builds an honest MERGED status line reflecting whether GitHub actually deleted the target branch. */
+export function formatMergedStatusMessage(params: {
+  mergeMethod?: 'pr_squash' | 'direct_squash';
+  targetBranch: string;
+  baseBranch: string;
+  shortOid: string;
+  pullRequestNumber?: number;
+  requestedDeleteBranch: boolean;
+  branchDeleted?: boolean;
+}): string {
+  const { mergeMethod, targetBranch, baseBranch, shortOid, pullRequestNumber, requestedDeleteBranch, branchDeleted } =
+    params;
+  const prLabel = pullRequestNumber ? `PR #${pullRequestNumber}` : 'PR';
+  const branchOutcome =
+    branchDeleted === false
+      ? requestedDeleteBranch
+        ? `Target Branch "${targetBranch}" could not be deleted (kept on GitHub)`
+        : `Target Branch "${targetBranch}" kept on GitHub`
+      : `Target Branch "${targetBranch}" deleted on GitHub`;
 
-/** Pure predicate controlling when the inline 🔀 Merge button is actionable. */
-export function isMergeButtonEnabled(config: Pick<HudConfig, 'branch' | 'targetBranch'>, status: HudStatus): boolean {
-  if (status === 'MIXING' || status === 'PATCHING') {
-    return false;
+  if (mergeMethod === 'direct_squash') {
+    return `✅ Direct-squashed "${targetBranch}" into ${baseBranch} (@${shortOid}) — ${branchOutcome} (CI release triggered)`;
   }
-  const base = normalizeBranchForMergeUi(config.branch);
-  const target = normalizeBranchForMergeUi(config.targetBranch);
-  return Boolean(base && target && target !== base);
+  return `✅ Squash-merged ${prLabel} into ${baseBranch} (@${shortOid}) — ${branchOutcome} — CI release triggered (click ⟳ once Actions finish)`;
 }
 
-/** Wires the inline 🔀 Merge button, bump selector, and Target Branch clear button. */
+/** Wires the inline 🔀 Merge button, bump selector, ← Target Adopt button, × Clear button, and inline confirm bar. */
 export function bindMergeAction({
   dom,
   config,
@@ -71,76 +93,63 @@ export function bindMergeAction({
   updateState,
   onMergeSucceeded,
   onConversationRepoBound,
-}: HudMergeActionDeps): void {
-  if (!dom.mergeBranchBtn) return;
-
-  const syncMergeBtnFromInputs = () => {
-    const base = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
-    const target = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
-    const enabled = isMergeButtonEnabled({ branch: base, targetBranch: target }, state.status);
-    dom.mergeBranchBtn.disabled = !enabled;
-    dom.mergeBranchBtn.title = enabled
-      ? `Squash & Merge "${target}" into "${base}"`
-      : 'Set a Target Branch different from Branch to Squash & Merge';
-    if (dom.mergeBumpSelect) {
-      dom.mergeBumpSelect.disabled = !enabled;
-    }
-    if (dom.targetBranchClearBtn) {
-      dom.targetBranchClearBtn.style.display = target ? 'inline-flex' : 'none';
-      dom.targetBranchClearBtn.disabled = state.status === 'MIXING' || state.status === 'PATCHING';
-    }
-  };
-
-  dom.branchInput?.addEventListener?.('input', syncMergeBtnFromInputs);
-  dom.targetBranchInput?.addEventListener?.('input', syncMergeBtnFromInputs);
-
-  if (dom.targetBranchClearBtn) {
-    dom.targetBranchClearBtn.onclick = () => {
-      if (state.status === 'MIXING' || state.status === 'PATCHING') return;
-      config.targetBranch = '';
-      if (dom.targetBranchInput) {
-        dom.targetBranchInput.value = '';
-      }
-      clearTargetOidState(state);
-      try {
-        saveHudConfig({ targetBranch: '' });
-      } catch {
-        // Non-fatal storage error
-      }
-      syncMergeBtnFromInputs();
-      const activeBase = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch) || 'main';
-      updateState({
-        status: 'IDLE',
-        lastErrors: [],
-        targetHeadOid: '',
-        targetHeadBranch: '',
-        statusMessage: `🧹 Target Branch cleared — commits now target "${activeBase}".`,
-      });
-    };
+  onStopCiPolling,
+}: HudMergeActionDeps): HudMergeActionHandle {
+  if (!dom.mergeBranchBtn) {
+    return { dismissConfirm: () => {} };
   }
 
   let isMerging = false;
 
-  dom.mergeBranchBtn.onclick = async () => {
-    if (isMerging || state.status === 'MIXING' || state.status === 'PATCHING') return;
+  const syncMergeBtnFromInputs = () => {
+    const base = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
+    const target = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
+    const isBusy = isMerging || state.status === 'MIXING' || state.status === 'PATCHING';
+    const selectedBump = dom.mergeBumpSelect ? normalizeMergeBumpSelection(dom.mergeBumpSelect.value) : 'auto';
+    const canMerge = !isMerging && isMergeButtonEnabled({ branch: base, targetBranch: target }, state.status);
+    const canAdopt = !isMerging && isAdoptTargetButtonEnabled({ branch: base, targetBranch: target }, state.status);
 
-    const baseBranch = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
-    const targetBranch = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
+    dom.mergeBranchBtn.disabled = !canMerge;
+    dom.mergeBranchBtn.title = buildMergeButtonTooltip({
+      baseBranch: base,
+      targetBranch: target,
+      bump: selectedBump,
+      isBusy,
+    });
+    if (dom.mergeBumpSelect) {
+      dom.mergeBumpSelect.disabled = !canMerge;
+    }
+    if (dom.targetBranchAdoptBtn) {
+      dom.targetBranchAdoptBtn.disabled = !canAdopt;
+      dom.targetBranchAdoptBtn.title = buildAdoptTargetTooltip({
+        baseBranch: base,
+        targetBranch: target,
+        isBusy,
+      });
+    }
+    if (dom.targetBranchClearBtn) {
+      dom.targetBranchClearBtn.style.display = target ? 'inline-flex' : 'none';
+      dom.targetBranchClearBtn.disabled = isBusy;
+    }
+  };
+
+  const executeConfirmedMerge = async ({
+    repo: fullRepo,
+    baseBranch,
+    targetBranch,
+    bump: selectedBump,
+    deleteBranch,
+  }: MergeConfirmPayload) => {
+    if (isMerging || state.status === 'MIXING' || state.status === 'PATCHING') return;
     if (!isMergeButtonEnabled({ branch: baseBranch, targetBranch }, state.status)) {
       syncMergeBtnFromInputs();
       return;
     }
 
-    const selectedBump = dom.mergeBumpSelect ? normalizeMergeBumpSelection(dom.mergeBumpSelect.value) : undefined;
-
     isMerging = true;
-    dom.mergeBranchBtn.disabled = true;
-    if (dom.mergeBumpSelect) {
-      dom.mergeBumpSelect.disabled = true;
-    }
+    syncMergeBtnFromInputs();
 
     try {
-      const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
       const bumpLabel =
         selectedBump && selectedBump !== 'auto' ? ` [${selectedBump === 'none' ? 'no-bump' : selectedBump}]` : '';
       updateState({
@@ -153,6 +162,7 @@ export function bindMergeAction({
         repo: fullRepo,
         baseBranch,
         targetBranch,
+        deleteBranch,
         ...(selectedBump !== undefined ? { bump: selectedBump } : {}),
       });
 
@@ -190,11 +200,15 @@ export function bindMergeAction({
         }
 
         const shortOid = (res.mergeCommitOid || state.headOid || '').slice(0, 7) || 'OK';
-        const prLabel = res.pullRequestNumber ? `PR #${res.pullRequestNumber}` : 'PR';
-        const mergeStatusMessage =
-          res.mergeMethod === 'direct_squash'
-            ? `✅ Direct-squashed "${targetBranch}" into ${baseBranch} (@${shortOid}) — Target Branch cleared (CI release triggered)`
-            : `✅ Squash-merged ${prLabel} into ${baseBranch} (@${shortOid}) — CI release triggered (click ⟳ once Actions finish)`;
+        const mergeStatusMessage = formatMergedStatusMessage({
+          mergeMethod: res.mergeMethod,
+          targetBranch,
+          baseBranch,
+          shortOid,
+          pullRequestNumber: res.pullRequestNumber,
+          requestedDeleteBranch: deleteBranch,
+          branchDeleted: res.branchDeleted,
+        });
         updateState({
           status: 'COMMITTED',
           headOid: state.headOid,
@@ -213,6 +227,7 @@ export function bindMergeAction({
           mergeCommitOid: res.mergeCommitOid,
           mergeMethod: res.mergeMethod,
           bump: selectedBump,
+          branchDeleted: res.branchDeleted,
         });
         return;
       }
@@ -232,7 +247,7 @@ export function bindMergeAction({
 
       if (res.status === 'MERGE_PENDING') {
         const prSuffix = formatSafeGithubPrSuffix(res.pullRequestUrl);
-        const fallbackPending = `GitHub is still processing the PR for "${targetBranch}" into "${baseBranch}" — wait a few seconds and click 🔀 Merge again.`;
+        const fallbackPending = `GitHub is still processing the PR for "${targetBranch}" into "${baseBranch}" — wait a few seconds and click 🔀 again.`;
         updateState({
           status: 'MERGE_PENDING',
           lastErrors: [],
@@ -284,5 +299,168 @@ export function bindMergeAction({
       isMerging = false;
       syncMergeBtnFromInputs();
     }
+  };
+
+  const confirmController = createHudMergeConfirmController({
+    dom,
+    onConfirm: executeConfirmedMerge,
+  });
+
+  const handleBranchOrTargetMutation = () => {
+    confirmController.dismiss();
+    syncMergeBtnFromInputs();
+  };
+
+  dom.repoInput?.addEventListener?.('input', () => confirmController.dismiss());
+  dom.repoInput?.addEventListener?.('change', () => confirmController.dismiss());
+  dom.ownerInput?.addEventListener?.('input', () => confirmController.dismiss());
+  dom.ownerInput?.addEventListener?.('change', () => confirmController.dismiss());
+  dom.branchInput?.addEventListener?.('input', handleBranchOrTargetMutation);
+  dom.branchInput?.addEventListener?.('change', handleBranchOrTargetMutation);
+  dom.targetBranchInput?.addEventListener?.('input', handleBranchOrTargetMutation);
+  dom.targetBranchInput?.addEventListener?.('change', handleBranchOrTargetMutation);
+  dom.mergeBumpSelect?.addEventListener?.('change', () => {
+    if (dom.mergeBumpSelect) {
+      confirmController.updateBump(normalizeMergeBumpSelection(dom.mergeBumpSelect.value));
+    }
+    syncMergeBtnFromInputs();
+  });
+
+  if (dom.targetBranchClearBtn) {
+    dom.targetBranchClearBtn.onclick = () => {
+      if (isMerging || state.status === 'MIXING' || state.status === 'PATCHING') return;
+      confirmController.dismiss();
+      onStopCiPolling?.();
+      config.targetBranch = '';
+      if (dom.targetBranchInput) {
+        dom.targetBranchInput.value = '';
+      }
+      clearTargetOidState(state);
+      try {
+        saveHudConfig({ targetBranch: '' });
+      } catch {
+        // Non-fatal storage error
+      }
+      syncMergeBtnFromInputs();
+      const activeBase = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch) || 'main';
+      updateState({
+        status: 'IDLE',
+        lastErrors: [],
+        targetHeadOid: '',
+        targetHeadBranch: '',
+        statusMessage: `🧹 Target Branch cleared — commits now target "${activeBase}".`,
+      });
+    };
+  }
+
+  if (dom.targetBranchAdoptBtn) {
+    dom.targetBranchAdoptBtn.onclick = () => {
+      if (isMerging || state.status === 'MIXING' || state.status === 'PATCHING') return;
+      const target = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
+      const currentBase = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
+      if (!target || target === currentBase) {
+        syncMergeBtnFromInputs();
+        return;
+      }
+
+      confirmController.dismiss();
+      onStopCiPolling?.();
+
+      const trackedTarget = normalizeBranchForMergeUi(state.targetHeadBranch);
+      const candidateTargetOid = (state.targetHeadOid || '').trim();
+      const matchingTargetOid =
+        trackedTarget === target && FULL_OID_REGEX.test(candidateTargetOid) ? candidateTargetOid : '';
+
+      config.branch = target;
+      config.targetBranch = target;
+      if (dom.branchInput) {
+        dom.branchInput.value = target;
+      }
+      if (dom.targetBranchInput) {
+        dom.targetBranchInput.value = target;
+      }
+      try {
+        saveHudConfig({ branch: target, targetBranch: target });
+      } catch {
+        // Non-fatal storage error
+      }
+
+      if (matchingTargetOid) {
+        setSourceHeadOid(config, state, matchingTargetOid);
+        clearTargetOidState(state);
+      } else {
+        clearPatchOidState(state);
+      }
+
+      if (dom.trigger) {
+        const full = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+        const baseTitle = full ? `Gemini Edge HUD (${full} @ ${target})` : 'Gemini Edge HUD';
+        const waiting = dom.trigger.getAttribute?.('data-update-version')?.trim() || '';
+        dom.trigger.title = waiting ? `${baseTitle} — ⬆ Update v${waiting} available` : baseTitle;
+      }
+      try {
+        refreshRepoHistorySelectNow();
+      } catch {
+        // Non-fatal dropdown refresh error
+      }
+
+      const adoptMsg = matchingTargetOid
+        ? `⬅️ Adopted Target Branch "${target}" as Branch (HEAD @${matchingTargetOid.slice(0, 7)} preserved). Target Branch matches Branch — Merge disabled until changed.`
+        : `⬅️ Adopted Target Branch "${target}" as Branch (Snapshot OID reset — click "Load Repo Mix" if needed). Target Branch matches Branch — Merge disabled until changed.`;
+
+      updateState({
+        status: 'IDLE',
+        headOid: state.headOid,
+        targetHeadOid: '',
+        targetHeadBranch: '',
+        retryCount: 0,
+        lastErrors: [],
+        lastFileContexts: [],
+        lastRepairMeta: undefined,
+        repairPromptInserted: false,
+        nextBatchPromptInserted: false,
+        continuationQueue: [],
+        statusMessage: adoptMsg,
+      });
+      syncMergeBtnFromInputs();
+    };
+  }
+
+  dom.mergeBranchBtn.onclick = async () => {
+    if (isMerging || state.status === 'MIXING' || state.status === 'PATCHING') return;
+
+    const baseBranch = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
+    const targetBranch = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
+    if (!isMergeButtonEnabled({ branch: baseBranch, targetBranch }, state.status)) {
+      confirmController.dismiss();
+      syncMergeBtnFromInputs();
+      return;
+    }
+
+    const selectedBump = dom.mergeBumpSelect ? normalizeMergeBumpSelection(dom.mergeBumpSelect.value) : 'auto';
+    const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+
+    if (dom.mergeConfirmBar && dom.mergeConfirmExecBtn) {
+      if (confirmController.isOpen()) {
+        confirmController.dismiss();
+      } else {
+        confirmController.open({ repo: fullRepo, baseBranch, targetBranch, bump: selectedBump });
+      }
+      return;
+    }
+
+    await executeConfirmedMerge({
+      repo: fullRepo,
+      baseBranch,
+      targetBranch,
+      bump: selectedBump,
+      deleteBranch: true,
+    });
+  };
+
+  syncMergeBtnFromInputs();
+
+  return {
+    dismissConfirm: () => confirmController.dismiss(),
   };
 }
