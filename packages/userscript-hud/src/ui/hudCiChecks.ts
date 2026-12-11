@@ -14,7 +14,6 @@
 import type { GeminiPatchPayload, HudConfig, HudState } from '../types';
 import { injectPromptText } from '../dom/injector';
 import { isSafeGithubRunUrl } from '../services/deployMonitor';
-import { setSourceHeadOid, setTargetHeadOid } from '../services/patchOidStore';
 import { saveHudConfig } from '../services/storage';
 import { requestCiChecks } from '../services/workerClient';
 import {
@@ -38,6 +37,7 @@ import {
   resolveCiKnownBranchOid,
   resetCiIdleUi,
   setCiRunLinkButton,
+  syncCiBranchOidIfMoved,
 } from './hudCiChecksDom';
 import type { HudDomElements } from './hudStylesAndDom';
 
@@ -148,19 +148,8 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   };
 
   const syncBranchOidIfMoved = (branch: string, newOid: string) => {
-    const baseBranch =
-      ((dom.branchInput?.value ?? config.branch) || 'main').trim().replace(/^refs\/heads\//, '') || 'main';
-    const targetBranch = ((dom.targetBranchInput?.value ?? config.targetBranch) || '')
-      .trim()
-      .replace(/^refs\/heads\//, '');
-    if (targetBranch && branch === targetBranch && targetBranch !== baseBranch) {
-      setTargetHeadOid(config, state, targetBranch, newOid);
-    } else if (branch === baseBranch) {
-      setSourceHeadOid(config, state, newOid);
-      if (dom.oidBadge) dom.oidBadge.textContent = newOid;
-    }
+    syncCiBranchOidIfMoved(dom, config, state, updateState, branch, newOid);
     baselineBranchHeadOid = newOid;
-    updateState({});
   };
 
   const stopPolling = (reason?: string) => {

@@ -4,7 +4,12 @@
  * with `HUD_STYLES`.
  */
 
-import type { CiPrettierMode, HudConfig } from '../types';
+import type { CiCheckSelection, CiPrettierMode, HudConfig, HudState, WorkflowRunSummary } from '../types';
+import type { CiCheckMonitorPhase } from '../services/ciChecksMonitor';
+import { isSafeGithubRunUrl } from '../services/deployMonitor';
+import { setSourceHeadOid, setTargetHeadOid } from '../services/patchOidStore';
+import { formatFullRepoName, saveHudConfig } from '../services/storage';
+import type { HudDomElements } from './hudStylesAndDom';
 
 function createEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -28,7 +33,7 @@ export const HUD_CI_CHECKS_STYLES = `
   .hud-ci-checks-body { display: flex; flex-direction: column; gap: 6px; }
   .hud-ci-checks-body.collapsed { display: none; }
   .hud-ci-secondary-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .hud-ci-checks-toggles { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .hud-ci-checks-toggles { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
   .hud-ci-prettier-select {
     padding: 2px 5px; font-size: 10px; font-weight: 600; border-radius: 5px;
     background: #1e293b; color: #cbd5e1; border: 1px solid #334155; cursor: pointer; outline: none;
@@ -39,6 +44,8 @@ export const HUD_CI_CHECKS_STYLES = `
 `;
 
 export const DEFAULT_CI_MSG = 'Select checks (check / test / prettier) and click ▶️ Run.';
+
+const WORKFLOW_BTN_BASE_CLASS = 'hud-btn hud-btn-secondary hud-deploy-mini-btn';
 
 export function buildHudCiChecksDom(slot: HTMLDivElement, config: HudConfig) {
   const card = createEl('div', 'hud-deploy-monitor idle');
@@ -69,19 +76,19 @@ export function buildHudCiChecksDom(slot: HTMLDivElement, config: HudConfig) {
     'Run selected GitHub Actions checks',
   );
   const checkBtn = makeActionBtn(
-    'hud-btn hud-btn-secondary hud-deploy-mini-btn',
+    WORKFLOW_BTN_BASE_CLASS,
     '↻',
     'Refresh latest GitHub Actions check status',
     'Refresh GitHub Actions status',
   );
   const openRunBtn = makeActionBtn(
-    'hud-btn hud-btn-secondary hud-deploy-mini-btn',
+    WORKFLOW_BTN_BASE_CLASS,
     'Logs ↗',
     'Open GitHub Actions workflow run in browser',
   );
   openRunBtn.style.display = 'none';
   const templateBtn = makeActionBtn(
-    'hud-btn hud-btn-secondary hud-deploy-mini-btn',
+    WORKFLOW_BTN_BASE_CLASS,
     '📋 +Workflow',
     'Queue .github/workflows/bridge-checks.yml patch for this repository',
     'Add bridge-checks workflow template to patch queue',
@@ -98,18 +105,19 @@ export function buildHudCiChecksDom(slot: HTMLDivElement, config: HudConfig) {
     const input = createEl('input');
     input.type = 'checkbox';
     input.checked = initial;
+    input.setAttribute('aria-label', labelText);
     label.append(input, createEl('span', undefined, labelText));
     return { label, input };
   };
 
   const { label: checkLabel, input: runCheckInput } = makeCheckboxToggle(
     'check',
-    'Run npm run check / typecheck / lint',
+    'Run static checks / typecheck / lint (Node, Python, Go, Rust)',
     config.ciRunCheck !== false,
   );
   const { label: testLabel, input: runTestInput } = makeCheckboxToggle(
     'test',
-    'Run npm test',
+    'Run unit / regression tests (Node, Python, Go, Rust)',
     config.ciRunTest !== false,
   );
   const { label: autoLabel, input: autoTriggerInput } = makeCheckboxToggle(
@@ -169,4 +177,132 @@ export function buildHudCiChecksDom(slot: HTMLDivElement, config: HudConfig) {
     repairBtn,
     bodyEl,
   };
+}
+
+export type HudCiChecksDomRefs = ReturnType<typeof buildHudCiChecksDom>;
+
+export function bindCiCheckConfigInputs(refs: HudCiChecksDomRefs, config: HudConfig): void {
+  refs.runCheckInput.onchange = () => {
+    config.ciRunCheck = saveHudConfig({ ciRunCheck: refs.runCheckInput.checked }).ciRunCheck;
+  };
+  refs.runTestInput.onchange = () => {
+    config.ciRunTest = saveHudConfig({ ciRunTest: refs.runTestInput.checked }).ciRunTest;
+  };
+  refs.prettierSelect.onchange = () => {
+    const val =
+      refs.prettierSelect.value === 'check' || refs.prettierSelect.value === 'write'
+        ? refs.prettierSelect.value
+        : 'off';
+    config.ciPrettierMode = saveHudConfig({ ciPrettierMode: val }).ciPrettierMode;
+  };
+  refs.autoTriggerInput.onchange = () => {
+    config.ciAutoTriggerOnCommit = saveHudConfig({
+      ciAutoTriggerOnCommit: refs.autoTriggerInput.checked,
+    }).ciAutoTriggerOnCommit;
+  };
+}
+
+export function resolveCiBranchPair(
+  dom: HudDomElements,
+  config: HudConfig,
+): { baseBranch: string; targetBranch: string } {
+  return {
+    baseBranch: ((dom.branchInput?.value ?? config.branch) || 'main').trim().replace(/^refs\/heads\//, '') || 'main',
+    targetBranch: ((dom.targetBranchInput?.value ?? config.targetBranch) || '').trim().replace(/^refs\/heads\//, ''),
+  };
+}
+
+export function resolveCiActiveBranch(dom: HudDomElements, config: HudConfig): string {
+  const { baseBranch, targetBranch } = resolveCiBranchPair(dom, config);
+  return targetBranch || baseBranch;
+}
+
+export function resolveCiKnownBranchOid(
+  dom: HudDomElements,
+  config: HudConfig,
+  state: HudState,
+  branch: string,
+): string {
+  const { baseBranch, targetBranch } = resolveCiBranchPair(dom, config);
+  if (targetBranch && branch === targetBranch && targetBranch !== baseBranch) {
+    return state.targetHeadBranch === targetBranch ? state.targetHeadOid : '';
+  }
+  return branch === baseBranch ? state.headOid || '' : '';
+}
+
+export function resolveCiActiveRepo(dom: HudDomElements, config: HudConfig): string {
+  return formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+}
+
+export function setCiRunLinkButton(openRunBtn: HTMLButtonElement, run: WorkflowRunSummary | null): string {
+  const safeUrl = run?.htmlUrl && isSafeGithubRunUrl(run.htmlUrl) ? run.htmlUrl : '';
+  openRunBtn.style.display = safeUrl ? 'inline-flex' : 'none';
+  return safeUrl;
+}
+
+export function applyCiCardPhaseStyle(
+  card: HTMLDivElement,
+  titleEl: HTMLSpanElement,
+  phase: CiCheckMonitorPhase,
+  polling: boolean,
+  pollCount: number,
+  maxPolls: number,
+): void {
+  const mapped =
+    phase === 'running'
+      ? 'watching'
+      : phase === 'passed'
+        ? 'ready'
+        : phase === 'failed'
+          ? 'failed'
+          : 'idle';
+  card.className = `hud-deploy-monitor ${mapped}`;
+  titleEl.textContent = polling ? `🧪 CI (${pollCount}/${maxPolls})` : '🧪 CI';
+}
+
+export function applyCiExpandedState(
+  bodyEl: HTMLDivElement,
+  toggleBtn: HTMLButtonElement,
+  expanded: boolean,
+): void {
+  bodyEl.className = expanded ? 'hud-ci-checks-body' : 'hud-ci-checks-body collapsed';
+  toggleBtn.textContent = expanded ? '▾' : '▸';
+  toggleBtn.setAttribute('aria-expanded', String(expanded));
+}
+
+export function buildCiDispatchChecks(config: HudConfig): CiCheckSelection {
+  return {
+    runCheck: config.ciRunCheck !== false,
+    runTest: config.ciRunTest !== false,
+    prettierMode: config.ciPrettierMode ?? 'off',
+  };
+}
+
+export function syncCiBranchOidIfMoved(
+  dom: HudDomElements,
+  config: HudConfig,
+  state: HudState,
+  updateState: (partial: Partial<HudState>) => void,
+  branch: string,
+  newOid: string,
+): void {
+  const { baseBranch, targetBranch } = resolveCiBranchPair(dom, config);
+  if (targetBranch && branch === targetBranch && targetBranch !== baseBranch) {
+    setTargetHeadOid(config, state, targetBranch, newOid);
+  } else if (branch === baseBranch) {
+    setSourceHeadOid(config, state, newOid);
+    if (dom.oidBadge) dom.oidBadge.textContent = newOid;
+  }
+  updateState({});
+}
+
+export function resetCiIdleUi(refs: HudCiChecksDomRefs, maxPolls: number, reason?: string): void {
+  refs.openRunBtn.style.display = 'none';
+  refs.repairBtn.style.display = 'none';
+  refs.runBtn.disabled = false;
+  refs.checkBtn.disabled = false;
+  refs.ciPill.className = 'hud-deploy-pill idle';
+  refs.ciPill.textContent = 'CI: idle';
+  refs.msgEl.textContent = reason || DEFAULT_CI_MSG;
+  applyCiCardPhaseStyle(refs.card, refs.titleEl, 'idle', false, 0, maxPolls);
 }
