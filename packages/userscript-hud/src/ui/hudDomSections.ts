@@ -3,6 +3,14 @@ import { getActivePlatformLimits } from '../services/platform';
 import { formatFullRepoName } from '../services/storage';
 import { findDocumentStyleNonce, resolveHudMountParent } from '../dom/spaMountGuard';
 import { HUD_HOST_CSS_TEXT, HUD_STYLES, createHudElement } from './hudStylesAndDom';
+import {
+  buildAdoptTargetTooltip,
+  buildHudMergeConfirmBar,
+  buildMergeButtonTooltip,
+  isAdoptTargetButtonEnabled,
+  isMergeButtonEnabled,
+  normalizeBranchForMergeUi,
+} from './hudMergeConfirm';
 import { buildHudMixTogglesAndQueueSection } from './hudDomTree';
 
 export { buildHudMixTogglesAndQueueSection };
@@ -185,30 +193,28 @@ export function buildHudRepoFormSection(
   const targetBranchInput = createHudElement('input', 'hud-input');
   targetBranchInput.placeholder = 'Same as mix branch (or e.g. preview, feature/...)';
   targetBranchInput.value = config.targetBranch || '';
+  const initialBase = normalizeBranchForMergeUi(config.branch);
+  const initialTarget = normalizeBranchForMergeUi(config.targetBranch);
+  const initialBusy = state.status === 'MIXING' || state.status === 'PATCHING';
   const targetBranchClearBtn = createHudElement('button', 'hud-target-clear-btn', '×');
   targetBranchClearBtn.type = 'button';
   targetBranchClearBtn.title = 'Clear Target Branch (reset to base branch)';
   targetBranchClearBtn.setAttribute('aria-label', 'Clear Target Branch');
-  targetBranchClearBtn.style.display = (config.targetBranch || '').trim() ? 'inline-flex' : 'none';
-  const mergeBranchBtn = createHudElement('button', 'hud-btn hud-btn-secondary hud-merge-btn', '🔀 Merge');
-  mergeBranchBtn.type = 'button';
-  mergeBranchBtn.setAttribute('aria-label', 'Squash and merge target branch into base branch');
-  const initialBase = (config.branch || '')
-    .trim()
-    .replace(/^refs\/heads\//, '')
-    .trim();
-  const initialTarget = (config.targetBranch || '')
-    .trim()
-    .replace(/^refs\/heads\//, '')
-    .trim();
-  const initialCanMerge =
-    Boolean(initialBase && initialTarget && initialTarget !== initialBase) &&
-    state.status !== 'MIXING' &&
-    state.status !== 'PATCHING';
-  mergeBranchBtn.disabled = !initialCanMerge;
-  mergeBranchBtn.title = initialCanMerge
-    ? `Squash & Merge "${initialTarget}" into "${initialBase}"`
-    : 'Set a Target Branch different from Branch to Squash & Merge';
+  targetBranchClearBtn.style.display = initialTarget ? 'inline-flex' : 'none';
+  targetBranchClearBtn.disabled = initialBusy;
+
+  const initialCanAdopt = isAdoptTargetButtonEnabled({ branch: initialBase, targetBranch: initialTarget }, state.status);
+  const targetBranchAdoptBtn = createHudElement('button', 'hud-target-adopt-btn', '←');
+  targetBranchAdoptBtn.type = 'button';
+  targetBranchAdoptBtn.setAttribute('aria-label', 'Adopt Target Branch as active Branch');
+  targetBranchAdoptBtn.disabled = !initialCanAdopt;
+  targetBranchAdoptBtn.title = buildAdoptTargetTooltip({
+    baseBranch: initialBase,
+    targetBranch: initialTarget,
+    isBusy: initialBusy,
+  });
+
+  const initialCanMerge = isMergeButtonEnabled({ branch: initialBase, targetBranch: initialTarget }, state.status);
   const mergeBumpSelect = createHudElement('select', 'hud-merge-bump-select');
   mergeBumpSelect.setAttribute('aria-label', 'Release version bump for Squash and Merge');
   mergeBumpSelect.title = 'Release bump tag: Auto (CI default), Minor, Major, Patch, or No Bump';
@@ -227,15 +233,31 @@ export function buildHudRepoFormSection(
   mergeBumpSelect.value = 'auto';
   mergeBumpSelect.disabled = !initialCanMerge;
 
+  const mergeBranchBtn = createHudElement('button', 'hud-btn hud-merge-btn', '🔀');
+  mergeBranchBtn.type = 'button';
+  mergeBranchBtn.setAttribute('aria-label', 'Squash and merge target branch into base branch');
+  mergeBranchBtn.setAttribute('aria-expanded', 'false');
+  mergeBranchBtn.disabled = !initialCanMerge;
+  mergeBranchBtn.title = buildMergeButtonTooltip({
+    baseBranch: initialBase,
+    targetBranch: initialTarget,
+    bump: 'auto',
+    isBusy: initialBusy,
+  });
+
   targetBranchCombo.appendChild(targetBranchInput);
   targetBranchCombo.appendChild(targetBranchClearBtn);
-  targetBranchCombo.appendChild(mergeBranchBtn);
+  targetBranchCombo.appendChild(targetBranchAdoptBtn);
   targetBranchCombo.appendChild(mergeBumpSelect);
+  targetBranchCombo.appendChild(mergeBranchBtn);
   targetBranchRow.appendChild(targetBranchLabel);
   targetBranchRow.appendChild(targetBranchCombo);
   branchGrid.appendChild(branchRow);
   branchGrid.appendChild(targetBranchRow);
   body.appendChild(branchGrid);
+
+  const mergeConfirm = buildHudMergeConfirmBar();
+  body.appendChild(mergeConfirm.mergeConfirmBar);
 
   const scopeGrid = createHudElement('div', 'hud-scope-grid');
   const pathsRow = createHudElement('div', 'hud-form-row');
@@ -345,8 +367,10 @@ export function buildHudRepoFormSection(
     branchInput,
     targetBranchInput,
     targetBranchClearBtn,
+    targetBranchAdoptBtn,
     mergeBranchBtn,
     mergeBumpSelect,
+    ...mergeConfirm,
     includePathsInput,
     onlyIncludePathsCheck,
     onlyIncludePathsLabel,

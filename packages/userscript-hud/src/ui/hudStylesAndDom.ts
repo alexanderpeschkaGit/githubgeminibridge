@@ -1,4 +1,5 @@
 import { HUD_CI_CHECKS_STYLES } from './hudCiChecksDom';
+import { HUD_BRANCH_AND_MERGE_STYLES } from './hudMergeConfirm';
 import { HUD_REPO_MISMATCH_STYLES } from './hudRepoMismatchPopup';
 
 export const HUD_HOST_CSS_TEXT =
@@ -185,32 +186,6 @@ export const HUD_STYLES = `
   .hud-inline-check.warning {
     color: #fbbf24;
   }
-  .hud-branch-grid {
-    display: grid; grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr); gap: 10px 12px; align-items: start;
-  }
-  .hud-target-branch-combo {
-    display: flex; align-items: stretch; gap: 6px; width: 100%; min-width: 0;
-  }
-  .hud-target-branch-combo .hud-input { flex: 1; min-width: 0; }
-  .hud-target-clear-btn {
-    flex: 0 0 auto; width: 24px; padding: 0; font-size: 13px; line-height: 1;
-    border-radius: 6px; color: #94a3b8; background: #1e293b; border: 1px solid #334155;
-    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
-  }
-  .hud-target-clear-btn:hover:not(:disabled) { background: #334155; color: #ffffff; }
-  .hud-target-clear-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-  .hud-merge-btn {
-    flex: 0 0 auto; padding: 6px 8px; font-size: 11px; white-space: nowrap;
-  }
-  .hud-merge-bump-select {
-    flex: 0 0 auto; max-width: 76px; padding: 5px 4px; font-size: 11px; font-weight: 600;
-    border-radius: 8px; background: #1e293b; color: #cbd5e1; border: 1px solid #334155;
-    cursor: pointer; outline: none; transition: border-color 0.2s, opacity 0.2s;
-  }
-  .hud-merge-bump-select:focus {
-    border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
-  }
-  .hud-merge-bump-select:disabled { opacity: 0.45; cursor: not-allowed; }
   .hud-repo-owner-grid {
     display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); gap: 10px; align-items: start;
   }
@@ -371,6 +346,7 @@ export const HUD_STYLES = `
   .hud-deploy-pill.warn { background: #422006; border-color: #d97706; color: #fcd34d; }
   .hud-deploy-pill.error { background: #7f1d1d; border-color: #dc2626; color: #fca5a5; }
   .hud-deploy-msg { font-size: 10.5px; line-height: 1.35; color: #cbd5e1; word-break: break-word; }
+${HUD_BRANCH_AND_MERGE_STYLES}
 ${HUD_CI_CHECKS_STYLES}
 ${HUD_REPO_MISMATCH_STYLES}
 `;
@@ -402,8 +378,15 @@ export interface HudDomElements {
   branchInput: HTMLInputElement;
   targetBranchInput: HTMLInputElement;
   targetBranchClearBtn?: HTMLButtonElement;
+  targetBranchAdoptBtn?: HTMLButtonElement;
   mergeBranchBtn: HTMLButtonElement;
   mergeBumpSelect?: HTMLSelectElement;
+  mergeConfirmBar?: HTMLDivElement;
+  mergeConfirmSummary?: HTMLDivElement;
+  mergeDeleteBranchCheck?: HTMLInputElement;
+  mergeConfirmWarning?: HTMLDivElement;
+  mergeConfirmExecBtn?: HTMLButtonElement;
+  mergeConfirmCancelBtn?: HTMLButtonElement;
   workerUrlInput: HTMLInputElement;
   secretInput: HTMLInputElement;
   includePathsInput: HTMLInputElement;
