@@ -41,18 +41,9 @@ export const HUD_CI_CHECKS_STYLES = `
   .hud-ci-repair-btn {
     padding: 4px 8px; font-size: 10.5px; align-self: flex-start;
   }
-  .hud-deploy-monitor.warn { border-color: #d97706; background: #362009; }
-  .hud-deploy-monitor.warn .hud-deploy-title { color: #fcd34d; }
-  .hud-ci-workflow-highlight {
-    background: rgba(217, 119, 6, 0.24); color: #fcd34d; border-color: #f59e0b;
-    box-shadow: 0 0 10px rgba(245, 158, 11, 0.35);
-  }
-  .hud-ci-workflow-highlight:hover {
-    background: rgba(217, 119, 6, 0.42); color: #fef3c7; border-color: #fbbf24;
-  }
 `;
 
-export const DEFAULT_CI_MSG = 'Select checks (check / test / build / audit / prettier) and click ▶️ Run.';
+export const DEFAULT_CI_MSG = 'Select checks (check / test / prettier) and click ▶️ Run.';
 
 const WORKFLOW_BTN_BASE_CLASS = 'hud-btn hud-btn-secondary hud-deploy-mini-btn';
 
@@ -125,21 +116,6 @@ export function buildHudCiChecksDom(slot: HTMLDivElement, config: HudConfig) {
     'Run unit / regression tests (Node, Python, Go, Rust)',
     config.ciRunTest !== false,
   );
-  const { label: buildLabel, input: runBuildInput } = makeCheckboxToggle(
-    'build',
-    'Run optional build / compile check (Node, Python, Go, Rust)',
-    config.ciRunBuild === true,
-  );
-  const { label: auditLabel, input: runAuditInput } = makeCheckboxToggle(
-    'audit',
-    'Run optional secret scan and dependency audit',
-    config.ciRunAudit === true,
-  );
-  const { label: pluginsLabel, input: prettierPluginsInput } = makeCheckboxToggle(
-    '+plugins',
-    'Enable optional Prettier plugins (Shell/PHP/XML/Java) when matching files exist',
-    config.ciPrettierPlugins === true,
-  );
   const { label: autoLabel, input: autoTriggerInput } = makeCheckboxToggle(
     'Auto on Apply',
     'Automatically trigger selected checks after Apply / Apply All commits',
@@ -162,7 +138,7 @@ export function buildHudCiChecksDom(slot: HTMLDivElement, config: HudConfig) {
   prettierSelect.value =
     config.ciPrettierMode === 'check' || config.ciPrettierMode === 'write' ? config.ciPrettierMode : 'off';
 
-  togglesRow.append(checkLabel, testLabel, buildLabel, auditLabel, prettierSelect, pluginsLabel, autoLabel);
+  togglesRow.append(checkLabel, testLabel, prettierSelect, autoLabel);
 
   const secondaryRow = createEl('div', 'hud-ci-secondary-actions');
   secondaryRow.append(openRunBtn, templateBtn);
@@ -191,9 +167,6 @@ export function buildHudCiChecksDom(slot: HTMLDivElement, config: HudConfig) {
     templateBtn,
     runCheckInput,
     runTestInput,
-    runBuildInput,
-    runAuditInput,
-    prettierPluginsInput,
     autoTriggerInput,
     prettierSelect,
     msgEl,
@@ -211,23 +184,12 @@ export function bindCiCheckConfigInputs(refs: HudCiChecksDomRefs, config: HudCon
   refs.runTestInput.onchange = () => {
     config.ciRunTest = saveHudConfig({ ciRunTest: refs.runTestInput.checked }).ciRunTest;
   };
-  refs.runBuildInput.onchange = () => {
-    config.ciRunBuild = saveHudConfig({ ciRunBuild: refs.runBuildInput.checked }).ciRunBuild;
-  };
-  refs.runAuditInput.onchange = () => {
-    config.ciRunAudit = saveHudConfig({ ciRunAudit: refs.runAuditInput.checked }).ciRunAudit;
-  };
   refs.prettierSelect.onchange = () => {
     const val =
       refs.prettierSelect.value === 'check' || refs.prettierSelect.value === 'write'
         ? refs.prettierSelect.value
         : 'off';
     config.ciPrettierMode = saveHudConfig({ ciPrettierMode: val }).ciPrettierMode;
-  };
-  refs.prettierPluginsInput.onchange = () => {
-    config.ciPrettierPlugins = saveHudConfig({
-      ciPrettierPlugins: refs.prettierPluginsInput.checked,
-    }).ciPrettierPlugins;
   };
   refs.autoTriggerInput.onchange = () => {
     config.ciAutoTriggerOnCommit = saveHudConfig({
@@ -268,12 +230,6 @@ export function resolveCiActiveRepo(dom: HudDomElements, config: HudConfig): str
   return formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
 }
 
-export function setCiWorkflowHighlight(templateBtn: HTMLButtonElement, highlighted: boolean): void {
-  templateBtn.className = highlighted
-    ? `${WORKFLOW_BTN_BASE_CLASS} hud-ci-workflow-highlight`
-    : WORKFLOW_BTN_BASE_CLASS;
-}
-
 export function setCiRunLinkButton(openRunBtn: HTMLButtonElement, run: WorkflowRunSummary | null): string {
   const safeUrl = run?.htmlUrl && isSafeGithubRunUrl(run.htmlUrl) ? run.htmlUrl : '';
   openRunBtn.style.display = safeUrl ? 'inline-flex' : 'none';
@@ -289,15 +245,7 @@ export function applyCiCardPhaseStyle(
   maxPolls: number,
 ): void {
   const mapped =
-    phase === 'running'
-      ? 'watching'
-      : phase === 'passed'
-        ? 'ready'
-        : phase === 'failed'
-          ? 'failed'
-          : phase === 'warn'
-            ? 'warn'
-            : 'idle';
+    phase === 'running' ? 'watching' : phase === 'passed' ? 'ready' : phase === 'failed' ? 'failed' : 'idle';
   card.className = `hud-deploy-monitor ${mapped}`;
   titleEl.textContent = polling ? `🧪 CI (${pollCount}/${maxPolls})` : '🧪 CI';
 }
@@ -313,9 +261,6 @@ export function buildCiDispatchChecks(config: HudConfig): CiCheckSelection {
     runCheck: config.ciRunCheck !== false,
     runTest: config.ciRunTest !== false,
     prettierMode: config.ciPrettierMode ?? 'off',
-    runBuild: config.ciRunBuild === true,
-    runAudit: config.ciRunAudit === true,
-    prettierPlugins: config.ciPrettierPlugins === true,
   };
 }
 
@@ -340,7 +285,6 @@ export function syncCiBranchOidIfMoved(
 export function resetCiIdleUi(refs: HudCiChecksDomRefs, maxPolls: number, reason?: string): void {
   refs.openRunBtn.style.display = 'none';
   refs.repairBtn.style.display = 'none';
-  setCiWorkflowHighlight(refs.templateBtn, false);
   refs.runBtn.disabled = false;
   refs.checkBtn.disabled = false;
   refs.ciPill.className = 'hud-deploy-pill idle';
