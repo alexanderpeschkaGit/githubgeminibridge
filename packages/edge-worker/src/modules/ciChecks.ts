@@ -1,28 +1,24 @@
 /**
  * Module: ciChecks.ts
  * Implements POST /api/ci-checks:
- * - action === 'dispatch': triggers configurable GitHub Actions workflow_dispatch
- *   (`run_check`, `run_test`, `prettier_mode`: 'off' | 'check' | 'write') with zero
- *   shell-injection risk (strict boolean/enum allowlist).
+ * - action === 'dispatch': delegated to `ciChecksDispatch.ts` (`run_check`, `run_test`,
+ *   `prettier_mode`, optional `run_build`, `run_audit`, `prettier_plugins` with strict
+ *   zero-eval allowlist, HTTP 422 legacy fallback, and explicit `workflowMissing` on 404).
  * - action === 'status': inspects the latest workflow run on the active branch,
- *   resolves `latestBranchHeadOid` (so the HUD can auto-sync its concurrency OID
- *   when `prettier --write` pushes a formatting commit), and extracts an
- *   ANSI-stripped, token-redacted `failureLogExcerpt` when `includeFailureLogs`
- *   is requested on a failed run.
+ *   marks `workflowMissing` / `fallbackToRepoRuns` on 404 fallback (preserving
+ *   private-repo 403 guidance), resolves `latestBranchHeadOid`, extracts redacted
+ *   failure logs, and evaluates `checksOutcome` / `coverageWarning` via `fetchJobSummary`.
  *
  * Pure Web APIs only — zero Node.js imports (Cloudflare Edge Worker invariant).
  */
 
-import type { CiPrettierMode, WorkerCiChecksRequest, WorkerCiChecksResponse, WorkflowRunSummary } from '../types';
+import type { CiChecksOutcome, WorkerCiChecksRequest, WorkerCiChecksResponse, WorkflowRunSummary } from '../types';
 import { parseRepoOwner } from '../utils/github';
-import { isRateLimitBody } from '../utils/githubError';
 import {
   SAFE_REPO_SEGMENT_PATTERN,
   normalizeBranchName,
   isValidBranchName,
-  encodeBranchPath,
   buildGithubRestHeaders,
-  extractGithubApiMessage,
 } from '../utils/githubRest';
 import { selectRelevantRun } from './releaseStatus';
 import {
@@ -31,15 +27,21 @@ import {
   sanitizeCiLogExcerpt,
   readResponseTailText,
   fetchFailedJobDetails,
+  fetchJobSummary,
 } from './ciChecksLogs';
+import {
+  RATE_LIMIT_MSG,
+  isRateLimitedResponse,
+  normalizePrettierMode,
+  fetchLatestBranchHeadOid,
+  handleCiChecksDispatch,
+} from './ciChecksDispatch';
 
-export { MAX_FAILURE_LOG_CHARS, sanitizeCiLogExcerpt, readResponseTailText };
+export { MAX_FAILURE_LOG_CHARS, sanitizeCiLogExcerpt, readResponseTailText, normalizePrettierMode, fetchJobSummary };
 
 const SAFE_WORKFLOW_FILE_PATTERN = /^[a-zA-Z0-9._-]+\.ya?ml$/;
 const SAFE_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
-const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 const DEFAULT_BRANCH = 'main';
-const RATE_LIMIT_MSG = 'GitHub Actions API rate limit reached — wait 30-60 seconds and retry.';
 export const DEFAULT_CI_WORKFLOW_FILE = 'bridge-checks.yml';
 
 interface RawWorkflowRun {
@@ -59,72 +61,6 @@ function sanitizeGithubHtmlUrl(rawUrl: unknown): string {
     return parsed.protocol === 'https:' && parsed.hostname === 'github.com' ? parsed.toString() : '';
   } catch {
     return '';
-  }
-}
-
-function isRateLimitedResponse(res: Response, bodyText: string): boolean {
-  const rateRemaining = res.headers?.get?.('x-ratelimit-remaining');
-  const detail = extractGithubApiMessage(bodyText);
-  return rateRemaining === '0' || isRateLimitBody(detail) || isRateLimitBody(bodyText);
-}
-
-export function normalizePrettierMode(mode: unknown): CiPrettierMode {
-  return mode === 'check' || mode === 'write' ? mode : 'off';
-}
-
-async function fetchLatestBranchHeadOid(
-  repoApiBase: string,
-  branch: string,
-  githubToken: string,
-): Promise<string | undefined> {
-  const refUrl = `${repoApiBase}/git/ref/heads/${encodeBranchPath(branch)}`;
-  try {
-    let refRes = await fetch(refUrl, {
-      method: 'GET',
-      headers: buildGithubRestHeaders(githubToken),
-    });
-    if (refRes.status === 403 && githubToken) {
-      const body = await refRes.text().catch(() => '');
-      if (!isRateLimitedResponse(refRes, body)) {
-        const publicRes = await fetch(refUrl, {
-          method: 'GET',
-          headers: buildGithubRestHeaders(),
-        });
-        if (publicRes.ok) refRes = publicRes;
-      }
-    }
-    if (!refRes.ok) return undefined;
-    const data = (await refRes.json().catch(() => null)) as {
-      object?: { sha?: unknown };
-    } | null;
-    const sha = typeof data?.object?.sha === 'string' ? data.object.sha.trim() : '';
-    return FULL_SHA_PATTERN.test(sha) ? sha : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-async function fetchBaselineRunId(
-  repoApiBase: string,
-  workflowFile: string,
-  branch: string,
-  githubToken: string,
-): Promise<number | undefined> {
-  const url = `${repoApiBase}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?branch=${encodeURIComponent(branch)}&per_page=1`;
-  try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: buildGithubRestHeaders(githubToken),
-    });
-    if (!res.ok) return undefined;
-    const data = (await res.json().catch(() => null)) as {
-      workflow_runs?: RawWorkflowRun[];
-    } | null;
-    const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
-    const id = runs[0]?.id;
-    return runs.length === 0 ? 0 : typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : 0;
-  } catch {
-    return undefined;
   }
 }
 
@@ -152,6 +88,7 @@ function buildStatusError(
   branch: string,
   latestBranchHeadOid: string | undefined,
   errorMessage: string,
+  flags?: { workflowMissing?: boolean },
 ): WorkerCiChecksResponse {
   return {
     status: 'OK',
@@ -160,6 +97,7 @@ function buildStatusError(
     branch,
     run: null,
     ...(latestBranchHeadOid ? { latestBranchHeadOid } : {}),
+    ...(flags?.workflowMissing ? { workflowMissing: true } : {}),
     errorMessage,
   };
 }
@@ -231,87 +169,15 @@ export async function handleCiChecksRequest(
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 
   if (action === 'dispatch') {
-    const runCheck = req.checks?.runCheck !== false;
-    const runTest = req.checks?.runTest !== false;
-    const prettierMode = normalizePrettierMode(req.checks?.prettierMode);
-
-    if (!runCheck && !runTest && prettierMode === 'off') {
-      return {
-        status: 'ERROR',
-        errorMessage: 'Select at least one check (check, test, or prettier) before running.',
-      };
-    }
-
-    const dispatchUrl = `${repoApiBase}/actions/workflows/${encodeURIComponent(rawWorkflow)}/dispatches`;
-    try {
-      const [baselineRunId, latestBranchHeadOid] = await Promise.all([
-        fetchBaselineRunId(repoApiBase, rawWorkflow, branch, githubToken),
-        fetchLatestBranchHeadOid(repoApiBase, branch, githubToken),
-      ]);
-      const dispatchedAt = new Date().toISOString();
-      const dispatchRes = await fetch(dispatchUrl, {
-        method: 'POST',
-        headers: {
-          ...buildGithubRestHeaders(githubToken),
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ref: branch,
-          inputs: {
-            run_check: String(runCheck),
-            run_test: String(runTest),
-            prettier_mode: prettierMode,
-          },
-        }),
-      });
-
-      if (dispatchRes.status === 204 || dispatchRes.ok) {
-        return {
-          status: 'DISPATCHED',
-          actionsAccess: 'ok',
-          dispatched: true,
-          ...(baselineRunId !== undefined ? { baselineRunId } : {}),
-          dispatchedAt,
-          workflowFile: rawWorkflow,
-          branch,
-          ...(latestBranchHeadOid ? { latestBranchHeadOid } : {}),
-        };
-      }
-
-      const errBody = await dispatchRes.text().catch(() => '');
-      const detail = extractGithubApiMessage(errBody);
-      if (dispatchRes.status === 403 && isRateLimitedResponse(dispatchRes, errBody)) {
-        return {
-          status: 'ERROR',
-          actionsAccess: 'unavailable',
-          errorMessage: RATE_LIMIT_MSG,
-        };
-      }
-      if (dispatchRes.status === 401 || dispatchRes.status === 403) {
-        return {
-          status: 'ERROR',
-          actionsAccess: 'unavailable',
-          errorMessage:
-            'GitHub Actions workflow dispatch refused (grant "Actions: Read and write" on GITHUB_PAT to trigger checks from the HUD).',
-        };
-      }
-      if (dispatchRes.status === 404) {
-        return {
-          status: 'ERROR',
-          actionsAccess: 'unavailable',
-          errorMessage: `Workflow "${rawWorkflow}" not found on ${owner}/${repo}@${branch}. Click "📋 +Workflow" in the HUD to add .github/workflows/${rawWorkflow}.`,
-        };
-      }
-      return {
-        status: 'ERROR',
-        errorMessage: `GitHub Actions dispatch failed (HTTP ${dispatchRes.status})${detail ? `: ${detail}` : ''}`,
-      };
-    } catch (err: any) {
-      return {
-        status: 'ERROR',
-        errorMessage: `Failed to dispatch GitHub Actions workflow: ${err?.message || 'Network error'}`,
-      };
-    }
+    return handleCiChecksDispatch({
+      owner,
+      repo,
+      branch,
+      workflowFile: rawWorkflow,
+      repoApiBase,
+      githubToken,
+      checks: req.checks,
+    });
   }
 
   // action === 'status'
@@ -324,6 +190,8 @@ export async function handleCiChecksRequest(
   try {
     let activeHeaders = buildGithubRestHeaders(githubToken);
     let actionsAccess: 'ok' | 'public_fallback' | 'unavailable' = 'ok';
+    let workflowMissing = false;
+    let fallbackToRepoRuns = false;
     let res = await fetch(workflowRunsUrl, {
       method: 'GET',
       headers: activeHeaders,
@@ -354,6 +222,8 @@ export async function handleCiChecksRequest(
             res = publicFallbackRes;
             activeHeaders = publicHeaders;
             actionsAccess = 'public_fallback';
+            workflowMissing = true;
+            fallbackToRepoRuns = true;
           }
         } else if (publicRes.status === 403) {
           const publicErrBody = await publicRes.text().catch(() => '');
@@ -365,11 +235,15 @@ export async function handleCiChecksRequest(
     }
 
     if (res.status === 404 && !isAutoWorkflow) {
+      workflowMissing = true;
       const fallbackRes = await fetch(fallbackRunsUrl, {
         method: 'GET',
         headers: activeHeaders,
       });
-      if (fallbackRes.ok) res = fallbackRes;
+      if (fallbackRes.ok) {
+        res = fallbackRes;
+        fallbackToRepoRuns = true;
+      }
     }
 
     if (!res.ok) {
@@ -379,7 +253,9 @@ export async function handleCiChecksRequest(
           : res.status === 404
             ? `Workflow "${rawWorkflow}" not found in ${owner}/${repo}.`
             : `GitHub Actions API returned HTTP ${res.status}.`;
-      return buildStatusError(rawWorkflow, branch, await branchHeadPromise, errorMessage);
+      return buildStatusError(rawWorkflow, branch, await branchHeadPromise, errorMessage, {
+        workflowMissing,
+      });
     }
 
     const payload = (await res.json().catch(() => null)) as {
@@ -404,26 +280,49 @@ export async function handleCiChecksRequest(
         branch,
         run: null,
         ...(latestBranchHeadOid ? { latestBranchHeadOid } : {}),
+        ...(workflowMissing ? { workflowMissing: true } : {}),
+        ...(fallbackToRepoRuns ? { fallbackToRepoRuns: true } : {}),
       };
     }
 
     const conclusion =
       typeof selected.conclusion === 'string' && selected.conclusion.trim() ? selected.conclusion.trim() : null;
-    const shouldInspectFailure =
-      selected.status === 'completed' &&
-      isFailureConclusion(conclusion) &&
-      typeof selected.id === 'number' &&
-      selected.id > 0;
+    const isCompleted = selected.status === 'completed';
+    const validRunId = typeof selected.id === 'number' && selected.id > 0;
+    const isFailed = isCompleted && isFailureConclusion(conclusion);
+    const isSuccess = isCompleted && conclusion === 'success';
+    const shouldInspectFailure = isFailed && validRunId;
+    const isBridgeChecksWorkflow = !isAutoWorkflow && !fallbackToRepoRuns && rawWorkflow === DEFAULT_CI_WORKFLOW_FILE;
+    const shouldInspectJobSummary =
+      isSuccess &&
+      validRunId &&
+      (req.includeJobSummary === true || (req.includeJobSummary !== false && isBridgeChecksWorkflow));
 
-    const [failureDetails, latestBranchHeadOid] = await Promise.all([
+    const [failureDetails, jobSummary, latestBranchHeadOid] = await Promise.all([
       shouldInspectFailure
         ? fetchFailedJobDetails(repoApiBase, selected.id as number, activeHeaders, req.includeFailureLogs === true)
         : Promise.resolve<{
             failedStepName?: string;
             failureLogExcerpt?: string;
           }>({}),
+      shouldInspectJobSummary
+        ? fetchJobSummary(repoApiBase, selected.id as number, activeHeaders)
+        : Promise.resolve<{ noChecksExecuted: boolean; coverageWarning?: string }>({ noChecksExecuted: false }),
       branchHeadPromise,
     ]);
+
+    let checksOutcome: CiChecksOutcome | undefined;
+    let coverageWarning: string | undefined;
+    if (isFailed) {
+      checksOutcome = 'failed';
+    } else if (isSuccess) {
+      if (jobSummary.noChecksExecuted) {
+        checksOutcome = 'no_checks';
+        coverageWarning = jobSummary.coverageWarning;
+      } else {
+        checksOutcome = 'passed';
+      }
+    }
 
     return {
       status: 'OK',
@@ -434,6 +333,10 @@ export async function handleCiChecksRequest(
       ...(latestBranchHeadOid ? { latestBranchHeadOid } : {}),
       ...(failureDetails.failedStepName ? { failedStepName: failureDetails.failedStepName } : {}),
       ...(failureDetails.failureLogExcerpt ? { failureLogExcerpt: failureDetails.failureLogExcerpt } : {}),
+      ...(workflowMissing ? { workflowMissing: true } : {}),
+      ...(fallbackToRepoRuns ? { fallbackToRepoRuns: true } : {}),
+      ...(checksOutcome ? { checksOutcome } : {}),
+      ...(coverageWarning ? { coverageWarning } : {}),
     };
   } catch (err: any) {
     const latestBranchHeadOid = await branchHeadPromise.catch(() => undefined);

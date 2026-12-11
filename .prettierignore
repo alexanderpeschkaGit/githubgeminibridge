@@ -12,3 +12,4 @@ package-lock.json
 *.min.css
 *.jsonc
 *.md
+*.md.tsx

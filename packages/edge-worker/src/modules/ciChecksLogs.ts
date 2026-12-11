@@ -7,6 +7,14 @@
  */
 
 export const MAX_FAILURE_LOG_CHARS = 4_000;
+export const NO_CHECKS_WARNING_STEP_NAME = 'No Checks Executed Warning';
+export const NO_CHECKS_COVERAGE_WARNING =
+  'Workflow completed with 0 checks executed in this repository. Verify detected language/scripts or selected CI checks.';
+
+export interface CiJobSummaryResult {
+  noChecksExecuted: boolean;
+  coverageWarning?: string;
+}
 
 interface RawWorkflowJob {
   id?: unknown;
@@ -174,5 +182,47 @@ export async function fetchFailedJobDetails(
     };
   } catch {
     return {};
+  }
+}
+
+/**
+ * Inspects jobs/steps of a completed successful run to detect whether the
+ * `No Checks Executed Warning` step ran (`conclusion === 'success'`, not `'skipped'`),
+ * preventing false-green reporting when 0 checks actually executed.
+ */
+export async function fetchJobSummary(
+  repoApiBase: string,
+  runId: number,
+  headers: Record<string, string>,
+): Promise<CiJobSummaryResult> {
+  try {
+    const res = await fetch(`${repoApiBase}/actions/runs/${runId}/jobs?per_page=10`, { method: 'GET', headers });
+    if (!res.ok) return { noChecksExecuted: false };
+    const data = (await res.json().catch(() => null)) as {
+      jobs?: RawWorkflowJob[];
+    } | null;
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    const targetStepName = NO_CHECKS_WARNING_STEP_NAME.toLowerCase();
+
+    for (const job of jobs) {
+      const steps = Array.isArray(job?.steps) ? job.steps : [];
+      const warningStep = steps.find(
+        (s) =>
+          typeof s?.name === 'string' &&
+          s.name.trim().toLowerCase() === targetStepName &&
+          typeof s?.conclusion === 'string' &&
+          s.conclusion.trim().toLowerCase() === 'success',
+      );
+      if (warningStep) {
+        return {
+          noChecksExecuted: true,
+          coverageWarning: NO_CHECKS_COVERAGE_WARNING,
+        };
+      }
+    }
+
+    return { noChecksExecuted: false };
+  } catch {
+    return { noChecksExecuted: false };
   }
 }
