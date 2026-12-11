@@ -37,6 +37,7 @@ import {
   resolveCiKnownBranchOid,
   resetCiIdleUi,
   setCiRunLinkButton,
+  setCiWorkflowHighlight,
   syncCiBranchOidIfMoved,
 } from './hudCiChecksDom';
 import type { HudDomElements } from './hudStylesAndDom';
@@ -199,6 +200,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         repo: resolveCiActiveRepo(dom, config),
         branch,
         includeFailureLogs: true,
+        includeJobSummary: true,
         ...(polling && pollHeadSha ? { headSha: pollHeadSha } : {}),
         ...(polling && baselineRunId !== undefined ? { afterRunId: baselineRunId } : {}),
         ...(polling && dispatchedAt ? { minCreatedAt: dispatchedAt } : {}),
@@ -222,6 +224,10 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         failureLogExcerpt: res.failureLogExcerpt,
         polling,
         prettierMode: config.ciPrettierMode,
+        workflowMissing: res.workflowMissing,
+        fallbackToRepoRuns: res.fallbackToRepoRuns,
+        checksOutcome: res.checksOutcome,
+        coverageWarning: res.coverageWarning,
       });
 
       const isFullSha = (v: string) => /^[0-9a-f]{40}$/i.test(v);
@@ -245,6 +251,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
       ciPill.className = `hud-deploy-pill ${evalResult.badgeTone}`;
       ciPill.textContent = evalResult.badgeText;
       msgEl.textContent = evalResult.summaryMessage;
+      setCiWorkflowHighlight(templateBtn, Boolean(evalResult.highlightWorkflowButton));
 
       if (evalResult.canInjectRepair) {
         lastFailedStepName = res.failedStepName || run?.failedStepName || 'Quality Checks';
@@ -255,7 +262,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         applyExpandedUi(true);
       } else {
         repairBtn.style.display = 'none';
-        if (res.actionsAccess === 'unavailable' && res.errorMessage) {
+        if (evalResult.shouldAutoExpand || (res.actionsAccess === 'unavailable' && res.errorMessage)) {
           applyExpandedUi(true);
         }
       }
@@ -315,6 +322,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     runBtn.disabled = true;
     checkBtn.disabled = true;
     repairBtn.style.display = 'none';
+    setCiWorkflowHighlight(templateBtn, false);
 
     const branch = resolveCiActiveBranch(dom, config);
     ciPill.className = 'hud-deploy-pill info';
@@ -331,10 +339,11 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
       if (token !== cycleToken) return;
 
       if (res.status !== 'DISPATCHED') {
-        ciPill.className = 'hud-deploy-pill error';
-        ciPill.textContent = 'CI: error';
+        ciPill.className = 'hud-deploy-pill warn';
+        ciPill.textContent = res.workflowMissing ? 'CI: no workflow' : 'CI: error';
         msgEl.textContent = `❌ ${res.errorMessage || 'Could not dispatch GitHub Actions checks.'}`;
-        applyPhaseStyle('idle');
+        setCiWorkflowHighlight(templateBtn, Boolean(res.workflowMissing));
+        applyPhaseStyle(res.workflowMissing ? 'warn' : 'idle');
         applyExpandedUi(true);
         return;
       }
@@ -348,7 +357,13 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
       pollCount = 0;
       ciPill.className = 'hud-deploy-pill info';
       ciPill.textContent = 'CI: queued';
-      msgEl.textContent = `🚀 Dispatched checks on ${branch} — watching GitHub Actions…`;
+      if (res.coverageWarning) {
+        msgEl.textContent = `🚀 Dispatched legacy checks on ${branch} — ⚠️ ${res.coverageWarning}`;
+        setCiWorkflowHighlight(templateBtn, true);
+        applyExpandedUi(true);
+      } else {
+        msgEl.textContent = `🚀 Dispatched checks on ${branch} — watching GitHub Actions…`;
+      }
       applyPhaseStyle('running');
       scheduleNextPoll(initialDelayMs);
     } catch (err: any) {
@@ -375,6 +390,7 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   };
   templateBtn.onclick = () => {
     deps.onQueueWorkflowPatch?.(buildBridgeChecksWorkflowPatchPayload());
+    setCiWorkflowHighlight(templateBtn, false);
     msgEl.textContent =
       '📋 Added .github/workflows/bridge-checks.yml to Harvested Patches — click "⚡ Apply All" to commit.';
     applyExpandedUi(true);
