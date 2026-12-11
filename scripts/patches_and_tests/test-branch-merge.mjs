@@ -965,6 +965,33 @@ try {
       this.shadowRoot = null;
       this.onclick = null;
       this.onchange = null;
+      this._classes = new Set();
+      this.classList = {
+        add: (...names) => {
+          for (const n of names) {
+            if (n) this._classes.add(n);
+          }
+          this.className = Array.from(this._classes).join(' ');
+        },
+        remove: (...names) => {
+          for (const n of names) this._classes.delete(n);
+          this.className = Array.from(this._classes).join(' ');
+        },
+        contains: (name) => this._classes.has(name),
+        toggle: (name, force) => {
+          const next = force !== undefined ? Boolean(force) : !this._classes.has(name);
+          if (next) this._classes.add(name);
+          else this._classes.delete(name);
+          this.className = Array.from(this._classes).join(' ');
+          return next;
+        },
+      };
+    }
+    get className() {
+      return Array.from(this._classes).join(' ');
+    }
+    set className(val) {
+      this._classes = new Set(String(val || '').split(/\s+/).filter(Boolean));
     }
     get textContent() {
       return this._text;
@@ -974,9 +1001,36 @@ try {
       if (v === '') this.children = [];
     }
     appendChild(c) {
+      if (typeof c === 'string') {
+        const txt = new FakeElement('#text');
+        txt.textContent = c;
+        this.children.push(txt);
+        txt.parentNode = this;
+        return txt;
+      }
       this.children.push(c);
       c.parentNode = this;
       return c;
+    }
+    append(...nodes) {
+      for (const n of nodes) this.appendChild(n);
+    }
+    remove() {
+      if (this.parentNode && Array.isArray(this.parentNode.children)) {
+        this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+      }
+      this.parentNode = null;
+    }
+    getBoundingClientRect() {
+      return { left: 0, top: 0, right: 320, bottom: 200, width: 320, height: 200 };
+    }
+    focus() {}
+    blur() {}
+    querySelector() {
+      return null;
+    }
+    querySelectorAll() {
+      return [];
     }
     setAttribute(k, v) {
       this.attributes.set(k, String(v));
@@ -992,8 +1046,23 @@ try {
       a.push(f);
       this.listeners.set(t, a);
     }
+    removeEventListener(t, f) {
+      const a = this.listeners.get(t) || [];
+      this.listeners.set(
+        t,
+        a.filter((fn) => fn !== f),
+      );
+    }
     dispatchEvent(e) {
       for (const f of this.listeners.get(e.type) || []) f(e);
+    }
+    contains(n) {
+      let c = n;
+      while (c) {
+        if (c === this) return true;
+        c = c.parentNode;
+      }
+      return false;
     }
     attachShadow() {
       this.shadowRoot = new FakeElement('shadow-root');
@@ -1002,6 +1071,7 @@ try {
     }
   }
 
+  const docListeners = new Map();
   globalThis.document = {
     body: new FakeElement('body'),
     documentElement: new FakeElement('html'),
@@ -1011,14 +1081,42 @@ try {
     getElementById() {
       return null;
     },
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(t, f) {
+      const a = docListeners.get(t) || [];
+      a.push(f);
+      docListeners.set(t, a);
+    },
+    removeEventListener(t, f) {
+      const a = docListeners.get(t) || [];
+      docListeners.set(
+        t,
+        a.filter((fn) => fn !== f),
+      );
+    },
+    dispatchEvent(e) {
+      for (const f of docListeners.get(e.type) || []) f(e);
+    },
     querySelector() {
       return null;
     },
     querySelectorAll() {
       return [];
     },
+  };
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { href: 'https://gemini.google.com/app', hostname: 'gemini.google.com' },
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    setInterval: globalThis.setInterval,
+    clearInterval: globalThis.clearInterval,
+  };
+  globalThis.MutationObserver = class {
+    observe() {}
+    disconnect() {}
   };
   const gmStore = new Map();
   globalThis.GM_getValue = (key, def) => (gmStore.has(key) ? gmStore.get(key) : def);
@@ -1034,7 +1132,10 @@ try {
   const { renderHudState } = await import(hudRenderUrl);
 
   const hudMixActionUrl = await bundleModule('packages/userscript-hud/src/ui/hudMixAction.ts');
-  const { bindMixAction, isMergeButtonEnabled } = await import(hudMixActionUrl);
+  const { bindMixAction, isAdoptTargetButtonEnabled, isMergeButtonEnabled } = await import(hudMixActionUrl);
+
+  const shadowHudUrl = await bundleModule('packages/userscript-hud/src/ui/shadowHud.ts');
+  const { mountShadowHud } = await import(shadowHudUrl);
 
   // 2.1: requestBranchMerge sends POST /api/merge with formatted repo slug
   {
@@ -1116,11 +1217,21 @@ try {
     const dom = buildHudDomTree(config, state);
     assert.ok(dom.mergeBranchBtn, 'inline mergeBranchBtn must exist in HUD DOM');
     assert.ok(dom.mergeBumpSelect, 'inline mergeBumpSelect dropdown must exist in HUD DOM');
-    assert.equal(dom.mergeBranchBtn.textContent, '🔀 Merge');
+    assert.ok(dom.targetBranchAdoptBtn, 'neutral ← targetBranchAdoptBtn must exist in HUD DOM');
+    assert.ok(dom.mergeConfirmBar, 'inline mergeConfirmBar must exist in HUD DOM');
+    assert.equal(dom.mergeBranchBtn.textContent, '🔀', 'merge button must be compact icon-only');
+    assert.equal(dom.targetBranchAdoptBtn.textContent, '←', 'adopt button must show ←');
     assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled initially when targetBranch is empty');
+    assert.equal(dom.targetBranchAdoptBtn.disabled, true, 'adopt button disabled initially when targetBranch is empty');
     assert.equal(dom.mergeBumpSelect.disabled, true, 'bump selector disabled initially when targetBranch is empty');
     assert.equal(dom.mergeBumpSelect.value, 'auto', 'bump selector defaults to auto');
+    assert.equal(dom.mergeConfirmBar.style.display, 'none', 'inline confirm bar hidden initially');
+    assert.equal(isAdoptTargetButtonEnabled({ branch: 'main', targetBranch: '' }, 'IDLE'), false);
+    assert.equal(isAdoptTargetButtonEnabled({ branch: 'main', targetBranch: 'main' }, 'IDLE'), false);
+    assert.equal(isAdoptTargetButtonEnabled({ branch: 'main', targetBranch: 'feat/track-1' }, 'IDLE'), true);
+    assert.equal(isAdoptTargetButtonEnabled({ branch: 'main', targetBranch: 'feat/track-1' }, 'PATCHING'), false);
 
+    let stopCiPollingCount = 0;
     const updateState = (partial) => {
       Object.assign(state, partial);
       renderHudState({
@@ -1131,34 +1242,102 @@ try {
         onApplyPatch: () => {},
       });
     };
-    bindMixAction({ dom, config, state, updateState });
+    bindMixAction({
+      dom,
+      config,
+      state,
+      updateState,
+      onStopCiPolling: () => {
+        stopCiPollingCount += 1;
+      },
+    });
 
-    // Live input enables button & bump selector when distinct target branch is typed
+    // Live input enables buttons & bump selector and populates dynamic rollover tooltip with delete warning
     dom.targetBranchInput.value = 'feat/track-1';
     dom.targetBranchInput.dispatchEvent({ type: 'input' });
     assert.equal(dom.mergeBranchBtn.disabled, false, 'enabled once targetBranch differs from branch');
+    assert.equal(dom.targetBranchAdoptBtn.disabled, false, 'adopt button enabled once targetBranch differs from branch');
     assert.equal(dom.mergeBumpSelect.disabled, false, 'bump selector enabled with merge button');
+    assert.match(
+      dom.mergeBranchBtn.title,
+      /feat\/track-1.*main.*deletes Target Branch/i,
+      'merge tooltip must show target -> base and branch deletion warning',
+    );
 
-    // Typing same branch disables button & bump selector again
+    // Typing same branch disables buttons & bump selector with clear same-branch hint
     dom.targetBranchInput.value = 'main';
     dom.targetBranchInput.dispatchEvent({ type: 'input' });
     assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled when targetBranch equals branch');
+    assert.equal(dom.targetBranchAdoptBtn.disabled, true, 'adopt button disabled when targetBranch equals branch');
     assert.equal(dom.mergeBumpSelect.disabled, true, 'bump selector disabled when targetBranch equals branch');
+    assert.match(dom.mergeBranchBtn.title, /matches Branch/i, 'disabled merge tooltip explains identical branches');
 
-    // Busy states (MIXING / PATCHING) lock the button & selector even when targetBranch is set
+    // Busy states (MIXING / PATCHING) lock the buttons & selector even when targetBranch is set
     config.targetBranch = 'feat/track-1';
     dom.targetBranchInput.value = 'feat/track-1';
     updateState({ status: 'MIXING' });
     assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled while MIXING');
+    assert.equal(dom.targetBranchAdoptBtn.disabled, true, 'adopt disabled while MIXING');
     assert.equal(dom.mergeBumpSelect.disabled, true, 'bump selector disabled while MIXING');
     updateState({ status: 'PATCHING' });
     assert.equal(dom.mergeBranchBtn.disabled, true, 'disabled while PATCHING');
+    assert.equal(dom.targetBranchAdoptBtn.disabled, true, 'adopt disabled while PATCHING');
     assert.equal(dom.mergeBumpSelect.disabled, true, 'bump selector disabled while PATCHING');
     updateState({ status: 'IDLE' });
     assert.equal(dom.mergeBranchBtn.disabled, false, 're-enabled when IDLE');
+    assert.equal(dom.targetBranchAdoptBtn.disabled, false, 'adopt re-enabled when IDLE');
     assert.equal(dom.mergeBumpSelect.disabled, false, 'bump selector re-enabled when IDLE');
 
-    // 2.3: Click -> PREFLIGHT_FAILED shows blocked forbiddenFiles and preserves targetBranch
+    // 2.2b: Inline Shadow-DOM Confirm Bar — open, dynamic warning toggle, Cancel, Escape, and auto-dismiss
+    let fetchFiredBeforeConfirm = false;
+    globalThis.fetch = async () => {
+      fetchFiredBeforeConfirm = true;
+      throw new Error('fetch must not fire before clicking Confirm Merge');
+    };
+    await dom.mergeBranchBtn.onclick();
+    assert.equal(fetchFiredBeforeConfirm, false, 'clicking 🔀 opens inline confirm bar without calling /api/merge');
+    assert.equal(dom.mergeConfirmBar.style.display, 'flex', 'inline confirm bar opens on 🔀 click');
+    assert.match(dom.mergeConfirmSummary.textContent, /feat\/track-1.*→.*main.*Bump: Auto/);
+    assert.equal(dom.mergeDeleteBranchCheck.checked, true, 'deleteBranch defaults to true');
+    assert.match(dom.mergeConfirmWarning.textContent, /will be deleted on GitHub/i);
+
+    // Unchecking deleteBranch updates warning text dynamically to safe keep-branch notice
+    dom.mergeDeleteBranchCheck.checked = false;
+    dom.mergeDeleteBranchCheck.onchange();
+    assert.match(dom.mergeConfirmWarning.textContent, /will be kept on GitHub/i);
+    assert.ok(dom.mergeConfirmWarning.className.includes('safe'), 'warning banner switches to calm .safe style');
+
+    // Changing bump updates summary live while open
+    dom.mergeBumpSelect.value = 'minor';
+    dom.mergeBumpSelect.dispatchEvent({ type: 'change' });
+    assert.match(dom.mergeConfirmSummary.textContent, /Bump: Minor/);
+
+    // Escape closes confirm bar
+    globalThis.document.dispatchEvent({ type: 'keydown', key: 'Escape', stopPropagation() {} });
+    assert.equal(dom.mergeConfirmBar.style.display, 'none', 'Escape closes inline confirm bar');
+
+    // Auto-dismiss on Repo / Branch / Target changes
+    for (const inputEl of [dom.repoInput, dom.ownerInput, dom.branchInput, dom.targetBranchInput]) {
+      await dom.mergeBranchBtn.onclick();
+      assert.equal(dom.mergeConfirmBar.style.display, 'flex');
+      assert.equal(dom.mergeDeleteBranchCheck.checked, true, 're-opening confirm bar resets deleteBranch to true');
+      inputEl.dispatchEvent({ type: 'input' });
+      assert.equal(dom.mergeConfirmBar.style.display, 'none', 'confirm bar auto-dismisses on repo/branch/target input');
+    }
+    dom.mergeBumpSelect.value = 'auto';
+
+    // Helper: click 🔀 to open confirm bar, optionally toggle deleteBranch, then click Confirm Merge
+    const confirmAndRunMerge = async ({ deleteBranch = true } = {}) => {
+      await dom.mergeBranchBtn.onclick();
+      assert.equal(dom.mergeConfirmBar.style.display, 'flex');
+      if (dom.mergeDeleteBranchCheck.checked !== deleteBranch) {
+        dom.mergeDeleteBranchCheck.checked = deleteBranch;
+        dom.mergeDeleteBranchCheck.onchange();
+      }
+      await dom.mergeConfirmExecBtn.onclick();
+    };
+
+    // 2.3: Confirm -> PREFLIGHT_FAILED shows blocked forbiddenFiles and preserves targetBranch
     let lockedDuringCall = false;
     globalThis.fetch = async () => {
       lockedDuringCall =
@@ -1169,7 +1348,7 @@ try {
         changedFileCount: 3,
       });
     };
-    await dom.mergeBranchBtn.onclick();
+    await confirmAndRunMerge();
     assert.equal(lockedDuringCall, true, 'controls must lock while /api/merge is in flight');
     assert.equal(state.status, 'PREFLIGHT_FAILED');
     assert.match(state.statusMessage, /server\.mjs/);
@@ -1177,7 +1356,7 @@ try {
     assert.equal(config.targetBranch, 'feat/track-1', 'PREFLIGHT_FAILED must not clear targetBranch');
     assert.equal(dom.mergeBranchBtn.disabled, false, 'button unlocks after PREFLIGHT_FAILED');
 
-    // 2.3b: Click -> MERGE_PENDING shows amber warning, preserves targetBranch & bump selection, and unlocks for retry
+    // 2.3b: Confirm -> MERGE_PENDING shows amber warning, preserves targetBranch & bump selection, and unlocks for retry
     dom.mergeBumpSelect.value = 'minor';
     globalThis.fetch = async () =>
       makeJsonResponse(200, {
@@ -1189,7 +1368,7 @@ try {
         errorMessage:
           'GitHub is still processing PR #42 (computing mergeability). Wait a few seconds and click Merge again.',
       });
-    await dom.mergeBranchBtn.onclick();
+    await confirmAndRunMerge();
     assert.equal(state.status, 'MERGE_PENDING');
     assert.equal(dom.statusBox.className, 'hud-status-box warn');
     assert.match(state.statusMessage, /^⏳ /);
@@ -1199,7 +1378,7 @@ try {
     assert.equal(dom.mergeBranchBtn.disabled, false, 'merge button unlocks after MERGE_PENDING');
     assert.equal(dom.mergeBumpSelect.disabled, false, 'bump selector unlocks after MERGE_PENDING');
 
-    // 2.4: Click -> MERGED forwards selected bump, updates headOid, clears targetBranch, and resets bump selector to auto
+    // 2.4: Confirm (deleteBranch: true) -> MERGED forwards bump + deleteBranch: true, updates headOid, clears targetBranch, honest deleted notice
     gmStore.set('target_branch', 'feat/track-1');
     gmStore.set('target_head_oid', '2222222222222222222222222222222222222222');
     gmStore.set('target_head_branch', 'feat/track-1');
@@ -1217,8 +1396,9 @@ try {
       });
     };
 
-    await dom.mergeBranchBtn.onclick();
+    await confirmAndRunMerge({ deleteBranch: true });
     assert.equal(mergedRequestPayload?.bump, 'minor', 'HUD forwards selected merge bump to /api/merge');
+    assert.equal(mergedRequestPayload?.deleteBranch, true, 'HUD forwards deleteBranch: true to /api/merge');
     assert.equal(state.status, 'COMMITTED');
     assert.equal(state.headOid, MERGE_SHA, 'headOid updated to mergeCommitOid');
     assert.equal(gmStore.get('head_oid'), MERGE_SHA, 'head_oid persisted');
@@ -1231,12 +1411,140 @@ try {
     assert.equal(state.targetHeadBranch, '', 'targetHeadBranch cleared');
     assert.equal(gmStore.get('target_head_oid'), '', 'target_head_oid cleared in storage');
     assert.equal(dom.mergeBranchBtn.disabled, true, 'merge button disabled after targetBranch is cleared');
-    assert.equal(
+    assert.match(
       state.statusMessage,
-      '✅ Squash-merged PR #42 into main (@9988776) — CI release triggered (click ⟳ once Actions finish)',
+      /Squash-merged PR #42 into main \(@9988776\) — Target Branch "feat\/track-1" deleted on GitHub/,
     );
+
+    // 2.4b: Confirm (deleteBranch: false) -> MERGED forwards deleteBranch: false and honestly reports kept on GitHub
+    config.targetBranch = 'feat/keep-me';
+    dom.targetBranchInput.value = 'feat/keep-me';
+    dom.targetBranchInput.dispatchEvent({ type: 'input' });
+    let keepPayload = null;
+    globalThis.fetch = async (_url, init) => {
+      keepPayload = JSON.parse(String(init.body));
+      return makeJsonResponse(200, {
+        status: 'MERGED',
+        mergeCommitOid: MERGE_SHA,
+        pullRequestNumber: 43,
+        pullRequestUrl: 'https://github.com/acme/bridge/pull/43',
+        changedFileCount: 1,
+        branchDeleted: false,
+      });
+    };
+    await confirmAndRunMerge({ deleteBranch: false });
+    assert.equal(keepPayload?.deleteBranch, false, 'HUD forwards deleteBranch: false when unchecked');
+    assert.equal(state.status, 'COMMITTED');
+    assert.match(
+      state.statusMessage,
+      /Target Branch "feat\/keep-me" kept on GitHub/,
+      'status message must honestly state target branch was kept on GitHub',
+    );
+
+    // 2.4c: Confirm (deleteBranch: true) but backend returns branchDeleted: false -> honest failure-to-delete notice
+    config.targetBranch = 'feat/protected-delete';
+    dom.targetBranchInput.value = 'feat/protected-delete';
+    dom.targetBranchInput.dispatchEvent({ type: 'input' });
+    globalThis.fetch = async () =>
+      makeJsonResponse(200, {
+        status: 'MERGED',
+        mergeMethod: 'direct_squash',
+        mergeCommitOid: MERGE_SHA,
+        changedFileCount: 1,
+        branchDeleted: false,
+      });
+    await confirmAndRunMerge({ deleteBranch: true });
+    assert.match(
+      state.statusMessage,
+      /could not be deleted \(kept on GitHub\)/,
+      'status message must honestly report when branch deletion did not succeed',
+    );
+
+    // 2.5: Neutral ← Adopt Target Branch — preserves matching targetHeadOid, stops CI polling, closes confirm bar, disables 🔀
+    const TARGET_OID_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    config.branch = 'main';
+    dom.branchInput.value = 'main';
+    config.targetBranch = 'feat/adopt-preserved';
+    dom.targetBranchInput.value = 'feat/adopt-preserved';
+    state.headOid = INITIAL_SHA;
+    state.targetHeadOid = TARGET_OID_A;
+    state.targetHeadBranch = 'feat/adopt-preserved';
+    dom.targetBranchInput.dispatchEvent({ type: 'input' });
+    await dom.mergeBranchBtn.onclick();
+    assert.equal(dom.mergeConfirmBar.style.display, 'flex', 'confirm bar open prior to ← click');
+
+    const prevCiStops = stopCiPollingCount;
+    dom.targetBranchAdoptBtn.onclick();
+    assert.equal(config.branch, 'feat/adopt-preserved', '← adopts targetBranch into config.branch');
+    assert.equal(dom.branchInput.value, 'feat/adopt-preserved', '← updates branchInput.value');
+    assert.equal(gmStore.get('branch'), 'feat/adopt-preserved', '← persists adopted branch');
+    assert.equal(state.headOid, TARGET_OID_A, '← promotes matching targetHeadOid to headOid');
+    assert.equal(gmStore.get('head_oid'), TARGET_OID_A, '← persists promoted head_oid');
+    assert.equal(gmStore.get('head_oid_scope'), 'acme/bridge#feat/adopt-preserved', '← updates head_oid_scope');
+    assert.equal(state.targetHeadOid, '', '← clears targetHeadOid');
+    assert.equal(state.targetHeadBranch, '', '← clears targetHeadBranch');
+    assert.equal(gmStore.get('target_head_oid'), '', '← clears target_head_oid in storage');
+    assert.equal(stopCiPollingCount, prevCiStops + 1, '← stops CI polling');
+    assert.equal(dom.mergeConfirmBar.style.display, 'none', '← dismisses open inline confirm bar');
+    assert.equal(dom.mergeBranchBtn.disabled, true, '← disables 🔀 because baseBranch === targetBranch');
+    assert.equal(dom.targetBranchAdoptBtn.disabled, true, '← disables itself once branches match');
+    assert.match(dom.mergeBranchBtn.title, /matches Branch/i);
+    assert.match(dom.trigger.title, /@ feat\/adopt-preserved/);
+    assert.match(state.statusMessage, /Adopted Target Branch "feat\/adopt-preserved".*preserved.*Merge disabled/i);
+
+    // 2.5b: ← Adopt Target Branch without matching targetHeadOid cleanly resets Source OID
+    config.branch = 'main';
+    dom.branchInput.value = 'main';
+    config.targetBranch = 'feat/adopt-fresh';
+    dom.targetBranchInput.value = 'feat/adopt-fresh';
+    state.headOid = INITIAL_SHA;
+    state.targetHeadOid = TARGET_OID_A;
+    state.targetHeadBranch = 'feat/different-branch';
+    dom.targetBranchInput.dispatchEvent({ type: 'input' });
+    dom.targetBranchAdoptBtn.onclick();
+    assert.equal(config.branch, 'feat/adopt-fresh');
+    assert.equal(state.headOid, '', '← resets headOid cleanly when targetHeadOid belongs to another branch');
+    assert.equal(gmStore.get('head_oid'), '', '← clears head_oid in storage on OID reset');
+    assert.equal(gmStore.get('head_oid_scope'), '', '← clears head_oid_scope on OID reset');
+    assert.equal(state.targetHeadOid, '');
+    assert.equal(dom.mergeBranchBtn.disabled, true);
+    assert.match(state.statusMessage, /Snapshot OID reset.*Merge disabled/i);
+
+    // 2.6: Full mountShadowHud Escape test — Escape closes confirm bar WITHOUT closing the HUD panel
+    gmStore.set('owner', 'acme');
+    gmStore.set('owner_repo', 'acme/bridge');
+    gmStore.set('branch', 'main');
+    gmStore.set('target_branch', 'feat/esc-test');
+    const mounted = mountShadowHud();
+    mounted.openPanel();
+    const hostEl = mounted.getHostElement();
+    const findInShadow = (node, cls) => {
+      if (!node) return null;
+      if ((node.className || '').split(/\s+/).includes(cls)) return node;
+      if (node.shadowRoot) {
+        const hit = findInShadow(node.shadowRoot, cls);
+        if (hit) return hit;
+      }
+      for (const ch of node.children || []) {
+        const hit = findInShadow(ch, cls);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const panelEl = findInShadow(hostEl, 'hud-panel');
+    const mergeBtnEl = findInShadow(hostEl, 'hud-merge-btn');
+    const confirmBarEl = findInShadow(hostEl, 'hud-merge-confirm-bar');
+    assert.ok(panelEl.classList.contains('open'), 'HUD panel is open');
+    await mergeBtnEl.onclick();
+    assert.equal(confirmBarEl.style.display, 'flex', 'inline confirm bar opens inside mounted HUD');
+    globalThis.document.dispatchEvent({ type: 'keydown', key: 'Escape', stopPropagation() {} });
+    assert.equal(confirmBarEl.style.display, 'none', 'first Escape dismisses inline confirm bar');
+    assert.equal(panelEl.classList.contains('open'), true, 'first Escape must NOT close the HUD panel');
+    globalThis.document.dispatchEvent({ type: 'keydown', key: 'Escape', stopPropagation() {} });
+    assert.equal(panelEl.classList.contains('open'), false, 'second Escape closes HUD panel normally');
+
     console.log(
-      'PASS: HUD Merge button & bump selector handle disable/enable transitions, PREFLIGHT_FAILED, bump forwarding, and MERGED reset',
+      'PASS: HUD icon-only 🔀 Merge, inline confirm bar (deleteBranch/Escape/auto-dismiss), honest MERGED notices, and ← target adoption verified',
     );
   }
 } finally {
