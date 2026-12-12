@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Git Bridge & Shadow-DOM HUD
 // @namespace    https://gemini-git-bridge.sikanda.workers.dev/
-// @version      3.5.5
+// @version      3.5.6
 // @description  Commit code & search/replace patches directly from Google Gemini & AI Studio to GitHub via Cloudflare Worker (Shadow-DOM HUD)
 // @author       Antigravity
 // @match        https://gemini.google.com/*
@@ -885,6 +885,426 @@
     };
   }
 
+  // src/services/updateChecker.ts
+  var SCRIPT_RAW_BASE_URL = "https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge";
+  var SCRIPT_SOURCE_URL = `${SCRIPT_RAW_BASE_URL}/main/gemini-bridge.user.js`;
+  var LAST_EXECUTED_VERSION_KEY = "last_executed_version";
+  var LAST_KNOWN_LATEST_VERSION_KEY = "script_update_latest_version";
+  var LAST_KNOWN_LATEST_SHA_KEY = "script_update_latest_sha";
+  var LAST_CHECK_KEY = "script_update_last_check";
+  var CHECK_INTERVAL_MS = 6 * 60 * 60 * 1e3;
+  var CHECK_TIMEOUT_MS = 15e3;
+  var FULL_SHA_RX = /^[0-9a-f]{40}$/i;
+  function getLastExecutedVersion() {
+    return getStoredValue(LAST_EXECUTED_VERSION_KEY, "");
+  }
+  function setLastExecutedVersion(version) {
+    setStoredValue(LAST_EXECUTED_VERSION_KEY, (version || "").trim());
+  }
+  function getCachedLatestVersion() {
+    return getStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, "").trim();
+  }
+  function setCachedLatestVersion(version) {
+    setStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, (version || "").trim());
+  }
+  function getCachedLatestCommitSha() {
+    const sha = getStoredValue(LAST_KNOWN_LATEST_SHA_KEY, "").trim();
+    return FULL_SHA_RX.test(sha) ? sha : "";
+  }
+  function setCachedLatestCommitSha(commitSha) {
+    const trimmed = (commitSha || "").trim();
+    setStoredValue(LAST_KNOWN_LATEST_SHA_KEY, FULL_SHA_RX.test(trimmed) ? trimmed : "");
+  }
+  function parseUserscriptVersion(source) {
+    const block = (source || "").match(/\/\/\s*==UserScript==\r?\n([\s\S]*?)\/\/\s*==\/UserScript==/);
+    if (!block) return "";
+    const version = block[1].match(/^\/\/\s*@version\s+(\S+)\s*$/m);
+    return version ? version[1].trim() : "";
+  }
+  function compareVersions(a, b) {
+    const toParts = (value) => (value || "").trim().split(/[.+-]/).map((part) => {
+      const parsed = parseInt(part, 10);
+      return Number.isFinite(parsed) ? parsed : 0;
+    });
+    const left = toParts(a);
+    const right = toParts(b);
+    const length = Math.max(left.length, right.length);
+    for (let i = 0; i < length; i += 1) {
+      const diff = (left[i] || 0) - (right[i] || 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  }
+  function buildUpdateUrl(version, commitSha) {
+    const ref = (commitSha || "").trim();
+    const base = FULL_SHA_RX.test(ref) ? `${SCRIPT_RAW_BASE_URL}/${ref}/gemini-bridge.user.js` : SCRIPT_SOURCE_URL;
+    const suffix = version ? `?v=${encodeURIComponent(version)}` : "";
+    return `${base}${suffix}`;
+  }
+  function isUpdateCheckDue(nowMs = Date.now()) {
+    const last = parseInt(getStoredValue(LAST_CHECK_KEY, "0"), 10);
+    if (!Number.isFinite(last) || last <= 0) return true;
+    return nowMs - last >= CHECK_INTERVAL_MS;
+  }
+  function readText(url) {
+    if (typeof GM_xmlhttpRequest === "function") {
+      return new Promise((resolve, reject) => {
+        GM_xmlhttpRequest({
+          method: "GET",
+          url,
+          timeout: CHECK_TIMEOUT_MS,
+          headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
+          onload: (res) => {
+            if (res.status >= 200 && res.status < 300) {
+              resolve(res.responseText);
+            } else {
+              reject(new Error(`HTTP ${res.status} while fetching the published userscript`));
+            }
+          },
+          onerror: () => reject(new Error("Network error while checking the published userscript")),
+          ontimeout: () => reject(new Error("Update check timed out"))
+        });
+      });
+    }
+    if (typeof GM !== "undefined" && typeof GM.xmlHttpRequest === "function") {
+      return GM.xmlHttpRequest({
+        method: "GET",
+        url,
+        timeout: CHECK_TIMEOUT_MS,
+        headers: { "Cache-Control": "no-cache", Pragma: "no-cache" }
+      }).then((res) => {
+        if (res.status >= 200 && res.status < 300) return res.responseText;
+        throw new Error(`HTTP ${res.status} while fetching the published userscript`);
+      });
+    }
+    if (typeof fetch === "function") {
+      return fetch(url, { cache: "no-store" }).then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status} while fetching the published userscript`);
+        return res.text();
+      });
+    }
+    return Promise.reject(new Error("No supported HTTP client found for the update check"));
+  }
+  async function fetchLatestScriptVersion() {
+    const source = await readText(`${SCRIPT_SOURCE_URL}?t=${Date.now()}`);
+    const version = parseUserscriptVersion(source);
+    if (!version) throw new Error("Published userscript has no valid @version metadata block");
+    return version;
+  }
+  function isLegacyV2Running(running, latest) {
+    return /^2\./.test(running.trim()) && /^[01]\./.test(latest.trim());
+  }
+  function evaluateUpdateState(currentVersion, latestVersion) {
+    const running = (currentVersion || "").trim();
+    const latest = (latestVersion || "").trim();
+    const hasUpdate = Boolean(running) && (isLegacyV2Running(running, latest) || compareVersions(latest, running) > 0);
+    return {
+      currentVersion: running,
+      latestVersion: latest,
+      hasUpdate
+    };
+  }
+  async function checkForScriptUpdate(options = {}) {
+    if (!options.force && !options.startup && !isUpdateCheckDue()) return null;
+    const latestVersion = await fetchLatestScriptVersion();
+    setStoredValue(LAST_CHECK_KEY, String(Date.now()));
+    setCachedLatestVersion(latestVersion);
+    return evaluateUpdateState(getRunningScriptVersion(), latestVersion);
+  }
+
+  // src/services/deployMonitor.ts
+  var SELF_BRIDGE_REPO_SLUG = "alexanderpeschkaGit/githubgeminibridge";
+  var DEPLOY_POLL_INTERVAL_MS = 8e3;
+  var DEPLOY_INITIAL_DELAY_MS = 2500;
+  var DEPLOY_MAX_POLLS = 45;
+  var POST_CI_NO_BUMP_GRACE_POLLS = 2;
+  var DEPLOY_CI_HANG_WARN_MS = 5 * 60 * 1e3;
+  var DEPLOY_TRACKING_STATE_KEY = "self_deploy_tracking_state";
+  var DEPLOY_TRACKING_TTL_MS = 10 * 60 * 1e3;
+  var fallbackTrackingStateRaw = "";
+  function saveDeployTrackingSession(session) {
+    const serialized = JSON.stringify(session);
+    fallbackTrackingStateRaw = serialized;
+    try {
+      setStoredValue(DEPLOY_TRACKING_STATE_KEY, serialized);
+    } catch {
+    }
+  }
+  function clearDeployTrackingSession() {
+    fallbackTrackingStateRaw = "";
+    try {
+      setStoredValue(DEPLOY_TRACKING_STATE_KEY, "");
+    } catch {
+    }
+  }
+  function loadDeployTrackingSession(nowMs = Date.now()) {
+    try {
+      const hasPersistentStorage = typeof GM_getValue === "function" || typeof localStorage !== "undefined";
+      const raw = (getStoredValue(DEPLOY_TRACKING_STATE_KEY, "") || (!hasPersistentStorage ? fallbackTrackingStateRaw : "")).trim();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      const startedAt = typeof parsed.startedAt === "number" && Number.isFinite(parsed.startedAt) ? parsed.startedAt : 0;
+      if (startedAt <= 0 || nowMs - startedAt > DEPLOY_TRACKING_TTL_MS) {
+        clearDeployTrackingSession();
+        return null;
+      }
+      const validBump = parsed.expectedBump === "auto" || parsed.expectedBump === "patch" || parsed.expectedBump === "minor" || parsed.expectedBump === "major" || parsed.expectedBump === "none" ? parsed.expectedBump : void 0;
+      return {
+        mergeCommitOid: typeof parsed.mergeCommitOid === "string" ? parsed.mergeCommitOid.trim() : "",
+        baselineWorkerVersion: typeof parsed.baselineWorkerVersion === "string" ? parsed.baselineWorkerVersion.trim() : "",
+        baselineScriptVersion: typeof parsed.baselineScriptVersion === "string" ? parsed.baselineScriptVersion.trim() : "",
+        ...validBump ? { expectedBump: validBump } : {},
+        startedAt
+      };
+    } catch {
+      return null;
+    }
+  }
+  function isSelfBridgeRepo(repo, owner) {
+    const full = formatFullRepoName(repo || "", owner || "").trim().toLowerCase();
+    return full === SELF_BRIDGE_REPO_SLUG.toLowerCase();
+  }
+  function isSafeGithubRunUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return false;
+    try {
+      const parsed = new URL(rawUrl.trim());
+      return parsed.protocol === "https:" && parsed.hostname === "github.com";
+    } catch {
+      return false;
+    }
+  }
+  function isCiFailure(conclusion) {
+    return conclusion === "failure" || conclusion === "timed_out" || conclusion === "cancelled";
+  }
+  function isVersionHigher(candidate, baseline) {
+    const a = (candidate || "").trim();
+    const b = (baseline || "").trim();
+    if (!a || !b) return false;
+    return compareVersions(a, b) > 0;
+  }
+  function evaluateDeployProgress(input) {
+    const {
+      ciRun,
+      actionsAccess,
+      actionsError,
+      liveWorkerVersion,
+      publishedScriptVersion,
+      runningScriptVersion,
+      baselineWorkerVersion,
+      baselineScriptVersion,
+      mergeCommitOid,
+      watching,
+      expectedBump,
+      postCiStablePolls,
+      nowMs
+    } = input;
+    const liveVer = (liveWorkerVersion || "").trim();
+    const pubVer = (publishedScriptVersion || "").trim();
+    const runVer = (runningScriptVersion || "").trim();
+    const baseWorkerVer = (baselineWorkerVersion || "").trim();
+    const baseScriptVer = (baselineScriptVersion || runVer).trim();
+    const workerAdvanced = isVersionHigher(liveVer, baseWorkerVer);
+    const scriptAdvanced = isVersionHigher(pubVer, baseScriptVer);
+    const hasNewPublishedScript = isVersionHigher(pubVer, runVer);
+    const scriptCaughtUpToWorker = Boolean(pubVer && liveVer && compareVersions(pubVer, liveVer) >= 0);
+    const workerAheadOfPublished = Boolean(liveVer && pubVer && compareVersions(liveVer, pubVer) > 0);
+    const scriptAheadOfWorker = Boolean(liveVer && pubVer && compareVersions(pubVer, liveVer) > 0);
+    const runMatchesMerge = Boolean(
+      mergeCommitOid && ciRun?.headSha && ciRun.headSha.toLowerCase().startsWith(mergeCommitOid.slice(0, 7).toLowerCase())
+    );
+    const ciCompleted = ciRun?.status === "completed";
+    const ciSucceeded = ciCompleted && ciRun?.conclusion === "success";
+    const ciFailed = ciCompleted && isCiFailure(ciRun?.conclusion);
+    const ciRunning = Boolean(ciRun && !ciCompleted);
+    const effectiveNowMs = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
+    const ciCreatedMs = ciRun?.createdAt ? Date.parse(ciRun.createdAt) : NaN;
+    const ciElapsedMs = ciRunning && Number.isFinite(ciCreatedMs) && effectiveNowMs > ciCreatedMs ? effectiveNowMs - ciCreatedMs : 0;
+    const ciStuck = Boolean(ciRunning && ciElapsedMs >= DEPLOY_CI_HANG_WARN_MS);
+    const ciElapsedMin = Math.floor(ciElapsedMs / 6e4);
+    let ciBadgeText = "CI: idle";
+    let ciBadgeTone = "idle";
+    if (actionsAccess === "unavailable") {
+      ciBadgeText = "CI: n/a";
+      ciBadgeTone = "warn";
+    } else if (ciFailed) {
+      ciBadgeText = `CI: ${ciRun?.conclusion || "failed"}`;
+      ciBadgeTone = "error";
+    } else if (ciRunning) {
+      if (ciStuck) {
+        ciBadgeText = `CI: ${ciElapsedMin}m \u23F3`;
+        ciBadgeTone = "warn";
+      } else {
+        ciBadgeText = ciRun?.status === "queued" ? "CI: queued" : "CI: running";
+        ciBadgeTone = "info";
+      }
+    } else if (ciSucceeded) {
+      ciBadgeText = "CI: passed";
+      ciBadgeTone = "success";
+    } else if (watching) {
+      ciBadgeText = "CI: waiting";
+      ciBadgeTone = "info";
+    }
+    let workerBadgeText = liveVer ? `Worker: v${liveVer}` : "Worker: ?";
+    let workerBadgeTone = liveVer ? "idle" : "warn";
+    if (workerAdvanced && !scriptAheadOfWorker) {
+      workerBadgeText = `Worker: v${liveVer} \u2713`;
+      workerBadgeTone = "success";
+    } else if (scriptAheadOfWorker) {
+      workerBadgeText = watching || ciRunning ? `Worker: v${liveVer} \u23F3` : `Worker: v${liveVer} (behind)`;
+      workerBadgeTone = watching || ciRunning ? "info" : "warn";
+    } else if ((watching || ciRunning) && liveVer) {
+      workerBadgeTone = "info";
+    } else if (!watching && !ciRunning && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+      workerBadgeText = `Worker: v${liveVer} \u2713`;
+      workerBadgeTone = "success";
+    } else if (!watching && workerAheadOfPublished) {
+      workerBadgeText = `Worker: v${liveVer} \u2713`;
+      workerBadgeTone = "success";
+    }
+    let hudBadgeText = pubVer ? `HUD: v${pubVer}` : "HUD: ?";
+    let hudBadgeTone = pubVer ? "idle" : "warn";
+    if (hasNewPublishedScript) {
+      hudBadgeText = `HUD: \u2B06 v${pubVer}`;
+      hudBadgeTone = "warn";
+    } else if (workerAheadOfPublished) {
+      hudBadgeText = watching ? `HUD: v${pubVer} \u23F3` : `HUD: v${pubVer} (behind)`;
+      hudBadgeTone = watching ? "info" : "warn";
+    } else if (pubVer && runVer && compareVersions(pubVer, runVer) === 0) {
+      hudBadgeText = `HUD: v${pubVer} \u2713`;
+      hudBadgeTone = "success";
+    }
+    if (ciFailed && (!watching || runMatchesMerge || !mergeCommitOid)) {
+      const stepSuffix = ciRun?.failedStepName ? ` at "${ciRun.failedStepName}"` : "";
+      return {
+        phase: "failed",
+        ciBadgeText,
+        ciBadgeTone,
+        workerBadgeText,
+        workerBadgeTone,
+        hudBadgeText,
+        hudBadgeTone,
+        summaryMessage: `\u274C Release workflow failed${stepSuffix}. Open Actions log to inspect.`,
+        shouldStopPolling: true,
+        hasNewPublishedScript
+      };
+    }
+    if (watching) {
+      if (!ciRunning && workerAdvanced && scriptAdvanced && scriptCaughtUpToWorker) {
+        return {
+          phase: "ready",
+          ciBadgeText,
+          ciBadgeTone,
+          workerBadgeText,
+          workerBadgeTone,
+          hudBadgeText,
+          hudBadgeTone,
+          summaryMessage: hasNewPublishedScript ? `\u2705 Worker v${liveVer} is live & HUD v${pubVer} is ready to install!` : `\u2705 Self-deploy complete \u2014 Worker & HUD v${liveVer} are live and in sync!`,
+          shouldStopPolling: true,
+          hasNewPublishedScript
+        };
+      }
+      if (workerAdvanced && (!scriptAdvanced || !scriptCaughtUpToWorker)) {
+        return {
+          phase: "watching",
+          ciBadgeText,
+          ciBadgeTone,
+          workerBadgeText,
+          workerBadgeTone,
+          hudBadgeText,
+          hudBadgeTone,
+          summaryMessage: `\u2705 Worker v${liveVer} live \xB7 \u23F3 waiting for raw.githubusercontent.com userscript CDN\u2026`,
+          shouldStopPolling: false,
+          hasNewPublishedScript
+        };
+      }
+      if (ciSucceeded && runMatchesMerge && liveVer && (!pubVer || compareVersions(pubVer, liveVer) <= 0)) {
+        const canConcludeNoBump = expectedBump === "none" || (!expectedBump || expectedBump === "auto") && (postCiStablePolls ?? 0) >= POST_CI_NO_BUMP_GRACE_POLLS;
+        if (canConcludeNoBump) {
+          return {
+            phase: "ready",
+            ciBadgeText,
+            ciBadgeTone,
+            workerBadgeText: `Worker: v${liveVer} \u2713`,
+            workerBadgeTone: "success",
+            hudBadgeText,
+            hudBadgeTone,
+            summaryMessage: `\u2705 CI deploy finished \u2014 Worker v${liveVer} live (no version bump).`,
+            shouldStopPolling: true,
+            hasNewPublishedScript
+          };
+        }
+        return {
+          phase: "watching",
+          ciBadgeText,
+          ciBadgeTone,
+          workerBadgeText,
+          workerBadgeTone,
+          hudBadgeText,
+          hudBadgeTone,
+          summaryMessage: `\u2699\uFE0F CI finished \u2014 waiting for Worker v${liveVer} & userscript CDN propagation\u2026`,
+          shouldStopPolling: false,
+          hasNewPublishedScript
+        };
+      }
+      const detail = ciStuck ? `\u26A0\uFE0F GitHub Actions has been running for ${ciElapsedMin}m (Worker deploy may be stuck) \u2014 open Logs \u2197.` : ciRunning && scriptAheadOfWorker ? `\u2699\uFE0F HUD v${pubVer} published \u2014 waiting for Worker v${liveVer} \u2192 v${pubVer} deploy\u2026` : ciRunning ? "\u2699\uFE0F GitHub Actions building bundle & deploying Edge Worker\u2026" : ciSucceeded && scriptAheadOfWorker ? `\u23F3 Userscript v${pubVer} published \u2014 waiting for Worker v${liveVer} \u2192 v${pubVer}\u2026` : actionsAccess === "unavailable" && actionsError ? `\u23F3 Watching Worker /health & userscript (CI API unavailable)\u2026` : "\u23F3 Waiting for GitHub Actions release-and-deploy\u2026";
+      return {
+        phase: "watching",
+        ciBadgeText,
+        ciBadgeTone,
+        workerBadgeText,
+        workerBadgeTone,
+        hudBadgeText,
+        hudBadgeTone,
+        summaryMessage: detail,
+        shouldStopPolling: false,
+        hasNewPublishedScript
+      };
+    }
+    if (ciRunning) {
+      const runningSummary = ciStuck ? `\u26A0\uFE0F GitHub Actions has been running for ${ciElapsedMin}m (Worker deploy may be stuck) \u2014 open Logs \u2197.` : scriptAheadOfWorker ? `\u2699\uFE0F HUD v${pubVer} published \u2014 waiting for Worker v${liveVer} \u2192 v${pubVer} deploy\u2026` : workerAheadOfPublished ? `\u2699\uFE0F Worker v${liveVer} is live while CI finishes building/publishing HUD (currently v${pubVer})\u2026` : "\u2699\uFE0F GitHub Actions release-and-deploy is currently running\u2026";
+      return {
+        phase: "watching",
+        ciBadgeText,
+        ciBadgeTone,
+        workerBadgeText,
+        workerBadgeTone,
+        hudBadgeText,
+        hudBadgeTone,
+        summaryMessage: runningSummary,
+        shouldStopPolling: false,
+        hasNewPublishedScript
+      };
+    }
+    let idleSummary = "Self-dev monitor active (auto-tracks after Merge into main).";
+    if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
+      idleSummary = `\u2705 Worker v${liveVer} is live \u2014 HUD v${pubVer} ready to install.`;
+    } else if (hasNewPublishedScript && pubVer) {
+      idleSummary = `\u2B06 HUD v${pubVer} is ready to install${liveVer ? ` (Worker: v${liveVer})` : ""}.`;
+    } else if (workerAheadOfPublished) {
+      idleSummary = `\u23F3 Worker v${liveVer} is live, but published HUD is still v${pubVer} (CDN cache lag or release bundle missing \u2014 click \u21BB).`;
+    } else if (scriptAheadOfWorker) {
+      idleSummary = `\u26A0\uFE0F Userscript v${pubVer} is ahead of live Worker v${liveVer} (deploy still running or skipped).`;
+    } else if (liveVer && runVer && compareVersions(liveVer, runVer) === 0 && (!pubVer || compareVersions(pubVer, liveVer) === 0)) {
+      const shortSha = ciRun?.headSha ? ciRun.headSha.trim().slice(0, 7) : "";
+      idleSummary = shortSha ? `\u2705 Self-deploy in sync (Worker & HUD v${liveVer} \xB7 CI @${shortSha}).` : `\u2705 Self-deploy in sync (Worker & HUD v${liveVer}).`;
+    } else if (actionsAccess === "unavailable" && actionsError) {
+      idleSummary = actionsError;
+    }
+    return {
+      phase: hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0 ? "ready" : "idle",
+      ciBadgeText,
+      ciBadgeTone,
+      workerBadgeText,
+      workerBadgeTone,
+      hudBadgeText,
+      hudBadgeTone,
+      summaryMessage: idleSummary,
+      shouldStopPolling: true,
+      hasNewPublishedScript
+    };
+  }
+
   // src/ui/hudCiChecksDom.ts
   function createEl(tag, className, textContent) {
     const el = document.createElement(tag);
@@ -903,7 +1323,7 @@
   .hud-ci-checks-body { display: flex; flex-direction: column; gap: 6px; }
   .hud-ci-checks-body.collapsed { display: none; }
   .hud-ci-secondary-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .hud-ci-checks-toggles { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .hud-ci-checks-toggles { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; }
   .hud-ci-prettier-select {
     padding: 2px 5px; font-size: 10px; font-weight: 600; border-radius: 5px;
     background: #1e293b; color: #cbd5e1; border: 1px solid #334155; cursor: pointer; outline: none;
@@ -913,6 +1333,7 @@
   }
 `;
   var DEFAULT_CI_MSG = "Select checks (check / test / prettier) and click \u25B6\uFE0F Run.";
+  var WORKFLOW_BTN_BASE_CLASS = "hud-btn hud-btn-secondary hud-deploy-mini-btn";
   function buildHudCiChecksDom(slot, config) {
     const card = createEl("div", "hud-deploy-monitor idle");
     const topRow = createEl("div", "hud-deploy-header");
@@ -940,19 +1361,15 @@
       "Run selected GitHub Actions checks"
     );
     const checkBtn = makeActionBtn(
-      "hud-btn hud-btn-secondary hud-deploy-mini-btn",
+      WORKFLOW_BTN_BASE_CLASS,
       "\u21BB",
       "Refresh latest GitHub Actions check status",
       "Refresh GitHub Actions status"
     );
-    const openRunBtn = makeActionBtn(
-      "hud-btn hud-btn-secondary hud-deploy-mini-btn",
-      "Logs \u2197",
-      "Open GitHub Actions workflow run in browser"
-    );
+    const openRunBtn = makeActionBtn(WORKFLOW_BTN_BASE_CLASS, "Logs \u2197", "Open GitHub Actions workflow run in browser");
     openRunBtn.style.display = "none";
     const templateBtn = makeActionBtn(
-      "hud-btn hud-btn-secondary hud-deploy-mini-btn",
+      WORKFLOW_BTN_BASE_CLASS,
       "\u{1F4CB} +Workflow",
       "Queue .github/workflows/bridge-checks.yml patch for this repository",
       "Add bridge-checks workflow template to patch queue"
@@ -967,17 +1384,18 @@
       const input = createEl("input");
       input.type = "checkbox";
       input.checked = initial;
+      input.setAttribute("aria-label", labelText);
       label.append(input, createEl("span", void 0, labelText));
       return { label, input };
     };
     const { label: checkLabel, input: runCheckInput } = makeCheckboxToggle(
       "check",
-      "Run npm run check / typecheck / lint",
+      "Run static checks / typecheck / lint (Node, Python, Go, Rust)",
       config.ciRunCheck !== false
     );
     const { label: testLabel, input: runTestInput } = makeCheckboxToggle(
       "test",
-      "Run npm test",
+      "Run unit / regression tests (Node, Python, Go, Rust)",
       config.ciRunTest !== false
     );
     const { label: autoLabel, input: autoTriggerInput } = makeCheckboxToggle(
@@ -1030,6 +1448,385 @@
       msgEl,
       repairBtn,
       bodyEl
+    };
+  }
+  function bindCiCheckConfigInputs(refs, config) {
+    refs.runCheckInput.onchange = () => {
+      config.ciRunCheck = saveHudConfig({ ciRunCheck: refs.runCheckInput.checked }).ciRunCheck;
+    };
+    refs.runTestInput.onchange = () => {
+      config.ciRunTest = saveHudConfig({ ciRunTest: refs.runTestInput.checked }).ciRunTest;
+    };
+    refs.prettierSelect.onchange = () => {
+      const val = refs.prettierSelect.value === "check" || refs.prettierSelect.value === "write" ? refs.prettierSelect.value : "off";
+      config.ciPrettierMode = saveHudConfig({ ciPrettierMode: val }).ciPrettierMode;
+    };
+    refs.autoTriggerInput.onchange = () => {
+      config.ciAutoTriggerOnCommit = saveHudConfig({
+        ciAutoTriggerOnCommit: refs.autoTriggerInput.checked
+      }).ciAutoTriggerOnCommit;
+    };
+  }
+  function resolveCiBranchPair(dom, config) {
+    return {
+      baseBranch: ((dom.branchInput?.value ?? config.branch) || "main").trim().replace(/^refs\/heads\//, "") || "main",
+      targetBranch: ((dom.targetBranchInput?.value ?? config.targetBranch) || "").trim().replace(/^refs\/heads\//, "")
+    };
+  }
+  function resolveCiActiveBranch(dom, config) {
+    const { baseBranch, targetBranch } = resolveCiBranchPair(dom, config);
+    return targetBranch || baseBranch;
+  }
+  function resolveCiKnownBranchOid(dom, config, state, branch) {
+    const { baseBranch, targetBranch } = resolveCiBranchPair(dom, config);
+    if (targetBranch && branch === targetBranch && targetBranch !== baseBranch) {
+      return state.targetHeadBranch === targetBranch ? state.targetHeadOid : "";
+    }
+    return branch === baseBranch ? state.headOid || "" : "";
+  }
+  function resolveCiActiveRepo(dom, config) {
+    return formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+  }
+  function setCiRunLinkButton(openRunBtn, run) {
+    const safeUrl = run?.htmlUrl && isSafeGithubRunUrl(run.htmlUrl) ? run.htmlUrl : "";
+    openRunBtn.style.display = safeUrl ? "inline-flex" : "none";
+    return safeUrl;
+  }
+  function applyCiCardPhaseStyle(card, titleEl, phase, polling, pollCount, maxPolls) {
+    const mapped = phase === "running" ? "watching" : phase === "passed" ? "ready" : phase === "failed" ? "failed" : "idle";
+    card.className = `hud-deploy-monitor ${mapped}`;
+    titleEl.textContent = polling ? `\u{1F9EA} CI (${pollCount}/${maxPolls})` : "\u{1F9EA} CI";
+  }
+  function applyCiExpandedState(bodyEl, toggleBtn, expanded) {
+    bodyEl.className = expanded ? "hud-ci-checks-body" : "hud-ci-checks-body collapsed";
+    toggleBtn.textContent = expanded ? "\u25BE" : "\u25B8";
+    toggleBtn.setAttribute("aria-expanded", String(expanded));
+  }
+  function buildCiDispatchChecks(config) {
+    return {
+      runCheck: config.ciRunCheck !== false,
+      runTest: config.ciRunTest !== false,
+      prettierMode: config.ciPrettierMode ?? "off"
+    };
+  }
+  function syncCiBranchOidIfMoved(dom, config, state, updateState, branch, newOid) {
+    const { baseBranch, targetBranch } = resolveCiBranchPair(dom, config);
+    if (targetBranch && branch === targetBranch && targetBranch !== baseBranch) {
+      setTargetHeadOid(config, state, targetBranch, newOid);
+    } else if (branch === baseBranch) {
+      setSourceHeadOid(config, state, newOid);
+      if (dom.oidBadge) dom.oidBadge.textContent = newOid;
+    }
+    updateState({});
+  }
+  function resetCiIdleUi(refs, maxPolls, reason) {
+    refs.openRunBtn.style.display = "none";
+    refs.repairBtn.style.display = "none";
+    refs.runBtn.disabled = false;
+    refs.checkBtn.disabled = false;
+    refs.ciPill.className = "hud-deploy-pill idle";
+    refs.ciPill.textContent = "CI: idle";
+    refs.msgEl.textContent = reason || DEFAULT_CI_MSG;
+    applyCiCardPhaseStyle(refs.card, refs.titleEl, "idle", false, 0, maxPolls);
+  }
+
+  // src/ui/hudMergeConfirm.ts
+  function createEl2(tag, className, textContent) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (textContent !== void 0) el.textContent = textContent;
+    return el;
+  }
+  var HUD_BRANCH_AND_MERGE_STYLES = `
+  .hud-branch-grid {
+    display: grid; grid-template-columns: minmax(0, 0.62fr) minmax(0, 1.38fr); gap: 10px; align-items: start;
+  }
+  .hud-target-branch-combo {
+    display: flex; align-items: stretch; gap: 4px; width: 100%; min-width: 0;
+  }
+  .hud-target-branch-combo .hud-input { flex: 1; min-width: 0; padding: 7px 8px; }
+  .hud-target-clear-btn,
+  .hud-target-adopt-btn {
+    flex: 0 0 auto; padding: 0; font-size: 13px; line-height: 1; font-weight: 700;
+    border-radius: 6px; color: #94a3b8; background: #1e293b; border: 1px solid #334155;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    transition: background 0.18s, color 0.18s, border-color 0.18s, opacity 0.18s;
+  }
+  .hud-target-clear-btn { width: 22px; }
+  .hud-target-adopt-btn { width: 24px; color: #cbd5e1; }
+  .hud-target-clear-btn:hover:not(:disabled),
+  .hud-target-adopt-btn:hover:not(:disabled) {
+    background: #334155; color: #ffffff; border-color: #475569;
+  }
+  .hud-target-clear-btn:disabled,
+  .hud-target-adopt-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .hud-merge-btn {
+    flex: 0 0 auto; width: 28px; min-width: 28px; padding: 0; font-size: 13px; line-height: 1;
+    white-space: nowrap; background: rgba(2, 132, 199, 0.24); color: #7dd3fc;
+    border: 1px solid rgba(56, 189, 248, 0.55); border-radius: 7px;
+  }
+  .hud-merge-btn:hover:not(:disabled) {
+    background: #0284c7; color: #ffffff; border-color: #38bdf8;
+    box-shadow: 0 2px 10px rgba(56, 189, 248, 0.35);
+  }
+  .hud-merge-btn.confirm-open:not(:disabled) {
+    background: #0284c7; color: #ffffff; border-color: #7dd3fc;
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28);
+  }
+  .hud-merge-btn:disabled {
+    background: #1e293b; color: #64748b; border-color: #334155; opacity: 0.45; box-shadow: none;
+  }
+  .hud-merge-bump-select {
+    flex: 0 0 auto; width: 58px; max-width: 62px; min-width: 0; padding: 5px 2px;
+    font-size: 10.5px; font-weight: 600; border-radius: 7px; background: #1e293b;
+    color: #cbd5e1; border: 1px solid #334155; cursor: pointer; outline: none;
+    transition: border-color 0.2s, opacity 0.2s;
+  }
+  .hud-merge-bump-select:focus {
+    border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+  }
+  .hud-merge-bump-select:disabled { opacity: 0.45; cursor: not-allowed; }
+  .hud-merge-confirm-bar {
+    display: none; flex-direction: column; gap: 6px; padding: 8px 10px;
+    border-radius: 8px; background: #172033; border: 1px solid rgba(245, 158, 11, 0.55);
+    color: #e2e8f0; font-size: 11px; line-height: 1.35;
+  }
+  .hud-merge-confirm-bar.open { display: flex; }
+  .hud-merge-confirm-summary {
+    font-weight: 700; color: #f8fafc; word-break: break-word;
+  }
+  .hud-merge-confirm-option {
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+    font-size: 11px; font-weight: 600; color: #cbd5e1; user-select: none;
+  }
+  .hud-merge-confirm-option input { margin: 0; cursor: pointer; }
+  .hud-merge-confirm-warn {
+    font-size: 10.5px; color: #fcd34d; background: rgba(120, 53, 15, 0.55);
+    border: 1px solid rgba(217, 119, 6, 0.55); border-radius: 6px; padding: 5px 8px;
+  }
+  .hud-merge-confirm-warn.safe {
+    color: #7dd3fc; background: rgba(12, 74, 110, 0.45);
+    border-color: rgba(2, 132, 199, 0.55);
+  }
+  .hud-merge-confirm-actions {
+    display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+  }
+  .hud-merge-confirm-exec-btn,
+  .hud-merge-confirm-cancel-btn {
+    padding: 4px 10px; font-size: 11px;
+  }
+`;
+  var VALID_BUMP_VALUES = ["auto", "patch", "minor", "major", "none"];
+  var BUMP_LABELS = {
+    auto: "Auto",
+    patch: "Patch",
+    minor: "Minor",
+    major: "Major",
+    none: "No Bump"
+  };
+  function normalizeBranchForMergeUi(value) {
+    return (value || "").trim().replace(/^refs\/heads\//, "").trim();
+  }
+  function normalizeMergeBumpSelection(value) {
+    const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+    return VALID_BUMP_VALUES.includes(normalized) ? normalized : "auto";
+  }
+  function formatMergeBumpLabel(bump) {
+    return BUMP_LABELS[normalizeMergeBumpSelection(bump)];
+  }
+  function isMergeButtonEnabled(config, status) {
+    if (status === "MIXING" || status === "PATCHING") {
+      return false;
+    }
+    const base = normalizeBranchForMergeUi(config.branch);
+    const target = normalizeBranchForMergeUi(config.targetBranch);
+    return Boolean(base && target && target !== base);
+  }
+  function isAdoptTargetButtonEnabled(config, status) {
+    if (status === "MIXING" || status === "PATCHING") {
+      return false;
+    }
+    const base = normalizeBranchForMergeUi(config.branch);
+    const target = normalizeBranchForMergeUi(config.targetBranch);
+    return Boolean(target && target !== base);
+  }
+  function buildMergeButtonTooltip(params) {
+    const { baseBranch, targetBranch, bump, isBusy } = params;
+    if (isBusy) {
+      return "Busy \u2014 wait for current operation to finish";
+    }
+    if (!targetBranch) {
+      return "Set a Target Branch different from Branch to Squash & Merge";
+    }
+    if (!baseBranch) {
+      return "Set a Base Branch different from Target Branch to Squash & Merge";
+    }
+    if (targetBranch === baseBranch) {
+      return `Target Branch "${targetBranch}" matches Branch "${baseBranch}" \u2014 set a different Target Branch to Squash & Merge`;
+    }
+    const bumpLabel = formatMergeBumpLabel(bump);
+    return `Squash & Merge "${targetBranch}" \u2192 "${baseBranch}" (${bumpLabel}) \u2014 opens confirmation (deletes Target Branch on GitHub by default)`;
+  }
+  function buildAdoptTargetTooltip(params) {
+    const { baseBranch, targetBranch, isBusy } = params;
+    if (isBusy) {
+      return "Busy \u2014 wait for current operation to finish";
+    }
+    if (!targetBranch) {
+      return "Set a Target Branch first to adopt it as active Branch";
+    }
+    if (targetBranch === baseBranch) {
+      return `Branch is already "${baseBranch}"`;
+    }
+    return `Adopt Target Branch "${targetBranch}" as active Branch${baseBranch ? ` (replaces "${baseBranch}")` : ""}`;
+  }
+  function buildMergeConfirmSummaryText(targetBranch, baseBranch, bump) {
+    return `\u{1F500} Squash & Merge "${targetBranch}" \u2192 "${baseBranch}" \xB7 Bump: ${formatMergeBumpLabel(bump)}`;
+  }
+  function buildMergeConfirmWarningText(targetBranch, deleteBranch) {
+    return deleteBranch ? `\u26A0\uFE0F Target Branch "${targetBranch}" will be deleted on GitHub after merge.` : `\u2139\uFE0F Target Branch "${targetBranch}" will be kept on GitHub after merge.`;
+  }
+  function buildMergeConfirmScopeKey(repo, baseBranch, targetBranch) {
+    return `${repo.trim().toLowerCase()}|${normalizeBranchForMergeUi(baseBranch)}|${normalizeBranchForMergeUi(targetBranch)}`;
+  }
+  function buildHudMergeConfirmBar() {
+    const mergeConfirmBar = createEl2("div", "hud-merge-confirm-bar");
+    mergeConfirmBar.setAttribute("role", "region");
+    mergeConfirmBar.setAttribute("aria-label", "Confirm Squash and Merge");
+    mergeConfirmBar.style.display = "none";
+    const mergeConfirmSummary = createEl2("div", "hud-merge-confirm-summary", "");
+    const optionLabel = createEl2("label", "hud-merge-confirm-option");
+    const mergeDeleteBranchCheck = createEl2("input");
+    mergeDeleteBranchCheck.type = "checkbox";
+    mergeDeleteBranchCheck.checked = true;
+    optionLabel.appendChild(mergeDeleteBranchCheck);
+    optionLabel.appendChild(createEl2("span", void 0, "Delete Target Branch after merge"));
+    const mergeConfirmWarning = createEl2("div", "hud-merge-confirm-warn", "");
+    const actionsRow = createEl2("div", "hud-merge-confirm-actions");
+    const mergeConfirmCancelBtn = createEl2("button", "hud-btn hud-btn-secondary hud-merge-confirm-cancel-btn", "Cancel");
+    mergeConfirmCancelBtn.type = "button";
+    mergeConfirmCancelBtn.title = "Cancel merge confirmation (Esc)";
+    const mergeConfirmExecBtn = createEl2(
+      "button",
+      "hud-btn hud-btn-primary hud-merge-confirm-exec-btn",
+      "\u{1F500} Confirm Merge"
+    );
+    mergeConfirmExecBtn.type = "button";
+    mergeConfirmExecBtn.title = "Execute Squash & Merge via Edge Worker";
+    actionsRow.appendChild(mergeConfirmCancelBtn);
+    actionsRow.appendChild(mergeConfirmExecBtn);
+    mergeConfirmBar.appendChild(mergeConfirmSummary);
+    mergeConfirmBar.appendChild(optionLabel);
+    mergeConfirmBar.appendChild(mergeConfirmWarning);
+    mergeConfirmBar.appendChild(actionsRow);
+    return {
+      mergeConfirmBar,
+      mergeConfirmSummary,
+      mergeDeleteBranchCheck,
+      mergeConfirmWarning,
+      mergeConfirmExecBtn,
+      mergeConfirmCancelBtn
+    };
+  }
+  var activeDocumentConfirmEscapeHandler = null;
+  function dismissMergeConfirmBarDom(dom) {
+    const bar = dom.mergeConfirmBar;
+    if (!bar) return;
+    bar.style.display = "none";
+    bar.classList?.remove("open");
+    bar.removeAttribute?.("data-confirm-scope");
+    dom.mergeBranchBtn?.classList?.remove("confirm-open");
+    dom.mergeBranchBtn?.setAttribute?.("aria-expanded", "false");
+  }
+  function createHudMergeConfirmController(deps) {
+    const { dom, onConfirm } = deps;
+    let pending = null;
+    const isOpen = () => Boolean(pending && dom.mergeConfirmBar && dom.mergeConfirmBar.style.display !== "none");
+    const syncWarningUi = () => {
+      if (!pending || !dom.mergeConfirmWarning || !dom.mergeDeleteBranchCheck) return;
+      const willDelete = dom.mergeDeleteBranchCheck.checked !== false;
+      dom.mergeConfirmWarning.textContent = buildMergeConfirmWarningText(pending.targetBranch, willDelete);
+      dom.mergeConfirmWarning.className = willDelete ? "hud-merge-confirm-warn" : "hud-merge-confirm-warn safe";
+    };
+    const dismiss = () => {
+      pending = null;
+      dismissMergeConfirmBarDom(dom);
+    };
+    const open = (params) => {
+      if (!dom.mergeConfirmBar) return;
+      pending = { ...params };
+      if (dom.mergeDeleteBranchCheck) {
+        dom.mergeDeleteBranchCheck.checked = true;
+      }
+      if (dom.mergeConfirmSummary) {
+        dom.mergeConfirmSummary.textContent = buildMergeConfirmSummaryText(
+          params.targetBranch,
+          params.baseBranch,
+          params.bump
+        );
+      }
+      syncWarningUi();
+      dom.mergeConfirmBar.setAttribute?.(
+        "data-confirm-scope",
+        buildMergeConfirmScopeKey(params.repo, params.baseBranch, params.targetBranch)
+      );
+      dom.mergeConfirmBar.classList?.add("open");
+      dom.mergeConfirmBar.style.display = "flex";
+      dom.mergeBranchBtn?.classList?.add("confirm-open");
+      dom.mergeBranchBtn?.setAttribute?.("aria-expanded", "true");
+    };
+    const updateBump = (bump) => {
+      if (!pending || !isOpen()) return;
+      pending.bump = bump;
+      if (dom.mergeConfirmSummary) {
+        dom.mergeConfirmSummary.textContent = buildMergeConfirmSummaryText(
+          pending.targetBranch,
+          pending.baseBranch,
+          bump
+        );
+      }
+    };
+    if (dom.mergeDeleteBranchCheck) {
+      const onCheckChange = () => syncWarningUi();
+      dom.mergeDeleteBranchCheck.onchange = onCheckChange;
+      dom.mergeDeleteBranchCheck.addEventListener?.("change", onCheckChange);
+    }
+    if (dom.mergeConfirmCancelBtn) {
+      dom.mergeConfirmCancelBtn.onclick = () => {
+        dismiss();
+      };
+    }
+    if (dom.mergeConfirmExecBtn) {
+      dom.mergeConfirmExecBtn.onclick = async () => {
+        if (!isOpen() || !pending) return;
+        const snapshot = {
+          ...pending,
+          deleteBranch: dom.mergeDeleteBranchCheck ? dom.mergeDeleteBranchCheck.checked !== false : true
+        };
+        dismiss();
+        await onConfirm(snapshot);
+      };
+    }
+    if (activeDocumentConfirmEscapeHandler && typeof document !== "undefined" && document.removeEventListener) {
+      document.removeEventListener("keydown", activeDocumentConfirmEscapeHandler);
+      activeDocumentConfirmEscapeHandler = null;
+    }
+    const handleEscape = (event) => {
+      if (event.key !== "Escape") return;
+      if (!isOpen()) return;
+      event.stopPropagation?.();
+      dismiss();
+    };
+    dom.shadowRoot?.addEventListener?.("keydown", handleEscape);
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      activeDocumentConfirmEscapeHandler = handleEscape;
+      document.addEventListener("keydown", handleEscape);
+    }
+    return {
+      isOpen,
+      open,
+      dismiss,
+      updateBump
     };
   }
 
@@ -1627,7 +2424,7 @@
   }
 `;
   var DEFAULT_HYDRATION_DELAYS_MS = [800, 2500];
-  function createEl2(tag, className, textContent) {
+  function createEl3(tag, className, textContent) {
     const el = document.createElement(tag);
     if (className) el.className = className;
     if (textContent !== void 0) el.textContent = textContent;
@@ -1659,39 +2456,39 @@
     const { dom, config, onSwitchRepo } = deps;
     const runEvaluation = deps.evaluateMismatch ?? (() => evaluateRepoMismatch(config));
     const hydrationDelays = deps.hydrationDelaysMs ?? DEFAULT_HYDRATION_DELAYS_MS;
-    const popup = createEl2("div", "hud-mismatch-popup");
+    const popup = createEl3("div", "hud-mismatch-popup");
     popup.setAttribute("role", "status");
     popup.setAttribute("aria-live", "polite");
-    const header = createEl2("div", "hud-mismatch-header");
-    const title = createEl2("div", "hud-mismatch-title", "\u{1F6A8} WRONG REPOSITORY SELECTED!");
-    const closeBtn = createEl2("button", "hud-mismatch-close", "\xD7");
+    const header = createEl3("div", "hud-mismatch-header");
+    const title = createEl3("div", "hud-mismatch-title", "\u{1F6A8} WRONG REPOSITORY SELECTED!");
+    const closeBtn = createEl3("button", "hud-mismatch-close", "\xD7");
     closeBtn.type = "button";
     closeBtn.title = "Dismiss popup warning (keeps inline HUD indicator)";
     closeBtn.setAttribute("aria-label", "Dismiss repository mismatch popup");
     header.appendChild(title);
     header.appendChild(closeBtn);
-    const grid = createEl2("div", "hud-mismatch-grid");
-    const chatRow = createEl2("div", "hud-mismatch-row");
-    chatRow.appendChild(createEl2("span", "hud-mismatch-row-label", "This Chat / App"));
-    const chatRepoChip = createEl2("span", "hud-mismatch-repo-chip detected", "");
+    const grid = createEl3("div", "hud-mismatch-grid");
+    const chatRow = createEl3("div", "hud-mismatch-row");
+    chatRow.appendChild(createEl3("span", "hud-mismatch-row-label", "This Chat / App"));
+    const chatRepoChip = createEl3("span", "hud-mismatch-repo-chip detected", "");
     chatRow.appendChild(chatRepoChip);
-    const hudRow = createEl2("div", "hud-mismatch-row");
-    hudRow.appendChild(createEl2("span", "hud-mismatch-row-label", "HUD Selected"));
-    const hudRepoChip = createEl2("span", "hud-mismatch-repo-chip selected", "");
+    const hudRow = createEl3("div", "hud-mismatch-row");
+    hudRow.appendChild(createEl3("span", "hud-mismatch-row-label", "HUD Selected"));
+    const hudRepoChip = createEl3("span", "hud-mismatch-repo-chip selected", "");
     hudRow.appendChild(hudRepoChip);
     grid.appendChild(chatRow);
     grid.appendChild(hudRow);
-    const meta = createEl2("div", "hud-mismatch-meta");
-    const sourceHint = createEl2("div", "hud-mismatch-source", "");
-    const nonBlockingNote = createEl2("div", "hud-mismatch-note", "Warning only \u2014 actions are NOT blocked.");
+    const meta = createEl3("div", "hud-mismatch-meta");
+    const sourceHint = createEl3("div", "hud-mismatch-source", "");
+    const nonBlockingNote = createEl3("div", "hud-mismatch-note", "Warning only \u2014 actions are NOT blocked.");
     meta.appendChild(sourceHint);
     meta.appendChild(nonBlockingNote);
-    const actions = createEl2("div", "hud-mismatch-actions");
-    const switchBtn = createEl2("button", "hud-mismatch-switch-btn", "\u{1F504} Switch HUD");
+    const actions = createEl3("div", "hud-mismatch-actions");
+    const switchBtn = createEl3("button", "hud-mismatch-switch-btn", "\u{1F504} Switch HUD");
     switchBtn.type = "button";
-    const bindBtn = createEl2("button", "hud-mismatch-bind-btn", "\u{1F4CC} Always use here");
+    const bindBtn = createEl3("button", "hud-mismatch-bind-btn", "\u{1F4CC} Always use here");
     bindBtn.type = "button";
-    const dismissBtn = createEl2("button", "hud-mismatch-dismiss-btn", "\u2713 Keep Current (Dismiss)");
+    const dismissBtn = createEl3("button", "hud-mismatch-dismiss-btn", "\u2713 Keep Current (Dismiss)");
     dismissBtn.type = "button";
     actions.appendChild(switchBtn);
     actions.appendChild(bindBtn);
@@ -1701,9 +2498,9 @@
     popup.appendChild(meta);
     popup.appendChild(actions);
     dom.shadowRoot.appendChild(popup);
-    const banner = createEl2("div", "hud-mismatch-banner");
-    const bannerText = createEl2("span", "hud-mismatch-banner-text", "");
-    const bannerSwitchBtn = createEl2("button", "hud-mismatch-banner-btn", "\u{1F504} Switch");
+    const banner = createEl3("div", "hud-mismatch-banner");
+    const bannerText = createEl3("span", "hud-mismatch-banner-text", "");
+    const bannerSwitchBtn = createEl3("button", "hud-mismatch-banner-btn", "\u{1F504} Switch");
     bannerSwitchBtn.type = "button";
     banner.appendChild(bannerText);
     banner.appendChild(bannerSwitchBtn);
@@ -2001,32 +2798,6 @@
   .hud-inline-check.warning {
     color: #fbbf24;
   }
-  .hud-branch-grid {
-    display: grid; grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr); gap: 10px 12px; align-items: start;
-  }
-  .hud-target-branch-combo {
-    display: flex; align-items: stretch; gap: 6px; width: 100%; min-width: 0;
-  }
-  .hud-target-branch-combo .hud-input { flex: 1; min-width: 0; }
-  .hud-target-clear-btn {
-    flex: 0 0 auto; width: 24px; padding: 0; font-size: 13px; line-height: 1;
-    border-radius: 6px; color: #94a3b8; background: #1e293b; border: 1px solid #334155;
-    cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
-  }
-  .hud-target-clear-btn:hover:not(:disabled) { background: #334155; color: #ffffff; }
-  .hud-target-clear-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-  .hud-merge-btn {
-    flex: 0 0 auto; padding: 6px 8px; font-size: 11px; white-space: nowrap;
-  }
-  .hud-merge-bump-select {
-    flex: 0 0 auto; max-width: 76px; padding: 5px 4px; font-size: 11px; font-weight: 600;
-    border-radius: 8px; background: #1e293b; color: #cbd5e1; border: 1px solid #334155;
-    cursor: pointer; outline: none; transition: border-color 0.2s, opacity 0.2s;
-  }
-  .hud-merge-bump-select:focus {
-    border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
-  }
-  .hud-merge-bump-select:disabled { opacity: 0.45; cursor: not-allowed; }
   .hud-repo-owner-grid {
     display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); gap: 10px; align-items: start;
   }
@@ -2187,6 +2958,7 @@
   .hud-deploy-pill.warn { background: #422006; border-color: #d97706; color: #fcd34d; }
   .hud-deploy-pill.error { background: #7f1d1d; border-color: #dc2626; color: #fca5a5; }
   .hud-deploy-msg { font-size: 10.5px; line-height: 1.35; color: #cbd5e1; word-break: break-word; }
+${HUD_BRANCH_AND_MERGE_STYLES}
 ${HUD_CI_CHECKS_STYLES}
 ${HUD_REPO_MISMATCH_STYLES}
 `;
@@ -2344,19 +3116,29 @@ ${HUD_REPO_MISMATCH_STYLES}
     const targetBranchInput = createHudElement("input", "hud-input");
     targetBranchInput.placeholder = "Same as mix branch (or e.g. preview, feature/...)";
     targetBranchInput.value = config.targetBranch || "";
+    const initialBase = normalizeBranchForMergeUi(config.branch);
+    const initialTarget = normalizeBranchForMergeUi(config.targetBranch);
+    const initialBusy = state.status === "MIXING" || state.status === "PATCHING";
     const targetBranchClearBtn = createHudElement("button", "hud-target-clear-btn", "\xD7");
     targetBranchClearBtn.type = "button";
     targetBranchClearBtn.title = "Clear Target Branch (reset to base branch)";
     targetBranchClearBtn.setAttribute("aria-label", "Clear Target Branch");
-    targetBranchClearBtn.style.display = (config.targetBranch || "").trim() ? "inline-flex" : "none";
-    const mergeBranchBtn = createHudElement("button", "hud-btn hud-btn-secondary hud-merge-btn", "\u{1F500} Merge");
-    mergeBranchBtn.type = "button";
-    mergeBranchBtn.setAttribute("aria-label", "Squash and merge target branch into base branch");
-    const initialBase = (config.branch || "").trim().replace(/^refs\/heads\//, "").trim();
-    const initialTarget = (config.targetBranch || "").trim().replace(/^refs\/heads\//, "").trim();
-    const initialCanMerge = Boolean(initialBase && initialTarget && initialTarget !== initialBase) && state.status !== "MIXING" && state.status !== "PATCHING";
-    mergeBranchBtn.disabled = !initialCanMerge;
-    mergeBranchBtn.title = initialCanMerge ? `Squash & Merge "${initialTarget}" into "${initialBase}"` : "Set a Target Branch different from Branch to Squash & Merge";
+    targetBranchClearBtn.style.display = initialTarget ? "inline-flex" : "none";
+    targetBranchClearBtn.disabled = initialBusy;
+    const initialCanAdopt = isAdoptTargetButtonEnabled(
+      { branch: initialBase, targetBranch: initialTarget },
+      state.status
+    );
+    const targetBranchAdoptBtn = createHudElement("button", "hud-target-adopt-btn", "\u2190");
+    targetBranchAdoptBtn.type = "button";
+    targetBranchAdoptBtn.setAttribute("aria-label", "Adopt Target Branch as active Branch");
+    targetBranchAdoptBtn.disabled = !initialCanAdopt;
+    targetBranchAdoptBtn.title = buildAdoptTargetTooltip({
+      baseBranch: initialBase,
+      targetBranch: initialTarget,
+      isBusy: initialBusy
+    });
+    const initialCanMerge = isMergeButtonEnabled({ branch: initialBase, targetBranch: initialTarget }, state.status);
     const mergeBumpSelect = createHudElement("select", "hud-merge-bump-select");
     mergeBumpSelect.setAttribute("aria-label", "Release version bump for Squash and Merge");
     mergeBumpSelect.title = "Release bump tag: Auto (CI default), Minor, Major, Patch, or No Bump";
@@ -2374,15 +3156,29 @@ ${HUD_REPO_MISMATCH_STYLES}
     }
     mergeBumpSelect.value = "auto";
     mergeBumpSelect.disabled = !initialCanMerge;
+    const mergeBranchBtn = createHudElement("button", "hud-btn hud-merge-btn", "\u{1F500}");
+    mergeBranchBtn.type = "button";
+    mergeBranchBtn.setAttribute("aria-label", "Squash and merge target branch into base branch");
+    mergeBranchBtn.setAttribute("aria-expanded", "false");
+    mergeBranchBtn.disabled = !initialCanMerge;
+    mergeBranchBtn.title = buildMergeButtonTooltip({
+      baseBranch: initialBase,
+      targetBranch: initialTarget,
+      bump: "auto",
+      isBusy: initialBusy
+    });
     targetBranchCombo.appendChild(targetBranchInput);
     targetBranchCombo.appendChild(targetBranchClearBtn);
-    targetBranchCombo.appendChild(mergeBranchBtn);
+    targetBranchCombo.appendChild(targetBranchAdoptBtn);
     targetBranchCombo.appendChild(mergeBumpSelect);
+    targetBranchCombo.appendChild(mergeBranchBtn);
     targetBranchRow.appendChild(targetBranchLabel);
     targetBranchRow.appendChild(targetBranchCombo);
     branchGrid.appendChild(branchRow);
     branchGrid.appendChild(targetBranchRow);
     body.appendChild(branchGrid);
+    const mergeConfirm = buildHudMergeConfirmBar();
+    body.appendChild(mergeConfirm.mergeConfirmBar);
     const scopeGrid = createHudElement("div", "hud-scope-grid");
     const pathsRow = createHudElement("div", "hud-form-row");
     const pathsHeader = createHudElement("div", "hud-label-row");
@@ -2478,8 +3274,10 @@ ${HUD_REPO_MISMATCH_STYLES}
       branchInput,
       targetBranchInput,
       targetBranchClearBtn,
+      targetBranchAdoptBtn,
       mergeBranchBtn,
       mergeBumpSelect,
+      ...mergeConfirm,
       includePathsInput,
       onlyIncludePathsCheck,
       onlyIncludePathsLabel,
@@ -2687,133 +3485,6 @@ ${HUD_REPO_MISMATCH_STYLES}
       ...form,
       ...controls
     };
-  }
-
-  // src/services/updateChecker.ts
-  var SCRIPT_RAW_BASE_URL = "https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge";
-  var SCRIPT_SOURCE_URL = `${SCRIPT_RAW_BASE_URL}/main/gemini-bridge.user.js`;
-  var LAST_EXECUTED_VERSION_KEY = "last_executed_version";
-  var LAST_KNOWN_LATEST_VERSION_KEY = "script_update_latest_version";
-  var LAST_KNOWN_LATEST_SHA_KEY = "script_update_latest_sha";
-  var LAST_CHECK_KEY = "script_update_last_check";
-  var CHECK_INTERVAL_MS = 6 * 60 * 60 * 1e3;
-  var CHECK_TIMEOUT_MS = 15e3;
-  var FULL_SHA_RX = /^[0-9a-f]{40}$/i;
-  function getLastExecutedVersion() {
-    return getStoredValue(LAST_EXECUTED_VERSION_KEY, "");
-  }
-  function setLastExecutedVersion(version) {
-    setStoredValue(LAST_EXECUTED_VERSION_KEY, (version || "").trim());
-  }
-  function getCachedLatestVersion() {
-    return getStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, "").trim();
-  }
-  function setCachedLatestVersion(version) {
-    setStoredValue(LAST_KNOWN_LATEST_VERSION_KEY, (version || "").trim());
-  }
-  function getCachedLatestCommitSha() {
-    const sha = getStoredValue(LAST_KNOWN_LATEST_SHA_KEY, "").trim();
-    return FULL_SHA_RX.test(sha) ? sha : "";
-  }
-  function setCachedLatestCommitSha(commitSha) {
-    const trimmed = (commitSha || "").trim();
-    setStoredValue(LAST_KNOWN_LATEST_SHA_KEY, FULL_SHA_RX.test(trimmed) ? trimmed : "");
-  }
-  function parseUserscriptVersion(source) {
-    const block = (source || "").match(/\/\/\s*==UserScript==\r?\n([\s\S]*?)\/\/\s*==\/UserScript==/);
-    if (!block) return "";
-    const version = block[1].match(/^\/\/\s*@version\s+(\S+)\s*$/m);
-    return version ? version[1].trim() : "";
-  }
-  function compareVersions(a, b) {
-    const toParts = (value) => (value || "").trim().split(/[.+-]/).map((part) => {
-      const parsed = parseInt(part, 10);
-      return Number.isFinite(parsed) ? parsed : 0;
-    });
-    const left = toParts(a);
-    const right = toParts(b);
-    const length = Math.max(left.length, right.length);
-    for (let i = 0; i < length; i += 1) {
-      const diff = (left[i] || 0) - (right[i] || 0);
-      if (diff !== 0) return diff;
-    }
-    return 0;
-  }
-  function buildUpdateUrl(version, commitSha) {
-    const ref = (commitSha || "").trim();
-    const base = FULL_SHA_RX.test(ref) ? `${SCRIPT_RAW_BASE_URL}/${ref}/gemini-bridge.user.js` : SCRIPT_SOURCE_URL;
-    const suffix = version ? `?v=${encodeURIComponent(version)}` : "";
-    return `${base}${suffix}`;
-  }
-  function isUpdateCheckDue(nowMs = Date.now()) {
-    const last = parseInt(getStoredValue(LAST_CHECK_KEY, "0"), 10);
-    if (!Number.isFinite(last) || last <= 0) return true;
-    return nowMs - last >= CHECK_INTERVAL_MS;
-  }
-  function readText(url) {
-    if (typeof GM_xmlhttpRequest === "function") {
-      return new Promise((resolve, reject) => {
-        GM_xmlhttpRequest({
-          method: "GET",
-          url,
-          timeout: CHECK_TIMEOUT_MS,
-          headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
-          onload: (res) => {
-            if (res.status >= 200 && res.status < 300) {
-              resolve(res.responseText);
-            } else {
-              reject(new Error(`HTTP ${res.status} while fetching the published userscript`));
-            }
-          },
-          onerror: () => reject(new Error("Network error while checking the published userscript")),
-          ontimeout: () => reject(new Error("Update check timed out"))
-        });
-      });
-    }
-    if (typeof GM !== "undefined" && typeof GM.xmlHttpRequest === "function") {
-      return GM.xmlHttpRequest({
-        method: "GET",
-        url,
-        timeout: CHECK_TIMEOUT_MS,
-        headers: { "Cache-Control": "no-cache", Pragma: "no-cache" }
-      }).then((res) => {
-        if (res.status >= 200 && res.status < 300) return res.responseText;
-        throw new Error(`HTTP ${res.status} while fetching the published userscript`);
-      });
-    }
-    if (typeof fetch === "function") {
-      return fetch(url, { cache: "no-store" }).then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status} while fetching the published userscript`);
-        return res.text();
-      });
-    }
-    return Promise.reject(new Error("No supported HTTP client found for the update check"));
-  }
-  async function fetchLatestScriptVersion() {
-    const source = await readText(`${SCRIPT_SOURCE_URL}?t=${Date.now()}`);
-    const version = parseUserscriptVersion(source);
-    if (!version) throw new Error("Published userscript has no valid @version metadata block");
-    return version;
-  }
-  function isLegacyV2Running(running, latest) {
-    return /^2\./.test(running.trim()) && /^[01]\./.test(latest.trim());
-  }
-  function evaluateUpdateState(currentVersion, latestVersion) {
-    const running = (currentVersion || "").trim();
-    const latest = (latestVersion || "").trim();
-    const hasUpdate = Boolean(running) && (isLegacyV2Running(running, latest) || compareVersions(latest, running) > 0);
-    return {
-      currentVersion: running,
-      latestVersion: latest,
-      hasUpdate
-    };
-  }
-  async function checkForScriptUpdate(options = {}) {
-    if (!options.force && !options.startup && !isUpdateCheckDue()) return null;
-    const latestVersion = await fetchLatestScriptVersion();
-    setStoredValue(LAST_CHECK_KEY, String(Date.now()));
-    setCachedLatestVersion(latestVersion);
-    return evaluateUpdateState(getRunningScriptVersion(), latestVersion);
   }
 
   // src/ui/updateBanner.ts
@@ -3309,299 +3980,6 @@ ${HUD_REPO_MISMATCH_STYLES}
     return gmRequestJson(url, "POST", cfg.workerSecret, req, {
       resolveV2Errors: false
     });
-  }
-
-  // src/services/deployMonitor.ts
-  var SELF_BRIDGE_REPO_SLUG = "alexanderpeschkaGit/githubgeminibridge";
-  var DEPLOY_POLL_INTERVAL_MS = 8e3;
-  var DEPLOY_INITIAL_DELAY_MS = 2500;
-  var DEPLOY_MAX_POLLS = 45;
-  var POST_CI_NO_BUMP_GRACE_POLLS = 2;
-  var DEPLOY_CI_HANG_WARN_MS = 5 * 60 * 1e3;
-  var DEPLOY_TRACKING_STATE_KEY = "self_deploy_tracking_state";
-  var DEPLOY_TRACKING_TTL_MS = 10 * 60 * 1e3;
-  var fallbackTrackingStateRaw = "";
-  function saveDeployTrackingSession(session) {
-    const serialized = JSON.stringify(session);
-    fallbackTrackingStateRaw = serialized;
-    try {
-      setStoredValue(DEPLOY_TRACKING_STATE_KEY, serialized);
-    } catch {
-    }
-  }
-  function clearDeployTrackingSession() {
-    fallbackTrackingStateRaw = "";
-    try {
-      setStoredValue(DEPLOY_TRACKING_STATE_KEY, "");
-    } catch {
-    }
-  }
-  function loadDeployTrackingSession(nowMs = Date.now()) {
-    try {
-      const hasPersistentStorage = typeof GM_getValue === "function" || typeof localStorage !== "undefined";
-      const raw = (getStoredValue(DEPLOY_TRACKING_STATE_KEY, "") || (!hasPersistentStorage ? fallbackTrackingStateRaw : "")).trim();
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return null;
-      const startedAt = typeof parsed.startedAt === "number" && Number.isFinite(parsed.startedAt) ? parsed.startedAt : 0;
-      if (startedAt <= 0 || nowMs - startedAt > DEPLOY_TRACKING_TTL_MS) {
-        clearDeployTrackingSession();
-        return null;
-      }
-      const validBump = parsed.expectedBump === "auto" || parsed.expectedBump === "patch" || parsed.expectedBump === "minor" || parsed.expectedBump === "major" || parsed.expectedBump === "none" ? parsed.expectedBump : void 0;
-      return {
-        mergeCommitOid: typeof parsed.mergeCommitOid === "string" ? parsed.mergeCommitOid.trim() : "",
-        baselineWorkerVersion: typeof parsed.baselineWorkerVersion === "string" ? parsed.baselineWorkerVersion.trim() : "",
-        baselineScriptVersion: typeof parsed.baselineScriptVersion === "string" ? parsed.baselineScriptVersion.trim() : "",
-        ...validBump ? { expectedBump: validBump } : {},
-        startedAt
-      };
-    } catch {
-      return null;
-    }
-  }
-  function isSelfBridgeRepo(repo, owner) {
-    const full = formatFullRepoName(repo || "", owner || "").trim().toLowerCase();
-    return full === SELF_BRIDGE_REPO_SLUG.toLowerCase();
-  }
-  function isSafeGithubRunUrl(rawUrl) {
-    if (!rawUrl || typeof rawUrl !== "string") return false;
-    try {
-      const parsed = new URL(rawUrl.trim());
-      return parsed.protocol === "https:" && parsed.hostname === "github.com";
-    } catch {
-      return false;
-    }
-  }
-  function isCiFailure(conclusion) {
-    return conclusion === "failure" || conclusion === "timed_out" || conclusion === "cancelled";
-  }
-  function isVersionHigher(candidate, baseline) {
-    const a = (candidate || "").trim();
-    const b = (baseline || "").trim();
-    if (!a || !b) return false;
-    return compareVersions(a, b) > 0;
-  }
-  function evaluateDeployProgress(input) {
-    const {
-      ciRun,
-      actionsAccess,
-      actionsError,
-      liveWorkerVersion,
-      publishedScriptVersion,
-      runningScriptVersion,
-      baselineWorkerVersion,
-      baselineScriptVersion,
-      mergeCommitOid,
-      watching,
-      expectedBump,
-      postCiStablePolls,
-      nowMs
-    } = input;
-    const liveVer = (liveWorkerVersion || "").trim();
-    const pubVer = (publishedScriptVersion || "").trim();
-    const runVer = (runningScriptVersion || "").trim();
-    const baseWorkerVer = (baselineWorkerVersion || "").trim();
-    const baseScriptVer = (baselineScriptVersion || runVer).trim();
-    const workerAdvanced = isVersionHigher(liveVer, baseWorkerVer);
-    const scriptAdvanced = isVersionHigher(pubVer, baseScriptVer);
-    const hasNewPublishedScript = isVersionHigher(pubVer, runVer);
-    const scriptCaughtUpToWorker = Boolean(pubVer && liveVer && compareVersions(pubVer, liveVer) >= 0);
-    const workerAheadOfPublished = Boolean(liveVer && pubVer && compareVersions(liveVer, pubVer) > 0);
-    const scriptAheadOfWorker = Boolean(liveVer && pubVer && compareVersions(pubVer, liveVer) > 0);
-    const runMatchesMerge = Boolean(
-      mergeCommitOid && ciRun?.headSha && ciRun.headSha.toLowerCase().startsWith(mergeCommitOid.slice(0, 7).toLowerCase())
-    );
-    const ciCompleted = ciRun?.status === "completed";
-    const ciSucceeded = ciCompleted && ciRun?.conclusion === "success";
-    const ciFailed = ciCompleted && isCiFailure(ciRun?.conclusion);
-    const ciRunning = Boolean(ciRun && !ciCompleted);
-    const effectiveNowMs = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
-    const ciCreatedMs = ciRun?.createdAt ? Date.parse(ciRun.createdAt) : NaN;
-    const ciElapsedMs = ciRunning && Number.isFinite(ciCreatedMs) && effectiveNowMs > ciCreatedMs ? effectiveNowMs - ciCreatedMs : 0;
-    const ciStuck = Boolean(ciRunning && ciElapsedMs >= DEPLOY_CI_HANG_WARN_MS);
-    const ciElapsedMin = Math.floor(ciElapsedMs / 6e4);
-    let ciBadgeText = "CI: idle";
-    let ciBadgeTone = "idle";
-    if (actionsAccess === "unavailable") {
-      ciBadgeText = "CI: n/a";
-      ciBadgeTone = "warn";
-    } else if (ciFailed) {
-      ciBadgeText = `CI: ${ciRun?.conclusion || "failed"}`;
-      ciBadgeTone = "error";
-    } else if (ciRunning) {
-      if (ciStuck) {
-        ciBadgeText = `CI: ${ciElapsedMin}m \u23F3`;
-        ciBadgeTone = "warn";
-      } else {
-        ciBadgeText = ciRun?.status === "queued" ? "CI: queued" : "CI: running";
-        ciBadgeTone = "info";
-      }
-    } else if (ciSucceeded) {
-      ciBadgeText = "CI: passed";
-      ciBadgeTone = "success";
-    } else if (watching) {
-      ciBadgeText = "CI: waiting";
-      ciBadgeTone = "info";
-    }
-    let workerBadgeText = liveVer ? `Worker: v${liveVer}` : "Worker: ?";
-    let workerBadgeTone = liveVer ? "idle" : "warn";
-    if (workerAdvanced && !scriptAheadOfWorker) {
-      workerBadgeText = `Worker: v${liveVer} \u2713`;
-      workerBadgeTone = "success";
-    } else if (scriptAheadOfWorker) {
-      workerBadgeText = watching || ciRunning ? `Worker: v${liveVer} \u23F3` : `Worker: v${liveVer} (behind)`;
-      workerBadgeTone = watching || ciRunning ? "info" : "warn";
-    } else if ((watching || ciRunning) && liveVer) {
-      workerBadgeTone = "info";
-    } else if (!watching && !ciRunning && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
-      workerBadgeText = `Worker: v${liveVer} \u2713`;
-      workerBadgeTone = "success";
-    } else if (!watching && workerAheadOfPublished) {
-      workerBadgeText = `Worker: v${liveVer} \u2713`;
-      workerBadgeTone = "success";
-    }
-    let hudBadgeText = pubVer ? `HUD: v${pubVer}` : "HUD: ?";
-    let hudBadgeTone = pubVer ? "idle" : "warn";
-    if (hasNewPublishedScript) {
-      hudBadgeText = `HUD: \u2B06 v${pubVer}`;
-      hudBadgeTone = "warn";
-    } else if (workerAheadOfPublished) {
-      hudBadgeText = watching ? `HUD: v${pubVer} \u23F3` : `HUD: v${pubVer} (behind)`;
-      hudBadgeTone = watching ? "info" : "warn";
-    } else if (pubVer && runVer && compareVersions(pubVer, runVer) === 0) {
-      hudBadgeText = `HUD: v${pubVer} \u2713`;
-      hudBadgeTone = "success";
-    }
-    if (ciFailed && (!watching || runMatchesMerge || !mergeCommitOid)) {
-      const stepSuffix = ciRun?.failedStepName ? ` at "${ciRun.failedStepName}"` : "";
-      return {
-        phase: "failed",
-        ciBadgeText,
-        ciBadgeTone,
-        workerBadgeText,
-        workerBadgeTone,
-        hudBadgeText,
-        hudBadgeTone,
-        summaryMessage: `\u274C Release workflow failed${stepSuffix}. Open Actions log to inspect.`,
-        shouldStopPolling: true,
-        hasNewPublishedScript
-      };
-    }
-    if (watching) {
-      if (!ciRunning && workerAdvanced && scriptAdvanced && scriptCaughtUpToWorker) {
-        return {
-          phase: "ready",
-          ciBadgeText,
-          ciBadgeTone,
-          workerBadgeText,
-          workerBadgeTone,
-          hudBadgeText,
-          hudBadgeTone,
-          summaryMessage: hasNewPublishedScript ? `\u2705 Worker v${liveVer} is live & HUD v${pubVer} is ready to install!` : `\u2705 Self-deploy complete \u2014 Worker & HUD v${liveVer} are live and in sync!`,
-          shouldStopPolling: true,
-          hasNewPublishedScript
-        };
-      }
-      if (workerAdvanced && (!scriptAdvanced || !scriptCaughtUpToWorker)) {
-        return {
-          phase: "watching",
-          ciBadgeText,
-          ciBadgeTone,
-          workerBadgeText,
-          workerBadgeTone,
-          hudBadgeText,
-          hudBadgeTone,
-          summaryMessage: `\u2705 Worker v${liveVer} live \xB7 \u23F3 waiting for raw.githubusercontent.com userscript CDN\u2026`,
-          shouldStopPolling: false,
-          hasNewPublishedScript
-        };
-      }
-      if (ciSucceeded && runMatchesMerge && liveVer && (!pubVer || compareVersions(pubVer, liveVer) <= 0)) {
-        const canConcludeNoBump = expectedBump === "none" || (!expectedBump || expectedBump === "auto") && (postCiStablePolls ?? 0) >= POST_CI_NO_BUMP_GRACE_POLLS;
-        if (canConcludeNoBump) {
-          return {
-            phase: "ready",
-            ciBadgeText,
-            ciBadgeTone,
-            workerBadgeText: `Worker: v${liveVer} \u2713`,
-            workerBadgeTone: "success",
-            hudBadgeText,
-            hudBadgeTone,
-            summaryMessage: `\u2705 CI deploy finished \u2014 Worker v${liveVer} live (no version bump).`,
-            shouldStopPolling: true,
-            hasNewPublishedScript
-          };
-        }
-        return {
-          phase: "watching",
-          ciBadgeText,
-          ciBadgeTone,
-          workerBadgeText,
-          workerBadgeTone,
-          hudBadgeText,
-          hudBadgeTone,
-          summaryMessage: `\u2699\uFE0F CI finished \u2014 waiting for Worker v${liveVer} & userscript CDN propagation\u2026`,
-          shouldStopPolling: false,
-          hasNewPublishedScript
-        };
-      }
-      const detail = ciStuck ? `\u26A0\uFE0F GitHub Actions has been running for ${ciElapsedMin}m (Worker deploy may be stuck) \u2014 open Logs \u2197.` : ciRunning && scriptAheadOfWorker ? `\u2699\uFE0F HUD v${pubVer} published \u2014 waiting for Worker v${liveVer} \u2192 v${pubVer} deploy\u2026` : ciRunning ? "\u2699\uFE0F GitHub Actions building bundle & deploying Edge Worker\u2026" : ciSucceeded && scriptAheadOfWorker ? `\u23F3 Userscript v${pubVer} published \u2014 waiting for Worker v${liveVer} \u2192 v${pubVer}\u2026` : actionsAccess === "unavailable" && actionsError ? `\u23F3 Watching Worker /health & userscript (CI API unavailable)\u2026` : "\u23F3 Waiting for GitHub Actions release-and-deploy\u2026";
-      return {
-        phase: "watching",
-        ciBadgeText,
-        ciBadgeTone,
-        workerBadgeText,
-        workerBadgeTone,
-        hudBadgeText,
-        hudBadgeTone,
-        summaryMessage: detail,
-        shouldStopPolling: false,
-        hasNewPublishedScript
-      };
-    }
-    if (ciRunning) {
-      const runningSummary = ciStuck ? `\u26A0\uFE0F GitHub Actions has been running for ${ciElapsedMin}m (Worker deploy may be stuck) \u2014 open Logs \u2197.` : scriptAheadOfWorker ? `\u2699\uFE0F HUD v${pubVer} published \u2014 waiting for Worker v${liveVer} \u2192 v${pubVer} deploy\u2026` : workerAheadOfPublished ? `\u2699\uFE0F Worker v${liveVer} is live while CI finishes building/publishing HUD (currently v${pubVer})\u2026` : "\u2699\uFE0F GitHub Actions release-and-deploy is currently running\u2026";
-      return {
-        phase: "watching",
-        ciBadgeText,
-        ciBadgeTone,
-        workerBadgeText,
-        workerBadgeTone,
-        hudBadgeText,
-        hudBadgeTone,
-        summaryMessage: runningSummary,
-        shouldStopPolling: false,
-        hasNewPublishedScript
-      };
-    }
-    let idleSummary = "Self-dev monitor active (auto-tracks after Merge into main).";
-    if (hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0) {
-      idleSummary = `\u2705 Worker v${liveVer} is live \u2014 HUD v${pubVer} ready to install.`;
-    } else if (hasNewPublishedScript && pubVer) {
-      idleSummary = `\u2B06 HUD v${pubVer} is ready to install${liveVer ? ` (Worker: v${liveVer})` : ""}.`;
-    } else if (workerAheadOfPublished) {
-      idleSummary = `\u23F3 Worker v${liveVer} is live, but published HUD is still v${pubVer} (CDN cache lag or release bundle missing \u2014 click \u21BB).`;
-    } else if (scriptAheadOfWorker) {
-      idleSummary = `\u26A0\uFE0F Userscript v${pubVer} is ahead of live Worker v${liveVer} (deploy still running or skipped).`;
-    } else if (liveVer && runVer && compareVersions(liveVer, runVer) === 0 && (!pubVer || compareVersions(pubVer, liveVer) === 0)) {
-      const shortSha = ciRun?.headSha ? ciRun.headSha.trim().slice(0, 7) : "";
-      idleSummary = shortSha ? `\u2705 Self-deploy in sync (Worker & HUD v${liveVer} \xB7 CI @${shortSha}).` : `\u2705 Self-deploy in sync (Worker & HUD v${liveVer}).`;
-    } else if (actionsAccess === "unavailable" && actionsError) {
-      idleSummary = actionsError;
-    }
-    return {
-      phase: hasNewPublishedScript && liveVer && pubVer && compareVersions(liveVer, pubVer) === 0 ? "ready" : "idle",
-      ciBadgeText,
-      ciBadgeTone,
-      workerBadgeText,
-      workerBadgeTone,
-      hudBadgeText,
-      hudBadgeTone,
-      summaryMessage: idleSummary,
-      shouldStopPolling: true,
-      hasNewPublishedScript
-    };
   }
 
   // src/ui/hudDeployMonitor.ts
@@ -4492,9 +4870,9 @@ jobs:
             IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
           fi
           if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
+            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --end-of-line auto --write . '!.github/workflows/**'
           else
-            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --write . '!.github/workflows/**'
+            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --end-of-line auto --write . '!.github/workflows/**'
           fi
           git checkout -- .github/workflows/ 2>/dev/null || true
 
@@ -4547,9 +4925,9 @@ jobs:
             IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
           fi
           if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --check . '!.github/workflows/**'
+            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --end-of-line auto --check . '!.github/workflows/**'
           else
-            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --check . '!.github/workflows/**'
+            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --end-of-line auto --check . '!.github/workflows/**'
           fi
 
       - name: Commit & Push Prettier Changes
@@ -4602,38 +4980,20 @@ jobs:
         isPolling: () => false
       };
     }
-    const {
-      card,
-      titleEl,
-      ciPill,
-      toggleBtn,
-      runBtn,
-      checkBtn,
-      openRunBtn,
-      templateBtn,
-      runCheckInput,
-      runTestInput,
-      autoTriggerInput,
-      prettierSelect,
-      msgEl,
-      repairBtn,
-      bodyEl
-    } = buildHudCiChecksDom(slot, config);
+    const domRefs = buildHudCiChecksDom(slot, config);
+    const { card, titleEl, ciPill, toggleBtn, runBtn, checkBtn, openRunBtn, templateBtn, msgEl, repairBtn, bodyEl } = domRefs;
     let isExpanded = config.ciChecksExpanded === true;
     const applyExpandedUi = (expanded) => {
       isExpanded = expanded;
-      bodyEl.className = expanded ? "hud-ci-checks-body" : "hud-ci-checks-body collapsed";
-      toggleBtn.textContent = expanded ? "\u25BE" : "\u25B8";
-      toggleBtn.setAttribute("aria-expanded", String(expanded));
+      applyCiExpandedState(bodyEl, toggleBtn, expanded);
     };
     applyExpandedUi(isExpanded);
     toggleBtn.onclick = () => {
       const next = !isExpanded;
       applyExpandedUi(next);
-      config.ciChecksExpanded = saveHudConfig({
-        ciChecksExpanded: next
-      }).ciChecksExpanded;
+      config.ciChecksExpanded = saveHudConfig({ ciChecksExpanded: next }).ciChecksExpanded;
     };
+    bindCiCheckConfigInputs(domRefs, config);
     let polling = false;
     let pollTimer = null;
     let pollCount = 0;
@@ -4659,31 +5019,8 @@ jobs:
       baselineRunId = void 0;
       dispatchedAt = "";
     };
-    const resolveBranchPair = () => ({
-      baseBranch: ((dom.branchInput?.value ?? config.branch) || "main").trim().replace(/^refs\/heads\//, "") || "main",
-      targetBranch: ((dom.targetBranchInput?.value ?? config.targetBranch) || "").trim().replace(/^refs\/heads\//, "")
-    });
-    const resolveActiveBranch = () => {
-      const { baseBranch, targetBranch } = resolveBranchPair();
-      return targetBranch || baseBranch;
-    };
-    const resolveKnownBranchOid = (branch) => {
-      const { baseBranch, targetBranch } = resolveBranchPair();
-      if (targetBranch && branch === targetBranch && targetBranch !== baseBranch) {
-        return state.targetHeadBranch === targetBranch ? state.targetHeadOid : "";
-      }
-      return branch === baseBranch ? state.headOid || "" : "";
-    };
-    const resolveActiveRepo = () => formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
     const applyPhaseStyle = (phase) => {
-      const mapped = phase === "running" ? "watching" : phase === "passed" ? "ready" : phase === "failed" ? "failed" : "idle";
-      card.className = `hud-deploy-monitor ${mapped}`;
-      titleEl.textContent = polling ? `\u{1F9EA} CI (${pollCount}/${maxPolls})` : "\u{1F9EA} CI";
-    };
-    const setRunLink = (run) => {
-      const safeUrl = run?.htmlUrl && isSafeGithubRunUrl(run.htmlUrl) ? run.htmlUrl : "";
-      activeRunUrl = safeUrl;
-      openRunBtn.style.display = safeUrl ? "inline-flex" : "none";
+      applyCiCardPhaseStyle(card, titleEl, phase, polling, pollCount, maxPolls);
     };
     openRunBtn.onclick = () => {
       if (!activeRunUrl || !isSafeGithubRunUrl(activeRunUrl)) return;
@@ -4691,37 +5028,9 @@ jobs:
         window.open(activeRunUrl, "_blank", "noopener,noreferrer");
       }
     };
-    runCheckInput.onchange = () => {
-      config.ciRunCheck = saveHudConfig({
-        ciRunCheck: runCheckInput.checked
-      }).ciRunCheck;
-    };
-    runTestInput.onchange = () => {
-      config.ciRunTest = saveHudConfig({
-        ciRunTest: runTestInput.checked
-      }).ciRunTest;
-    };
-    prettierSelect.onchange = () => {
-      const val = prettierSelect.value === "check" || prettierSelect.value === "write" ? prettierSelect.value : "off";
-      config.ciPrettierMode = saveHudConfig({
-        ciPrettierMode: val
-      }).ciPrettierMode;
-    };
-    autoTriggerInput.onchange = () => {
-      config.ciAutoTriggerOnCommit = saveHudConfig({
-        ciAutoTriggerOnCommit: autoTriggerInput.checked
-      }).ciAutoTriggerOnCommit;
-    };
     const syncBranchOidIfMoved = (branch, newOid) => {
-      const { baseBranch, targetBranch } = resolveBranchPair();
-      if (targetBranch && branch === targetBranch && targetBranch !== baseBranch) {
-        setTargetHeadOid(config, state, targetBranch, newOid);
-      } else if (branch === baseBranch) {
-        setSourceHeadOid(config, state, newOid);
-        if (dom.oidBadge) dom.oidBadge.textContent = newOid;
-      }
+      syncCiBranchOidIfMoved(dom, config, state, updateState, branch, newOid);
       baselineBranchHeadOid = newOid;
-      updateState({});
     };
     const stopPolling = (reason) => {
       clearTimer();
@@ -4729,24 +5038,18 @@ jobs:
       polling = false;
       inFlight = false;
       activeRunUrl = "";
-      openRunBtn.style.display = "none";
-      repairBtn.style.display = "none";
       lastFailedStepName = "";
       lastFailureLogExcerpt = "";
       lastFailedHeadSha = "";
       baselineBranchHeadOid = "";
       clearDispatchState();
       trackedBranch = "";
-      runBtn.disabled = false;
-      checkBtn.disabled = false;
-      ciPill.className = "hud-deploy-pill idle";
-      ciPill.textContent = "CI: idle";
-      msgEl.textContent = reason || DEFAULT_CI_MSG;
-      applyPhaseStyle("idle");
+      resetCiIdleUi(domRefs, maxPolls, reason);
     };
     dom.targetBranchInput?.addEventListener?.("input", () => stopPolling());
     dom.targetBranchInput?.addEventListener?.("change", () => stopPolling());
     dom.targetBranchClearBtn?.addEventListener?.("click", () => stopPolling());
+    dom.targetBranchAdoptBtn?.addEventListener?.("click", () => stopPolling());
     const scheduleNextPoll = (delayMs) => {
       clearTimer();
       if (!polling) return;
@@ -4770,7 +5073,7 @@ jobs:
       inFlight = true;
       checkBtn.disabled = true;
       try {
-        const branch = resolveActiveBranch();
+        const branch = resolveCiActiveBranch(dom, config);
         if (trackedBranch && trackedBranch !== branch) {
           baselineBranchHeadOid = "";
           clearDispatchState();
@@ -4779,7 +5082,7 @@ jobs:
         const pollHeadSha = dispatchedHeadSha || baselineBranchHeadOid;
         const res = await fetchCi(config, {
           action: "status",
-          repo: resolveActiveRepo(),
+          repo: resolveCiActiveRepo(dom, config),
           branch,
           includeFailureLogs: true,
           ...polling && pollHeadSha ? { headSha: pollHeadSha } : {},
@@ -4788,9 +5091,9 @@ jobs:
         });
         if (token !== cycleToken) return;
         const run = res.status === "OK" ? res.run ?? null : null;
-        setRunLink(run);
+        activeRunUrl = setCiRunLinkButton(openRunBtn, run);
         const latestOid = (res.latestBranchHeadOid || "").trim();
-        const currentOid = baselineBranchHeadOid || resolveKnownBranchOid(branch);
+        const currentOid = baselineBranchHeadOid || resolveCiKnownBranchOid(dom, config, state, branch);
         const comparisonBaseOid = polling && dispatchedHeadSha || currentOid;
         const evalResult = evaluateCiCheckRun({
           run,
@@ -4809,8 +5112,9 @@ jobs:
           polling && !evalResult.shouldStopPolling && isFullSha(latestOid) && isFullSha(currentOid) && latestOid.toLowerCase() !== currentOid.toLowerCase()
         );
         if (evalResult.headMoved && evalResult.newBranchHeadOid) {
-          if (evalResult.newBranchHeadOid.toLowerCase() !== currentOid.toLowerCase())
+          if (evalResult.newBranchHeadOid.toLowerCase() !== currentOid.toLowerCase()) {
             syncBranchOidIfMoved(branch, evalResult.newBranchHeadOid);
+          }
         } else if (midRunMoved) {
           syncBranchOidIfMoved(branch, latestOid);
         } else if (!baselineBranchHeadOid && latestOid) {
@@ -4828,7 +5132,9 @@ jobs:
           applyExpandedUi(true);
         } else {
           repairBtn.style.display = "none";
-          if (res.actionsAccess === "unavailable" && res.errorMessage) applyExpandedUi(true);
+          if (res.actionsAccess === "unavailable" && res.errorMessage) {
+            applyExpandedUi(true);
+          }
         }
         if (polling) {
           if (evalResult.shouldStopPolling) {
@@ -4884,24 +5190,20 @@ jobs:
       runBtn.disabled = true;
       checkBtn.disabled = true;
       repairBtn.style.display = "none";
-      const branch = resolveActiveBranch();
+      const branch = resolveCiActiveBranch(dom, config);
       ciPill.className = "hud-deploy-pill info";
       ciPill.textContent = "CI: dispatching";
       msgEl.textContent = `\u23F3 Triggering GitHub Actions checks on ${branch}\u2026`;
       try {
         const res = await fetchCi(config, {
           action: "dispatch",
-          repo: resolveActiveRepo(),
+          repo: resolveCiActiveRepo(dom, config),
           branch,
-          checks: {
-            runCheck: config.ciRunCheck !== false,
-            runTest: config.ciRunTest !== false,
-            prettierMode: config.ciPrettierMode ?? "off"
-          }
+          checks: buildCiDispatchChecks(config)
         });
         if (token !== cycleToken) return;
         if (res.status !== "DISPATCHED") {
-          ciPill.className = "hud-deploy-pill warn";
+          ciPill.className = "hud-deploy-pill error";
           ciPill.textContent = "CI: error";
           msgEl.textContent = `\u274C ${res.errorMessage || "Could not dispatch GitHub Actions checks."}`;
           applyPhaseStyle("idle");
@@ -4909,7 +5211,7 @@ jobs:
           return;
         }
         trackedBranch = branch;
-        baselineBranchHeadOid = res.latestBranchHeadOid || resolveKnownBranchOid(branch);
+        baselineBranchHeadOid = res.latestBranchHeadOid || resolveCiKnownBranchOid(dom, config, state, branch);
         dispatchedHeadSha = baselineBranchHeadOid;
         baselineRunId = typeof res.baselineRunId === "number" ? res.baselineRunId : void 0;
         dispatchedAt = typeof res.dispatchedAt === "string" ? res.dispatchedAt : "";
@@ -4948,16 +5250,14 @@ jobs:
     };
     repairBtn.onclick = () => {
       const prompt = buildCiFailureRepairPrompt({
-        repo: resolveActiveRepo(),
-        branch: resolveActiveBranch(),
+        repo: resolveCiActiveRepo(dom, config),
+        branch: resolveCiActiveBranch(dom, config),
         headSha: lastFailedHeadSha,
         failedStepName: lastFailedStepName,
         failureLogExcerpt: lastFailureLogExcerpt,
         runUrl: activeRunUrl || void 0
       });
-      if (injectFn(prompt, false, {
-        replacePrefix: CI_FAILURE_PROMPT_HEADER_PREFIX
-      }) === false) {
+      if (injectFn(prompt, false, { replacePrefix: CI_FAILURE_PROMPT_HEADER_PREFIX }) === false) {
         updateState({
           statusMessage: "\u26A0\uFE0F Could not locate chat prompt input to insert CI repair prompt."
         });
@@ -6272,419 +6572,6 @@ Fix Instructions:
     saveHistoryMap(map);
   }
 
-  // src/ui/hudMergeAction.ts
-  var VALID_BUMP_VALUES = ["auto", "patch", "minor", "major", "none"];
-  function normalizeBranchForMergeUi(value) {
-    return (value || "").trim().replace(/^refs\/heads\//, "").trim();
-  }
-  function formatSafeGithubPrSuffix(rawUrl) {
-    if (!rawUrl || typeof rawUrl !== "string") return "";
-    try {
-      const parsed = new URL(rawUrl.trim());
-      if (parsed.protocol === "https:" && parsed.hostname === "github.com") {
-        return ` | \u{1F517} PR: ${parsed.toString()}`;
-      }
-    } catch {
-    }
-    return "";
-  }
-  function normalizeMergeBumpSelection(value) {
-    const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
-    return VALID_BUMP_VALUES.includes(normalized) ? normalized : "auto";
-  }
-  function isMergeButtonEnabled(config, status) {
-    if (status === "MIXING" || status === "PATCHING") {
-      return false;
-    }
-    const base = normalizeBranchForMergeUi(config.branch);
-    const target = normalizeBranchForMergeUi(config.targetBranch);
-    return Boolean(base && target && target !== base);
-  }
-  function bindMergeAction({
-    dom,
-    config,
-    state,
-    updateState,
-    onMergeSucceeded,
-    onConversationRepoBound
-  }) {
-    if (!dom.mergeBranchBtn) return;
-    const syncMergeBtnFromInputs = () => {
-      const base = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
-      const target = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
-      const enabled = isMergeButtonEnabled({ branch: base, targetBranch: target }, state.status);
-      dom.mergeBranchBtn.disabled = !enabled;
-      dom.mergeBranchBtn.title = enabled ? `Squash & Merge "${target}" into "${base}"` : "Set a Target Branch different from Branch to Squash & Merge";
-      if (dom.mergeBumpSelect) {
-        dom.mergeBumpSelect.disabled = !enabled;
-      }
-      if (dom.targetBranchClearBtn) {
-        dom.targetBranchClearBtn.style.display = target ? "inline-flex" : "none";
-        dom.targetBranchClearBtn.disabled = state.status === "MIXING" || state.status === "PATCHING";
-      }
-    };
-    dom.branchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
-    dom.targetBranchInput?.addEventListener?.("input", syncMergeBtnFromInputs);
-    if (dom.targetBranchClearBtn) {
-      dom.targetBranchClearBtn.onclick = () => {
-        if (state.status === "MIXING" || state.status === "PATCHING") return;
-        config.targetBranch = "";
-        if (dom.targetBranchInput) {
-          dom.targetBranchInput.value = "";
-        }
-        clearTargetOidState(state);
-        try {
-          saveHudConfig({ targetBranch: "" });
-        } catch {
-        }
-        syncMergeBtnFromInputs();
-        const activeBase = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch) || "main";
-        updateState({
-          status: "IDLE",
-          lastErrors: [],
-          targetHeadOid: "",
-          targetHeadBranch: "",
-          statusMessage: `\u{1F9F9} Target Branch cleared \u2014 commits now target "${activeBase}".`
-        });
-      };
-    }
-    let isMerging = false;
-    dom.mergeBranchBtn.onclick = async () => {
-      if (isMerging || state.status === "MIXING" || state.status === "PATCHING") return;
-      const baseBranch = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
-      const targetBranch = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
-      if (!isMergeButtonEnabled({ branch: baseBranch, targetBranch }, state.status)) {
-        syncMergeBtnFromInputs();
-        return;
-      }
-      const selectedBump = dom.mergeBumpSelect ? normalizeMergeBumpSelection(dom.mergeBumpSelect.value) : void 0;
-      isMerging = true;
-      dom.mergeBranchBtn.disabled = true;
-      if (dom.mergeBumpSelect) {
-        dom.mergeBumpSelect.disabled = true;
-      }
-      try {
-        const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
-        const bumpLabel = selectedBump && selectedBump !== "auto" ? ` [${selectedBump === "none" ? "no-bump" : selectedBump}]` : "";
-        updateState({
-          status: "PATCHING",
-          lastErrors: [],
-          statusMessage: `\u23F3 Preflight, checking PR readiness & squash-merging "${targetBranch}" into "${baseBranch}"${bumpLabel}...`
-        });
-        const res = await requestBranchMerge(config, {
-          repo: fullRepo,
-          baseBranch,
-          targetBranch,
-          ...selectedBump !== void 0 ? { bump: selectedBump } : {}
-        });
-        if (res.status === "MERGED") {
-          if (res.mergeCommitOid) {
-            setSourceHeadOid(config, state, res.mergeCommitOid);
-          }
-          clearTargetOidState(state);
-          try {
-            if (res.branchDeleted !== false) {
-              clearHistoryScope(buildHistoryScopeKey(fullRepo, targetBranch, config.owner));
-            }
-          } catch {
-          }
-          config.targetBranch = "";
-          if (dom.targetBranchInput) {
-            dom.targetBranchInput.value = "";
-          }
-          if (dom.mergeBumpSelect) {
-            dom.mergeBumpSelect.value = "auto";
-          }
-          try {
-            saveHudConfig({ targetBranch: "" });
-          } catch {
-          }
-          try {
-            recordFromConfig(config);
-            recordConversationRepo(fullRepo, config.owner);
-            onConversationRepoBound?.();
-            refreshRepoHistorySelectNow();
-          } catch {
-          }
-          const shortOid = (res.mergeCommitOid || state.headOid || "").slice(0, 7) || "OK";
-          const prLabel = res.pullRequestNumber ? `PR #${res.pullRequestNumber}` : "PR";
-          const mergeStatusMessage = res.mergeMethod === "direct_squash" ? `\u2705 Direct-squashed "${targetBranch}" into ${baseBranch} (@${shortOid}) \u2014 Target Branch cleared (CI release triggered)` : `\u2705 Squash-merged ${prLabel} into ${baseBranch} (@${shortOid}) \u2014 CI release triggered (click \u27F3 once Actions finish)`;
-          updateState({
-            status: "COMMITTED",
-            headOid: state.headOid,
-            targetHeadOid: "",
-            targetHeadBranch: "",
-            retryCount: 0,
-            lastErrors: [],
-            lastFileContexts: [],
-            lastRepairMeta: void 0,
-            statusMessage: mergeStatusMessage
-          });
-          onMergeSucceeded?.({
-            repo: fullRepo,
-            baseBranch,
-            targetBranch,
-            mergeCommitOid: res.mergeCommitOid,
-            mergeMethod: res.mergeMethod,
-            bump: selectedBump
-          });
-          return;
-        }
-        if (res.status === "PREFLIGHT_FAILED") {
-          const blocked = res.forbiddenFiles && res.forbiddenFiles.length > 0 ? res.forbiddenFiles.join(", ") : res.errorMessage || "forbidden files detected";
-          updateState({
-            status: "PREFLIGHT_FAILED",
-            lastErrors: [],
-            statusMessage: `\u{1F6AB} Merge blocked (preflight): forbidden file(s) in "${targetBranch}": ${blocked}`
-          });
-          return;
-        }
-        if (res.status === "MERGE_PENDING") {
-          const prSuffix = formatSafeGithubPrSuffix(res.pullRequestUrl);
-          const fallbackPending = `GitHub is still processing the PR for "${targetBranch}" into "${baseBranch}" \u2014 wait a few seconds and click \u{1F500} Merge again.`;
-          updateState({
-            status: "MERGE_PENDING",
-            lastErrors: [],
-            statusMessage: `\u23F3 ${res.errorMessage || fallbackPending}${prSuffix}`
-          });
-          return;
-        }
-        if (res.status === "GIT_CONFLICT") {
-          const prSuffix = formatSafeGithubPrSuffix(res.pullRequestUrl);
-          updateState({
-            status: "GIT_CONFLICT",
-            lastErrors: [],
-            statusMessage: `\u26A0\uFE0F Merge conflict merging "${targetBranch}" into "${baseBranch}": ${res.errorMessage || "Resolve conflicts on GitHub and retry."}${prSuffix}`
-          });
-          return;
-        }
-        if (res.status === "NO_CHANGES_NEEDED") {
-          updateState({
-            status: "IDLE",
-            lastErrors: [],
-            statusMessage: `\u2139\uFE0F No changes between "${baseBranch}" and "${targetBranch}" \u2014 nothing to merge.`
-          });
-          return;
-        }
-        if (res.status === "VALIDATED") {
-          updateState({
-            status: "IDLE",
-            lastErrors: [],
-            statusMessage: `\u2705 Merge dry-run passed (${res.changedFileCount ?? 0} changed file(s) ready to merge into "${baseBranch}").`
-          });
-          return;
-        }
-        updateState({
-          status: "ERROR",
-          lastErrors: [],
-          statusMessage: `\u274C Merge error: ${res.errorMessage || "Unknown merge error"}`
-        });
-      } catch (err) {
-        updateState({
-          status: "ERROR",
-          lastErrors: [],
-          statusMessage: `\u274C Merge error: ${err?.message || String(err)}`
-        });
-      } finally {
-        isMerging = false;
-        syncMergeBtnFromInputs();
-      }
-    };
-  }
-
-  // src/ui/hudMixAction.ts
-  function bindMixAction({
-    dom,
-    config,
-    state,
-    updateState,
-    onMergeSucceeded,
-    onConversationRepoBound
-  }) {
-    dom.mixBtn.onclick = async () => {
-      try {
-        dom.mixBtn.disabled = true;
-        dom.mixBtn.style.opacity = "0.6";
-        updateState({
-          status: "MIXING",
-          statusMessage: `\u23F3 Streaming repo mix for ${config.repo} (${config.branch})...`,
-          continuationQueue: []
-        });
-        const res = await requestRepoMix(config);
-        const missingIncludes = res.missingIncludePaths || [];
-        const missingIncludeFiles = res.missingIncludeFiles || [];
-        const missingIncludesNotice = missingIncludes.length > 0 ? ` | \u26A0\uFE0F Include path(s) not found: ${missingIncludes.join(", ")} \u2014 check the Include Paths field` : "";
-        const missingIncludeFilesNotice = missingIncludeFiles.length > 0 ? ` | \u26A0\uFE0F Additional file(s) not included: ${missingIncludeFiles.slice(0, 3).join(", ")}${missingIncludeFiles.length > 3 ? `, ... (+${missingIncludeFiles.length - 3} more)` : ""}` : "";
-        const includedFileCount = res.parts && res.parts.length > 0 ? res.parts.reduce((total, part) => total + (part.stats?.fileCount ?? 0), 0) : res.stats?.fileCount ?? 0;
-        const hasInjectablePayload = (res.parts?.length ?? 0) > 0 || (res.xmlContent || "").trim().length > 0;
-        if (res.status === "OK" && includedFileCount > 0 && hasInjectablePayload) {
-          setSourceHeadOid(config, state, res.headOid);
-          clearTargetOidState(state);
-          try {
-            recordFromConfig(config);
-            recordConversationRepo(config.repo, config.owner);
-            onConversationRepoBound?.();
-            refreshRepoHistorySelectNow();
-          } catch {
-          }
-          state.lastMixStats = res.stats;
-          let injected = false;
-          const changedFilesCapNotice = res.stats.changedFilesCapped === true ? " (\u26A0\uFE0F GitHub compare capped at 300 files; some changed files may be missing \u2014 reduce the commit count or narrow includePaths)" : "";
-          const relatedSuffix = (res.stats.relatedFileCount ?? 0) > 0 ? `, +${res.stats.relatedFileCount} related` : "";
-          const diffSuffix = (res.stats.diffFileCount ?? 0) > 0 ? `, diff: ${res.stats.diffFileCount} files` : "";
-          const diffTruncatedNotice = res.stats.diffTruncated === true ? " (\u26A0\uFE0F diff truncated)" : "";
-          const metaCommits = (res.stats.changedFileCount !== void 0 ? ` (only last ${res.stats.recentCommitsCount ?? config.lastCommitsCount} commits: ${res.stats.changedFileCount} changed files${relatedSuffix}${diffSuffix})${diffTruncatedNotice}` : res.stats.recentCommitsCount ? ` (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)` : "") + changedFilesCapNotice;
-          const skipped = res.skippedFiles || [];
-          const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s)${skipped.length <= 3 ? ": " + skipped.slice(0, 3).map((s) => s.path.split("/").pop()).join(", ") + (skipped.length > 3 ? "..." : "") : ""} \u2014 see details (add to .repomixignore.cf or narrow includePaths)` : "";
-          const limits = getActivePlatformLimits();
-          const truncation = res.truncation;
-          const nextContinuation = res.continuationParts ? [...res.continuationParts] : [];
-          const firstContPart = nextContinuation[0]?.partIndex ?? limits.maxParts + 1;
-          const lastContPart = nextContinuation[Math.min(limits.maxParts, nextContinuation.length) - 1]?.partIndex ?? firstContPart + Math.min(limits.maxParts, nextContinuation.length) - 1;
-          const continuationNoticeHint = nextContinuation.length > 0 ? ` \u2014 click "\u23ED\uFE0F Parts ${firstContPart}\u2013${lastContPart}" in Prompt 2` : "";
-          const truncationNotice = truncation ? ` | \u26A0\uFE0F Truncated: ${truncation.includedFiles}/${truncation.totalFiles} files (${truncation.omittedFiles.length} omitted${truncation.omittedFiles.length <= 3 ? ": " + truncation.omittedFiles.slice(0, 3).map((entry) => entry.path.split("/").pop()).join(", ") : ""})${continuationNoticeHint} \u2014 add to .repomixignore.cf or narrow includePaths` : "";
-          const slotNotice = res.parts && res.parts.length >= Math.max(1, limits.maxParts - 1) ? ` | \u26A0\uFE0F Using ${res.parts.length}/${limits.maxParts} ${limits.label} attachment slots; existing prompt attachments may trigger the ${limits.maxParts}-file warning` : "";
-          if (res.parts && res.parts.length > 1) {
-            const partBreakdown = res.parts.map((p) => `P${p.partIndex}: ${(p.stats.charCount ?? p.xmlContent.length).toLocaleString()} chars`).join(", ");
-            injected = await injectRepoMixParts(
-              res.parts.map((p) => ({
-                fileName: p.fileName,
-                xmlContent: p.xmlContent
-              }))
-            );
-            updateState({
-              status: "IDLE",
-              headOid: state.headOid,
-              continuationQueue: nextContinuation,
-              statusMessage: `\u2705 Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`
-            });
-          } else {
-            injected = await injectRepoMixFile(res.xmlContent);
-            const charLen = res.stats.charCount ?? res.xmlContent.length;
-            updateState({
-              status: "IDLE",
-              headOid: state.headOid,
-              continuationQueue: nextContinuation,
-              statusMessage: `\u2705 Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`
-            });
-          }
-        } else if (res.status === "OK") {
-          const skipped = res.skippedFiles || [];
-          const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s) (add to .repomixignore.cf or narrow includePaths)` : "";
-          updateState({
-            status: "ERROR",
-            statusMessage: `\u26A0\uFE0F RepoMix produced 0 files \u2014 nothing was injected.${missingIncludesNotice}${missingIncludeFilesNotice}${skippedNotice} Check Include Paths, .repomixignore and the branch.`
-          });
-        } else {
-          const skipped = res.skippedFiles || [];
-          const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s) (add to .repomixignore.cf or narrow includePaths)` : "";
-          updateState({
-            status: "ERROR",
-            statusMessage: `\u274C Mix error: ${res.errorMessage || "Unknown error"}${skippedNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`
-          });
-        }
-      } catch (err) {
-        updateState({
-          status: "ERROR",
-          statusMessage: `\u274C Mix error: ${err.message || String(err)}`
-        });
-      } finally {
-        dom.mixBtn.disabled = false;
-        dom.mixBtn.style.opacity = "1";
-      }
-    };
-    let isContinuing = false;
-    dom.continueMixBtn.onclick = async () => {
-      if (isContinuing || state.status === "MIXING" || state.status === "PATCHING") return;
-      if (!state.continuationQueue || state.continuationQueue.length === 0) return;
-      const queueSnapshot = state.continuationQueue;
-      const limits = getActivePlatformLimits();
-      const batch = queueSnapshot.slice(0, limits.maxParts);
-      if (batch.length === 0) return;
-      const first = batch[0].partIndex;
-      const last = batch[batch.length - 1].partIndex;
-      const promptEl = findPromptInputElement();
-      if (!promptEl) {
-        updateState({
-          status: "ERROR",
-          statusMessage: "\u274C Cannot inject continuation parts: chat prompt input element not found in DOM."
-        });
-        return;
-      }
-      isContinuing = true;
-      dom.continueMixBtn.disabled = true;
-      if (dom.continueMixBtn.style) {
-        dom.continueMixBtn.style.opacity = "0.6";
-      }
-      try {
-        updateState({
-          status: "MIXING",
-          statusMessage: `\u23F3 Injecting continuation Parts ${first}\u2013${last} for ${config.repo} (${config.branch})...`
-        });
-        const promptText = ("value" in promptEl ? promptEl.value : promptEl.textContent) || "";
-        if (promptText.trim().length === 0) {
-          injectPromptText(`[RepoMix Continuation: Parts ${first}\u2013${last} for ${config.repo} (${config.branch})]`, false);
-        }
-        const injected = await injectRepoMixParts(batch.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent })));
-        if (state.continuationQueue !== queueSnapshot) {
-          return;
-        }
-        if (injected) {
-          const remainingQueue = queueSnapshot.slice(batch.length);
-          state.continuationQueue = remainingQueue;
-          const remainingNotice = remainingQueue.length > 0 ? ` (${remainingQueue.length} continuation part(s) remaining)` : "";
-          updateState({
-            status: "IDLE",
-            continuationQueue: remainingQueue,
-            statusMessage: `\u2705 Injected continuation Parts ${first}\u2013${last} into chat prompt${remainingNotice}.`
-          });
-        } else {
-          updateState({
-            status: "IDLE",
-            statusMessage: `\u274C Failed to inject continuation Parts ${first}\u2013${last} into chat prompt. Focus prompt input and try again.`
-          });
-        }
-      } catch (err) {
-        if (state.continuationQueue !== queueSnapshot) {
-          return;
-        }
-        updateState({
-          status: "ERROR",
-          statusMessage: `\u274C Continuation error: ${err?.message || String(err)}`
-        });
-      } finally {
-        isContinuing = false;
-        const currentStatus = state.status;
-        const isBusy = currentStatus === "MIXING" || currentStatus === "PATCHING";
-        dom.continueMixBtn.disabled = isBusy;
-        if (dom.continueMixBtn.style) {
-          dom.continueMixBtn.style.opacity = isBusy ? "0.6" : "1";
-        }
-      }
-    };
-    dom.batchFormulaBtn.onclick = () => {
-      const injected = injectPromptText(buildBatchFormulaPrompt(config, state), false);
-      if (injected) {
-        try {
-          recordConversationRepo(config.repo, config.owner);
-          onConversationRepoBound?.();
-        } catch {
-        }
-      }
-      updateState({
-        statusMessage: injected ? "\u{1F4CB} Injected optimal V2 Batch Formula into chat prompt." : "\u274C Could not find the chat prompt input to inject the Batch Formula."
-      });
-    };
-    bindMergeAction({
-      dom,
-      config,
-      state,
-      updateState,
-      onMergeSucceeded,
-      onConversationRepoBound
-    });
-  }
-
   // src/ui/hudHistoryAction.ts
   var OID_REGEX4 = /^[0-9a-f]{40}$/i;
   function capturePreApplyBranchOid(config, state) {
@@ -7016,17 +6903,39 @@ Fix Instructions:
       dom.continueMixBtn.style.display = "none";
     }
     if (dom.mergeBranchBtn) {
-      const canMerge = isMergeButtonEnabled(config, state.status);
+      const baseLabel = normalizeBranchForMergeUi(dom.branchInput?.value || config.branch);
+      const targetLabel = normalizeBranchForMergeUi(dom.targetBranchInput?.value || config.targetBranch);
+      const selectedBump = dom.mergeBumpSelect ? normalizeMergeBumpSelection(dom.mergeBumpSelect.value) : "auto";
+      const canMerge = isMergeButtonEnabled({ branch: baseLabel, targetBranch: targetLabel }, state.status);
+      const canAdopt = isAdoptTargetButtonEnabled({ branch: baseLabel, targetBranch: targetLabel }, state.status);
       dom.mergeBranchBtn.disabled = !canMerge;
-      const baseLabel = (config.branch || "").trim().replace(/^refs\/heads\//, "").trim();
-      const targetLabel = (config.targetBranch || "").trim().replace(/^refs\/heads\//, "").trim();
-      dom.mergeBranchBtn.title = canMerge ? `Squash & Merge "${targetLabel}" into "${baseLabel}"` : isBusy ? "Busy \u2014 wait for current operation to finish" : "Set a Target Branch different from Branch to Squash & Merge";
+      dom.mergeBranchBtn.title = buildMergeButtonTooltip({
+        baseBranch: baseLabel,
+        targetBranch: targetLabel,
+        bump: selectedBump,
+        isBusy
+      });
       if (dom.mergeBumpSelect) {
         dom.mergeBumpSelect.disabled = !canMerge;
+      }
+      if (dom.targetBranchAdoptBtn) {
+        dom.targetBranchAdoptBtn.disabled = !canAdopt;
+        dom.targetBranchAdoptBtn.title = buildAdoptTargetTooltip({
+          baseBranch: baseLabel,
+          targetBranch: targetLabel,
+          isBusy
+        });
       }
       if (dom.targetBranchClearBtn) {
         dom.targetBranchClearBtn.style.display = targetLabel ? "inline-flex" : "none";
         dom.targetBranchClearBtn.disabled = isBusy;
+      }
+      if (dom.mergeConfirmBar && dom.mergeConfirmBar.style.display !== "none") {
+        const currentScope = buildMergeConfirmScopeKey(fullRepo, baseLabel, targetLabel);
+        const confirmScope = dom.mergeConfirmBar.getAttribute?.("data-confirm-scope") || "";
+        if (isBusy || !canMerge || confirmScope && confirmScope !== currentScope) {
+          dismissMergeConfirmBarDom(dom);
+        }
       }
     }
     dom.checkAllBtn.disabled = activeCount === 0 || isBusy;
@@ -7118,6 +7027,559 @@ Fix Instructions:
         dom.patchQueueEl.appendChild(item);
       });
     }
+  }
+
+  // src/ui/hudMergeAction.ts
+  var FULL_OID_REGEX = /^[0-9a-f]{40}$/i;
+  function formatSafeGithubPrSuffix(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== "string") return "";
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol === "https:" && parsed.hostname === "github.com") {
+        return ` | \u{1F517} PR: ${parsed.toString()}`;
+      }
+    } catch {
+    }
+    return "";
+  }
+  function formatMergedStatusMessage(params) {
+    const { mergeMethod, targetBranch, baseBranch, shortOid, pullRequestNumber, requestedDeleteBranch, branchDeleted } = params;
+    const prLabel = pullRequestNumber ? `PR #${pullRequestNumber}` : "PR";
+    const branchOutcome = branchDeleted === false ? requestedDeleteBranch ? `Target Branch "${targetBranch}" could not be deleted (kept on GitHub)` : `Target Branch "${targetBranch}" kept on GitHub` : `Target Branch "${targetBranch}" deleted on GitHub`;
+    if (mergeMethod === "direct_squash") {
+      return `\u2705 Direct-squashed "${targetBranch}" into ${baseBranch} (@${shortOid}) \u2014 ${branchOutcome} (CI release triggered)`;
+    }
+    return `\u2705 Squash-merged ${prLabel} into ${baseBranch} (@${shortOid}) \u2014 ${branchOutcome} \u2014 CI release triggered (click \u27F3 once Actions finish)`;
+  }
+  function bindMergeAction({
+    dom,
+    config,
+    state,
+    updateState,
+    onMergeSucceeded,
+    onConversationRepoBound,
+    onStopCiPolling
+  }) {
+    if (!dom.mergeBranchBtn) {
+      return { dismissConfirm: () => {
+      } };
+    }
+    let isMerging = false;
+    const syncMergeBtnFromInputs = () => {
+      const base = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
+      const target = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
+      const isBusy = isMerging || state.status === "MIXING" || state.status === "PATCHING";
+      const selectedBump = dom.mergeBumpSelect ? normalizeMergeBumpSelection(dom.mergeBumpSelect.value) : "auto";
+      const canMerge = !isMerging && isMergeButtonEnabled({ branch: base, targetBranch: target }, state.status);
+      const canAdopt = !isMerging && isAdoptTargetButtonEnabled({ branch: base, targetBranch: target }, state.status);
+      dom.mergeBranchBtn.disabled = !canMerge;
+      dom.mergeBranchBtn.title = buildMergeButtonTooltip({
+        baseBranch: base,
+        targetBranch: target,
+        bump: selectedBump,
+        isBusy
+      });
+      if (dom.mergeBumpSelect) {
+        dom.mergeBumpSelect.disabled = !canMerge;
+      }
+      if (dom.targetBranchAdoptBtn) {
+        dom.targetBranchAdoptBtn.disabled = !canAdopt;
+        dom.targetBranchAdoptBtn.title = buildAdoptTargetTooltip({
+          baseBranch: base,
+          targetBranch: target,
+          isBusy
+        });
+      }
+      if (dom.targetBranchClearBtn) {
+        dom.targetBranchClearBtn.style.display = target ? "inline-flex" : "none";
+        dom.targetBranchClearBtn.disabled = isBusy;
+      }
+    };
+    const executeConfirmedMerge = async ({
+      repo: fullRepo,
+      baseBranch,
+      targetBranch,
+      bump: selectedBump,
+      deleteBranch
+    }) => {
+      if (isMerging || state.status === "MIXING" || state.status === "PATCHING") return;
+      if (!isMergeButtonEnabled({ branch: baseBranch, targetBranch }, state.status)) {
+        syncMergeBtnFromInputs();
+        return;
+      }
+      isMerging = true;
+      syncMergeBtnFromInputs();
+      try {
+        const bumpLabel = selectedBump && selectedBump !== "auto" ? ` [${selectedBump === "none" ? "no-bump" : selectedBump}]` : "";
+        updateState({
+          status: "PATCHING",
+          lastErrors: [],
+          statusMessage: `\u23F3 Preflight, checking PR readiness & squash-merging "${targetBranch}" into "${baseBranch}"${bumpLabel}...`
+        });
+        const res = await requestBranchMerge(config, {
+          repo: fullRepo,
+          baseBranch,
+          targetBranch,
+          deleteBranch,
+          ...selectedBump !== void 0 ? { bump: selectedBump } : {}
+        });
+        if (res.status === "MERGED") {
+          if (res.mergeCommitOid) {
+            setSourceHeadOid(config, state, res.mergeCommitOid);
+          }
+          clearTargetOidState(state);
+          try {
+            if (res.branchDeleted !== false) {
+              clearHistoryScope(buildHistoryScopeKey(fullRepo, targetBranch, config.owner));
+            }
+          } catch {
+          }
+          config.targetBranch = "";
+          if (dom.targetBranchInput) {
+            dom.targetBranchInput.value = "";
+          }
+          if (dom.mergeBumpSelect) {
+            dom.mergeBumpSelect.value = "auto";
+          }
+          try {
+            saveHudConfig({ targetBranch: "" });
+          } catch {
+          }
+          try {
+            recordFromConfig(config);
+            recordConversationRepo(fullRepo, config.owner);
+            onConversationRepoBound?.();
+            refreshRepoHistorySelectNow();
+          } catch {
+          }
+          const shortOid = (res.mergeCommitOid || state.headOid || "").slice(0, 7) || "OK";
+          const mergeStatusMessage = formatMergedStatusMessage({
+            mergeMethod: res.mergeMethod,
+            targetBranch,
+            baseBranch,
+            shortOid,
+            pullRequestNumber: res.pullRequestNumber,
+            requestedDeleteBranch: deleteBranch,
+            branchDeleted: res.branchDeleted
+          });
+          updateState({
+            status: "COMMITTED",
+            headOid: state.headOid,
+            targetHeadOid: "",
+            targetHeadBranch: "",
+            retryCount: 0,
+            lastErrors: [],
+            lastFileContexts: [],
+            lastRepairMeta: void 0,
+            statusMessage: mergeStatusMessage
+          });
+          onMergeSucceeded?.({
+            repo: fullRepo,
+            baseBranch,
+            targetBranch,
+            mergeCommitOid: res.mergeCommitOid,
+            mergeMethod: res.mergeMethod,
+            bump: selectedBump,
+            branchDeleted: res.branchDeleted
+          });
+          return;
+        }
+        if (res.status === "PREFLIGHT_FAILED") {
+          const blocked = res.forbiddenFiles && res.forbiddenFiles.length > 0 ? res.forbiddenFiles.join(", ") : res.errorMessage || "forbidden files detected";
+          updateState({
+            status: "PREFLIGHT_FAILED",
+            lastErrors: [],
+            statusMessage: `\u{1F6AB} Merge blocked (preflight): forbidden file(s) in "${targetBranch}": ${blocked}`
+          });
+          return;
+        }
+        if (res.status === "MERGE_PENDING") {
+          const prSuffix = formatSafeGithubPrSuffix(res.pullRequestUrl);
+          const fallbackPending = `GitHub is still processing the PR for "${targetBranch}" into "${baseBranch}" \u2014 wait a few seconds and click \u{1F500} again.`;
+          updateState({
+            status: "MERGE_PENDING",
+            lastErrors: [],
+            statusMessage: `\u23F3 ${res.errorMessage || fallbackPending}${prSuffix}`
+          });
+          return;
+        }
+        if (res.status === "GIT_CONFLICT") {
+          const prSuffix = formatSafeGithubPrSuffix(res.pullRequestUrl);
+          updateState({
+            status: "GIT_CONFLICT",
+            lastErrors: [],
+            statusMessage: `\u26A0\uFE0F Merge conflict merging "${targetBranch}" into "${baseBranch}": ${res.errorMessage || "Resolve conflicts on GitHub and retry."}${prSuffix}`
+          });
+          return;
+        }
+        if (res.status === "NO_CHANGES_NEEDED") {
+          updateState({
+            status: "IDLE",
+            lastErrors: [],
+            statusMessage: `\u2139\uFE0F No changes between "${baseBranch}" and "${targetBranch}" \u2014 nothing to merge.`
+          });
+          return;
+        }
+        if (res.status === "VALIDATED") {
+          updateState({
+            status: "IDLE",
+            lastErrors: [],
+            statusMessage: `\u2705 Merge dry-run passed (${res.changedFileCount ?? 0} changed file(s) ready to merge into "${baseBranch}").`
+          });
+          return;
+        }
+        updateState({
+          status: "ERROR",
+          lastErrors: [],
+          statusMessage: `\u274C Merge error: ${res.errorMessage || "Unknown merge error"}`
+        });
+      } catch (err) {
+        updateState({
+          status: "ERROR",
+          lastErrors: [],
+          statusMessage: `\u274C Merge error: ${err?.message || String(err)}`
+        });
+      } finally {
+        isMerging = false;
+        syncMergeBtnFromInputs();
+      }
+    };
+    const confirmController = createHudMergeConfirmController({
+      dom,
+      onConfirm: executeConfirmedMerge
+    });
+    const handleBranchOrTargetMutation = () => {
+      confirmController.dismiss();
+      syncMergeBtnFromInputs();
+    };
+    dom.repoInput?.addEventListener?.("input", () => confirmController.dismiss());
+    dom.repoInput?.addEventListener?.("change", () => confirmController.dismiss());
+    dom.ownerInput?.addEventListener?.("input", () => confirmController.dismiss());
+    dom.ownerInput?.addEventListener?.("change", () => confirmController.dismiss());
+    dom.branchInput?.addEventListener?.("input", handleBranchOrTargetMutation);
+    dom.branchInput?.addEventListener?.("change", handleBranchOrTargetMutation);
+    dom.targetBranchInput?.addEventListener?.("input", handleBranchOrTargetMutation);
+    dom.targetBranchInput?.addEventListener?.("change", handleBranchOrTargetMutation);
+    dom.mergeBumpSelect?.addEventListener?.("change", () => {
+      if (dom.mergeBumpSelect) {
+        confirmController.updateBump(normalizeMergeBumpSelection(dom.mergeBumpSelect.value));
+      }
+      syncMergeBtnFromInputs();
+    });
+    if (dom.targetBranchClearBtn) {
+      dom.targetBranchClearBtn.onclick = () => {
+        if (isMerging || state.status === "MIXING" || state.status === "PATCHING") return;
+        confirmController.dismiss();
+        onStopCiPolling?.();
+        config.targetBranch = "";
+        if (dom.targetBranchInput) {
+          dom.targetBranchInput.value = "";
+        }
+        clearTargetOidState(state);
+        try {
+          saveHudConfig({ targetBranch: "" });
+        } catch {
+        }
+        syncMergeBtnFromInputs();
+        const activeBase = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch) || "main";
+        updateState({
+          status: "IDLE",
+          lastErrors: [],
+          targetHeadOid: "",
+          targetHeadBranch: "",
+          statusMessage: `\u{1F9F9} Target Branch cleared \u2014 commits now target "${activeBase}".`
+        });
+      };
+    }
+    if (dom.targetBranchAdoptBtn) {
+      dom.targetBranchAdoptBtn.onclick = () => {
+        if (isMerging || state.status === "MIXING" || state.status === "PATCHING") return;
+        const target = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
+        const currentBase = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
+        if (!target || target === currentBase) {
+          syncMergeBtnFromInputs();
+          return;
+        }
+        confirmController.dismiss();
+        onStopCiPolling?.();
+        const trackedTarget = normalizeBranchForMergeUi(state.targetHeadBranch);
+        const candidateTargetOid = (state.targetHeadOid || "").trim();
+        const matchingTargetOid = trackedTarget === target && FULL_OID_REGEX.test(candidateTargetOid) ? candidateTargetOid : "";
+        config.branch = target;
+        config.targetBranch = target;
+        if (dom.branchInput) {
+          dom.branchInput.value = target;
+        }
+        if (dom.targetBranchInput) {
+          dom.targetBranchInput.value = target;
+        }
+        try {
+          saveHudConfig({ branch: target, targetBranch: target });
+        } catch {
+        }
+        if (matchingTargetOid) {
+          setSourceHeadOid(config, state, matchingTargetOid);
+          clearTargetOidState(state);
+        } else {
+          clearPatchOidState(state);
+        }
+        if (dom.trigger) {
+          const full = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+          const baseTitle = full ? `Gemini Edge HUD (${full} @ ${target})` : "Gemini Edge HUD";
+          const waiting = dom.trigger.getAttribute?.("data-update-version")?.trim() || "";
+          dom.trigger.title = waiting ? `${baseTitle} \u2014 \u2B06 Update v${waiting} available` : baseTitle;
+        }
+        try {
+          refreshRepoHistorySelectNow();
+        } catch {
+        }
+        const adoptMsg = matchingTargetOid ? `\u2B05\uFE0F Adopted Target Branch "${target}" as Branch (HEAD @${matchingTargetOid.slice(0, 7)} preserved). Target Branch matches Branch \u2014 Merge disabled until changed.` : `\u2B05\uFE0F Adopted Target Branch "${target}" as Branch (Snapshot OID reset \u2014 click "Load Repo Mix" if needed). Target Branch matches Branch \u2014 Merge disabled until changed.`;
+        updateState({
+          status: "IDLE",
+          headOid: state.headOid,
+          targetHeadOid: "",
+          targetHeadBranch: "",
+          retryCount: 0,
+          lastErrors: [],
+          lastFileContexts: [],
+          lastRepairMeta: void 0,
+          repairPromptInserted: false,
+          nextBatchPromptInserted: false,
+          continuationQueue: [],
+          statusMessage: adoptMsg
+        });
+        syncMergeBtnFromInputs();
+      };
+    }
+    dom.mergeBranchBtn.onclick = async () => {
+      if (isMerging || state.status === "MIXING" || state.status === "PATCHING") return;
+      const baseBranch = normalizeBranchForMergeUi(dom.branchInput?.value ?? config.branch);
+      const targetBranch = normalizeBranchForMergeUi(dom.targetBranchInput?.value ?? config.targetBranch);
+      if (!isMergeButtonEnabled({ branch: baseBranch, targetBranch }, state.status)) {
+        confirmController.dismiss();
+        syncMergeBtnFromInputs();
+        return;
+      }
+      const selectedBump = dom.mergeBumpSelect ? normalizeMergeBumpSelection(dom.mergeBumpSelect.value) : "auto";
+      const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
+      if (dom.mergeConfirmBar && dom.mergeConfirmExecBtn) {
+        if (confirmController.isOpen()) {
+          confirmController.dismiss();
+        } else {
+          confirmController.open({ repo: fullRepo, baseBranch, targetBranch, bump: selectedBump });
+        }
+        return;
+      }
+      await executeConfirmedMerge({
+        repo: fullRepo,
+        baseBranch,
+        targetBranch,
+        bump: selectedBump,
+        deleteBranch: true
+      });
+    };
+    syncMergeBtnFromInputs();
+    return {
+      dismissConfirm: () => confirmController.dismiss()
+    };
+  }
+
+  // src/ui/hudMixAction.ts
+  function bindMixAction({
+    dom,
+    config,
+    state,
+    updateState,
+    onMergeSucceeded,
+    onConversationRepoBound,
+    onStopCiPolling
+  }) {
+    dom.mixBtn.onclick = async () => {
+      try {
+        dom.mixBtn.disabled = true;
+        dom.mixBtn.style.opacity = "0.6";
+        updateState({
+          status: "MIXING",
+          statusMessage: `\u23F3 Streaming repo mix for ${config.repo} (${config.branch})...`,
+          continuationQueue: []
+        });
+        const res = await requestRepoMix(config);
+        const missingIncludes = res.missingIncludePaths || [];
+        const missingIncludeFiles = res.missingIncludeFiles || [];
+        const missingIncludesNotice = missingIncludes.length > 0 ? ` | \u26A0\uFE0F Include path(s) not found: ${missingIncludes.join(", ")} \u2014 check the Include Paths field` : "";
+        const missingIncludeFilesNotice = missingIncludeFiles.length > 0 ? ` | \u26A0\uFE0F Additional file(s) not included: ${missingIncludeFiles.slice(0, 3).join(", ")}${missingIncludeFiles.length > 3 ? `, ... (+${missingIncludeFiles.length - 3} more)` : ""}` : "";
+        const includedFileCount = res.parts && res.parts.length > 0 ? res.parts.reduce((total, part) => total + (part.stats?.fileCount ?? 0), 0) : res.stats?.fileCount ?? 0;
+        const hasInjectablePayload = (res.parts?.length ?? 0) > 0 || (res.xmlContent || "").trim().length > 0;
+        if (res.status === "OK" && includedFileCount > 0 && hasInjectablePayload) {
+          setSourceHeadOid(config, state, res.headOid);
+          clearTargetOidState(state);
+          try {
+            recordFromConfig(config);
+            recordConversationRepo(config.repo, config.owner);
+            onConversationRepoBound?.();
+            refreshRepoHistorySelectNow();
+          } catch {
+          }
+          state.lastMixStats = res.stats;
+          let injected = false;
+          const changedFilesCapNotice = res.stats.changedFilesCapped === true ? " (\u26A0\uFE0F GitHub compare capped at 300 files; some changed files may be missing \u2014 reduce the commit count or narrow includePaths)" : "";
+          const relatedSuffix = (res.stats.relatedFileCount ?? 0) > 0 ? `, +${res.stats.relatedFileCount} related` : "";
+          const diffSuffix = (res.stats.diffFileCount ?? 0) > 0 ? `, diff: ${res.stats.diffFileCount} files` : "";
+          const diffTruncatedNotice = res.stats.diffTruncated === true ? " (\u26A0\uFE0F diff truncated)" : "";
+          const metaCommits = (res.stats.changedFileCount !== void 0 ? ` (only last ${res.stats.recentCommitsCount ?? config.lastCommitsCount} commits: ${res.stats.changedFileCount} changed files${relatedSuffix}${diffSuffix})${diffTruncatedNotice}` : res.stats.recentCommitsCount ? ` (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)` : "") + changedFilesCapNotice;
+          const skipped = res.skippedFiles || [];
+          const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s)${skipped.length <= 3 ? ": " + skipped.slice(0, 3).map((s) => s.path.split("/").pop()).join(", ") + (skipped.length > 3 ? "..." : "") : ""} \u2014 see details (add to .repomixignore.cf or narrow includePaths)` : "";
+          const limits = getActivePlatformLimits();
+          const truncation = res.truncation;
+          const nextContinuation = res.continuationParts ? [...res.continuationParts] : [];
+          const firstContPart = nextContinuation[0]?.partIndex ?? limits.maxParts + 1;
+          const lastContPart = nextContinuation[Math.min(limits.maxParts, nextContinuation.length) - 1]?.partIndex ?? firstContPart + Math.min(limits.maxParts, nextContinuation.length) - 1;
+          const continuationNoticeHint = nextContinuation.length > 0 ? ` \u2014 click "\u23ED\uFE0F Parts ${firstContPart}\u2013${lastContPart}" in Prompt 2` : "";
+          const truncationNotice = truncation ? ` | \u26A0\uFE0F Truncated: ${truncation.includedFiles}/${truncation.totalFiles} files (${truncation.omittedFiles.length} omitted${truncation.omittedFiles.length <= 3 ? ": " + truncation.omittedFiles.slice(0, 3).map((entry) => entry.path.split("/").pop()).join(", ") : ""})${continuationNoticeHint} \u2014 add to .repomixignore.cf or narrow includePaths` : "";
+          const slotNotice = res.parts && res.parts.length >= Math.max(1, limits.maxParts - 1) ? ` | \u26A0\uFE0F Using ${res.parts.length}/${limits.maxParts} ${limits.label} attachment slots; existing prompt attachments may trigger the ${limits.maxParts}-file warning` : "";
+          if (res.parts && res.parts.length > 1) {
+            const partBreakdown = res.parts.map((p) => `P${p.partIndex}: ${(p.stats.charCount ?? p.xmlContent.length).toLocaleString()} chars`).join(", ");
+            injected = await injectRepoMixParts(
+              res.parts.map((p) => ({
+                fileName: p.fileName,
+                xmlContent: p.xmlContent
+              }))
+            );
+            updateState({
+              status: "IDLE",
+              headOid: state.headOid,
+              continuationQueue: nextContinuation,
+              statusMessage: `\u2705 Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`
+            });
+          } else {
+            injected = await injectRepoMixFile(res.xmlContent);
+            const charLen = res.stats.charCount ?? res.xmlContent.length;
+            updateState({
+              status: "IDLE",
+              headOid: state.headOid,
+              continuationQueue: nextContinuation,
+              statusMessage: `\u2705 Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? " (Injected into chat prompt)" : " (\u26A0\uFE0F Chat prompt input not found \u2014 focus input and retry)"}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`
+            });
+          }
+        } else if (res.status === "OK") {
+          const skipped = res.skippedFiles || [];
+          const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s) (add to .repomixignore.cf or narrow includePaths)` : "";
+          updateState({
+            status: "ERROR",
+            statusMessage: `\u26A0\uFE0F RepoMix produced 0 files \u2014 nothing was injected.${missingIncludesNotice}${missingIncludeFilesNotice}${skippedNotice} Check Include Paths, .repomixignore and the branch.`
+          });
+        } else {
+          const skipped = res.skippedFiles || [];
+          const skippedNotice = skipped.length > 0 ? ` | Skipped ${skipped.length} file(s) (add to .repomixignore.cf or narrow includePaths)` : "";
+          updateState({
+            status: "ERROR",
+            statusMessage: `\u274C Mix error: ${res.errorMessage || "Unknown error"}${skippedNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`
+          });
+        }
+      } catch (err) {
+        updateState({
+          status: "ERROR",
+          statusMessage: `\u274C Mix error: ${err.message || String(err)}`
+        });
+      } finally {
+        dom.mixBtn.disabled = false;
+        dom.mixBtn.style.opacity = "1";
+      }
+    };
+    let isContinuing = false;
+    dom.continueMixBtn.onclick = async () => {
+      if (isContinuing || state.status === "MIXING" || state.status === "PATCHING") return;
+      if (!state.continuationQueue || state.continuationQueue.length === 0) return;
+      const queueSnapshot = state.continuationQueue;
+      const limits = getActivePlatformLimits();
+      const batch = queueSnapshot.slice(0, limits.maxParts);
+      if (batch.length === 0) return;
+      const first = batch[0].partIndex;
+      const last = batch[batch.length - 1].partIndex;
+      const promptEl = findPromptInputElement();
+      if (!promptEl) {
+        updateState({
+          status: "ERROR",
+          statusMessage: "\u274C Cannot inject continuation parts: chat prompt input element not found in DOM."
+        });
+        return;
+      }
+      isContinuing = true;
+      dom.continueMixBtn.disabled = true;
+      if (dom.continueMixBtn.style) {
+        dom.continueMixBtn.style.opacity = "0.6";
+      }
+      try {
+        updateState({
+          status: "MIXING",
+          statusMessage: `\u23F3 Injecting continuation Parts ${first}\u2013${last} for ${config.repo} (${config.branch})...`
+        });
+        const promptText = ("value" in promptEl ? promptEl.value : promptEl.textContent) || "";
+        if (promptText.trim().length === 0) {
+          injectPromptText(`[RepoMix Continuation: Parts ${first}\u2013${last} for ${config.repo} (${config.branch})]`, false);
+        }
+        const injected = await injectRepoMixParts(batch.map((p) => ({ fileName: p.fileName, xmlContent: p.xmlContent })));
+        if (state.continuationQueue !== queueSnapshot) {
+          return;
+        }
+        if (injected) {
+          const remainingQueue = queueSnapshot.slice(batch.length);
+          state.continuationQueue = remainingQueue;
+          const remainingNotice = remainingQueue.length > 0 ? ` (${remainingQueue.length} continuation part(s) remaining)` : "";
+          updateState({
+            status: "IDLE",
+            continuationQueue: remainingQueue,
+            statusMessage: `\u2705 Injected continuation Parts ${first}\u2013${last} into chat prompt${remainingNotice}.`
+          });
+        } else {
+          updateState({
+            status: "IDLE",
+            statusMessage: `\u274C Failed to inject continuation Parts ${first}\u2013${last} into chat prompt. Focus prompt input and try again.`
+          });
+        }
+      } catch (err) {
+        if (state.continuationQueue !== queueSnapshot) {
+          return;
+        }
+        updateState({
+          status: "ERROR",
+          statusMessage: `\u274C Continuation error: ${err?.message || String(err)}`
+        });
+      } finally {
+        isContinuing = false;
+        const currentStatus = state.status;
+        const isBusy = currentStatus === "MIXING" || currentStatus === "PATCHING";
+        dom.continueMixBtn.disabled = isBusy;
+        if (dom.continueMixBtn.style) {
+          dom.continueMixBtn.style.opacity = isBusy ? "0.6" : "1";
+        }
+      }
+    };
+    dom.batchFormulaBtn.onclick = () => {
+      const injected = injectPromptText(buildBatchFormulaPrompt(config, state), false);
+      if (injected) {
+        try {
+          recordConversationRepo(config.repo, config.owner);
+          onConversationRepoBound?.();
+        } catch {
+        }
+      }
+      updateState({
+        statusMessage: injected ? "\u{1F4CB} Injected optimal V2 Batch Formula into chat prompt." : "\u274C Could not find the chat prompt input to inject the Batch Formula."
+      });
+    };
+    const mergeHandle = bindMergeAction({
+      dom,
+      config,
+      state,
+      updateState,
+      onMergeSucceeded,
+      onConversationRepoBound,
+      onStopCiPolling
+    });
+    return {
+      dismissMergeConfirm: () => mergeHandle.dismissConfirm()
+    };
   }
 
   // src/services/patchPaths.ts
@@ -8337,11 +8799,14 @@ Fix Instructions:
       console.warn("[Gemini Edge HUD] Failed to initialize deploy monitor:", monitorErr);
     }
     let ciChecks = null;
+    let dismissMergeConfirm = () => {
+    };
     function updateState(partial) {
       Object.assign(state, partial);
       renderState();
     }
     function resetPatchOidState(reason) {
+      dismissMergeConfirm();
       clearPatchOidState(state);
       queueActions.clearSupersededPatches();
       state.continuationQueue = [];
@@ -8406,6 +8871,7 @@ Fix Instructions:
       }
     };
     const closePanel = () => {
+      dismissMergeConfirm();
       dom.panel.classList.remove("open");
       dom.trigger.classList.remove("expanded");
       dom.trigger.setAttribute("aria-hidden", "false");
@@ -8420,6 +8886,7 @@ Fix Instructions:
       if (event.key !== "Escape") return;
       if (!dom.panel.classList.contains("open")) return;
       if (dom.repoHistoryMenu.style.display !== "none") return;
+      if (dom.mergeConfirmBar && dom.mergeConfirmBar.style.display !== "none") return;
       closePanel();
     };
     dom.shadowRoot.addEventListener?.("keydown", handlePanelEscape);
@@ -8448,6 +8915,7 @@ Fix Instructions:
     });
     dom.closeBtn.onclick = closePanel;
     const resetTargetOidAndCiState = (st) => {
+      dismissMergeConfirm();
       clearTargetOidState(st);
       ciChecks?.stopPolling();
     };
@@ -8481,7 +8949,7 @@ Fix Instructions:
     const onConversationRepoBound = () => {
       repoMismatchGuard?.checkNow();
     };
-    bindMixAction({
+    const mixActions = bindMixAction({
       dom,
       config,
       state,
@@ -8492,8 +8960,12 @@ Fix Instructions:
           deployMonitor?.startTracking({ mergeCommitOid, expectedBump: bump });
         }
       },
-      onConversationRepoBound
+      onConversationRepoBound,
+      onStopCiPolling: () => {
+        ciChecks?.stopPolling();
+      }
     });
+    dismissMergeConfirm = mixActions.dismissMergeConfirm;
     const queueActions = bindHudQueueActions({
       dom,
       config,

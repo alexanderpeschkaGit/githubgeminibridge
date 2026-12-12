@@ -7319,6 +7319,8 @@ async function handleReleaseStatusRequest(req, githubToken, workerVersion) {
 
 // packages/edge-worker/src/modules/ciChecksLogs.ts
 var MAX_FAILURE_LOG_CHARS = 4e3;
+var NO_CHECKS_WARNING_STEP_NAME = "No Checks Executed Warning";
+var NO_CHECKS_COVERAGE_WARNING = "Workflow completed with 0 checks executed in this repository. Verify detected language/scripts or selected CI checks.";
 function isFailureConclusion2(conclusion) {
   return conclusion === "failure" || conclusion === "timed_out" || conclusion === "cancelled";
 }
@@ -7437,23 +7439,34 @@ async function fetchFailedJobDetails(repoApiBase, runId, headers, includeLogs) {
     return {};
   }
 }
-
-// packages/edge-worker/src/modules/ciChecks.ts
-var SAFE_WORKFLOW_FILE_PATTERN2 = /^[a-zA-Z0-9._-]+\.ya?ml$/;
-var SAFE_SHA_PATTERN2 = /^[0-9a-f]{7,40}$/i;
-var FULL_SHA_PATTERN2 = /^[0-9a-f]{40}$/i;
-var DEFAULT_BRANCH2 = "main";
-var RATE_LIMIT_MSG = "GitHub Actions API rate limit reached \u2014 wait 30-60 seconds and retry.";
-var DEFAULT_CI_WORKFLOW_FILE = "bridge-checks.yml";
-function sanitizeGithubHtmlUrl2(rawUrl) {
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
+async function fetchJobSummary(repoApiBase, runId, headers) {
   try {
-    const parsed = new URL(rawUrl.trim());
-    return parsed.protocol === "https:" && parsed.hostname === "github.com" ? parsed.toString() : "";
+    const res = await fetch(`${repoApiBase}/actions/runs/${runId}/jobs?per_page=10`, { method: "GET", headers });
+    if (!res.ok) return { noChecksExecuted: false };
+    const data = await res.json().catch(() => null);
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    const targetStepName = NO_CHECKS_WARNING_STEP_NAME.toLowerCase();
+    for (const job of jobs) {
+      const steps = Array.isArray(job?.steps) ? job.steps : [];
+      const warningStep = steps.find(
+        (s) => typeof s?.name === "string" && s.name.trim().toLowerCase() === targetStepName && typeof s?.conclusion === "string" && s.conclusion.trim().toLowerCase() === "success"
+      );
+      if (warningStep) {
+        return {
+          noChecksExecuted: true,
+          coverageWarning: NO_CHECKS_COVERAGE_WARNING
+        };
+      }
+    }
+    return { noChecksExecuted: false };
   } catch {
-    return "";
+    return { noChecksExecuted: false };
   }
 }
+
+// packages/edge-worker/src/modules/ciChecksDispatch.ts
+var FULL_SHA_PATTERN2 = /^[0-9a-f]{40}$/i;
+var RATE_LIMIT_MSG = "GitHub Actions API rate limit reached \u2014 wait 30-60 seconds and retry.";
 function isRateLimitedResponse(res, bodyText) {
   const rateRemaining = res.headers?.get?.("x-ratelimit-remaining");
   const detail = extractGithubApiMessage(bodyText);
@@ -7461,6 +7474,41 @@ function isRateLimitedResponse(res, bodyText) {
 }
 function normalizePrettierMode(mode) {
   return mode === "check" || mode === "write" ? mode : "off";
+}
+function normalizeDispatchSelection(checks) {
+  const runCheck = checks?.runCheck !== false;
+  const runTest = checks?.runTest !== false;
+  const prettierMode = normalizePrettierMode(checks?.prettierMode);
+  const runBuild = checks?.runBuild === true;
+  const runAudit = checks?.runAudit === true;
+  const prettierPlugins = checks?.prettierPlugins === true;
+  const hasLegacyCheck = runCheck || runTest || prettierMode !== "off";
+  const hasAnyCheck = hasLegacyCheck || runBuild || runAudit;
+  const hasExtendedInputs = runBuild || runAudit || prettierPlugins;
+  const legacyInputs = {
+    run_check: String(runCheck),
+    run_test: String(runTest),
+    prettier_mode: prettierMode
+  };
+  const inputs = {
+    ...legacyInputs,
+    ...runBuild ? { run_build: "true" } : {},
+    ...runAudit ? { run_audit: "true" } : {},
+    ...prettierPlugins ? { prettier_plugins: "true" } : {}
+  };
+  return {
+    runCheck,
+    runTest,
+    prettierMode,
+    runBuild,
+    runAudit,
+    prettierPlugins,
+    hasAnyCheck,
+    hasLegacyCheck,
+    hasExtendedInputs,
+    legacyInputs,
+    inputs
+  };
 }
 async function fetchLatestBranchHeadOid(repoApiBase, branch, githubToken) {
   const refUrl = `${repoApiBase}/git/ref/heads/${encodeBranchPath(branch)}`;
@@ -7503,6 +7551,124 @@ async function fetchBaselineRunId(repoApiBase, workflowFile, branch, githubToken
     return void 0;
   }
 }
+async function postWorkflowDispatch(dispatchUrl, branch, inputs, githubToken) {
+  return fetch(dispatchUrl, {
+    method: "POST",
+    headers: {
+      ...buildGithubRestHeaders(githubToken),
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ ref: branch, inputs })
+  });
+}
+async function handleCiChecksDispatch(ctx) {
+  const { owner, repo, branch, workflowFile, repoApiBase, githubToken, checks } = ctx;
+  const selection = normalizeDispatchSelection(checks);
+  if (!selection.hasAnyCheck) {
+    return {
+      status: "ERROR",
+      errorMessage: "Select at least one check (check, test, build, audit, or prettier) before running."
+    };
+  }
+  const dispatchUrl = `${repoApiBase}/actions/workflows/${encodeURIComponent(workflowFile)}/dispatches`;
+  try {
+    const [baselineRunId, latestBranchHeadOid] = await Promise.all([
+      fetchBaselineRunId(repoApiBase, workflowFile, branch, githubToken),
+      fetchLatestBranchHeadOid(repoApiBase, branch, githubToken)
+    ]);
+    const dispatchedAt = (/* @__PURE__ */ new Date()).toISOString();
+    const dispatchRes = await postWorkflowDispatch(dispatchUrl, branch, selection.inputs, githubToken);
+    if (dispatchRes.status === 204 || dispatchRes.ok) {
+      return {
+        status: "DISPATCHED",
+        actionsAccess: "ok",
+        dispatched: true,
+        ...baselineRunId !== void 0 ? { baselineRunId } : {},
+        dispatchedAt,
+        workflowFile,
+        branch,
+        ...latestBranchHeadOid ? { latestBranchHeadOid } : {}
+      };
+    }
+    const errBody = await dispatchRes.text().catch(() => "");
+    const detail = extractGithubApiMessage(errBody);
+    if (dispatchRes.status === 422 && selection.hasExtendedInputs && /unexpected input/i.test(detail || errBody)) {
+      if (selection.hasLegacyCheck) {
+        const legacyRes = await postWorkflowDispatch(dispatchUrl, branch, selection.legacyInputs, githubToken);
+        if (legacyRes.status === 204 || legacyRes.ok) {
+          return {
+            status: "DISPATCHED",
+            actionsAccess: "ok",
+            dispatched: true,
+            ...baselineRunId !== void 0 ? { baselineRunId } : {},
+            dispatchedAt,
+            workflowFile,
+            branch,
+            ...latestBranchHeadOid ? { latestBranchHeadOid } : {},
+            coverageWarning: `Workflow "${workflowFile}" does not support extended inputs (run_build/run_audit/prettier_plugins) yet; dispatched legacy checks only. Click "\u{1F4CB} +Workflow" to update.`
+          };
+        }
+      } else {
+        return {
+          status: "ERROR",
+          workflowFile,
+          branch,
+          ...latestBranchHeadOid ? { latestBranchHeadOid } : {},
+          errorMessage: `Workflow "${workflowFile}" on ${owner}/${repo}@${branch} does not support extended inputs (run_build/run_audit/prettier_plugins) yet. Click "\u{1F4CB} +Workflow" in the HUD to update .github/workflows/${workflowFile}.`
+        };
+      }
+    }
+    if (dispatchRes.status === 403 && isRateLimitedResponse(dispatchRes, errBody)) {
+      return {
+        status: "ERROR",
+        actionsAccess: "unavailable",
+        errorMessage: RATE_LIMIT_MSG
+      };
+    }
+    if (dispatchRes.status === 401 || dispatchRes.status === 403) {
+      return {
+        status: "ERROR",
+        actionsAccess: "unavailable",
+        errorMessage: 'GitHub Actions workflow dispatch refused (grant "Actions: Read and write" on GITHUB_PAT to trigger checks from the HUD).'
+      };
+    }
+    if (dispatchRes.status === 404) {
+      return {
+        status: "ERROR",
+        actionsAccess: "unavailable",
+        workflowMissing: true,
+        workflowFile,
+        branch,
+        ...latestBranchHeadOid ? { latestBranchHeadOid } : {},
+        errorMessage: `Workflow "${workflowFile}" not found on ${owner}/${repo}@${branch}. Click "\u{1F4CB} +Workflow" in the HUD to add .github/workflows/${workflowFile}.`
+      };
+    }
+    return {
+      status: "ERROR",
+      errorMessage: `GitHub Actions dispatch failed (HTTP ${dispatchRes.status})${detail ? `: ${detail}` : ""}`
+    };
+  } catch (err) {
+    return {
+      status: "ERROR",
+      errorMessage: `Failed to dispatch GitHub Actions workflow: ${err?.message || "Network error"}`
+    };
+  }
+}
+
+// packages/edge-worker/src/modules/ciChecks.ts
+var SAFE_WORKFLOW_FILE_PATTERN2 = /^[a-zA-Z0-9._-]+\.ya?ml$/;
+var SAFE_SHA_PATTERN2 = /^[0-9a-f]{7,40}$/i;
+var DEFAULT_BRANCH2 = "main";
+var DEFAULT_CI_WORKFLOW_FILE = "bridge-checks.yml";
+function sanitizeGithubHtmlUrl2(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === "https:" && parsed.hostname === "github.com" ? parsed.toString() : "";
+  } catch {
+    return "";
+  }
+}
 function toWorkflowRunSummary2(raw, failedStepName) {
   if (typeof raw?.id !== "number" || !Number.isInteger(raw.id) || raw.id <= 0) return null;
   const status = typeof raw.status === "string" && raw.status.trim() ? raw.status.trim() : "unknown";
@@ -7520,7 +7686,7 @@ function toWorkflowRunSummary2(raw, failedStepName) {
     ...failedStepName ? { failedStepName } : {}
   };
 }
-function buildStatusError(workflowFile, branch, latestBranchHeadOid, errorMessage) {
+function buildStatusError(workflowFile, branch, latestBranchHeadOid, errorMessage, flags) {
   return {
     status: "OK",
     actionsAccess: "unavailable",
@@ -7528,6 +7694,7 @@ function buildStatusError(workflowFile, branch, latestBranchHeadOid, errorMessag
     branch,
     run: null,
     ...latestBranchHeadOid ? { latestBranchHeadOid } : {},
+    ...flags?.workflowMissing ? { workflowMissing: true } : {},
     errorMessage
   };
 }
@@ -7581,82 +7748,15 @@ async function handleCiChecksRequest(req, githubToken) {
   }
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   if (action === "dispatch") {
-    const runCheck = req.checks?.runCheck !== false;
-    const runTest = req.checks?.runTest !== false;
-    const prettierMode = normalizePrettierMode(req.checks?.prettierMode);
-    if (!runCheck && !runTest && prettierMode === "off") {
-      return {
-        status: "ERROR",
-        errorMessage: "Select at least one check (check, test, or prettier) before running."
-      };
-    }
-    const dispatchUrl = `${repoApiBase}/actions/workflows/${encodeURIComponent(rawWorkflow)}/dispatches`;
-    try {
-      const [baselineRunId, latestBranchHeadOid] = await Promise.all([
-        fetchBaselineRunId(repoApiBase, rawWorkflow, branch, githubToken),
-        fetchLatestBranchHeadOid(repoApiBase, branch, githubToken)
-      ]);
-      const dispatchedAt = (/* @__PURE__ */ new Date()).toISOString();
-      const dispatchRes = await fetch(dispatchUrl, {
-        method: "POST",
-        headers: {
-          ...buildGithubRestHeaders(githubToken),
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          ref: branch,
-          inputs: {
-            run_check: String(runCheck),
-            run_test: String(runTest),
-            prettier_mode: prettierMode
-          }
-        })
-      });
-      if (dispatchRes.status === 204 || dispatchRes.ok) {
-        return {
-          status: "DISPATCHED",
-          actionsAccess: "ok",
-          dispatched: true,
-          ...baselineRunId !== void 0 ? { baselineRunId } : {},
-          dispatchedAt,
-          workflowFile: rawWorkflow,
-          branch,
-          ...latestBranchHeadOid ? { latestBranchHeadOid } : {}
-        };
-      }
-      const errBody = await dispatchRes.text().catch(() => "");
-      const detail = extractGithubApiMessage(errBody);
-      if (dispatchRes.status === 403 && isRateLimitedResponse(dispatchRes, errBody)) {
-        return {
-          status: "ERROR",
-          actionsAccess: "unavailable",
-          errorMessage: RATE_LIMIT_MSG
-        };
-      }
-      if (dispatchRes.status === 401 || dispatchRes.status === 403) {
-        return {
-          status: "ERROR",
-          actionsAccess: "unavailable",
-          errorMessage: 'GitHub Actions workflow dispatch refused (grant "Actions: Read and write" on GITHUB_PAT to trigger checks from the HUD).'
-        };
-      }
-      if (dispatchRes.status === 404) {
-        return {
-          status: "ERROR",
-          actionsAccess: "unavailable",
-          errorMessage: `Workflow "${rawWorkflow}" not found on ${owner}/${repo}@${branch}. Click "\u{1F4CB} +Workflow" in the HUD to add .github/workflows/${rawWorkflow}.`
-        };
-      }
-      return {
-        status: "ERROR",
-        errorMessage: `GitHub Actions dispatch failed (HTTP ${dispatchRes.status})${detail ? `: ${detail}` : ""}`
-      };
-    } catch (err) {
-      return {
-        status: "ERROR",
-        errorMessage: `Failed to dispatch GitHub Actions workflow: ${err?.message || "Network error"}`
-      };
-    }
+    return handleCiChecksDispatch({
+      owner,
+      repo,
+      branch,
+      workflowFile: rawWorkflow,
+      repoApiBase,
+      githubToken,
+      checks: req.checks
+    });
   }
   const workflowRunsUrl = isAutoWorkflow ? `${repoApiBase}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=8` : `${repoApiBase}/actions/workflows/${encodeURIComponent(rawWorkflow)}/runs?branch=${encodeURIComponent(branch)}&per_page=8`;
   const fallbackRunsUrl = `${repoApiBase}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=8`;
@@ -7664,6 +7764,8 @@ async function handleCiChecksRequest(req, githubToken) {
   try {
     let activeHeaders = buildGithubRestHeaders(githubToken);
     let actionsAccess = "ok";
+    let workflowMissing = false;
+    let fallbackToRepoRuns = false;
     let res = await fetch(workflowRunsUrl, {
       method: "GET",
       headers: activeHeaders
@@ -7692,6 +7794,8 @@ async function handleCiChecksRequest(req, githubToken) {
             res = publicFallbackRes;
             activeHeaders = publicHeaders;
             actionsAccess = "public_fallback";
+            workflowMissing = true;
+            fallbackToRepoRuns = true;
           }
         } else if (publicRes.status === 403) {
           const publicErrBody = await publicRes.text().catch(() => "");
@@ -7702,15 +7806,21 @@ async function handleCiChecksRequest(req, githubToken) {
       }
     }
     if (res.status === 404 && !isAutoWorkflow) {
+      workflowMissing = true;
       const fallbackRes = await fetch(fallbackRunsUrl, {
         method: "GET",
         headers: activeHeaders
       });
-      if (fallbackRes.ok) res = fallbackRes;
+      if (fallbackRes.ok) {
+        res = fallbackRes;
+        fallbackToRepoRuns = true;
+      }
     }
     if (!res.ok) {
       const errorMessage = res.status === 401 || res.status === 403 ? 'GitHub Actions status unavailable (grant "Actions: Read" on GITHUB_PAT to track workflow runs).' : res.status === 404 ? `Workflow "${rawWorkflow}" not found in ${owner}/${repo}.` : `GitHub Actions API returned HTTP ${res.status}.`;
-      return buildStatusError(rawWorkflow, branch, await branchHeadPromise, errorMessage);
+      return buildStatusError(rawWorkflow, branch, await branchHeadPromise, errorMessage, {
+        workflowMissing
+      });
     }
     const payload = await res.json().catch(() => null);
     const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
@@ -7725,15 +7835,36 @@ async function handleCiChecksRequest(req, githubToken) {
         workflowFile: rawWorkflow,
         branch,
         run: null,
-        ...latestBranchHeadOid2 ? { latestBranchHeadOid: latestBranchHeadOid2 } : {}
+        ...latestBranchHeadOid2 ? { latestBranchHeadOid: latestBranchHeadOid2 } : {},
+        ...workflowMissing ? { workflowMissing: true } : {},
+        ...fallbackToRepoRuns ? { fallbackToRepoRuns: true } : {}
       };
     }
     const conclusion = typeof selected.conclusion === "string" && selected.conclusion.trim() ? selected.conclusion.trim() : null;
-    const shouldInspectFailure = selected.status === "completed" && isFailureConclusion2(conclusion) && typeof selected.id === "number" && selected.id > 0;
-    const [failureDetails, latestBranchHeadOid] = await Promise.all([
+    const isCompleted = selected.status === "completed";
+    const validRunId = typeof selected.id === "number" && selected.id > 0;
+    const isFailed = isCompleted && isFailureConclusion2(conclusion);
+    const isSuccess = isCompleted && conclusion === "success";
+    const shouldInspectFailure = isFailed && validRunId;
+    const isBridgeChecksWorkflow = !isAutoWorkflow && !fallbackToRepoRuns && rawWorkflow === DEFAULT_CI_WORKFLOW_FILE;
+    const shouldInspectJobSummary = isSuccess && validRunId && (req.includeJobSummary === true || req.includeJobSummary !== false && isBridgeChecksWorkflow);
+    const [failureDetails, jobSummary, latestBranchHeadOid] = await Promise.all([
       shouldInspectFailure ? fetchFailedJobDetails(repoApiBase, selected.id, activeHeaders, req.includeFailureLogs === true) : Promise.resolve({}),
+      shouldInspectJobSummary ? fetchJobSummary(repoApiBase, selected.id, activeHeaders) : Promise.resolve({ noChecksExecuted: false }),
       branchHeadPromise
     ]);
+    let checksOutcome;
+    let coverageWarning;
+    if (isFailed) {
+      checksOutcome = "failed";
+    } else if (isSuccess) {
+      if (jobSummary.noChecksExecuted) {
+        checksOutcome = "no_checks";
+        coverageWarning = jobSummary.coverageWarning;
+      } else {
+        checksOutcome = "passed";
+      }
+    }
     return {
       status: "OK",
       actionsAccess,
@@ -7742,7 +7873,11 @@ async function handleCiChecksRequest(req, githubToken) {
       run: toWorkflowRunSummary2(selected, failureDetails.failedStepName),
       ...latestBranchHeadOid ? { latestBranchHeadOid } : {},
       ...failureDetails.failedStepName ? { failedStepName: failureDetails.failedStepName } : {},
-      ...failureDetails.failureLogExcerpt ? { failureLogExcerpt: failureDetails.failureLogExcerpt } : {}
+      ...failureDetails.failureLogExcerpt ? { failureLogExcerpt: failureDetails.failureLogExcerpt } : {},
+      ...workflowMissing ? { workflowMissing: true } : {},
+      ...fallbackToRepoRuns ? { fallbackToRepoRuns: true } : {},
+      ...checksOutcome ? { checksOutcome } : {},
+      ...coverageWarning ? { coverageWarning } : {}
     };
   } catch (err) {
     const latestBranchHeadOid = await branchHeadPromise.catch(() => void 0);
@@ -8218,7 +8353,7 @@ async function handleGithubWebhookRequest(request, env, ctx) {
 }
 
 // shared/version.ts
-var BRIDGE_VERSION = "3.5.5";
+var BRIDGE_VERSION = "3.5.6";
 
 // packages/edge-worker/src/index.ts
 var CORS_HEADERS = {
