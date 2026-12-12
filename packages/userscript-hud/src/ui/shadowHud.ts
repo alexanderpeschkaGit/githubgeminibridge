@@ -133,6 +133,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   }
 
   let ciChecks: HudCiChecksController | null = null;
+  let dismissMergeConfirm: () => void = () => {};
 
   function updateState(partial: Partial<HudState>) {
     Object.assign(state, partial);
@@ -141,6 +142,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
 
   /** Config changes invalidate every snapshot OID: they are repo+branch bound. */
   function resetPatchOidState(reason: string) {
+    dismissMergeConfirm();
     clearPatchOidState(state);
     queueActions.clearSupersededPatches();
     state.continuationQueue = [];
@@ -216,6 +218,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     }
   };
   const closePanel = () => {
+    dismissMergeConfirm();
     dom.panel.classList.remove('open');
     dom.trigger.classList.remove('expanded');
     dom.trigger.setAttribute('aria-hidden', 'false');
@@ -231,6 +234,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     if ((event as KeyboardEvent).key !== 'Escape') return;
     if (!dom.panel.classList.contains('open')) return;
     if (dom.repoHistoryMenu.style.display !== 'none') return;
+    if (dom.mergeConfirmBar && dom.mergeConfirmBar.style.display !== 'none') return;
     closePanel();
   };
   dom.shadowRoot.addEventListener?.('keydown', handlePanelEscape);
@@ -261,6 +265,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   dom.closeBtn.onclick = closePanel;
 
   const resetTargetOidAndCiState = (st: Parameters<typeof clearTargetOidState>[0]) => {
+    dismissMergeConfirm();
     clearTargetOidState(st);
     ciChecks?.stopPolling();
   };
@@ -300,7 +305,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     repoMismatchGuard?.checkNow();
   };
 
-  bindMixAction({
+  const mixActions = bindMixAction({
     dom,
     config,
     state,
@@ -312,7 +317,11 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
       }
     },
     onConversationRepoBound,
+    onStopCiPolling: () => {
+      ciChecks?.stopPolling();
+    },
   });
+  dismissMergeConfirm = mixActions.dismissMergeConfirm;
 
   const queueActions = bindHudQueueActions({
     dom,

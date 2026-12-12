@@ -198,6 +198,21 @@ try {
       /git checkout -- \.github\/workflows\//,
       'prettier --write step must restore .github/workflows/ before staging and pushing',
     );
+    assert.match(
+      yamlText,
+      /--end-of-line auto --write \./,
+      'prettier --write step must pass --end-of-line auto for CRLF repo compatibility',
+    );
+    assert.match(
+      yamlText,
+      /--end-of-line auto --check \./,
+      'prettier --check step must pass --end-of-line auto for CRLF repo compatibility',
+    );
+    const prettierrcPath = path.join(ROOT, '.prettierrc');
+    if (fs.existsSync(prettierrcPath)) {
+      const prettierrc = JSON.parse(fs.readFileSync(prettierrcPath, 'utf8'));
+      assert.equal(prettierrc.endOfLine, 'auto', '.prettierrc must set endOfLine to "auto" for CRLF checkouts');
+    }
     const writeStepIdx = yamlText.indexOf('- name: Run Prettier (Write)');
     const checkStepIdx = yamlText.indexOf('- name: Run Check / Typecheck');
     const testStepIdx = yamlText.indexOf('- name: Run Tests');

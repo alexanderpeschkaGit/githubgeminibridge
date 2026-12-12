@@ -259,11 +259,34 @@ function extractFilePathsFromPartXml(xml) {
   const hudStylesLines = fs
     .readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudStylesAndDom.ts'), 'utf8')
     .split('\n').length;
+  const hudMergeConfirmPath = path.join(ROOT, 'packages/userscript-hud/src/ui/hudMergeConfirm.ts');
+  const hudMergeConfirmSrc = fs.readFileSync(hudMergeConfirmPath, 'utf8');
+  const hudMergeConfirmLines = hudMergeConfirmSrc.split('\n').length;
+  const hudMergeActionSrc = fs.readFileSync(
+    path.join(ROOT, 'packages/userscript-hud/src/ui/hudMergeAction.ts'),
+    'utf8',
+  );
+  const hudMergeActionLines = hudMergeActionSrc.split('\n').length;
+  const hudDomSectionsLines = fs
+    .readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudDomSections.ts'), 'utf8')
+    .split('\n').length;
 
   assert.ok(mixChunkerLines < 500, `mixChunker.ts must stay under 500 lines (got ${mixChunkerLines})`);
   assert.ok(hudStylesLines < 500, `hudStylesAndDom.ts must stay under 500 lines (got ${hudStylesLines})`);
+  assert.ok(hudMergeConfirmLines < 500, `hudMergeConfirm.ts must stay under 500 lines (got ${hudMergeConfirmLines})`);
+  assert.ok(hudMergeActionLines < 500, `hudMergeAction.ts must stay under 500 lines (got ${hudMergeActionLines})`);
+  assert.ok(hudDomSectionsLines < 500, `hudDomSections.ts must stay under 500 lines (got ${hudDomSectionsLines})`);
+
+  for (const [name, src] of [
+    ['hudMergeConfirm.ts', hudMergeConfirmSrc],
+    ['hudMergeAction.ts', hudMergeActionSrc],
+  ]) {
+    const stripped = src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    assert.ok(!/\.(?:innerHTML|outerHTML|insertAdjacentHTML)\b/.test(stripped), `${name} must have zero innerHTML`);
+    assert.ok(!/\bwindow\.confirm\b|\bconfirm\s*\(/.test(stripped), `${name} must have zero window.confirm`);
+  }
   console.log(
-    `PASS: priority tiers rank rules/scripts ahead of plans/legacy; LOC gate enforced (mixChunker.ts=${mixChunkerLines}L, hudStylesAndDom.ts=${hudStylesLines}L)`,
+    `PASS: priority tiers rank rules/scripts ahead of plans/legacy; LOC & Trusted-Types gate enforced (mixChunker.ts=${mixChunkerLines}L, hudStylesAndDom.ts=${hudStylesLines}L, hudMergeConfirm.ts=${hudMergeConfirmLines}L, hudMergeAction.ts=${hudMergeActionLines}L)`,
   );
 }
 
@@ -488,7 +511,32 @@ function findByTag(root, tag) {
     (selects[0].className || '').split(/\s+/).includes('hud-merge-bump-select'),
     'the single <select> in HUD DOM must be .hud-merge-bump-select',
   );
-  console.log('PASS: 4-row compact HUD containers exist and only inline .hud-merge-bump-select is present');
+
+  // Compact branch row controls: neutral ← adopt button, icon-only accented 🔀 button, inline confirm bar below branch grid
+  const adoptBtns = findByClass(dom.host, 'hud-target-adopt-btn');
+  const mergeBtns = findByClass(dom.host, 'hud-merge-btn');
+  const confirmBars = findByClass(dom.host, 'hud-merge-confirm-bar');
+  assert.equal(adoptBtns.length, 1, 'neutral .hud-target-adopt-btn must exist in compact branch row');
+  assert.equal(adoptBtns[0].textContent, '←');
+  assert.equal(mergeBtns.length, 1, 'accented icon-only .hud-merge-btn must exist');
+  assert.equal(mergeBtns[0].textContent, '🔀');
+  assert.ok(
+    !(mergeBtns[0].className || '').split(/\s+/).includes('hud-target-adopt-btn'),
+    'merge button styling class must stay visually distinct from neutral adopt button',
+  );
+  assert.equal(confirmBars.length, 1, 'inline .hud-merge-confirm-bar must exist below branch row');
+  assert.equal(confirmBars[0].style.display, 'none', 'inline confirm bar starts hidden');
+  const branchGrids = findByClass(dom.host, 'hud-branch-grid');
+  assert.equal(branchGrids.length, 1);
+  const bodyChildren = branchGrids[0].parentNode.children;
+  assert.equal(
+    bodyChildren.indexOf(confirmBars[0]),
+    bodyChildren.indexOf(branchGrids[0]) + 1,
+    'inline confirm bar must sit directly below .hud-branch-grid',
+  );
+  console.log(
+    'PASS: 4-row compact HUD containers, compact branch row (← + narrow bump + 🔀), and inline confirm bar verified',
+  );
 }
 
 // 2.2: repoHistoryBtn opens/closes repoHistoryMenu, item selection updates state, Escape closes menu

@@ -290,10 +290,15 @@ export interface WorkerReleaseStatusResponse {
 // ==========================================
 export type CiPrettierMode = 'off' | 'check' | 'write';
 
+export type CiChecksOutcome = 'passed' | 'no_checks' | 'failed';
+
 export interface CiCheckSelection {
   runCheck: boolean;
   runTest: boolean;
   prettierMode: CiPrettierMode;
+  runBuild?: boolean;
+  runAudit?: boolean;
+  prettierPlugins?: boolean;
 }
 
 export interface WorkerCiChecksRequest {
@@ -306,6 +311,7 @@ export interface WorkerCiChecksRequest {
   minCreatedAt?: string; // Optional ISO timestamp; only correlate runs created >= minCreatedAt - 5s
   checks?: Partial<CiCheckSelection>;
   includeFailureLogs?: boolean; // When true on failed run, extracts sanitized log tail
+  includeJobSummary?: boolean; // When true on completed success run, inspects steps for coverage warnings
 }
 
 export interface WorkerCiChecksResponse {
@@ -320,6 +326,10 @@ export interface WorkerCiChecksResponse {
   run?: WorkflowRunSummary | null;
   failedStepName?: string;
   failureLogExcerpt?: string;
+  workflowMissing?: boolean;
+  fallbackToRepoRuns?: boolean;
+  checksOutcome?: CiChecksOutcome;
+  coverageWarning?: string;
   errorMessage?: string;
 }
 

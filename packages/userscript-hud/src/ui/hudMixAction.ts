@@ -10,9 +10,21 @@ import { recordFromConfig } from '../services/repoHistory';
 import { recordConversationRepo } from '../services/chatRepoContext';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
 import type { HudDomElements } from './hudStylesAndDom';
-import { bindMergeAction, isMergeButtonEnabled, type HudMergeSuccessInfo } from './hudMergeAction';
+import {
+  bindMergeAction,
+  isAdoptTargetButtonEnabled,
+  isMergeButtonEnabled,
+  type HudMergeActionHandle,
+  type HudMergeSuccessInfo,
+} from './hudMergeAction';
 
-export { bindMergeAction, isMergeButtonEnabled, type HudMergeSuccessInfo };
+export {
+  bindMergeAction,
+  isAdoptTargetButtonEnabled,
+  isMergeButtonEnabled,
+  type HudMergeActionHandle,
+  type HudMergeSuccessInfo,
+};
 
 export interface HudMixActionDeps {
   dom: HudDomElements;
@@ -21,6 +33,11 @@ export interface HudMixActionDeps {
   updateState: (partial: Partial<HudState>) => void;
   onMergeSucceeded?: (info: HudMergeSuccessInfo) => void;
   onConversationRepoBound?: () => void;
+  onStopCiPolling?: () => void;
+}
+
+export interface HudMixActionHandle {
+  dismissMergeConfirm: () => void;
 }
 
 /** Wires the "Load Repo Mix" button: stream the mix, persist the HEAD OID and inject the parts. */
@@ -31,7 +48,8 @@ export function bindMixAction({
   updateState,
   onMergeSucceeded,
   onConversationRepoBound,
-}: HudMixActionDeps): void {
+  onStopCiPolling,
+}: HudMixActionDeps): HudMixActionHandle {
   dom.mixBtn.onclick = async () => {
     try {
       dom.mixBtn.disabled = true;
@@ -283,12 +301,17 @@ export function bindMixAction({
     });
   };
 
-  bindMergeAction({
+  const mergeHandle = bindMergeAction({
     dom,
     config,
     state,
     updateState,
     onMergeSucceeded,
     onConversationRepoBound,
+    onStopCiPolling,
   });
+
+  return {
+    dismissMergeConfirm: () => mergeHandle.dismissConfirm(),
+  };
 }
