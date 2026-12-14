@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveEsbuild } from './ts-loader.mjs';
+import { ensureBuiltBundle, resolveEsbuild } from './ts-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const esbuild = resolveEsbuild(ROOT);
@@ -1316,6 +1316,7 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
     'build-userscript.mjs must not register geminiBridgePolicy',
   );
 
+  ensureBuiltBundle(ROOT, 'gemini-bridge.user.js', 'packages/userscript-hud/scripts/build-userscript.mjs');
   const rootBundle = fs.readFileSync(path.join(ROOT, 'gemini-bridge.user.js'), 'utf8');
   assert.equal(
     /createPolicy\s*\(\s*['"]default['"]/.test(rootBundle),

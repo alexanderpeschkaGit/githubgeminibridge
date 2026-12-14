@@ -3,12 +3,12 @@ import os from 'os';
 import path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { execSync, execFileSync } from 'child_process';
-import { resolveEsbuild } from './ts-loader.mjs';
+import { ensureBuiltBundle, resolveEsbuild } from './ts-loader.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '../..');
-const CLI_PATH = path.join(ROOT_DIR, 'packages/local-cli/dist/cli.mjs');
+const CLI_PATH = ensureBuiltBundle(ROOT_DIR, 'packages/local-cli/dist/cli.mjs', 'packages/local-cli/scripts/build-cli.mjs');
 
 console.log('=== Stufe II: Funktionaler Test des Local CLI (packages/local-cli) ===\n');
 
