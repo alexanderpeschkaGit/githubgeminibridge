@@ -403,11 +403,7 @@ async function bundleModule(entryRelativePath) {
     );
   }
   const indexSrc = fs.readFileSync(path.join(srcRoot, 'index.ts'), 'utf8');
-  assert.equal(
-    /path\s*===\s*['"]\/graphql['"]/.test(indexSrc),
-    false,
-    'index.ts must not expose POST /graphql route',
-  );
+  assert.equal(/path\s*===\s*['"]\/graphql['"]/.test(indexSrc), false, 'index.ts must not expose POST /graphql route');
 
   // 5b. CORS allowlist, denylist, custom ALLOWED_ORIGINS, and no-origin behavior
   const allowedOrigins = [

@@ -128,10 +128,7 @@ check(
 );
 
 const commitSection = workflowYaml.slice(commitIndex, releaseAssetIndex);
-check(
-  /git add shared\/version\.ts\b/.test(commitSection),
-  'bot git add stages shared/version.ts SSOT',
-);
+check(/git add shared\/version\.ts\b/.test(commitSection), 'bot git add stages shared/version.ts SSOT');
 check(
   !commitSection.includes('dist/') &&
     !commitSection.includes('gemini-bridge.user.js') &&

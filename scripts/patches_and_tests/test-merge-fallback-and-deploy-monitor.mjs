@@ -654,15 +654,20 @@ try {
       return acc;
     };
     const findByClass = (root, cls) =>
-      findAll(root, (el) => String(el.className || '').split(/\s+/).includes(cls))[0];
+      findAll(root, (el) =>
+        String(el.className || '')
+          .split(/\s+/)
+          .includes(cls),
+      )[0];
     const findButtonByText = (root, text) =>
       findAll(root, (el) => el.tagName === 'BUTTON' && String(el.textContent || '').includes(text))[0];
     const findPillByPrefix = (root, prefix) =>
       findAll(
         root,
         (el) =>
-          String(el.className || '').split(/\s+/).includes('hud-deploy-pill') &&
-          String(el.textContent || '').startsWith(prefix),
+          String(el.className || '')
+            .split(/\s+/)
+            .includes('hud-deploy-pill') && String(el.textContent || '').startsWith(prefix),
       )[0];
 
     const prevDocument = globalThis.document;
@@ -1651,13 +1656,30 @@ try {
         assert.equal(summaryPill.textContent, 'Deploy: idle');
 
         // Descriptive hover tooltips on every header and detail element
-        for (const el of [toggleBtn, titleEl, summaryPill, ciPill, workerPill, hudPill, checkBtn, stopBtn, openRunBtn]) {
-          assert.ok(el && typeof el.title === 'string' && el.title.trim().length > 0, 'element must have non-empty .title');
+        for (const el of [
+          toggleBtn,
+          titleEl,
+          summaryPill,
+          ciPill,
+          workerPill,
+          hudPill,
+          checkBtn,
+          stopBtn,
+          openRunBtn,
+        ]) {
+          assert.ok(
+            el && typeof el.title === 'string' && el.title.trim().length > 0,
+            'element must have non-empty .title',
+          );
         }
 
         // Routine idle/sync check stays collapsed and updates summaryPill + dynamic tooltip
         await colMonitor.checkNow();
-        assert.equal(bodyEl.className, 'hud-deploy-body collapsed', 'routine sync check must keep deploy monitor collapsed');
+        assert.equal(
+          bodyEl.className,
+          'hud-deploy-body collapsed',
+          'routine sync check must keep deploy monitor collapsed',
+        );
         assert.equal(summaryPill.textContent, 'Deploy: sync ✓');
         assert.equal(summaryPill.className, 'hud-deploy-pill success');
         assert.match(summaryPill.title, /Self-deploy in sync/);

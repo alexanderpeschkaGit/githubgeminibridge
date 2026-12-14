@@ -13,8 +13,5 @@
     "/scripts/dev-server*",
     "/scripts/hud-preview-entry.mjs"
   ],
-  "ignoreGlobs": [
-    "public/assets/aistudio/",
-    "gemini-bridge.user.js"
-  ]
+  "ignoreGlobs": ["public/assets/aistudio/", "gemini-bridge.user.js"]
 }

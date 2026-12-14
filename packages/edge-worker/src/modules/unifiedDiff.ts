@@ -1,7 +1,8 @@
 import { AmbiguousSearchMatchError } from './searchReplace';
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:\s.*)?$/;
-const FILE_HEADER_RE = /^(?:diff --git |index |old mode |new mode |new file mode |deleted file mode |similarity index |rename from |rename to |--- |\+\+\+ )/;
+const FILE_HEADER_RE =
+  /^(?:diff --git |index |old mode |new mode |new file mode |deleted file mode |similarity index |rename from |rename to |--- |\+\+\+ )/;
 const BOUNDED_OFFSET_WINDOW = 50;
 
 export interface UnifiedDiffHunk {

@@ -1,10 +1,4 @@
-import type {
-  HudConfig,
-  HudState,
-  WorkerHistoryDirection,
-  WorkerHistoryMode,
-  WorkerPatchResponse,
-} from '../types';
+import type { HudConfig, HudState, WorkerHistoryDirection, WorkerHistoryMode, WorkerPatchResponse } from '../types';
 import {
   buildConfigHistoryScopeKey,
   commitRedoTransition,

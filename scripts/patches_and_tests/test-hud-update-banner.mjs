@@ -58,8 +58,7 @@ function makeElement() {
   };
 }
 
-const RELEASE_BASE_URL =
-  'https://github.com/alexanderpeschkaGit/githubgeminibridge/releases';
+const RELEASE_BASE_URL = 'https://github.com/alexanderpeschkaGit/githubgeminibridge/releases';
 
 let timers = [];
 globalThis.setTimeout = (fn) => {
@@ -121,11 +120,7 @@ async function mount(checkResult, extraDeps = {}) {
 
   dom.updateBannerBtn.fire('click');
 
-  assert.deepEqual(opened.at(-1), [
-    `${RELEASE_BASE_URL}/download/v2.0.15/gemini-bridge.user.js`,
-    '_blank',
-    'noopener',
-  ]);
+  assert.deepEqual(opened.at(-1), [`${RELEASE_BASE_URL}/download/v2.0.15/gemini-bridge.user.js`, '_blank', 'noopener']);
   assert.match(dom.updateBannerText.textContent, /Reload this page after installing v2\.0\.15/);
   assert.match(dom.updateBanner.className, /\bok\b/);
   assert.equal(dom.updateBanner.style.display, 'flex');

@@ -1364,7 +1364,10 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
     .readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudPatchStatus.ts'), 'utf8')
     .split('\n').length;
   assert.ok(harvesterLines < 500, `harvester.ts must stay under 500 lines (got ${harvesterLines})`);
-  assert.ok(harvesterThrottleLines < 300, `harvesterThrottle.ts must stay under 300 lines (got ${harvesterThrottleLines})`);
+  assert.ok(
+    harvesterThrottleLines < 300,
+    `harvesterThrottle.ts must stay under 300 lines (got ${harvesterThrottleLines})`,
+  );
   assert.ok(harvesterCanvasLines < 200, `harvesterCanvas.ts must stay under 200 lines (got ${harvesterCanvasLines})`);
   assert.ok(hudApplyLines < 500, `hudApplyPatch.ts must stay under 500 lines (got ${hudApplyLines})`);
   assert.ok(hudPatchStatusLines < 200, `hudPatchStatus.ts must stay under 200 lines (got ${hudPatchStatusLines})`);

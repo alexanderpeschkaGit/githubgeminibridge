@@ -97,9 +97,7 @@ export interface ForwardRevertCommitParams {
  * forward tree-snapshot commit on top of `expectedHeadOid`, and advances the branch
  * ref strictly via `force: false`.
  */
-export async function executeForwardRevertCommit(
-  params: ForwardRevertCommitParams,
-): Promise<WorkerHistoryResponse> {
+export async function executeForwardRevertCommit(params: ForwardRevertCommitParams): Promise<WorkerHistoryResponse> {
   const {
     repoApiBase,
     repoSlug,

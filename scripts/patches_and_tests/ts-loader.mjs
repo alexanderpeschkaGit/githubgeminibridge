@@ -102,9 +102,7 @@ export function ensureBuiltBundle(rootDir, targetRelPath, buildScriptRelPath) {
   const targetPath = path.isAbsolute(targetRelPath) ? targetRelPath : path.join(rootDir, targetRelPath);
   if (fs.existsSync(targetPath)) return targetPath;
 
-  const buildScript = path.isAbsolute(buildScriptRelPath)
-    ? buildScriptRelPath
-    : path.join(rootDir, buildScriptRelPath);
+  const buildScript = path.isAbsolute(buildScriptRelPath) ? buildScriptRelPath : path.join(rootDir, buildScriptRelPath);
   const result = spawnSync(process.execPath, [buildScript], {
     cwd: rootDir,
     encoding: 'utf8',

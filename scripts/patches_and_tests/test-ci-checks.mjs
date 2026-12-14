@@ -323,22 +323,34 @@ try {
       /permissions:\r?\n\s+contents: read/,
       'pr-checks job must declare read-only contents: read permission',
     );
-    assert.doesNotMatch(
-      prJobSection,
-      /contents:\s*write/,
-      'pr-checks job must NEVER acquire contents: write',
-    );
+    assert.doesNotMatch(prJobSection, /contents:\s*write/, 'pr-checks job must NEVER acquire contents: write');
     assert.doesNotMatch(
       prJobSection,
       /Commit & Push Prettier Changes|Run Prettier \(Write\)/,
       'pr-checks job must never run write/commit Prettier steps',
     );
-    assert.match(yamlText, /has_npm_lock=/, 'workflow must detect package-lock.json before enabling setup-node npm cache');
+    assert.match(
+      yamlText,
+      /has_npm_lock=/,
+      'workflow must detect package-lock.json before enabling setup-node npm cache',
+    );
     assert.match(yamlText, /cache:\s*'npm'/, 'workflow must enable setup-node npm caching when lockfile exists');
     assert.match(yamlText, /path:\s*~\/\.npm/, 'workflow must cache ~/.npm when package-lock.json is absent');
-    assert.match(yamlText, /cache:\s*'pip'/, 'workflow must enable setup-python pip caching when requirements/pyproject exists');
-    assert.match(yamlText, /uses:\s*actions\/setup-go@v5[\s\S]*?cache:\s*true/, 'workflow must enable setup-go caching');
-    assert.match(yamlText, /~\/\.cargo\/registry\/cache\//, 'workflow must cache Rust Cargo registry and target directories');
+    assert.match(
+      yamlText,
+      /cache:\s*'pip'/,
+      'workflow must enable setup-python pip caching when requirements/pyproject exists',
+    );
+    assert.match(
+      yamlText,
+      /uses:\s*actions\/setup-go@v5[\s\S]*?cache:\s*true/,
+      'workflow must enable setup-go caching',
+    );
+    assert.match(
+      yamlText,
+      /~\/\.cargo\/registry\/cache\//,
+      'workflow must cache Rust Cargo registry and target directories',
+    );
     const prettierIgnoreText = fs.readFileSync(path.join(ROOT, '.prettierignore'), 'utf8').replace(/\r\n/g, '\n');
     assert.match(prettierIgnoreText, /^\.github\/workflows\/$/m, '.prettierignore must exclude .github/workflows/');
     assert.match(prettierIgnoreText, /^\*\.jsonc$/m, '.prettierignore must exclude *.jsonc');
@@ -652,8 +664,7 @@ try {
       },
       {
         label: '403 permission refused',
-        makeRetryResponse: () =>
-          makeJsonResponse(403, { message: 'Resource not accessible by personal access token' }),
+        makeRetryResponse: () => makeJsonResponse(403, { message: 'Resource not accessible by personal access token' }),
         verify: (res) => {
           assert.equal(res.status, 'ERROR');
           assert.equal(res.actionsAccess, 'unavailable');
@@ -736,8 +747,7 @@ try {
     assert.equal(rateLimitRes.rateLimitResetAt, new Date(dispatchResetSec * 1000).toISOString());
     assert.match(rateLimitRes.errorMessage, /rate limit/i);
 
-    globalThis.fetch = async () =>
-      makeJsonResponse(429, { message: 'Too Many Requests' }, { 'Retry-After': '18' });
+    globalThis.fetch = async () => makeJsonResponse(429, { message: 'Too Many Requests' }, { 'Retry-After': '18' });
     const retryAfterDispatchRes = await handleCiChecksRequest(
       { repo: 'acme/app', branch: 'main', action: 'dispatch' },
       'gh-pat',
@@ -1774,7 +1784,10 @@ try {
       'collapsible CI bar elements must exist',
     );
     for (const el of [titleEl, toggleBtn, ciPill, runBtn, checkBtn, openRunBtn, addWfBtn, repairBtn]) {
-      assert.ok(el && typeof el.title === 'string' && el.title.trim().length > 0, 'CI element must have descriptive .title');
+      assert.ok(
+        el && typeof el.title === 'string' && el.title.trim().length > 0,
+        'CI element must have descriptive .title',
+      );
     }
     assert.match(ciPill.title, /Select checks/);
     assert.equal(bodyEl.className, 'hud-ci-checks-body collapsed');
@@ -2226,7 +2239,15 @@ try {
     const b3Msg = b3Slot.querySelectorAll('.hud-deploy-msg')[0];
 
     assert.ok(
-      buildCb && auditCb && pluginsCb && autoCb && pluginsLabel && b3TemplateBtn && b3MoreBtn && b3MoreRow && b3SecondaryRow,
+      buildCb &&
+        auditCb &&
+        pluginsCb &&
+        autoCb &&
+        pluginsLabel &&
+        b3TemplateBtn &&
+        b3MoreBtn &&
+        b3MoreRow &&
+        b3SecondaryRow,
       'Batch 3 checkboxes and compact CI controls must exist',
     );
     assert.equal(buildCb.checked, false);
@@ -2598,10 +2619,44 @@ try {
       const supState = { ...state, headOid: BASE_SHA, targetHeadOid: '', targetHeadBranch: '' };
       let supStep = 0;
       const supResponses = [
-        { status: 'DISPATCHED', actionsAccess: 'ok', baselineRunId: 1700, dispatchedAt: '2026-12-12T03:00:00.000Z', latestBranchHeadOid: BASE_SHA },
-        { status: 'OK', actionsAccess: 'ok', latestBranchHeadOid: BASE_SHA, run: { id: 1701, status: 'in_progress', conclusion: null, headSha: BASE_SHA, htmlUrl: 'https://github.com/acme/app/actions/runs/1701' } },
-        { status: 'OK', actionsAccess: 'ok', latestBranchHeadOid: BASE_SHA, run: { id: 1701, status: 'completed', conclusion: 'success', headSha: BASE_SHA, htmlUrl: 'https://github.com/acme/app/actions/runs/1701' } },
-        { status: 'DISPATCHED', actionsAccess: 'ok', baselineRunId: 1701, dispatchedAt: '2026-12-12T03:05:00.000Z', latestBranchHeadOid: BASE_SHA },
+        {
+          status: 'DISPATCHED',
+          actionsAccess: 'ok',
+          baselineRunId: 1700,
+          dispatchedAt: '2026-12-12T03:00:00.000Z',
+          latestBranchHeadOid: BASE_SHA,
+        },
+        {
+          status: 'OK',
+          actionsAccess: 'ok',
+          latestBranchHeadOid: BASE_SHA,
+          run: {
+            id: 1701,
+            status: 'in_progress',
+            conclusion: null,
+            headSha: BASE_SHA,
+            htmlUrl: 'https://github.com/acme/app/actions/runs/1701',
+          },
+        },
+        {
+          status: 'OK',
+          actionsAccess: 'ok',
+          latestBranchHeadOid: BASE_SHA,
+          run: {
+            id: 1701,
+            status: 'completed',
+            conclusion: 'success',
+            headSha: BASE_SHA,
+            htmlUrl: 'https://github.com/acme/app/actions/runs/1701',
+          },
+        },
+        {
+          status: 'DISPATCHED',
+          actionsAccess: 'ok',
+          baselineRunId: 1701,
+          dispatchedAt: '2026-12-12T03:05:00.000Z',
+          latestBranchHeadOid: BASE_SHA,
+        },
       ];
       const supController = initHudCiChecks({
         dom: { ciChecksSlot: supSlot, oidBadge: makeEl('span') },
@@ -2620,11 +2675,23 @@ try {
       supToggle.click();
       assert.equal(supBody.className, 'hud-ci-checks-body collapsed', 'manual collapse hides body');
       await supController.checkStatusNow(); // running (run 1701)
-      assert.equal(supBody.className, 'hud-ci-checks-body collapsed', 'manual collapse suppresses auto-expand during running poll');
+      assert.equal(
+        supBody.className,
+        'hud-ci-checks-body collapsed',
+        'manual collapse suppresses auto-expand during running poll',
+      );
       await supController.checkStatusNow(); // passed (run 1701)
-      assert.equal(supBody.className, 'hud-ci-checks-body collapsed', 'manual collapse suppresses auto-expand on pass of same run');
+      assert.equal(
+        supBody.className,
+        'hud-ci-checks-body collapsed',
+        'manual collapse suppresses auto-expand on pass of same run',
+      );
       await supController.dispatchChecksNow(); // new dispatch resets suppression
-      assert.equal(supBody.className, 'hud-ci-checks-body', 'new dispatch resets manual-collapse suppression and expands');
+      assert.equal(
+        supBody.className,
+        'hud-ci-checks-body',
+        'new dispatch resets manual-collapse suppression and expands',
+      );
       supController.stopPolling();
     }
 

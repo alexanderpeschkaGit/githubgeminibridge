@@ -199,8 +199,7 @@ async function fetchPublishedScriptInfo(
 
     const rawTag = typeof releaseData.tag_name === 'string' ? releaseData.tag_name.trim() : '';
     const version = rawTag.replace(/^v/i, '').trim();
-    const targetCommitish =
-      typeof releaseData.target_commitish === 'string' ? releaseData.target_commitish.trim() : '';
+    const targetCommitish = typeof releaseData.target_commitish === 'string' ? releaseData.target_commitish.trim() : '';
 
     return {
       ...(version && RELEASE_VERSION_PATTERN.test(version) ? { publishedScriptVersion: version } : {}),
