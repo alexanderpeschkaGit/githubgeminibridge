@@ -291,10 +291,7 @@ globalThis.fetch = async () => ({
   status: 200,
   text: async () => JSON.stringify({ status: 'OK', headOid: '' }),
 });
-await assert.rejects(
-  () => requestBranchHead(cfg, configB.repo, 'empty-oid'),
-  /Branch "empty-oid" was not found/,
-);
+await assert.rejects(() => requestBranchHead(cfg, configB.repo, 'empty-oid'), /Branch "empty-oid" was not found/);
 
 globalThis.fetch = originalFetch;
 

@@ -93,8 +93,7 @@ export function parseGitHubRateLimit(
   const resetSec = resetRaw !== null && /^\d+$/.test(resetRaw) ? Number.parseInt(resetRaw, 10) : undefined;
   const rawResetAtMs =
     resetSec !== undefined && Number.isFinite(resetSec) && resetSec > 0 ? resetSec * 1000 : undefined;
-  const resetDate =
-    rawResetAtMs !== undefined && Number.isFinite(rawResetAtMs) ? new Date(rawResetAtMs) : undefined;
+  const resetDate = rawResetAtMs !== undefined && Number.isFinite(rawResetAtMs) ? new Date(rawResetAtMs) : undefined;
   const resetAtMs = resetDate && Number.isFinite(resetDate.getTime()) ? rawResetAtMs : undefined;
   const rateLimitResetAt = resetDate && resetAtMs !== undefined ? resetDate.toISOString() : undefined;
 

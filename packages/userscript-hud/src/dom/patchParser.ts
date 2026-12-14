@@ -23,7 +23,11 @@ function unwrapDiffFence(text: string): string {
 }
 
 function extractUnifiedHeaderPath(line: string, prefix: '--- ' | '+++ '): string {
-  const raw = line.slice(prefix.length).split('\t')[0].trim().replace(/^["']|["']$/g, '');
+  const raw = line
+    .slice(prefix.length)
+    .split('\t')[0]
+    .trim()
+    .replace(/^["']|["']$/g, '');
   if (!raw || raw === '/dev/null') return '';
   const stripped = prefix === '--- ' ? raw.replace(/^a\//, '') : raw.replace(/^b\//, '');
   return normalizeRepoPath(stripped);
@@ -43,9 +47,7 @@ function parseUnifiedDiffSections(
   const normalized = unwrapped.replace(/\r\n/g, '\n');
   const lines = normalized.endsWith('\n') ? normalized.slice(0, -1).split('\n') : normalized.split('\n');
 
-  const hasHeaderMarker = lines.some(
-    (line) => UNIFIED_HUNK_HEADER_RE.test(line) || line.startsWith('diff --git '),
-  );
+  const hasHeaderMarker = lines.some((line) => UNIFIED_HUNK_HEADER_RE.test(line) || line.startsWith('diff --git '));
   if (!hasHeaderMarker) {
     return { hasUnifiedMarker: false, sections: null };
   }
@@ -71,9 +73,7 @@ function parseUnifiedDiffSections(
 
   const isHunkComplete = (): boolean =>
     !inHunk ||
-    (inHunk.oldSeen >= inHunk.oldCount &&
-      inHunk.newSeen >= inHunk.newCount &&
-      inHunk.oldSeen + inHunk.newSeen > 0);
+    (inHunk.oldSeen >= inHunk.oldCount && inHunk.newSeen >= inHunk.newCount && inHunk.oldSeen + inHunk.newSeen > 0);
 
   const flushCurrent = (): void => {
     if (current.hunkCount > 0 || current.hasFileHeader) {

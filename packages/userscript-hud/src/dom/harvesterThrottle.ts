@@ -29,7 +29,13 @@ export interface DebouncedScheduler {
 export function isNodeInsideHudRoot(node: Node | null | undefined): boolean {
   let cur: unknown = node;
   while (cur && typeof cur === 'object') {
-    const el = cur as { id?: string; host?: unknown; parentElement?: unknown; parentNode?: unknown; getAttribute?: (k: string) => string | null };
+    const el = cur as {
+      id?: string;
+      host?: unknown;
+      parentElement?: unknown;
+      parentNode?: unknown;
+      getAttribute?: (k: string) => string | null;
+    };
     if (el.id === HUD_ROOT_ID || el.getAttribute?.('id') === HUD_ROOT_ID) return true;
     cur = el.host ?? el.parentElement ?? el.parentNode ?? null;
   }
@@ -71,7 +77,12 @@ function hasActiveStopButton(container: HTMLElement): boolean {
     if (typeof btn.closest === 'function' && btn.closest('pre, code-block, ms-code-block')) continue;
     const label = `${btn.getAttribute?.('aria-label') || ''} ${btn.textContent || ''}`.trim().toLowerCase();
     const testId = (btn.getAttribute?.('data-test-id') || '').toLowerCase();
-    if (label === 'stop' || /\bstop\b.*(?:generat|stream|respons)/.test(label) || cls.includes('stop-button') || testId.includes('stop')) {
+    if (
+      label === 'stop' ||
+      /\bstop\b.*(?:generat|stream|respons)/.test(label) ||
+      cls.includes('stop-button') ||
+      testId.includes('stop')
+    ) {
       return true;
     }
   }
@@ -83,14 +94,21 @@ export function isElementActivelyStreaming(el: HTMLElement | null | undefined): 
   for (let depth = 0, cur = el; depth < 12 && cur; depth += 1, cur = cur.parentElement) {
     const tag = (cur.tagName || '').toUpperCase();
     if (tag === 'BODY' || tag === 'HTML') break;
-    if (cur.getAttribute?.('aria-busy') === 'true' || cur.getAttribute?.('data-is-streaming') === 'true' || cur.getAttribute?.('data-streaming') === 'true') {
+    if (
+      cur.getAttribute?.('aria-busy') === 'true' ||
+      cur.getAttribute?.('data-is-streaming') === 'true' ||
+      cur.getAttribute?.('data-streaming') === 'true'
+    ) {
       return true;
     }
     const classes = String(cur.className || '').split(/\s+/);
     if (classes.some((c) => c === 'streaming' || c === 'response-streaming' || c === 'is-streaming')) return true;
     const isTurn =
-      TURN_TAGS.has(tag) || classes.includes('response-container') || classes.includes('model-response') ||
-      cur.getAttribute?.('data-turn-role') != null || cur.getAttribute?.('data-message-author-role') != null;
+      TURN_TAGS.has(tag) ||
+      classes.includes('response-container') ||
+      classes.includes('model-response') ||
+      cur.getAttribute?.('data-turn-role') != null ||
+      cur.getAttribute?.('data-message-author-role') != null;
     if (isTurn && (cur.querySelector?.(STREAMING_SELECTOR) || hasActiveStopButton(cur))) return true;
   }
   return false;
@@ -107,15 +125,28 @@ export function createDebouncedScheduler(
     const runSync = () => {
       if (isRunning) return;
       isRunning = true;
-      try { fn(); } finally { isRunning = false; }
+      try {
+        fn();
+      } finally {
+        isRunning = false;
+      }
     };
     return { schedule: runSync, flush: runSync, cancel() {} };
   }
 
   let timerId: ReturnType<typeof setTimeout> | null = null;
   let firstAt: number | null = null;
-  const clear = () => { if (timerId !== null) { clearTimeout(timerId); timerId = null; } };
-  const invoke = () => { clear(); firstAt = null; fn(); };
+  const clear = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+  const invoke = () => {
+    clear();
+    firstAt = null;
+    fn();
+  };
 
   return {
     schedule() {
@@ -127,7 +158,10 @@ export function createDebouncedScheduler(
       timerId = setTimeout(invoke, wait);
     },
     flush: invoke,
-    cancel() { clear(); firstAt = null; },
+    cancel() {
+      clear();
+      firstAt = null;
+    },
   };
 }
 

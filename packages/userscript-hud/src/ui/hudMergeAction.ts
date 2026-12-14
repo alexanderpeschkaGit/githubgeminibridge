@@ -237,4 +237,3 @@ export function bindMergeAction({
     dismissConfirm: () => confirmController.dismiss(),
   };
 }
-

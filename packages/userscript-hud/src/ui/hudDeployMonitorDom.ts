@@ -5,11 +5,7 @@
 
 import type { MergeBumpKind, WorkflowRunSummary, WorkerReleaseStatusResponse } from '../types';
 import { compareVersions } from '../services/updateChecker';
-import {
-  isSafeGithubRunUrl,
-  type DeployMonitorPhase,
-  type DeployProgressEvaluation,
-} from '../services/deployMonitor';
+import { isSafeGithubRunUrl, type DeployMonitorPhase, type DeployProgressEvaluation } from '../services/deployMonitor';
 import { createHudElement } from './hudStylesAndDom';
 
 export interface HudDeployMonitorDomRefs {
@@ -118,7 +114,8 @@ export function buildHudDeployMonitorDom(slot: HTMLElement): HudDeployMonitorDom
   toggleBtn.setAttribute('aria-expanded', 'false');
 
   const titleEl = createHudElement('span', 'hud-deploy-title', '🛰️ Self-Deploy');
-  titleEl.title = 'Self-Deploy Monitor: tracks GitHub Actions release, live Edge Worker /health, and published userscript';
+  titleEl.title =
+    'Self-Deploy Monitor: tracks GitHub Actions release, live Edge Worker /health, and published userscript';
 
   const infoBtn = createHudElement('button', 'hud-info-sign', 'i');
   infoBtn.type = 'button';
@@ -328,9 +325,7 @@ export function applyDeployCycleSnapshot(
     liveWorkerVersion && st.baselineWorkerVersion && compareVersions(liveWorkerVersion, st.baselineWorkerVersion) > 0,
   );
   const scriptAdvanced = Boolean(
-    publishedScriptVersion &&
-      effectiveBaseScript &&
-      compareVersions(publishedScriptVersion, effectiveBaseScript) > 0,
+    publishedScriptVersion && effectiveBaseScript && compareVersions(publishedScriptVersion, effectiveBaseScript) > 0,
   );
   const ciSucceededForMerge = Boolean(
     st.polling &&

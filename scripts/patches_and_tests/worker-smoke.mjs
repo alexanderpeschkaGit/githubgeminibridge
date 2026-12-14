@@ -678,7 +678,10 @@ async function main() {
               latest = Math.max(latest, getLatestMtime(fullPath));
             } else if (
               entry.isFile() &&
-              (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx') || entry.name.endsWith('.js') || entry.name.endsWith('.mjs'))
+              (entry.name.endsWith('.ts') ||
+                entry.name.endsWith('.tsx') ||
+                entry.name.endsWith('.js') ||
+                entry.name.endsWith('.mjs'))
             ) {
               const stat = fs.statSync(fullPath);
               if (stat.mtimeMs > latest) latest = stat.mtimeMs;

@@ -45,12 +45,8 @@ const INITIAL_SHA = '1111111111111111111111111111111111111111';
 // PART 1: Edge Worker merger.ts + POST /api/merge route
 // ============================================================================
 const mergerUrl = await bundleModule('packages/edge-worker/src/modules/merger.ts');
-const {
-  handleMergeRequest,
-  findForbiddenMergeFiles,
-  FORBIDDEN_MERGE_PATTERNS,
-  clearRepoBridgeConfigCache,
-} = await import(mergerUrl);
+const { handleMergeRequest, findForbiddenMergeFiles, FORBIDDEN_MERGE_PATTERNS, clearRepoBridgeConfigCache } =
+  await import(mergerUrl);
 
 const repoConfigUrl = await bundleModule('packages/edge-worker/src/utils/repoConfig.ts');
 const { parseBridgeRepoConfig, matchesBridgePathPattern } = await import(repoConfigUrl);

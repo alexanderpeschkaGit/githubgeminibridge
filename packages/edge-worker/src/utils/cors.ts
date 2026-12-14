@@ -5,10 +5,7 @@
 
 import type { WorkerEnv } from '../types';
 
-const STATIC_ALLOWED_ORIGINS = new Set<string>([
-  'https://gemini.google.com',
-  'https://aistudio.google.com',
-]);
+const STATIC_ALLOWED_ORIGINS = new Set<string>(['https://gemini.google.com', 'https://aistudio.google.com']);
 
 const LOCAL_DEV_ORIGIN_PATTERN = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/;
 

@@ -171,4 +171,3 @@ export function startDomHarvester(
   };
   return observer as DomHarvesterObserver;
 }
-

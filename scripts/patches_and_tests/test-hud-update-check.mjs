@@ -109,31 +109,19 @@ const sharedVersion = readSharedVersion(ROOT);
 const bannerUpdateUrl = (rootBundle.match(/^\/\/ @updateURL\s+(\S+)$/m) || [])[1];
 const bannerDownloadUrl = (rootBundle.match(/^\/\/ @downloadURL\s+(\S+)$/m) || [])[1];
 
-assert.equal(
-  SCRIPT_RELEASE_BASE_URL,
-  'https://github.com/alexanderpeschkaGit/githubgeminibridge/releases',
-);
+assert.equal(SCRIPT_RELEASE_BASE_URL, 'https://github.com/alexanderpeschkaGit/githubgeminibridge/releases');
 assert.equal(
   SCRIPT_SOURCE_URL,
   'https://github.com/alexanderpeschkaGit/githubgeminibridge/releases/latest/download/gemini-bridge.user.js',
 );
 assert.equal(bannerUpdateUrl, SCRIPT_SOURCE_URL);
 assert.equal(bannerDownloadUrl, SCRIPT_SOURCE_URL);
-assert.equal(
-  buildUpdateUrl('0.80.1'),
-  `${SCRIPT_RELEASE_BASE_URL}/download/v0.80.1/gemini-bridge.user.js`,
-);
-assert.equal(
-  buildUpdateUrl('v3.5.6'),
-  `${SCRIPT_RELEASE_BASE_URL}/download/v3.5.6/gemini-bridge.user.js`,
-);
+assert.equal(buildUpdateUrl('0.80.1'), `${SCRIPT_RELEASE_BASE_URL}/download/v0.80.1/gemini-bridge.user.js`);
+assert.equal(buildUpdateUrl('v3.5.6'), `${SCRIPT_RELEASE_BASE_URL}/download/v3.5.6/gemini-bridge.user.js`);
 assert.equal(buildUpdateUrl(''), SCRIPT_SOURCE_URL);
 assert.equal(buildUpdateUrl('not-a-semver'), SCRIPT_SOURCE_URL);
 const TEST_SHA = '0123456789abcdef0123456789abcdef01234567';
-assert.equal(
-  buildUpdateUrl('3.2.0', TEST_SHA),
-  `${SCRIPT_RELEASE_BASE_URL}/download/v3.2.0/gemini-bridge.user.js`,
-);
+assert.equal(buildUpdateUrl('3.2.0', TEST_SHA), `${SCRIPT_RELEASE_BASE_URL}/download/v3.2.0/gemini-bridge.user.js`);
 
 // ---------------------------------------------------------------------------
 // 4. The shipped bundle is a valid GitHub Release update source
@@ -247,4 +235,6 @@ assert.ok(compareVersions(sharedVersion, '0.80.0') > 0, 'release version must ad
   }
 }
 
-console.log('✅ hud-update-check: release asset URLs, ETag/304 conditional checks, metadata parsing, and semver ordering passed.');
+console.log(
+  '✅ hud-update-check: release asset URLs, ETag/304 conditional checks, metadata parsing, and semver ordering passed.',
+);

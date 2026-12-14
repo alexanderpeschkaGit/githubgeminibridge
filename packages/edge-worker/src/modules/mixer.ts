@@ -70,9 +70,7 @@ export async function handleMixRequest(req: MixRequest, githubToken: string): Pr
   const includeRelatedFiles = req.includeRelatedFiles === true && onlyLastCommits;
   const includeFilesRelatedActive =
     onlyIncludeFiles && requestedIncludeFiles.length > 0 && req.includeFilesRelated === true;
-  const filesRelatedSet = includeFilesRelatedActive
-    ? new Set(expandRelatedPaths(requestedIncludeFiles))
-    : undefined;
+  const filesRelatedSet = includeFilesRelatedActive ? new Set(expandRelatedPaths(requestedIncludeFiles)) : undefined;
   const filesRelatedTestMatcher = includeFilesRelatedActive
     ? createRelatedTestMatcher(requestedIncludeFiles)
     : undefined;

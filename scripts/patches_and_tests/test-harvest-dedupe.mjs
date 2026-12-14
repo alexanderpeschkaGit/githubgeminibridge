@@ -1436,10 +1436,22 @@ const {
   const wsDomEnv = mountHarvester(startDomHarvester);
   addCodeBlock(wsDomEnv.document, unfencedTrailingSpace);
   wsDomEnv.observer.callback();
-  assert.equal(wsDomEnv.harvested.length, 1, 'DOM harvester harvests unfenced unified diff ending in blank context line');
+  assert.equal(
+    wsDomEnv.harvested.length,
+    1,
+    'DOM harvester harvests unfenced unified diff ending in blank context line',
+  );
   const wsDomLines = wsDomEnv.harvested[0].payload.patches[0].unifiedDiff.split('\n');
-  assert.equal(wsDomLines[wsDomLines.length - 1], ' ', 'DOM harvester preserves trailing single-space blank context line');
-  assert.equal(wsDomLines[wsDomLines.length - 2], '+const x = 1;  ', 'DOM harvester preserves trailing spaces on added line');
+  assert.equal(
+    wsDomLines[wsDomLines.length - 1],
+    ' ',
+    'DOM harvester preserves trailing single-space blank context line',
+  );
+  assert.equal(
+    wsDomLines[wsDomLines.length - 2],
+    '+const x = 1;  ',
+    'DOM harvester preserves trailing spaces on added line',
+  );
 
   // Space-stripped trailing blank context line ('') inside a hunk normalizes to ' ' instead of being trimmed
   const strippedBlankContext = [
@@ -1455,7 +1467,11 @@ const {
   const strippedConverted = convertLegacyBlocksToV2Payload(strippedBlankContext);
   assert.ok(strippedConverted, 'parses unified diff with space-stripped trailing blank context line');
   const strippedLines = strippedConverted.payload.patches[0].unifiedDiff.split('\n');
-  assert.equal(strippedLines[strippedLines.length - 1], ' ', 'normalizes space-stripped trailing blank context line to single space');
+  assert.equal(
+    strippedLines[strippedLines.length - 1],
+    ' ',
+    'normalizes space-stripped trailing blank context line to single space',
+  );
 }
 
 // 18. Batch 6 — Debounced harvesting, transcript-root scoping, HUD-root exclusion, SPA re-attach & streaming guard
@@ -1507,7 +1523,9 @@ const {
     'detects mutations inside #gemini-edge-hud-root',
   );
   assert.equal(
-    isHudInternalMutation([{ type: 'childList', target: scopedEnv.document.body, addedNodes: [hudRoot], removedNodes: [] }]),
+    isHudInternalMutation([
+      { type: 'childList', target: scopedEnv.document.body, addedNodes: [hudRoot], removedNodes: [] },
+    ]),
     true,
     'detects mounting of #gemini-edge-hud-root itself as HUD-internal',
   );
@@ -1534,7 +1552,11 @@ const {
   for (let i = 0; i < 20; i += 1) {
     scopedEnv.observer.callback([{ type: 'characterData', target: burstCode, addedNodes: [], removedNodes: [] }]);
   }
-  assert.equal(scopedEnv.harvested.length, 0, '20 rapid mutations wait for trailing debounce instead of synchronous/rAF flood');
+  assert.equal(
+    scopedEnv.harvested.length,
+    0,
+    '20 rapid mutations wait for trailing debounce instead of synchronous/rAF flood',
+  );
   await new Promise((r) => setTimeout(r, 90));
   assert.equal(scopedEnv.harvested.length, 1, '20 rapid mutations coalesce into a single debounced harvest');
 
@@ -1586,7 +1608,9 @@ const {
   // 18e. disconnect() cancels pending timers cleanly
   const cancelEnv = mountHarvester(startDomHarvester, { debounceMs: 60 });
   addCodeBlock(cancelEnv.document, payloadJson({ commitMessage: 'feat: canceled', pathName: 'src/canceled.ts' }));
-  cancelEnv.observer.callback([{ type: 'childList', target: cancelEnv.document.body, addedNodes: [], removedNodes: [] }]);
+  cancelEnv.observer.callback([
+    { type: 'childList', target: cancelEnv.document.body, addedNodes: [], removedNodes: [] },
+  ]);
   cancelEnv.observer.disconnect();
   await new Promise((r) => setTimeout(r, 90));
   assert.equal(cancelEnv.harvested.length, 0, 'disconnect() cancels pending debounced scan timers');
@@ -1659,9 +1683,7 @@ const {
   // Late sibling <immersive-editor> mount triggers rootWatcher -> re-targets observer to <main>
   const lateCanvas = canvasWatchEnv.document.createElement('immersive-editor');
   canvasMain.appendChild(lateCanvas);
-  canvasRootWatcher.callback([
-    { type: 'childList', target: canvasMain, addedNodes: [lateCanvas], removedNodes: [] },
-  ]);
+  canvasRootWatcher.callback([{ type: 'childList', target: canvasMain, addedNodes: [lateCanvas], removedNodes: [] }]);
   assert.equal(
     canvasWatchEnv.observer.observedTargets[canvasWatchEnv.observer.observedTargets.length - 1]?.target,
     canvasMain,

@@ -151,7 +151,8 @@ export async function handleCiChecksRequest(
   }
 
   const explicitBranch = typeof req.branch === 'string' && req.branch.trim() ? normalizeBranchName(req.branch) : '';
-  if (explicitBranch && !isValidBranchName(explicitBranch)) return { status: 'ERROR', errorMessage: 'Invalid branch name.' };
+  if (explicitBranch && !isValidBranchName(explicitBranch))
+    return { status: 'ERROR', errorMessage: 'Invalid branch name.' };
 
   const explicitWorkflow =
     typeof req.workflowFile === 'string' && req.workflowFile.trim() ? req.workflowFile.trim() : '';

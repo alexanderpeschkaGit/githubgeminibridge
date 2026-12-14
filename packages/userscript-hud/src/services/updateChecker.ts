@@ -270,10 +270,7 @@ export function evaluateUpdateState(currentVersion: string, latestVersion: strin
  * Edge Worker (or the Worker /health endpoint is unreachable), so the user knows
  * installing right away may temporarily mismatch until the Worker finishes deploying.
  */
-export function evaluateWorkerSkewWarning(
-  latestVersion: string,
-  workerStatus?: WorkerSkewStatus | null,
-): string {
+export function evaluateWorkerSkewWarning(latestVersion: string, workerStatus?: WorkerSkewStatus | null): string {
   const latest = (latestVersion || '').trim();
   if (!latest || !workerStatus) return '';
   if (workerStatus.workerReachable === false) {

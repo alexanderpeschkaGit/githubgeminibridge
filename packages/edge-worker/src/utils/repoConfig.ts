@@ -25,9 +25,7 @@ export interface BridgeRepoConfig {
   ignoreGlobs?: string[];
 }
 
-export type ParseBridgeRepoConfigResult =
-  | { ok: true; config: BridgeRepoConfig }
-  | { ok: false; error: string };
+export type ParseBridgeRepoConfigResult = { ok: true; config: BridgeRepoConfig } | { ok: false; error: string };
 
 export interface RepoBridgeConfigFetchResult {
   found: boolean;
@@ -277,12 +275,11 @@ export function matchesBridgePathPattern(normalizedPath: string, pattern: string
     patSegs.push(seg);
   }
 
-  const expanded: string[] =
-    isDirPrefix
-      ? [...patSegs, '*', '**']
-      : patSegs.length >= 2 && patSegs[patSegs.length - 1] === '**'
-        ? [...patSegs.slice(0, -1), '*', '**']
-        : patSegs;
+  const expanded: string[] = isDirPrefix
+    ? [...patSegs, '*', '**']
+    : patSegs.length >= 2 && patSegs[patSegs.length - 1] === '**'
+      ? [...patSegs.slice(0, -1), '*', '**']
+      : patSegs;
 
   if (isAnchored) {
     return matchPathSegments(pathSegs, expanded);
