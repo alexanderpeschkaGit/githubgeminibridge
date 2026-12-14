@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Regression Suite: Resilient Branch Merge (Pull Request 403 permission hint +
- * Contents-only direct squash fallback), POST /api/release-status (with public-repo
- * Actions fallback), and Self-Hosting HUD Deploy Monitor + Target Branch Quick-Clear.
+ * Contents-only direct squash fallback), POST /api/release-status (fail-closed 403,
+ * ETag/304, failed step extraction), and Self-Hosting HUD Deploy Monitor + Target Branch Quick-Clear.
  */
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -44,7 +44,7 @@ const TREE_SHA = '3333333333333333333333333333333333333333';
 const SQUASH_SHA = '4444444444444444444444444444444444444444';
 
 const mergerUrl = await bundleModule('packages/edge-worker/src/modules/merger.ts');
-const { handleMergeRequest } = await import(mergerUrl);
+const { handleMergeRequest, clearRepoBridgeConfigCache } = await import(mergerUrl);
 
 const githubErrorUrl = await bundleModule('packages/edge-worker/src/utils/githubError.ts');
 const { classifyGitHubError } = await import(githubErrorUrl);
@@ -95,12 +95,16 @@ try {
 
   // 2. Direct squash fallback succeeds when PR creation returns 403 and targetBranch is strictly ahead
   {
+    clearRepoBridgeConfigCache();
     const calls = [];
     globalThis.fetch = async (url, init = {}) => {
       const method = init.method || 'GET';
       const u = String(url);
       calls.push(`${method} ${u}`);
 
+      if (method === 'GET' && u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
       if (method === 'GET' && u.includes('/compare/main...feat/self-opt')) {
         return makeJsonResponse(200, {
           status: 'ahead',
@@ -171,9 +175,13 @@ try {
 
   // 3. Direct squash fallback refuses to overwrite diverged baseBranch (behind_by > 0)
   {
+    clearRepoBridgeConfigCache();
     globalThis.fetch = async (url, init = {}) => {
       const method = init.method || 'GET';
       const u = String(url);
+      if (method === 'GET' && u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
       if (method === 'GET' && u.includes('/compare/main...feat/stale')) {
         return makeJsonResponse(200, {
           status: 'diverged',
@@ -207,9 +215,13 @@ try {
 
   // 4. Direct squash fallback reports clear combined error when branch protection blocks direct ref update
   {
+    clearRepoBridgeConfigCache();
     globalThis.fetch = async (url, init = {}) => {
       const method = init.method || 'GET';
       const u = String(url);
+      if (method === 'GET' && u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
       if (method === 'GET' && u.includes('/compare/')) {
         return makeJsonResponse(200, {
           status: 'ahead',
@@ -256,7 +268,7 @@ try {
     );
   }
 
-  // 5. POST /api/release-status validates inputs, supports public-repo fallback, extracts failed step, and sanitizes URLs
+  // 5. POST /api/release-status validates inputs, fails closed on 403, extracts failed step, returns ETag, and enforces auth
   {
     const badWorkflow = await handleReleaseStatusRequest(
       {
@@ -268,31 +280,51 @@ try {
     );
     assert.equal(badWorkflow.status, 'ERROR');
 
-    let sawAuthAttempt = false;
-    let sawPublicFallback = false;
+    let forbiddenCalls = 0;
+    globalThis.fetch = async (_url, init = {}) => {
+      forbiddenCalls += 1;
+      assert.equal(init.headers?.Authorization || init.headers?.authorization, 'Bearer gh-pat');
+      return makeJsonResponse(403, {
+        message: 'Resource not accessible by personal access token',
+      });
+    };
+    const forbiddenRes = await handleReleaseStatusRequest(
+      {
+        repo: 'alexanderpeschkaGit/githubgeminibridge',
+        branch: 'main',
+        workflowFile: 'release-and-deploy.yml',
+        headSha: SQUASH_SHA,
+      },
+      'gh-pat',
+      '3.1.1',
+    );
+    assert.equal(forbiddenCalls, 1, '403 must fail closed in 1 call (zero unauthenticated retry)');
+    assert.equal(forbiddenRes.status, 'OK');
+    assert.equal(forbiddenRes.actionsAccess, 'unavailable');
+    assert.match(forbiddenRes.errorMessage, /Actions: Read/);
+
     globalThis.fetch = async (url, init = {}) => {
       const u = String(url);
-      const auth = init.headers?.Authorization || init.headers?.authorization || '';
+      assert.equal(init.headers?.Authorization || init.headers?.authorization, 'Bearer gh-pat');
+      if (u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
       if (u.includes('/actions/workflows/release-and-deploy.yml/runs')) {
-        if (auth) {
-          sawAuthAttempt = true;
-          return makeJsonResponse(403, {
-            message: 'Resource not accessible by personal access token',
-          });
-        }
-        sawPublicFallback = true;
-        return makeJsonResponse(200, {
-          workflow_runs: [
-            {
-              id: 777,
-              status: 'completed',
-              conclusion: 'failure',
-              head_sha: SQUASH_SHA,
-              html_url: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/777',
-              created_at: '2026-12-07T10:00:00Z',
-            },
-          ],
-        });
+        return {
+          ...makeJsonResponse(200, {
+            workflow_runs: [
+              {
+                id: 777,
+                status: 'completed',
+                conclusion: 'failure',
+                head_sha: SQUASH_SHA,
+                html_url: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/777',
+                created_at: '2026-12-07T10:00:00Z',
+              },
+            ],
+          }),
+          headers: new Headers({ ETag: 'W/"rel-777"' }),
+        };
       }
       if (u.includes('/actions/runs/777/jobs')) {
         return makeJsonResponse(200, {
@@ -330,16 +362,15 @@ try {
     );
     assert.equal(routeRes.status, 200);
     const data = await routeRes.json();
-    assert.equal(sawAuthAttempt, true);
-    assert.equal(sawPublicFallback, true);
     assert.equal(data.status, 'OK');
-    assert.equal(data.actionsAccess, 'public_fallback');
+    assert.equal(data.actionsAccess, 'ok');
+    assert.equal(data.etag, 'W/"rel-777"');
     assert.ok(data.workerVersion);
     assert.equal(data.run.id, 777);
     assert.equal(data.run.failedStepName, 'Deploy Cloudflare Edge Worker');
     assert.equal(data.run.htmlUrl, 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/777');
     console.log(
-      'PASS: POST /api/release-status performs public-repo fallback, returns failed step name, and enforces auth',
+      'PASS: POST /api/release-status fails closed on 403, returns ETag and failed step name, and enforces auth',
     );
   }
 
@@ -421,7 +452,7 @@ try {
       'lagging CDN at baseline must not conclude ready on stale local HUD',
     );
     assert.equal(staleHudLaggingCdn.shouldStopPolling, false);
-    assert.match(staleHudLaggingCdn.summaryMessage, /waiting for raw\.githubusercontent\.com/i);
+    assert.match(staleHudLaggingCdn.summaryMessage, /waiting for GitHub Release asset/i);
 
     const staleHudCaughtUp = evaluateDeployProgress({
       ciRun: {
@@ -609,9 +640,35 @@ try {
           this.listeners[type] = this.listeners[type] || [];
           this.listeners[type].push(fn);
         },
+        click() {
+          if (typeof this.onclick === 'function') this.onclick();
+        },
       };
       return el;
     };
+
+    const findAll = (root, predicate, acc = []) => {
+      if (!root) return acc;
+      if (predicate(root)) acc.push(root);
+      for (const child of root.children || []) findAll(child, predicate, acc);
+      return acc;
+    };
+    const findByClass = (root, cls) =>
+      findAll(root, (el) =>
+        String(el.className || '')
+          .split(/\s+/)
+          .includes(cls),
+      )[0];
+    const findButtonByText = (root, text) =>
+      findAll(root, (el) => el.tagName === 'BUTTON' && String(el.textContent || '').includes(text))[0];
+    const findPillByPrefix = (root, prefix) =>
+      findAll(
+        root,
+        (el) =>
+          String(el.className || '')
+            .split(/\s+/)
+            .includes('hud-deploy-pill') && String(el.textContent || '').startsWith(prefix),
+      )[0];
 
     const prevDocument = globalThis.document;
     const prevGmGet = globalThis.GM_getValue;
@@ -743,8 +800,8 @@ try {
       const pendingCheck = raceMonitor.checkNow();
       // Cancel via stopPolling while fetchWorkerHealth is still in flight
       raceMonitor.stopPolling('⏹️ Cancelled by test');
-      const cardEl = raceSlot.children[0];
-      const msgEl = cardEl.children[2];
+      const cardEl = findByClass(raceSlot, 'hud-deploy-monitor');
+      const msgEl = findByClass(cardEl, 'hud-deploy-msg');
       assert.equal(msgEl.textContent, '⏹️ Cancelled by test');
       resolvePendingHealth({ status: 'ok', version: '3.1.16' });
       await pendingCheck;
@@ -785,7 +842,7 @@ try {
         fetchScriptVersion: async () => '3.1.17',
         getRunningVersion: () => '3.1.14',
       });
-      const initialSwitchMsg = switchSlot.children[0].children[2].textContent;
+      const initialSwitchMsg = findByClass(switchSlot, 'hud-deploy-msg').textContent;
       const switchCheck = switchMonitor.checkNow();
       switchConfig.repo = 'other-repo';
       switchRepoInput.value = 'other-repo';
@@ -793,7 +850,7 @@ try {
       resolveSwitchHealth({ status: 'ok', version: '3.1.17' });
       await switchCheck;
       assert.equal(
-        switchSlot.children[0].children[2].textContent,
+        findByClass(switchSlot, 'hud-deploy-msg').textContent,
         initialSwitchMsg,
         'repo switch mid-flight must not mutate message',
       );
@@ -927,8 +984,12 @@ try {
       await apiMonitor.checkNow();
       assert.equal(receivedIncludePublished, true);
       assert.deepEqual(apiEvents, [{ ver: '3.2.0', sha: SQUASH_SHA }]);
-      const apiHudPill = apiSlot.children[0].children[1].children[2];
+      const apiHudPill = findPillByPrefix(apiSlot, 'HUD:');
+      assert.ok(apiHudPill, 'HUD pill must exist inside collapsible body');
       assert.equal(apiHudPill.textContent, 'HUD: ⬆ v3.2.0');
+      const apiSummaryPill = findPillByPrefix(apiSlot, 'Deploy:');
+      assert.equal(apiSummaryPill.textContent, 'Deploy: ⬆ v3.2.0');
+      assert.equal(apiSummaryPill.className, 'hud-deploy-pill warn');
 
       // 7f. evaluateDeployProgress stuck-CI (> 5m), post-update pubVer > liveVer watching status, and idle sync @shortSha
       assert.equal(DEPLOY_CI_HANG_WARN_MS, 5 * 60 * 1000);
@@ -957,6 +1018,9 @@ try {
       assert.equal(stuckCiEval.phase, 'watching');
       assert.equal(stuckCiEval.ciBadgeText, 'CI: 6m ⏳');
       assert.equal(stuckCiEval.ciBadgeTone, 'warn');
+      assert.equal(stuckCiEval.compactBadgeText, 'Deploy: CI 6m ⏳');
+      assert.equal(stuckCiEval.compactBadgeTone, 'warn');
+      assert.equal(stuckCiEval.shouldAutoExpand, true);
       assert.equal(stuckCiEval.workerBadgeText, 'Worker: v3.3.0 ⏳');
       assert.match(stuckCiEval.summaryMessage, /running for 6m.*Worker deploy may be stuck/i);
 
@@ -985,6 +1049,7 @@ try {
         'non-polling check during active CI must return watching phase',
       );
       assert.equal(postUpdateMidCiEval.shouldStopPolling, false);
+      assert.equal(postUpdateMidCiEval.shouldAutoExpand, true, 'version skew during CI must set shouldAutoExpand');
       assert.equal(postUpdateMidCiEval.workerBadgeText, 'Worker: v3.3.0 ⏳');
       assert.equal(postUpdateMidCiEval.hudBadgeText, 'HUD: v3.3.1 ✓');
       assert.match(
@@ -1010,10 +1075,28 @@ try {
         watching: false,
       });
       assert.equal(idleSyncWithSha.phase, 'idle');
+      assert.equal(idleSyncWithSha.compactBadgeText, 'Deploy: sync ✓');
+      assert.equal(idleSyncWithSha.compactBadgeTone, 'success');
+      assert.equal(idleSyncWithSha.shouldAutoExpand, false, 'routine in-sync idle check must stay collapsed');
       assert.equal(idleSyncWithSha.workerBadgeText, 'Worker: v3.3.1 ✓');
       assert.equal(idleSyncWithSha.workerBadgeTone, 'success');
       assert.equal(idleSyncWithSha.hudBadgeText, 'HUD: v3.3.1 ✓');
       assert.match(idleSyncWithSha.summaryMessage, /Self-deploy in sync \(Worker & HUD v3\.3\.1 · CI @4444444\)/);
+
+      const idleSkewEval = evaluateDeployProgress({
+        ciRun: null,
+        actionsAccess: 'ok',
+        liveWorkerVersion: '3.3.2',
+        publishedScriptVersion: '3.3.1',
+        runningScriptVersion: '3.3.1',
+        baselineWorkerVersion: '',
+        baselineScriptVersion: '',
+        mergeCommitOid: '',
+        watching: false,
+      });
+      assert.equal(idleSkewEval.compactBadgeText, 'Deploy: skew ⚠');
+      assert.equal(idleSkewEval.compactBadgeTone, 'warn');
+      assert.equal(idleSkewEval.shouldAutoExpand, true);
 
       // 7g. Persisted tracking session reload recovery & deferred onScriptUpdateDetected until Worker catches up
       saveDeployTrackingSession({
@@ -1351,8 +1434,305 @@ try {
       await resetMonitor.checkNow();
       assert.equal(seenHeadShas.at(-1), null, 'returning after expired session must not send stale headSha');
 
+      // 7j. HUD Deploy Monitor caches ETag/run for 304 Not Modified and respects retryAfterMs backoff (clamped to 120s)
+      clearDeployTrackingSession();
+      const backoffSlot = makeEl('div');
+      const backoffRepoInput = makeEl('input');
+      const backoffOwnerInput = makeEl('input');
+      backoffRepoInput.value = 'githubgeminibridge';
+      backoffOwnerInput.value = 'alexanderpeschkaGit';
+      const backoffConfig = { ...config, repo: 'githubgeminibridge' };
+      const backoffReqs = [];
+      const deployDelays = [];
+      let backoffStep = 0;
+      const prevSetTimeout = globalThis.setTimeout;
+      const prevClearTimeout = globalThis.clearTimeout;
+      globalThis.setTimeout = (fn, delay) => {
+        deployDelays.push(delay);
+        return { fn, delay };
+      };
+      globalThis.clearTimeout = () => {};
+      try {
+        const backoffMonitor = initHudDeployMonitor({
+          dom: {
+            deployMonitorSlot: backoffSlot,
+            repoInput: backoffRepoInput,
+            ownerInput: backoffOwnerInput,
+          },
+          config: backoffConfig,
+          fetchReleaseStatus: async (_cfg, req) => {
+            backoffReqs.push(req);
+            backoffStep += 1;
+            if (backoffStep === 1) {
+              return {
+                status: 'OK',
+                workerVersion: '3.3.0',
+                actionsAccess: 'ok',
+                etag: 'W/"deploy-1"',
+                run: {
+                  id: 880,
+                  status: 'in_progress',
+                  conclusion: null,
+                  headSha: SQUASH_SHA,
+                  htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/880',
+                },
+              };
+            }
+            if (backoffStep === 2) {
+              return {
+                status: 'OK',
+                workerVersion: '3.3.0',
+                actionsAccess: 'ok',
+                notModified: true,
+                etag: 'W/"deploy-1"',
+              };
+            }
+            if (backoffStep === 3) {
+              return {
+                status: 'OK',
+                workerVersion: '3.3.0',
+                actionsAccess: 'unavailable',
+                run: null,
+                retryAfterMs: 24_000,
+                errorMessage: 'GitHub Actions API rate limit reached — wait 24s and retry.',
+              };
+            }
+            if (backoffStep === 4) {
+              return {
+                status: 'OK',
+                workerVersion: '3.3.0',
+                actionsAccess: 'unavailable',
+                run: null,
+                retryAfterMs: 250_000,
+                errorMessage: 'GitHub Actions API rate limit reached — wait 250s and retry.',
+              };
+            }
+            return {
+              status: 'OK',
+              workerVersion: '3.3.0',
+              actionsAccess: 'ok',
+              run: null,
+            };
+          },
+          fetchWorkerHealth: async () => ({ status: 'ok', version: '3.3.0' }),
+          fetchScriptVersion: async () => '3.3.0',
+          getRunningVersion: () => '3.3.0',
+          initialDelayMs: 2_500,
+          pollIntervalMs: 8_000,
+          maxPolls: 10,
+        });
+
+        const backoffCard = findByClass(backoffSlot, 'hud-deploy-monitor');
+        const backoffCiPill = findPillByPrefix(backoffCard, 'CI:');
+        const backoffMsg = findByClass(backoffCard, 'hud-deploy-msg');
+        const backoffOpenBtn = findButtonByText(backoffCard, 'Logs');
+
+        backoffMonitor.startTracking({ mergeCommitOid: SQUASH_SHA, expectedBump: 'patch' });
+        assert.equal(deployDelays.at(-1), 2_500);
+
+        await backoffMonitor.checkNow();
+        assert.equal(backoffReqs[0].etag, undefined);
+        assert.equal(backoffCiPill.textContent, 'CI: running');
+        assert.equal(backoffOpenBtn.style.display, 'inline-flex');
+        assert.equal(deployDelays.at(-1), 8_000);
+
+        // Poll 2 sends cached ETag and preserves cached run on 304 Not Modified
+        await backoffMonitor.checkNow();
+        assert.equal(backoffReqs[1].etag, 'W/"deploy-1"', 'deploy poll must forward cached ETag');
+        assert.equal(backoffCiPill.textContent, 'CI: running', '304 Not Modified must preserve cached run state');
+        assert.equal(backoffOpenBtn.style.display, 'inline-flex', '304 Not Modified must keep Logs button visible');
+
+        // Poll 3 applies retryAfterMs backoff (24s)
+        await backoffMonitor.checkNow();
+        assert.equal(deployDelays.at(-1), 24_000, 'deploy poll must reschedule using retryAfterMs');
+        assert.match(backoffMsg.textContent, /24s/, 'status message must include backoff wait duration');
+
+        // Poll 4 clamps excessive retryAfterMs to 120_000ms
+        await backoffMonitor.checkNow();
+        assert.equal(deployDelays.at(-1), 120_000, 'deploy poll backoff must clamp at 120_000ms');
+        assert.match(backoffMsg.textContent, /120s/);
+
+        // stopPolling clears cached ETag
+        backoffMonitor.stopPolling();
+        await backoffMonitor.checkNow();
+        assert.equal(backoffReqs[4].etag, undefined, 'stopPolling must clear cached deploy ETag');
+      } finally {
+        globalThis.setTimeout = prevSetTimeout;
+        globalThis.clearTimeout = prevClearTimeout;
+        clearDeployTrackingSession();
+      }
+
+      // 7k. Collapsible Self-Deploy default, persistence, hover tooltips, auto-expand triggers & per-run manual-collapse suppression
+      {
+        clearDeployTrackingSession();
+        const colSlot = makeEl('div');
+        const colRepoInput = makeEl('input');
+        const colOwnerInput = makeEl('input');
+        colRepoInput.value = 'githubgeminibridge';
+        colOwnerInput.value = 'alexanderpeschkaGit';
+        const colConfig = { ...config, repo: 'githubgeminibridge', deployMonitorExpanded: false };
+        let colStep = 0; // 0: routine sync idle, 1: watching + actions unavailable, 2: failed, 3: update ready
+        const colMonitor = initHudDeployMonitor({
+          dom: { deployMonitorSlot: colSlot, repoInput: colRepoInput, ownerInput: colOwnerInput },
+          config: colConfig,
+          fetchReleaseStatus: async () => {
+            if (colStep === 0) {
+              return {
+                status: 'OK',
+                workerVersion: '3.4.0',
+                actionsAccess: 'ok',
+                publishedScriptVersion: '3.4.0',
+                run: {
+                  id: 901,
+                  status: 'completed',
+                  conclusion: 'success',
+                  headSha: SQUASH_SHA,
+                  htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/901',
+                },
+              };
+            }
+            if (colStep === 1) {
+              return {
+                status: 'OK',
+                workerVersion: '3.4.0',
+                actionsAccess: 'unavailable',
+                errorMessage: 'Actions API rate-limited',
+                run: null,
+              };
+            }
+            if (colStep === 2) {
+              return {
+                status: 'OK',
+                workerVersion: '3.4.0',
+                actionsAccess: 'ok',
+                run: {
+                  id: 902,
+                  status: 'completed',
+                  conclusion: 'failure',
+                  failedStepName: 'Deploy Worker',
+                  headSha: SQUASH_SHA,
+                  htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/902',
+                },
+              };
+            }
+            return {
+              status: 'OK',
+              workerVersion: '3.4.1',
+              actionsAccess: 'ok',
+              publishedScriptVersion: '3.4.1',
+              run: {
+                id: 903,
+                status: 'completed',
+                conclusion: 'success',
+                headSha: TARGET_SHA,
+                htmlUrl: 'https://github.com/alexanderpeschkaGit/githubgeminibridge/actions/runs/903',
+              },
+            };
+          },
+          fetchWorkerHealth: async () => ({ status: 'ok', version: colStep === 3 ? '3.4.1' : '3.4.0' }),
+          fetchScriptVersion: async () => (colStep === 3 ? '3.4.1' : '3.4.0'),
+          getRunningVersion: () => '3.4.0',
+          initialDelayMs: 60_000,
+          pollIntervalMs: 60_000,
+          maxPolls: 5,
+        });
+
+        const toggleBtn = findByClass(colSlot, 'hud-deploy-toggle-btn');
+        const bodyEl = findByClass(colSlot, 'hud-deploy-body');
+        const titleEl = findByClass(colSlot, 'hud-deploy-title');
+        const summaryPill = findPillByPrefix(colSlot, 'Deploy:');
+        const ciPill = findPillByPrefix(colSlot, 'CI:');
+        const workerPill = findPillByPrefix(colSlot, 'Worker:');
+        const hudPill = findPillByPrefix(colSlot, 'HUD:');
+        const checkBtn = findButtonByText(colSlot, '↻');
+        const stopBtn = findButtonByText(colSlot, '■');
+        const openRunBtn = findButtonByText(colSlot, 'Logs');
+
+        // Default collapsed
+        assert.ok(toggleBtn && bodyEl && titleEl && summaryPill && ciPill && workerPill && hudPill);
+        assert.equal(bodyEl.className, 'hud-deploy-body collapsed');
+        assert.equal(toggleBtn.textContent, '▸');
+        assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
+        assert.equal(summaryPill.textContent, 'Deploy: idle');
+
+        // Descriptive hover tooltips on every header and detail element
+        for (const el of [
+          toggleBtn,
+          titleEl,
+          summaryPill,
+          ciPill,
+          workerPill,
+          hudPill,
+          checkBtn,
+          stopBtn,
+          openRunBtn,
+        ]) {
+          assert.ok(
+            el && typeof el.title === 'string' && el.title.trim().length > 0,
+            'element must have non-empty .title',
+          );
+        }
+
+        // Routine idle/sync check stays collapsed and updates summaryPill + dynamic tooltip
+        await colMonitor.checkNow();
+        assert.equal(
+          bodyEl.className,
+          'hud-deploy-body collapsed',
+          'routine sync check must keep deploy monitor collapsed',
+        );
+        assert.equal(summaryPill.textContent, 'Deploy: sync ✓');
+        assert.equal(summaryPill.className, 'hud-deploy-pill success');
+        assert.match(summaryPill.title, /Self-deploy in sync/);
+
+        // Manual toggle persists deploy_monitor_expanded
+        toggleBtn.click();
+        assert.equal(bodyEl.className, 'hud-deploy-body');
+        assert.equal(toggleBtn.textContent, '▾');
+        assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true');
+        assert.equal(colConfig.deployMonitorExpanded, true);
+        toggleBtn.click();
+        assert.equal(bodyEl.className, 'hud-deploy-body collapsed');
+        assert.equal(colConfig.deployMonitorExpanded, false);
+
+        // startTracking auto-expands in-memory without mutating saved preference
+        colStep = 1;
+        colMonitor.startTracking({ mergeCommitOid: SQUASH_SHA, expectedBump: 'patch' });
+        assert.equal(bodyEl.className, 'hud-deploy-body', 'startTracking must auto-expand');
+        assert.equal(colConfig.deployMonitorExpanded, false, 'auto-expand must not mutate saved preference');
+
+        // Manual collapse during active run suppresses re-auto-expand on subsequent polls of same run
+        toggleBtn.click();
+        assert.equal(bodyEl.className, 'hud-deploy-body collapsed');
+        await colMonitor.checkNow(); // actions unavailable in same merge session
+        assert.equal(
+          bodyEl.className,
+          'hud-deploy-body collapsed',
+          'manual collapse during active run must suppress re-auto-expand on subsequent polls',
+        );
+
+        // Failure resets suppression and auto-expands
+        colStep = 2;
+        await colMonitor.checkNow();
+        assert.equal(bodyEl.className, 'hud-deploy-body', 'failure must auto-expand');
+        assert.equal(summaryPill.textContent, 'Deploy: failed');
+        assert.equal(summaryPill.className, 'hud-deploy-pill error');
+
+        // Collapsing failure suppresses repeat check of same failure, while new version/run auto-expands
+        toggleBtn.click();
+        assert.equal(bodyEl.className, 'hud-deploy-body collapsed');
+        await colMonitor.checkNow();
+        assert.equal(bodyEl.className, 'hud-deploy-body collapsed');
+
+        colStep = 3;
+        await colMonitor.checkNow();
+        assert.equal(bodyEl.className, 'hud-deploy-body', 'new published version must auto-expand');
+        assert.equal(summaryPill.textContent, 'Deploy: ⬆ v3.4.1');
+        colMonitor.stopPolling();
+        clearDeployTrackingSession();
+      }
+
       console.log(
-        'PASS: HUD Deploy Monitor visibility gating, async race guard, baseline seeding, uncached script override, reload persistence, mid-CI auto-promotion, repo-switch session preservation, stale-state reset, and Target Branch clear-reset verified',
+        'PASS: HUD Deploy Monitor visibility gating, async race guard, baseline seeding, uncached script override, reload persistence, mid-CI auto-promotion, repo-switch session preservation, stale-state reset, ETag/304 + retryAfterMs backoff, collapsible tooltips/auto-expand, and Target Branch clear-reset verified',
       );
     } finally {
       globalThis.document = prevDocument;

@@ -184,9 +184,9 @@ assert.equal(
 assert.equal(resolveConflictOidReset({ status: 'PREFLIGHT_FAILED' }), 'none');
 assert.equal(resolveConflictOidReset({ status: 'ERROR', errorMessage: 'boom' }), 'none');
 
-// 9. A missing snapshot is recovered by resolving the branch HEAD through the V1
-//    /graphql proxy instead of dead-ending on "Load Repo Mix first". The resolved OID
-//    is still a validated concurrency token, so the patch is never committed blindly.
+// 9. A missing snapshot is recovered by resolving the branch HEAD through the authenticated
+//    read-only POST /api/branch-head endpoint instead of dead-ending on "Load Repo Mix first".
+//    The resolved OID is still a validated concurrency token, so the patch is never committed blindly.
 const clientEntry = path.join(ROOT, 'packages/userscript-hud/src/services/workerClient.ts');
 const clientBuild = await esbuild.build({
   entryPoints: [clientEntry],
@@ -213,28 +213,31 @@ assert.deepEqual(parseRepoSlug('git@github.com:a/b/'), {
 assert.throws(() => parseRepoSlug('not-a-repo'), /expected "owner\/name"/);
 
 const headBody = buildBranchHeadRequestBody('alexanderpeschkaGit/sikanda_projectinart_11-on-main', 'preview');
-assert.match(headBody.query, /ref\(qualifiedName: \$branch\) \{ target \{ oid \} \}/);
-assert.deepEqual(headBody.variables, {
-  owner: 'alexanderpeschkaGit',
-  repo: 'sikanda_projectinart_11-on-main',
-  branch: 'refs/heads/preview',
+assert.deepEqual(headBody, {
+  repo: 'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+  branch: 'preview',
 });
-assert.equal(buildBranchHeadRequestBody('a/b', 'refs/heads/bridge').variables.branch, 'refs/heads/bridge');
+assert.deepEqual(buildBranchHeadRequestBody('a/b', 'refs/heads/bridge'), {
+  repo: 'a/b',
+  branch: 'bridge',
+});
 assert.throws(() => buildBranchHeadRequestBody('a/b', '   '), /without a branch name/);
 
 assert.equal(
   extractBranchHeadOid({
-    success: true,
-    data: { repository: { ref: { target: { oid: OID_REPO_A } } } },
+    status: 'OK',
+    headOid: OID_REPO_A,
+    resolvedBranch: 'main',
   }),
   OID_REPO_A,
 );
-assert.equal(extractBranchHeadOid({ success: true, data: { repository: { ref: null } } }), '');
-assert.equal(extractBranchHeadOid({ success: true, data: null }), '');
+assert.equal(extractBranchHeadOid({ status: 'ERROR', headOid: OID_REPO_A, errorMessage: 'nope' }), '');
+assert.equal(extractBranchHeadOid({ status: 'OK', headOid: 'not-an-oid' }), '');
+assert.equal(extractBranchHeadOid({ status: 'OK' }), '');
 assert.equal(extractBranchHeadOid(undefined), '');
 
-// 10. requestBranchHead() talks to the existing authenticated V1 /graphql proxy and
-//     refuses to invent an OID when the branch does not exist.
+// 10. requestBranchHead() talks to authenticated POST /api/branch-head and surfaces
+//     structured V2 errorMessage when the branch does not exist (never inventing an OID).
 const { requestBranchHead } = await import(clientModuleUrl);
 const cfg = {
   ...configA,
@@ -254,28 +257,41 @@ globalThis.fetch = async (url, options) => {
     status: 200,
     text: async () =>
       JSON.stringify({
-        success: true,
-        data: { repository: { ref: { target: { oid: OID_REPO_B } } } },
+        status: 'OK',
+        headOid: OID_REPO_B,
+        resolvedBranch: 'preview',
       }),
   };
 };
 assert.equal(await requestBranchHead(cfg, configB.repo, 'preview'), OID_REPO_B);
-assert.equal(capturedUrl, 'https://worker.test/graphql');
-assert.deepEqual(capturedBody.variables, {
-  owner: 'alexanderpeschkaGit',
-  repo: 'sikanda_projectinart_11-on-main',
-  branch: 'refs/heads/preview',
+assert.equal(capturedUrl, 'https://worker.test/api/branch-head');
+assert.deepEqual(capturedBody, {
+  repo: 'alexanderpeschkaGit/sikanda_projectinart_11-on-main',
+  branch: 'preview',
 });
+
+globalThis.fetch = async () => ({
+  ok: false,
+  status: 404,
+  text: async () =>
+    JSON.stringify({
+      status: 'ERROR',
+      errorCode: 'BRANCH_NOT_FOUND',
+      retryable: false,
+      errorMessage: 'Branch "does-not-exist" was not found in alexanderpeschkaGit/sikanda_projectinart_11-on-main.',
+    }),
+});
+await assert.rejects(
+  () => requestBranchHead(cfg, configB.repo, 'does-not-exist'),
+  /Branch "does-not-exist" was not found/,
+);
 
 globalThis.fetch = async () => ({
   ok: true,
   status: 200,
-  text: async () => JSON.stringify({ success: true, data: { repository: { ref: null } } }),
+  text: async () => JSON.stringify({ status: 'OK', headOid: '' }),
 });
-await assert.rejects(
-  () => requestBranchHead(cfg, configB.repo, 'does-not-exist'),
-  /Branch "refs\/heads\/does-not-exist" was not found/,
-);
+await assert.rejects(() => requestBranchHead(cfg, configB.repo, 'empty-oid'), /Branch "empty-oid" was not found/);
 
 globalThis.fetch = originalFetch;
 
@@ -403,6 +419,106 @@ globalThis.fetch = originalFetch;
   }
 }
 
+// 12. worker_secret & account1_worker_secret are strictly GM-only (never written to or read
+//     from localStorage, and any legacy localStorage entry is scrubbed on read or write).
+{
+  const storageEntry = path.join(ROOT, 'packages/userscript-hud/src/services/storage.ts');
+  const storageBuild = await esbuild.build({
+    entryPoints: [storageEntry],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node',
+  });
+  const storageUrl = `data:text/javascript;base64,${Buffer.from(storageBuild.outputFiles[0].text).toString('base64')}`;
+  const { getStoredValue, setStoredValue, loadHudConfig, saveHudConfig } = await import(storageUrl);
+
+  const gmStore = new Map();
+  const localMap = new Map();
+  let secretLocalWrites = 0;
+
+  const prevGmGet = globalThis.GM_getValue;
+  const prevGmSet = globalThis.GM_setValue;
+  const prevLocalStorage = globalThis.localStorage;
+
+  globalThis.GM_getValue = (k, fallback) => (gmStore.has(k) ? gmStore.get(k) : fallback);
+  globalThis.GM_setValue = (k, v) => gmStore.set(k, v);
+  globalThis.localStorage = {
+    getItem(k) {
+      return localMap.has(k) ? localMap.get(k) : null;
+    },
+    setItem(k, v) {
+      if (k === 'gemini_bridge_worker_secret' || k === 'gemini_bridge_account1_worker_secret') {
+        secretLocalWrites += 1;
+      }
+      localMap.set(k, String(v));
+    },
+    removeItem(k) {
+      localMap.delete(k);
+    },
+  };
+
+  try {
+    // Legacy leaked values in localStorage must NOT be returned on read and MUST be scrubbed.
+    localMap.set('gemini_bridge_worker_secret', 'leaked-in-local-storage');
+    localMap.set('gemini_bridge_account1_worker_secret', 'leaked-legacy-account1');
+
+    assert.equal(
+      getStoredValue('worker_secret', ''),
+      '',
+      'getStoredValue(worker_secret) must never fall back to localStorage',
+    );
+    assert.equal(
+      localMap.has('gemini_bridge_worker_secret'),
+      false,
+      'getStoredValue(worker_secret) must scrub legacy gemini_bridge_worker_secret from localStorage',
+    );
+    assert.equal(
+      getStoredValue('account1_worker_secret', ''),
+      '',
+      'getStoredValue(account1_worker_secret) must never fall back to localStorage',
+    );
+    assert.equal(
+      localMap.has('gemini_bridge_account1_worker_secret'),
+      false,
+      'getStoredValue(account1_worker_secret) must scrub legacy gemini_bridge_account1_worker_secret from localStorage',
+    );
+
+    // Writing worker_secret must store in GM only, never call localStorage.setItem, and scrub any residual key.
+    localMap.set('gemini_bridge_worker_secret', 'stale-leaked-secret');
+    localMap.set('gemini_bridge_account1_worker_secret', 'stale-leaked-legacy');
+
+    setStoredValue('worker_secret', 'gm-only-secret-v1');
+    setStoredValue('account1_worker_secret', 'gm-only-legacy-v1');
+    assert.equal(gmStore.get('worker_secret'), 'gm-only-secret-v1');
+    assert.equal(gmStore.get('account1_worker_secret'), 'gm-only-legacy-v1');
+    assert.equal(secretLocalWrites, 0, 'worker_secret keys must never be written to localStorage');
+    assert.equal(localMap.has('gemini_bridge_worker_secret'), false, 'setStoredValue must scrub worker_secret');
+    assert.equal(
+      localMap.has('gemini_bridge_account1_worker_secret'),
+      false,
+      'setStoredValue must scrub account1_worker_secret',
+    );
+
+    // Non-secret keys still mirror to localStorage.
+    setStoredValue('owner', 'octocat');
+    assert.equal(gmStore.get('owner'), 'octocat');
+    assert.equal(localMap.get('gemini_bridge_owner'), 'octocat');
+
+    // End-to-end saveHudConfig / loadHudConfig keeps workerSecret strictly in GM storage.
+    localMap.set('gemini_bridge_worker_secret', 're-injected-legacy');
+    saveHudConfig({ workerSecret: 'gm-config-secret' });
+    assert.equal(gmStore.get('worker_secret'), 'gm-config-secret');
+    assert.equal(localMap.has('gemini_bridge_worker_secret'), false);
+    assert.equal(loadHudConfig().workerSecret, 'gm-config-secret');
+    assert.equal(secretLocalWrites, 0);
+  } finally {
+    globalThis.GM_getValue = prevGmGet;
+    globalThis.GM_setValue = prevGmSet;
+    globalThis.localStorage = prevLocalStorage;
+  }
+}
+
 console.log(
-  'PASS: persisted patch OIDs are repo+branch scoped, ownerInput bare-repo changes reset OIDs, and foreign snapshots are never replayed',
+  'PASS: persisted patch OIDs are repo+branch scoped, /api/branch-head client contract works, worker_secret is strictly GM-only with localStorage scrubbing, and foreign snapshots are never replayed',
 );

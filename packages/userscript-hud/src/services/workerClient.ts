@@ -12,6 +12,8 @@ import type {
   WorkerReleaseStatusResponse,
   WorkerCiChecksRequest,
   WorkerCiChecksResponse,
+  WorkerBranchHeadRequest,
+  WorkerBranchHeadResponse,
   CommitRequest,
 } from '../types';
 import { getPlatformMixLimits } from '../types';
@@ -176,6 +178,7 @@ export async function requestRepoMix(cfg: HudConfig, req?: Partial<MixRequest>):
   const clientPlatform = req?.clientPlatform ?? detectClientPlatform();
   const limits = getPlatformMixLimits(clientPlatform);
   const effectiveIncludeFiles = req?.includeFiles ?? cfg.includeFiles;
+  const onlyFiles = req?.onlyIncludeFiles ?? cfg.onlyIncludeFiles ?? false;
   const onlyLast = req?.onlyLastCommits ?? cfg.onlyLastCommits;
   const payload: MixRequest = {
     repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
@@ -183,7 +186,12 @@ export async function requestRepoMix(cfg: HudConfig, req?: Partial<MixRequest>):
     includePaths: req?.includePaths || (cfg.includePaths.length > 0 ? cfg.includePaths : undefined),
     onlyIncludePaths: req?.onlyIncludePaths ?? cfg.onlyIncludePaths ?? true,
     includeFiles: effectiveIncludeFiles && effectiveIncludeFiles.length > 0 ? effectiveIncludeFiles : undefined,
-    onlyIncludeFiles: req?.onlyIncludeFiles ?? cfg.onlyIncludeFiles ?? false,
+    onlyIncludeFiles: onlyFiles,
+    ...(onlyFiles
+      ? { includeFilesRelated: req?.includeFilesRelated ?? cfg.includeFilesRelated ?? false }
+      : req?.includeFilesRelated !== undefined
+        ? { includeFilesRelated: req.includeFilesRelated }
+        : {}),
     persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
     clientPlatform,
     maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== limits.defaultChars ? cfg.maxChunkChars : undefined),
@@ -239,12 +247,14 @@ export async function requestReleaseStatus(
   req?: Partial<WorkerReleaseStatusRequest>,
 ): Promise<WorkerReleaseStatusResponse> {
   const url = `${cfg.workerUrl}/api/release-status`;
+  const trimmedEtag = typeof req?.etag === 'string' ? req.etag.trim() : '';
   const payload: WorkerReleaseStatusRequest = {
     repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
     ...(req?.branch ? { branch: req.branch.trim() } : {}),
     ...(req?.workflowFile ? { workflowFile: req.workflowFile.trim() } : {}),
     ...(req?.headSha ? { headSha: req.headSha.trim() } : {}),
     ...(req?.includePublishedScript !== undefined ? { includePublishedScript: req.includePublishedScript } : {}),
+    ...(trimmedEtag ? { etag: trimmedEtag } : {}),
   };
   return gmRequestJson<WorkerReleaseStatusResponse>(url, 'POST', cfg.workerSecret, payload);
 }
@@ -254,10 +264,13 @@ export async function requestCiChecks(
   req: Omit<WorkerCiChecksRequest, 'repo'> & { repo?: string },
 ): Promise<WorkerCiChecksResponse> {
   const url = `${cfg.workerUrl}/api/ci-checks`;
+  const { etag, ...restReq } = req;
+  const trimmedEtag = typeof etag === 'string' ? etag.trim() : '';
   const payload: WorkerCiChecksRequest = {
-    ...req,
+    ...restReq,
     repo: formatFullRepoName(req.repo || cfg.repo, cfg.owner),
     ...(req.branch ? { branch: req.branch.trim() } : {}),
+    ...(trimmedEtag ? { etag: trimmedEtag } : {}),
   };
   return gmRequestJson<WorkerCiChecksResponse>(url, 'POST', cfg.workerSecret, payload);
 }
@@ -280,47 +293,52 @@ export function parseRepoSlug(repo: string): { owner: string; name: string } {
 }
 
 /** Pure request builder so the wire contract stays unit-testable without network access. */
-export function buildBranchHeadRequestBody(
-  repo: string,
-  branch: string,
-): {
-  query: string;
-  variables: { owner: string; repo: string; branch: string };
-} {
+export function buildBranchHeadRequestBody(repo: string, branch: string): WorkerBranchHeadRequest {
   const { owner, name } = parseRepoSlug(repo);
   const branchName = (branch || '').trim().replace(/^refs\/heads\//, '');
   if (!branchName) {
     throw new Error('Cannot resolve a HEAD OID without a branch name.');
   }
   return {
-    query:
-      'query BranchHead($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { ref(qualifiedName: $branch) { target { oid } } } }',
-    variables: { owner, repo: name, branch: `refs/heads/${branchName}` },
+    repo: `${owner}/${name}`,
+    branch: branchName,
   };
 }
 
-/** Extracts `repository.ref.target.oid` from the `/graphql` proxy envelope. */
+/** Extracts a validated 40-char `headOid` from a `/api/branch-head` response. */
 export function extractBranchHeadOid(payload: unknown): string {
-  const oid = (payload as any)?.data?.repository?.ref?.target?.oid;
-  return OID_REGEX.test(String(oid || '')) ? String(oid) : '';
+  if (!payload || typeof payload !== 'object') {
+    return '';
+  }
+  const res = payload as Partial<WorkerBranchHeadResponse>;
+  if (res.status !== 'OK') {
+    return '';
+  }
+  const oid = typeof res.headOid === 'string' ? res.headOid.trim() : '';
+  return OID_REGEX.test(oid) ? oid : '';
 }
 
 /**
- * Resolves the current HEAD of `repo@branch` through the authenticated V1 `/graphql`
- * proxy (1 GraphQL call, no tarball). Used when the HUD has no mix snapshot: the
- * resulting OID is a real concurrency token, so a patch is still never committed
- * against an unvalidated revision.
+ * Resolves the current HEAD of `repo@branch` through the authenticated read-only
+ * `POST /api/branch-head` endpoint (no tarball). Used when the HUD has no mix
+ * snapshot: the resulting OID is a real concurrency token, so a patch is still
+ * never committed against an unvalidated revision.
  */
 export async function requestBranchHead(cfg: HudConfig, repo: string, branch: string): Promise<string> {
   const body = buildBranchHeadRequestBody(formatFullRepoName(repo, cfg.owner), branch);
-  const payload = await gmRequestJson<unknown>(`${cfg.workerUrl}/graphql`, 'POST', cfg.workerSecret, body, {
-    resolveV2Errors: false,
-  });
+  const payload = await gmRequestJson<WorkerBranchHeadResponse>(
+    `${cfg.workerUrl}/api/branch-head`,
+    'POST',
+    cfg.workerSecret,
+    body,
+    { resolveV2Errors: true },
+  );
+  if (payload && payload.status && payload.status !== 'OK') {
+    throw new Error(payload.errorMessage || `Branch "${body.branch}" could not be resolved in ${body.repo}.`);
+  }
   const oid = extractBranchHeadOid(payload);
   if (!oid) {
-    throw new Error(
-      `Branch "${body.variables.branch}" was not found in ${body.variables.owner}/${body.variables.repo}.`,
-    );
+    throw new Error(payload?.errorMessage || `Branch "${body.branch}" was not found in ${body.repo}.`);
   }
   return oid;
 }

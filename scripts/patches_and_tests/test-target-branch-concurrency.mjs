@@ -524,8 +524,9 @@ function request(overrides = {}) {
   assert.equal(workflowPathAuthRes.status, 'ERROR');
   assert.equal(workflowPathAuthRes.errorCode, 'AUTH_FORBIDDEN');
   assert.equal(workflowPathAuthRes.retryable, false);
-  assert.match(workflowPathAuthRes.errorMessage, /Workflows: Read and write/);
-  assert.match(workflowPathAuthRes.errorMessage, /"workflow" scope/);
+  assert.match(workflowPathAuthRes.errorMessage, /least-privilege GITHUB_PAT/);
+  assert.match(workflowPathAuthRes.errorMessage, /GitHub's web editor \/ Pull Request/);
+  assert.doesNotMatch(workflowPathAuthRes.errorMessage, /Workflows: Read and write/);
 
   reset({ main: sourceEntry, feature: targetEntry });
   globalThis.__patchMocks.commitError = new Error(
@@ -534,9 +535,10 @@ function request(overrides = {}) {
   const workflowMsgAuthRes = await handlePatchRequest(request(), 'token', async () => []);
   assert.equal(workflowMsgAuthRes.status, 'ERROR');
   assert.equal(workflowMsgAuthRes.errorCode, 'AUTH_FORBIDDEN');
-  assert.match(workflowMsgAuthRes.errorMessage, /Workflows: Read and write/);
+  assert.match(workflowMsgAuthRes.errorMessage, /least-privilege GITHUB_PAT/);
+  assert.doesNotMatch(workflowMsgAuthRes.errorMessage, /Workflows: Read and write/);
   console.log(
-    'PASS: GitHub GraphQL errors normalize into GIT_CONFLICT, BRANCH_PROTECTED, and AUTH_FORBIDDEN (including workflow PAT hints)',
+    'PASS: GitHub GraphQL errors normalize into GIT_CONFLICT, BRANCH_PROTECTED, and AUTH_FORBIDDEN (including least-privilege workflow PAT hints)',
   );
 }
 

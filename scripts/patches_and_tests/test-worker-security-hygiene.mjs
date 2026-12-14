@@ -370,4 +370,328 @@ async function bundleModule(entryRelativePath) {
   console.log('PASS: webhookHandler.ts and localRunner.ts pass Gemini API keys via x-goog-api-key header');
 }
 
+// --- 5. Worker lockdown: /graphql removal, /api/branch-head, strict CORS -------
+{
+  const fs = await import('node:fs');
+  const workerMod = await bundleModule('packages/edge-worker/src/index.ts');
+  const worker = workerMod.default;
+  const baseEnv = {
+    WORKER_SECRET: 'test-worker-secret-123',
+    BRIDGE_SECRET: '',
+    GITHUB_PAT: 'ghp_test_token_value',
+    GITHUB_TOKEN: '',
+  };
+  const SAMPLE_OID = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+
+  // 5a. Static scan: zero wildcard CORS in edge-worker/src and zero /graphql route
+  const srcRoot = path.join(ROOT, 'packages/edge-worker/src');
+  const collectTsFiles = (dir) => {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...collectTsFiles(full));
+      else if (entry.name.endsWith('.ts')) out.push(full);
+    }
+    return out;
+  };
+  for (const filePath of collectTsFiles(srcRoot)) {
+    const src = fs.readFileSync(filePath, 'utf8');
+    assert.equal(
+      /['"]Access-Control-Allow-Origin['"]\s*:\s*['"]\*['"]/.test(src),
+      false,
+      `wildcard Access-Control-Allow-Origin must not exist in ${path.relative(ROOT, filePath)}`,
+    );
+  }
+  const indexSrc = fs.readFileSync(path.join(srcRoot, 'index.ts'), 'utf8');
+  assert.equal(/path\s*===\s*['"]\/graphql['"]/.test(indexSrc), false, 'index.ts must not expose POST /graphql route');
+
+  // 5b. CORS allowlist, denylist, custom ALLOWED_ORIGINS, and no-origin behavior
+  const allowedOrigins = [
+    'https://gemini.google.com',
+    'https://aistudio.google.com',
+    'http://localhost',
+    'http://localhost:3000',
+    'http://127.0.0.1:8787',
+    'http://[::1]:3000',
+  ];
+  for (const origin of allowedOrigins) {
+    const preflight = await worker.fetch(
+      new Request('https://worker.example/api/branch-head', {
+        method: 'OPTIONS',
+        headers: { Origin: origin },
+      }),
+      baseEnv,
+    );
+    assert.equal(preflight.status, 204, `OPTIONS allowed for ${origin}`);
+    assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), origin, `echoes exact origin ${origin}`);
+    assert.equal(preflight.headers.get('Vary'), 'Origin', `sets Vary: Origin for ${origin}`);
+
+    const healthRes = await worker.fetch(
+      new Request('https://worker.example/health', {
+        method: 'GET',
+        headers: { Origin: origin },
+      }),
+      baseEnv,
+    );
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get('Access-Control-Allow-Origin'), origin);
+    assert.equal(healthRes.headers.get('Vary'), 'Origin');
+  }
+
+  const disallowedOrigins = [
+    'https://evil.example',
+    'https://gemini.google.com.evil.com',
+    'https://aistudio.google.com:8443',
+    'https://localhost:3000',
+    'http://localhost.evil.com:3000',
+    'null',
+  ];
+  for (const origin of disallowedOrigins) {
+    const preflight = await worker.fetch(
+      new Request('https://worker.example/api/branch-head', {
+        method: 'OPTIONS',
+        headers: { Origin: origin },
+      }),
+      baseEnv,
+    );
+    assert.equal(preflight.status, 403, `OPTIONS returns 403 for disallowed origin ${origin}`);
+    assert.equal(
+      preflight.headers.get('Access-Control-Allow-Origin'),
+      null,
+      `OPTIONS omits Access-Control-Allow-Origin for ${origin}`,
+    );
+    assert.equal(preflight.headers.get('Vary'), 'Origin');
+
+    const healthRes = await worker.fetch(
+      new Request('https://worker.example/health', {
+        method: 'GET',
+        headers: { Origin: origin },
+      }),
+      baseEnv,
+    );
+    assert.equal(healthRes.status, 200);
+    assert.equal(
+      healthRes.headers.get('Access-Control-Allow-Origin'),
+      null,
+      `GET /health omits Access-Control-Allow-Origin for disallowed origin ${origin}`,
+    );
+    assert.equal(healthRes.headers.get('Vary'), 'Origin');
+  }
+
+  // Optional env.ALLOWED_ORIGINS allows explicit extra origins and ignores '*'
+  const customEnv = { ...baseEnv, ALLOWED_ORIGINS: ' https://preview.example.com/ , * , invalid-origin ' };
+  const customAllowed = await worker.fetch(
+    new Request('https://worker.example/health', {
+      method: 'GET',
+      headers: { Origin: 'https://preview.example.com' },
+    }),
+    customEnv,
+  );
+  assert.equal(customAllowed.headers.get('Access-Control-Allow-Origin'), 'https://preview.example.com');
+  const wildcardAttempt = await worker.fetch(
+    new Request('https://worker.example/api/branch-head', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://evil.example' },
+    }),
+    customEnv,
+  );
+  assert.equal(wildcardAttempt.status, 403, 'wildcard entry in ALLOWED_ORIGINS is ignored');
+  assert.equal(wildcardAttempt.headers.get('Access-Control-Allow-Origin'), null);
+
+  // Requests without Origin header (GM_xmlhttpRequest, curl, CLI) omit ACAO and succeed
+  const noOriginPreflight = await worker.fetch(
+    new Request('https://worker.example/api/branch-head', { method: 'OPTIONS' }),
+    baseEnv,
+  );
+  assert.equal(noOriginPreflight.status, 204);
+  assert.equal(noOriginPreflight.headers.get('Access-Control-Allow-Origin'), null);
+  const noOriginHealth = await worker.fetch(new Request('https://worker.example/health', { method: 'GET' }), baseEnv);
+  assert.equal(noOriginHealth.status, 200);
+  assert.equal(noOriginHealth.headers.get('Access-Control-Allow-Origin'), null);
+
+  // 5c. POST /graphql removed -> 404 (with valid auth, zero upstream fetch calls)
+  const origFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let mockFetchHandler = async () => {
+    throw new Error('Unexpected upstream fetch');
+  };
+  globalThis.fetch = async (input, init) => {
+    fetchCalls += 1;
+    return mockFetchHandler(input, init);
+  };
+
+  try {
+    const graphqlRes = await worker.fetch(
+      new Request('https://worker.example/graphql', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${baseEnv.WORKER_SECRET}`,
+          'Content-Type': 'application/json',
+          Origin: 'https://gemini.google.com',
+        },
+        body: JSON.stringify({ query: 'query { viewer { login } }' }),
+      }),
+      baseEnv,
+    );
+    assert.equal(graphqlRes.status, 404, 'POST /graphql returns 404');
+    assert.equal(fetchCalls, 0, 'POST /graphql triggers zero upstream GitHub calls');
+    assert.equal(graphqlRes.headers.get('Access-Control-Allow-Origin'), 'https://gemini.google.com');
+
+    // 5d. POST /api/branch-head authentication check
+    const unauthRes = await worker.fetch(
+      new Request('https://worker.example/api/branch-head', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://gemini.google.com' },
+        body: JSON.stringify({ repo: 'owner/repo', branch: 'main' }),
+      }),
+      baseEnv,
+    );
+    assert.equal(unauthRes.status, 401, 'POST /api/branch-head requires WORKER_SECRET auth');
+    assert.equal(unauthRes.headers.get('Access-Control-Allow-Origin'), 'https://gemini.google.com');
+    assert.equal(fetchCalls, 0);
+
+    // 5e. POST /api/branch-head validation errors (invalid repo, invalid branch, malformed JSON)
+    const badInputs = [
+      { repo: '', branch: 'main' },
+      { repo: 'no-slash', branch: 'main' },
+      { repo: 'owner/repo/extra', branch: 'main' },
+      { repo: '../evil/repo', branch: 'main' },
+      { repo: 'owner/repo', branch: '' },
+      { repo: 'owner/repo', branch: 'feat..bad' },
+      { repo: 'owner/repo', branch: 'bad branch' },
+    ];
+    for (const payload of badInputs) {
+      const badRes = await worker.fetch(
+        new Request('https://worker.example/api/branch-head', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${baseEnv.WORKER_SECRET}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        }),
+        baseEnv,
+      );
+      assert.equal(badRes.status, 400, `rejects invalid input ${JSON.stringify(payload)}`);
+      const body = await badRes.json();
+      assert.equal(body.status, 'ERROR');
+      assert.equal(body.errorCode, 'VALIDATION_FAILED');
+      assert.equal(body.retryable, false);
+    }
+    const malformedRes = await worker.fetch(
+      new Request('https://worker.example/api/branch-head', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${baseEnv.WORKER_SECRET}`,
+          'Content-Type': 'application/json',
+        },
+        body: '{not-json',
+      }),
+      baseEnv,
+    );
+    assert.equal(malformedRes.status, 400, 'malformed JSON returns 400');
+    assert.equal(fetchCalls, 0, 'invalid /api/branch-head inputs never hit GitHub');
+
+    // 5f. POST /api/branch-head valid lookup (including refs/heads/ normalization & no-origin call)
+    mockFetchHandler = async (input, init) => {
+      assert.equal(String(input), 'https://api.github.com/graphql');
+      const parsed = JSON.parse(String(init?.body || '{}'));
+      assert.match(parsed.query, /query GetBranchHead/);
+      assert.equal(parsed.variables.owner, 'acme');
+      assert.equal(parsed.variables.repo, 'demo-app');
+      assert.equal(parsed.variables.branch, 'refs/heads/feature/test');
+      return new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              id: 'R_123',
+              ref: { name: 'feature/test', target: { oid: SAMPLE_OID.toUpperCase() } },
+              defaultBranchRef: { name: 'main', target: { oid: SAMPLE_OID } },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+    const okRes = await worker.fetch(
+      new Request('https://worker.example/api/branch-head', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${baseEnv.WORKER_SECRET}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ repo: 'acme/demo-app', branch: 'refs/heads/feature/test' }),
+      }),
+      baseEnv,
+    );
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.headers.get('Access-Control-Allow-Origin'), null, 'no-origin request omits ACAO');
+    const okBody = await okRes.json();
+    assert.equal(okBody.status, 'OK');
+    assert.equal(okBody.headOid, SAMPLE_OID);
+    assert.equal(okBody.resolvedBranch, 'feature/test');
+
+    // 5g. POST /api/branch-head branch not found -> BRANCH_NOT_FOUND
+    mockFetchHandler = async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              id: 'R_123',
+              ref: null,
+              defaultBranchRef: { name: 'main', target: { oid: SAMPLE_OID } },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    const notFoundRes = await worker.fetch(
+      new Request('https://worker.example/api/branch-head', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${baseEnv.WORKER_SECRET}`,
+          'Content-Type': 'application/json',
+          Origin: 'https://aistudio.google.com',
+        },
+        body: JSON.stringify({ repo: 'acme/demo-app', branch: 'missing-branch' }),
+      }),
+      baseEnv,
+    );
+    assert.equal(notFoundRes.status, 400);
+    assert.equal(notFoundRes.headers.get('Access-Control-Allow-Origin'), 'https://aistudio.google.com');
+    const notFoundBody = await notFoundRes.json();
+    assert.equal(notFoundBody.status, 'ERROR');
+    assert.equal(notFoundBody.errorCode, 'BRANCH_NOT_FOUND');
+    assert.equal(notFoundBody.retryable, false);
+
+    // 5h. POST /api/branch-head upstream auth failure -> AUTH_FORBIDDEN
+    mockFetchHandler = async () =>
+      new Response(JSON.stringify({ message: 'Bad credentials' }), {
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const authErrRes = await worker.fetch(
+      new Request('https://worker.example/api/branch-head', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${baseEnv.WORKER_SECRET}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ repo: 'acme/demo-app', branch: 'main' }),
+      }),
+      baseEnv,
+    );
+    assert.equal(authErrRes.status, 400);
+    const authErrBody = await authErrRes.json();
+    assert.equal(authErrBody.status, 'ERROR');
+    assert.equal(authErrBody.errorCode, 'AUTH_FORBIDDEN');
+    assert.equal(authErrBody.retryable, false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  console.log('PASS: Worker removes POST /graphql, serves validated POST /api/branch-head, and enforces strict CORS');
+}
+
 console.log('Worker security & correctness hygiene contract: PASS');

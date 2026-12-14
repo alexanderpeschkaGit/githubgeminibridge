@@ -68,6 +68,12 @@ export async function handleMixRequest(req: MixRequest, githubToken: string): Pr
   const onlyLastCommits = req.onlyLastCommits === true && !filesOnlyActive;
   const includeDiffs = req.includeDiffs === true && onlyLastCommits;
   const includeRelatedFiles = req.includeRelatedFiles === true && onlyLastCommits;
+  const includeFilesRelatedActive =
+    onlyIncludeFiles && requestedIncludeFiles.length > 0 && req.includeFilesRelated === true;
+  const filesRelatedSet = includeFilesRelatedActive ? new Set(expandRelatedPaths(requestedIncludeFiles)) : undefined;
+  const filesRelatedTestMatcher = includeFilesRelatedActive
+    ? createRelatedTestMatcher(requestedIncludeFiles)
+    : undefined;
   const requestedOnlyCount = clampLastCommitsCount(req.recentCommitsCount);
 
   let onlyPaths: ReadonlySet<string> | undefined;
@@ -150,6 +156,8 @@ export async function handleMixRequest(req: MixRequest, githubToken: string): Pr
       onlyIncludePaths,
       onlyIncludeFiles,
       matchRelatedTest: relatedTestMatcher,
+      relatedFiles: filesRelatedSet,
+      matchFilesRelatedTest: filesRelatedTestMatcher,
     });
   } catch (err: any) {
     if (err instanceof TarScanError) {
@@ -158,11 +166,14 @@ export async function handleMixRequest(req: MixRequest, githubToken: string): Pr
     throw err;
   }
 
-  if (scan.matchedRelatedTestPaths?.length && relatedSet) {
-    for (const matchedPath of scan.matchedRelatedTestPaths) {
-      relatedSet.add(normalizeRepoPath(matchedPath));
-    }
-  }
+  const effectiveRelatedSet =
+    relatedSet || filesRelatedSet || scan.matchedRelatedTestPaths?.length
+      ? new Set<string>([
+          ...(relatedSet ?? []),
+          ...(filesRelatedSet ?? []),
+          ...(scan.matchedRelatedTestPaths?.map((matchedPath) => normalizeRepoPath(matchedPath)) ?? []),
+        ])
+      : undefined;
 
   let headOid = scan.headOid;
   const fileTreeEntries = scan.fileTreeEntries;
@@ -256,6 +267,7 @@ export async function handleMixRequest(req: MixRequest, githubToken: string): Pr
         includesRootCommit: diffIncludesRootCommit,
         includeFiles: includeFileSet,
         ignorePatterns: scan.ignorePatterns,
+        bridgeIgnoreGlobs: scan.bridgeIgnoreGlobs,
         isDefaultIgnored: isDefaultIgnoredPath,
         filesTotalChars,
       })
@@ -297,9 +309,10 @@ export async function handleMixRequest(req: MixRequest, githubToken: string): Pr
     });
   }
 
-  const relatedFileCount = includeRelatedFiles
-    ? countSurvivingRelatedFiles(includableFiles, relatedSet, changedSet)
-    : 0;
+  const relatedFileCount =
+    includeRelatedFiles || includeFilesRelatedActive
+      ? countSurvivingRelatedFiles(includableFiles, effectiveRelatedSet, changedSet, includeFileSet)
+      : 0;
   const baseResponse = buildMixBaseResponse({
     mixResult,
     recentCommitsCount,
@@ -307,7 +320,7 @@ export async function handleMixRequest(req: MixRequest, githubToken: string): Pr
     onlyLastCommits,
     changedSet,
     changedFilesCapped,
-    includeRelatedFiles,
+    includeRelatedFiles: includeRelatedFiles || includeFilesRelatedActive,
     relatedFileCount,
     includeDiffs,
     diffResult,

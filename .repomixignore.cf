@@ -5,3 +5,5 @@ gemini-bridge.user.js
 session-changes.diff
 repo-mix*.txt
 public/assets/aistudio/
+aistudio/**
+.aistudio/**

@@ -5,11 +5,13 @@
  * Verifies:
  *  1. `selectRelevantRun` and `handleReleaseStatusRequest` exact `headSha` matching
  *     vs. `null` when `headSha` is absent from GitHub Actions runs (no stale `runs[0]` fallback).
- *  2. Public-repo 403 -> 200 unauthenticated fallback (`actionsAccess: 'public_fallback'`).
- *  3. Private-repo 403 -> 404 preserves original 403 and returns actionable Actions: Read guidance.
+ *  2. Fail-closed 403 on missing Actions: Read permission (`callCount === 1`, zero unauthenticated retry).
+ *  3. Private-repo 403 fails closed in 1 call and returns actionable Actions: Read guidance.
  *  4. Failed step (and job fallback) extraction plus GitHub HTML URL sanitization.
  *  5. Input validation rejects malformed repo/branch/workflowFile/headSha before any fetch.
  *  6. `POST /api/release-status` route enforces `verifyAuth` and maps HTTP status codes.
+ *  7. Rate-limit 403/429 parses `Retry-After` / `x-ratelimit-reset` into `retryAfterMs` / `rateLimitResetAt`.
+ *  8. Conditional `If-None-Match` -> `304 Not Modified` returns `notModified: true` and `etag` without parsing body.
  */
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -55,7 +57,7 @@ const githubRestUrl = await bundleModule('packages/edge-worker/src/utils/githubR
 const { extractGithubApiMessage } = await import(githubRestUrl);
 
 const releaseStatusUrl = await bundleModule('packages/edge-worker/src/modules/releaseStatus.ts');
-const { handleReleaseStatusRequest, selectRelevantRun } = await import(releaseStatusUrl);
+const { handleReleaseStatusRequest, selectRelevantRun, clearRepoBridgeConfigCache } = await import(releaseStatusUrl);
 
 const workerEntryUrl = await bundleModule('packages/edge-worker/src/index.ts');
 const { default: workerEntry } = await import(workerEntryUrl);
@@ -91,7 +93,11 @@ try {
     );
     assert.equal(selectRelevantRun(runs, SHA_PENDING), null, 'returns null when headSha is not yet listed');
 
-    globalThis.fetch = async () => makeJsonResponse(200, { workflow_runs: runs });
+    clearRepoBridgeConfigCache();
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/contents/.bridge.json')) return makeJsonResponse(404, { message: 'Not Found' });
+      return makeJsonResponse(200, { workflow_runs: runs });
+    };
 
     const matchedRes = await handleReleaseStatusRequest(
       { repo: 'acme/bridge', headSha: SHA_TARGET },
@@ -116,62 +122,55 @@ try {
     console.log('PASS: headSha exact matching returns matching run and returns null when absent');
   }
 
-  // 2. Public-repo 403 -> 200 unauthenticated fallback
+  // 2. Authenticated 403 fails closed with zero unauthenticated retry
   {
+    clearRepoBridgeConfigCache();
+    let callCount = 0;
     const seenAuthHeaders = [];
     globalThis.fetch = async (_url, init) => {
+      callCount += 1;
       const auth = init?.headers?.Authorization || init?.headers?.authorization || null;
       seenAuthHeaders.push(auth);
-      if (auth) {
-        return makeJsonResponse(403, {
-          message: 'Resource not accessible by personal access token',
-        });
-      }
-      return makeJsonResponse(200, {
-        workflow_runs: [
-          {
-            id: 205,
-            status: 'completed',
-            conclusion: 'success',
-            head_sha: SHA_TARGET,
-            html_url: 'https://github.com/acme/bridge/actions/runs/205',
-          },
-        ],
+      return makeJsonResponse(403, {
+        message: 'Resource not accessible by personal access token',
       });
     };
 
     const res = await handleReleaseStatusRequest(
-      { repo: 'acme/bridge', headSha: SHA_TARGET },
+      { repo: 'acme/bridge', branch: 'main', workflowFile: 'release-and-deploy.yml', headSha: SHA_TARGET },
       'fine-grained-pat',
       WORKER_VER,
     );
-    assert.deepEqual(seenAuthHeaders, ['Bearer fine-grained-pat', null]);
+    assert.equal(callCount, 1, 'HTTP 403 must fail closed without firing an unauthenticated fallback request');
+    assert.deepEqual(seenAuthHeaders, ['Bearer fine-grained-pat']);
     assert.equal(res.status, 'OK');
-    assert.equal(res.actionsAccess, 'public_fallback');
-    assert.equal(res.run?.id, 205);
-    console.log('PASS: public-repo 403 falls back to unauthenticated 200 with actionsAccess=public_fallback');
+    assert.equal(res.workerVersion, WORKER_VER);
+    assert.equal(res.actionsAccess, 'unavailable');
+    assert.equal(res.run, null);
+    assert.match(res.errorMessage, /Actions: Read/);
+    assert.match(res.errorMessage, /GITHUB_PAT/);
+    console.log('PASS: 403 fails closed in 1 call (zero public_fallback) with Actions: Read guidance');
   }
 
-  // 3. Private-repo 403 -> 404 preserves original 403 and actionable Actions: Read guidance
+  // 3. Private-repo 403 fails closed in 1 call and preserves actionable Actions: Read guidance
   {
+    clearRepoBridgeConfigCache();
     let callCount = 0;
     globalThis.fetch = async (_url, init) => {
       callCount += 1;
       const auth = init?.headers?.Authorization || init?.headers?.authorization || null;
-      if (auth) {
-        return makeJsonResponse(403, {
-          message: 'Resource not accessible by personal access token',
-        });
-      }
-      return makeJsonResponse(404, { message: 'Not Found' });
+      assert.equal(auth, 'Bearer fine-grained-pat');
+      return makeJsonResponse(403, {
+        message: 'Resource not accessible by personal access token',
+      });
     };
 
     const res = await handleReleaseStatusRequest(
-      { repo: 'acme/private-bridge', headSha: SHA_TARGET },
+      { repo: 'acme/private-bridge', branch: 'main', workflowFile: 'release-and-deploy.yml', headSha: SHA_TARGET },
       'fine-grained-pat',
       WORKER_VER,
     );
-    assert.equal(callCount, 2);
+    assert.equal(callCount, 1, 'private-repo 403 must not retry unauthenticated');
     assert.equal(res.status, 'OK');
     assert.equal(res.workerVersion, WORKER_VER);
     assert.equal(res.actionsAccess, 'unavailable');
@@ -179,13 +178,15 @@ try {
     assert.match(res.errorMessage, /Actions: Read/);
     assert.match(res.errorMessage, /GITHUB_PAT/);
     assert.doesNotMatch(res.errorMessage, /not found/i);
-    console.log('PASS: private-repo 403 -> 404 preserves Actions: Read guidance instead of masking as 404');
+    console.log('PASS: private-repo 403 fails closed in 1 call with Actions: Read guidance');
   }
 
   // 4. Failed step extraction, job fallback, and htmlUrl origin sanitization
   {
+    clearRepoBridgeConfigCache();
     globalThis.fetch = async (url) => {
       const u = String(url);
+      if (u.includes('/contents/.bridge.json')) return makeJsonResponse(404, { message: 'Not Found' });
       if (u.includes('/actions/workflows/')) {
         return makeJsonResponse(200, {
           workflow_runs: [
@@ -228,6 +229,7 @@ try {
     // Job-level fallback when no individual step reports a failure conclusion
     globalThis.fetch = async (url) => {
       const u = String(url);
+      if (u.includes('/contents/.bridge.json')) return makeJsonResponse(404, { message: 'Not Found' });
       if (u.includes('/actions/workflows/')) {
         return makeJsonResponse(200, {
           workflow_runs: [
@@ -312,8 +314,9 @@ try {
     const unauthRes = await workerEntry.fetch(unauthReq, env);
     assert.equal(unauthRes.status, 401, 'POST /api/release-status must require verifyAuth');
 
-    globalThis.fetch = async () =>
-      makeJsonResponse(200, {
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/contents/.bridge.json')) return makeJsonResponse(404, { message: 'Not Found' });
+      return makeJsonResponse(200, {
         workflow_runs: [
           {
             id: 410,
@@ -324,6 +327,7 @@ try {
           },
         ],
       });
+    };
 
     const okReq = new Request('https://worker.test/api/release-status', {
       method: 'POST',
@@ -382,17 +386,22 @@ try {
     console.log('PASS: extractGithubApiMessage preserves plain-string and mixed errors[] entries');
   }
 
-  // 8. Rate-limit 403 returns actionable rate-limit diagnostic without firing unauthenticated fallback
+  // 8. Rate-limit 403 / 429 parses x-ratelimit-reset and Retry-After into retryAfterMs without firing fallback
   {
-    // 8a. Header-based rate-limit (x-ratelimit-remaining: 0)
+    // 8a. Header-based rate-limit (x-ratelimit-remaining: 0 + x-ratelimit-reset)
     let headerFetchCount = 0;
+    const futureResetSec = Math.floor(Date.now() / 1000) + 42;
     globalThis.fetch = async () => {
       headerFetchCount += 1;
-      return makeJsonResponse(403, { message: 'Forbidden' }, { 'x-ratelimit-remaining': '0' });
+      return makeJsonResponse(
+        403,
+        { message: 'Forbidden' },
+        { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(futureResetSec) },
+      );
     };
 
     const headerRes = await handleReleaseStatusRequest(
-      { repo: 'acme/bridge', headSha: SHA_TARGET },
+      { repo: 'acme/bridge', branch: 'main', workflowFile: 'release-and-deploy.yml', headSha: SHA_TARGET },
       'gh-pat',
       WORKER_VER,
     );
@@ -401,6 +410,13 @@ try {
     assert.equal(headerRes.workerVersion, WORKER_VER);
     assert.equal(headerRes.actionsAccess, 'unavailable');
     assert.equal(headerRes.run, null);
+    assert.ok(
+      typeof headerRes.retryAfterMs === 'number' &&
+        headerRes.retryAfterMs >= 5_000 &&
+        headerRes.retryAfterMs <= 300_000,
+      `expected structured retryAfterMs from x-ratelimit-reset, got ${headerRes.retryAfterMs}`,
+    );
+    assert.equal(headerRes.rateLimitResetAt, new Date(futureResetSec * 1000).toISOString());
     assert.match(headerRes.errorMessage, /rate limit/i);
     assert.doesNotMatch(headerRes.errorMessage, /Actions: Read/);
 
@@ -414,7 +430,7 @@ try {
     };
 
     const bodyRes = await handleReleaseStatusRequest(
-      { repo: 'acme/bridge', headSha: SHA_TARGET },
+      { repo: 'acme/bridge', branch: 'main', workflowFile: 'release-and-deploy.yml', headSha: SHA_TARGET },
       'gh-pat',
       WORKER_VER,
     );
@@ -422,48 +438,43 @@ try {
     assert.equal(bodyRes.status, 'OK');
     assert.equal(bodyRes.actionsAccess, 'unavailable');
     assert.equal(bodyRes.run, null);
+    assert.equal(bodyRes.retryAfterMs, 60_000);
     assert.match(bodyRes.errorMessage, /rate limit/i);
     assert.doesNotMatch(bodyRes.errorMessage, /Actions: Read/);
 
-    // 8c. Public fallback itself hits rate limit 403 -> reports rate limit rather than Actions: Read
-    let fallbackFetchCount = 0;
-    globalThis.fetch = async (_url, init) => {
-      fallbackFetchCount += 1;
-      const auth = init?.headers?.Authorization || init?.headers?.authorization || null;
-      if (auth) {
-        return makeJsonResponse(403, {
-          message: 'Resource not accessible by personal access token',
-        });
-      }
-      return makeJsonResponse(
-        403,
-        { message: 'API rate limit exceeded for 203.0.113.1.' },
-        { 'x-ratelimit-remaining': '0' },
-      );
+    // 8c. HTTP 429 with Retry-After header surfaces exact retryAfterMs backoff
+    let retryAfterFetchCount = 0;
+    globalThis.fetch = async () => {
+      retryAfterFetchCount += 1;
+      return makeJsonResponse(429, { message: 'Too Many Requests' }, { 'Retry-After': '25' });
     };
 
-    const fallbackRes = await handleReleaseStatusRequest(
-      { repo: 'acme/bridge', headSha: SHA_TARGET },
+    const retryAfterRes = await handleReleaseStatusRequest(
+      { repo: 'acme/bridge', branch: 'main', workflowFile: 'release-and-deploy.yml', headSha: SHA_TARGET },
       'fine-grained-pat',
       WORKER_VER,
     );
-    assert.equal(fallbackFetchCount, 2);
-    assert.equal(fallbackRes.status, 'OK');
-    assert.equal(fallbackRes.actionsAccess, 'unavailable');
-    assert.equal(fallbackRes.run, null);
-    assert.match(fallbackRes.errorMessage, /rate limit/i);
-    assert.doesNotMatch(fallbackRes.errorMessage, /Actions: Read/);
+    assert.equal(retryAfterFetchCount, 1);
+    assert.equal(retryAfterRes.status, 'OK');
+    assert.equal(retryAfterRes.actionsAccess, 'unavailable');
+    assert.equal(retryAfterRes.run, null);
+    assert.equal(retryAfterRes.retryAfterMs, 25_000);
+    assert.match(retryAfterRes.errorMessage, /rate limit/i);
+    assert.match(retryAfterRes.errorMessage, /25s/);
+    assert.doesNotMatch(retryAfterRes.errorMessage, /Actions: Read/);
 
-    console.log('PASS: rate-limit 403 returns rate-limit diagnostic without firing unauthenticated fallback');
+    console.log('PASS: rate-limit 403/429 parses Retry-After/x-ratelimit-reset into retryAfterMs with 1 call');
   }
 
-  // 9. includePublishedScript resolves commit-SHA-pinned @version (public + private fallback) even when Actions returns 403
+  // 9. includePublishedScript reads /releases/latest via githubRestFetch (zero raw.githubusercontent.com fetches)
   {
     const COMMIT_SHA = 'abcdef0123456789abcdef0123456789abcdef01';
     const seenUrls = [];
     globalThis.fetch = async (url, init = {}) => {
       const u = String(url);
+      if (u.includes('/contents/.bridge.json')) return makeJsonResponse(404, { message: 'Not Found' });
       seenUrls.push(u);
+      assert.ok(!u.includes('raw.githubusercontent.com'), `must never fetch raw.githubusercontent.com, got ${u}`);
       if (u.includes('/actions/workflows/')) {
         return makeJsonResponse(200, {
           workflow_runs: [
@@ -477,19 +488,14 @@ try {
           ],
         });
       }
-      if (u.endsWith('/git/ref/heads/main')) {
-        return makeJsonResponse(200, { object: { sha: COMMIT_SHA } });
-      }
-      if (u === `https://raw.githubusercontent.com/acme/bridge/${COMMIT_SHA}/gemini-bridge.user.js`) {
-        return {
-          ok: true,
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers(),
-          async text() {
-            return '// ==UserScript==\n// @name Test\n// @version      3.2.0\n// ==/UserScript==\nconsole.log(1);\n';
-          },
-        };
+      if (u === 'https://api.github.com/repos/acme/bridge/releases/latest') {
+        assert.equal(init?.headers?.Authorization, 'Bearer gh-pat');
+        return makeJsonResponse(200, {
+          tag_name: 'v3.2.0',
+          target_commitish: COMMIT_SHA,
+          draft: false,
+          assets: [{ name: 'gemini-bridge.user.js', state: 'uploaded' }],
+        });
       }
       throw new Error(`Unexpected fetch in test 9a: ${u}`);
     };
@@ -506,40 +512,24 @@ try {
     assert.equal(pubRes.status, 'OK');
     assert.equal(pubRes.publishedScriptCommitSha, COMMIT_SHA);
     assert.equal(pubRes.publishedScriptVersion, '3.2.0');
-    assert.ok(seenUrls.some((u) => u.includes(`/${COMMIT_SHA}/gemini-bridge.user.js`)));
+    assert.ok(seenUrls.includes('https://api.github.com/repos/acme/bridge/releases/latest'));
 
-    // 9b. Private repo: raw.githubusercontent returns 404 -> falls back to authenticated /contents?ref={sha} even if Actions is 403/404
+    // 9b. Private repo: Actions returns 403 -> /releases/latest still resolves publishedScriptVersion when asset is attached
     globalThis.fetch = async (url, init = {}) => {
       const u = String(url);
+      if (u.includes('/contents/.bridge.json')) return makeJsonResponse(404, { message: 'Not Found' });
       const auth = init?.headers?.Authorization || init?.headers?.authorization || '';
+      assert.ok(!u.includes('raw.githubusercontent.com'), `must never fetch raw.githubusercontent.com, got ${u}`);
       if (u.includes('/actions/workflows/')) {
-        return makeJsonResponse(auth ? 403 : 404, { message: 'Forbidden' });
+        return makeJsonResponse(403, { message: 'Forbidden' });
       }
-      if (u.endsWith('/git/ref/heads/main')) {
-        return auth ? makeJsonResponse(200, { object: { sha: COMMIT_SHA } }) : makeJsonResponse(404, {});
-      }
-      if (u.startsWith('https://raw.githubusercontent.com/')) {
-        return {
-          ok: false,
-          status: 404,
-          statusText: 'Not Found',
-          headers: new Headers(),
-          async text() {
-            return '';
-          },
-        };
-      }
-      if (u.includes(`/contents/gemini-bridge.user.js?ref=${COMMIT_SHA}`) && auth === 'Bearer gh-pat') {
-        assert.equal(init?.headers?.Accept, 'application/vnd.github.v3.raw');
-        return {
-          ok: true,
-          status: 200,
-          statusText: 'OK',
-          headers: new Headers(),
-          async text() {
-            return '// ==UserScript==\n// @version 3.2.1\n// ==/UserScript==\n';
-          },
-        };
+      if (u === 'https://api.github.com/repos/acme/private-bridge/releases/latest' && auth === 'Bearer gh-pat') {
+        return makeJsonResponse(200, {
+          tag_name: 'v3.2.1',
+          target_commitish: 'main',
+          draft: false,
+          assets: [{ name: 'gemini-bridge.user.js', state: 'uploaded' }],
+        });
       }
       throw new Error(`Unexpected fetch in test 9b: ${u}`);
     };
@@ -551,11 +541,154 @@ try {
     );
     assert.equal(privRes.status, 'OK');
     assert.equal(privRes.actionsAccess, 'unavailable');
-    assert.equal(privRes.publishedScriptCommitSha, COMMIT_SHA);
     assert.equal(privRes.publishedScriptVersion, '3.2.1');
-    console.log(
-      'PASS: includePublishedScript resolves uncached commit-SHA userscript version on public and private repos',
+    assert.equal(
+      privRes.publishedScriptCommitSha,
+      undefined,
+      'branch-name target_commitish must not be treated as a 40-char SHA',
     );
+
+    // 9c. Release without gemini-bridge.user.js asset does not report publishedScriptVersion
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/contents/.bridge.json')) return makeJsonResponse(404, { message: 'Not Found' });
+      if (u.includes('/actions/workflows/')) {
+        return makeJsonResponse(200, { workflow_runs: [] });
+      }
+      if (u === 'https://api.github.com/repos/acme/bridge/releases/latest') {
+        return makeJsonResponse(200, {
+          tag_name: 'v3.2.2',
+          target_commitish: COMMIT_SHA,
+          draft: false,
+          assets: [{ name: 'other-file.zip', state: 'uploaded' }],
+        });
+      }
+      throw new Error(`Unexpected fetch in test 9c: ${u}`);
+    };
+
+    const missingAssetRes = await handleReleaseStatusRequest(
+      { repo: 'acme/bridge', includePublishedScript: true },
+      'gh-pat',
+      '3.2.1',
+    );
+    assert.equal(missingAssetRes.status, 'OK');
+    assert.equal(missingAssetRes.publishedScriptVersion, undefined);
+    assert.equal(missingAssetRes.publishedScriptCommitSha, undefined);
+
+    console.log(
+      'PASS: includePublishedScript reads /releases/latest with asset check and zero raw.githubusercontent.com fetches',
+    );
+  }
+
+  // 10. Conditional If-None-Match -> 304 Not Modified echoes etag without parsing JSON body
+  {
+    const seenIfNoneMatch = [];
+    globalThis.fetch = async (url, init = {}) => {
+      if (String(url).includes('/contents/.bridge.json')) return makeJsonResponse(404, { message: 'Not Found' });
+      const inm = init?.headers?.['If-None-Match'] || init?.headers?.['if-none-match'] || null;
+      seenIfNoneMatch.push(inm);
+      if (!inm) {
+        return makeJsonResponse(
+          200,
+          {
+            workflow_runs: [
+              {
+                id: 601,
+                status: 'in_progress',
+                conclusion: null,
+                head_sha: SHA_TARGET,
+                html_url: 'https://github.com/acme/bridge/actions/runs/601',
+              },
+            ],
+          },
+          { ETag: 'W/"rel-601"' },
+        );
+      }
+      return {
+        ok: false,
+        status: 304,
+        statusText: 'Not Modified',
+        headers: new Headers({ ETag: 'W/"rel-601"' }),
+        async json() {
+          throw new Error('304 Not Modified must never call response.json()');
+        },
+        async text() {
+          return '';
+        },
+      };
+    };
+
+    const firstRes = await handleReleaseStatusRequest(
+      { repo: 'acme/bridge', headSha: SHA_TARGET },
+      'gh-pat',
+      WORKER_VER,
+    );
+    assert.equal(firstRes.status, 'OK');
+    assert.equal(firstRes.etag, 'W/"rel-601"');
+    assert.equal(firstRes.notModified, undefined);
+    assert.equal(firstRes.run?.id, 601);
+
+    const secondRes = await handleReleaseStatusRequest(
+      { repo: 'acme/bridge', headSha: SHA_TARGET, etag: firstRes.etag },
+      'gh-pat',
+      WORKER_VER,
+    );
+    assert.deepEqual(seenIfNoneMatch, [null, 'W/"rel-601"']);
+    assert.equal(secondRes.status, 'OK');
+    assert.equal(secondRes.workerVersion, WORKER_VER);
+    assert.equal(secondRes.actionsAccess, 'ok');
+    assert.equal(secondRes.notModified, true);
+    assert.equal(secondRes.etag, 'W/"rel-601"');
+    console.log('PASS: If-None-Match forwards ETag and 304 Not Modified returns notModified=true cleanly');
+  }
+
+  // 11. .bridge.json supplies defaultBranch and releaseWorkflow when omitted, bypassed when explicit
+  {
+    clearRepoBridgeConfigCache();
+    let configFetches = 0;
+    const seenActionsUrls = [];
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/contents/.bridge.json')) {
+        configFetches += 1;
+        return makeJsonResponse(200, {
+          defaultBranch: 'production',
+          releaseWorkflow: 'custom-release.yml',
+        });
+      }
+      seenActionsUrls.push(u);
+      return makeJsonResponse(200, {
+        workflow_runs: [
+          {
+            id: 777,
+            status: 'completed',
+            conclusion: 'success',
+            head_sha: SHA_TARGET,
+            html_url: 'https://github.com/custom/app/actions/runs/777',
+          },
+        ],
+      });
+    };
+
+    const fromCfg = await handleReleaseStatusRequest({ repo: 'custom/app', headSha: SHA_TARGET }, 'gh-pat', WORKER_VER);
+    assert.equal(fromCfg.status, 'OK');
+    assert.equal(fromCfg.run?.id, 777);
+    assert.equal(configFetches, 1);
+    assert.match(seenActionsUrls[0], /\/actions\/workflows\/custom-release\.yml\/runs\?branch=production/);
+
+    // Explicit branch + workflowFile skips .bridge.json fetch completely
+    clearRepoBridgeConfigCache();
+    configFetches = 0;
+    seenActionsUrls.length = 0;
+    const explicitRes = await handleReleaseStatusRequest(
+      { repo: 'custom/app', branch: 'release', workflowFile: 'override.yaml', headSha: SHA_TARGET },
+      'gh-pat',
+      WORKER_VER,
+    );
+    assert.equal(explicitRes.status, 'OK');
+    assert.equal(configFetches, 0, 'explicit branch and workflowFile must skip .bridge.json lookup');
+    assert.match(seenActionsUrls[0], /\/actions\/workflows\/override\.yaml\/runs\?branch=release/);
+    console.log('PASS: releaseStatus loads .bridge.json defaults when omitted and skips lookup when explicit');
   }
 } finally {
   globalThis.fetch = originalFetch;

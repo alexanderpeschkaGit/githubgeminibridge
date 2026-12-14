@@ -1,20 +1,20 @@
-name: Bridge Quality Checks (Check, Test & Prettier)
+name: Bridge Quality Checks (Multi-Language Auto-Detect)
 
 on:
   workflow_dispatch:
     inputs:
       run_check:
-        description: 'Run check / typecheck / lint from package.json'
+        description: 'Run static checks / typecheck / lint (Node, Python, Go, Rust)'
         required: false
         default: true
         type: boolean
       run_test:
-        description: 'Run unit / regression tests (npm test)'
+        description: 'Run unit / regression tests (Node, Python, Go, Rust)'
         required: false
         default: true
         type: boolean
       prettier_mode:
-        description: 'Prettier mode (off, check, or write)'
+        description: 'Prettier mode (off, check, or write — write only on workflow_dispatch)'
         required: false
         default: 'off'
         type: choice
@@ -22,9 +22,25 @@ on:
           - 'off'
           - 'check'
           - 'write'
+      run_build:
+        description: 'Run optional build / compile check (Node, Python, Go, Rust)'
+        required: false
+        default: false
+        type: boolean
+      run_audit:
+        description: 'Run optional secret scan and dependency audit'
+        required: false
+        default: false
+        type: boolean
+      prettier_plugins:
+        description: 'Enable optional Prettier plugins (Shell/PHP/XML/Java) when matching files exist'
+        required: false
+        default: false
+        type: boolean
+  pull_request:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: bridge-checks-${{ github.ref }}
@@ -35,7 +51,9 @@ jobs:
     name: Configurable Quality Checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -43,47 +61,155 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Detect Repository Stacks
+        id: stacks
+        run: |
+          : > /tmp/.bridge-checks-ran
+          HAS_NODE=false
+          HAS_NPM_LOCK=false
+          HAS_PYTHON=false
+          HAS_PIP_CACHE=false
+          HAS_GO=false
+          HAS_GO_SUM=false
+          HAS_RUST=false
+          HAS_CARGO_TOML=false
+          [ -f package.json ] && HAS_NODE=true
+          [ -f package-lock.json ] && HAS_NPM_LOCK=true
+          if [ -f pyproject.toml ] || [ -f requirements.txt ] || [ -f setup.py ] || [ -f setup.cfg ] || [ -n "$(git ls-files '*.py' | head -n 1)" ]; then
+            HAS_PYTHON=true
+          fi
+          if [ -f requirements.txt ] || [ -f pyproject.toml ]; then
+            HAS_PIP_CACHE=true
+          fi
+          [ -f go.mod ] && HAS_GO=true
+          if [ -f go.sum ] || [ -f go.mod ]; then
+            HAS_GO_SUM=true
+          fi
+          [ -f Cargo.toml ] && HAS_RUST=true
+          [ -f Cargo.toml ] && HAS_CARGO_TOML=true
+          echo "has_node=${HAS_NODE}" >> "$GITHUB_OUTPUT"
+          echo "has_npm_lock=${HAS_NPM_LOCK}" >> "$GITHUB_OUTPUT"
+          echo "has_python=${HAS_PYTHON}" >> "$GITHUB_OUTPUT"
+          echo "has_pip_cache=${HAS_PIP_CACHE}" >> "$GITHUB_OUTPUT"
+          echo "has_go=${HAS_GO}" >> "$GITHUB_OUTPUT"
+          echo "has_go_sum=${HAS_GO_SUM}" >> "$GITHUB_OUTPUT"
+          echo "has_rust=${HAS_RUST}" >> "$GITHUB_OUTPUT"
+          echo "has_cargo_toml=${HAS_CARGO_TOML}" >> "$GITHUB_OUTPUT"
+          echo "Detected stacks: node=${HAS_NODE} (lock=${HAS_NPM_LOCK}) python=${HAS_PYTHON} (pip=${HAS_PIP_CACHE}) go=${HAS_GO} (sum=${HAS_GO_SUM}) rust=${HAS_RUST}"
+
+      - name: Setup Node.js (cached npm)
+        if: ${{ steps.stacks.outputs.has_npm_lock == 'true' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
       - name: Setup Node.js
+        if: ${{ steps.stacks.outputs.has_npm_lock != 'true' && (steps.stacks.outputs.has_node == 'true' || inputs.prettier_mode == 'check' || inputs.prettier_mode == 'write' || inputs.run_audit == true || inputs.run_audit == 'true') }}
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Install Dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci || npm install --no-package-lock
-          elif [ -f package.json ]; then
-            npm install --no-package-lock
-          fi
-          node -e '
-            const fs = require("fs");
-            const path = require("path");
-            const { execFileSync } = require("child_process");
-            if (!fs.existsSync("package.json")) process.exit(0);
-            const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            if (rootPkg && rootPkg.workspaces) process.exit(0);
-            if (!fs.existsSync("packages")) process.exit(0);
-            for (const entry of fs.readdirSync("packages", { withFileTypes: true })) {
-              if (!entry.isDirectory()) continue;
-              const pkgDir = path.join("packages", entry.name);
-              const pkgPath = path.join(pkgDir, "package.json");
-              if (!fs.existsSync(pkgPath)) continue;
-              const subPkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-              const hasDeps =
-                (subPkg.dependencies && Object.keys(subPkg.dependencies).length > 0) ||
-                (subPkg.devDependencies && Object.keys(subPkg.devDependencies).length > 0);
-              if (!hasDeps) continue;
-              execFileSync("npm", ["install", "--no-package-lock", "--no-audit", "--no-fund"], {
-                cwd: pkgDir,
-                stdio: "inherit",
-              });
-            }
-          '
+      - name: Cache npm packages (no lockfile)
+        if: ${{ steps.stacks.outputs.has_node == 'true' && steps.stacks.outputs.has_npm_lock != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('**/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
 
-      - name: Run Prettier (Write)
-        if: ${{ inputs.prettier_mode == 'write' }}
+      - name: Setup Python (cached pip)
+        if: ${{ steps.stacks.outputs.has_python == 'true' && steps.stacks.outputs.has_pip_cache == 'true' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Setup Python
+        if: ${{ steps.stacks.outputs.has_python == 'true' && steps.stacks.outputs.has_pip_cache != 'true' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Go
+        if: ${{ steps.stacks.outputs.has_go == 'true' }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: true
+
+      - name: Cache Rust Cargo
+        if: ${{ steps.stacks.outputs.has_cargo_toml == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Setup Rust
+        if: ${{ steps.stacks.outputs.has_rust == 'true' }}
+        run: rustup component add clippy || true
+
+      - name: Install Dependencies
+        env:
+          HAS_NODE: ${{ steps.stacks.outputs.has_node }}
+          HAS_PYTHON: ${{ steps.stacks.outputs.has_python }}
+          HAS_GO: ${{ steps.stacks.outputs.has_go }}
         run: |
-          IGNORE_ARGS=()
+          if [ "$HAS_NODE" = "true" ]; then
+            if [ -f package-lock.json ]; then
+              npm ci || npm install --no-package-lock
+            elif [ -f package.json ]; then
+              npm install --no-package-lock
+            fi
+            node -e '
+              const fs = require("fs");
+              const path = require("path");
+              const { execFileSync } = require("child_process");
+              if (!fs.existsSync("package.json")) process.exit(0);
+              const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              if (rootPkg && rootPkg.workspaces) process.exit(0);
+              if (!fs.existsSync("packages")) process.exit(0);
+              for (const entry of fs.readdirSync("packages", { withFileTypes: true })) {
+                if (!entry.isDirectory()) continue;
+                const pkgDir = path.join("packages", entry.name);
+                const pkgPath = path.join(pkgDir, "package.json");
+                if (!fs.existsSync(pkgPath)) continue;
+                const subPkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+                const hasDeps =
+                  (subPkg.dependencies && Object.keys(subPkg.dependencies).length > 0) ||
+                  (subPkg.devDependencies && Object.keys(subPkg.devDependencies).length > 0);
+                if (!hasDeps) continue;
+                execFileSync("npm", ["install", "--no-package-lock", "--no-audit", "--no-fund"], {
+                  cwd: pkgDir,
+                  stdio: "inherit",
+                });
+              }
+            '
+          fi
+          if [ "$HAS_PYTHON" = "true" ]; then
+            [ -f requirements.txt ] && python -m pip install -q -r requirements.txt || true
+            if [ -f pyproject.toml ] || [ -f setup.py ]; then
+              python -m pip install -q -e . || true
+            fi
+            python -m pip install -q ruff pytest
+          fi
+          if [ "$HAS_GO" = "true" ]; then
+            go mod download
+          fi
+
+      - name: Prepare Prettier
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.prettier_mode == 'write' || inputs.prettier_mode == 'check') }}
+        env:
+          PRETTIER_PLUGINS: ${{ inputs.prettier_plugins }}
+        run: |
           if [ ! -f .prettierignore ]; then
             cat <<'EOF' > /tmp/.bridge-prettierignore
           node_modules/
@@ -99,80 +225,508 @@ jobs:
           *.md
           gemini-bridge.user.js
           EOF
-            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
           fi
-          if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "${IGNORE_ARGS[@]}" --end-of-line auto --write . '!.github/workflows/**'
-          else
-            npx --yes prettier@3.4.2 "${IGNORE_ARGS[@]}" --end-of-line auto --write . '!.github/workflows/**'
+          : > /tmp/.bridge-prettier-plugin-args
+          if [ "$PRETTIER_PLUGINS" = "true" ]; then
+            PLUGINS=()
+            [ -n "$(git ls-files '*.sh' '*.bash' '*.zsh' | head -n 1)" ] && PLUGINS+=(prettier-plugin-sh)
+            [ -n "$(git ls-files '*.php' | head -n 1)" ] && PLUGINS+=(@prettier/plugin-php)
+            [ -n "$(git ls-files '*.xml' '*.svg' '*.plist' '*.xaml' | head -n 1)" ] && PLUGINS+=(@prettier/plugin-xml)
+            [ -n "$(git ls-files '*.java' | head -n 1)" ] && PLUGINS+=(prettier-plugin-java)
+            if [ "${#PLUGINS[@]}" -gt 0 ]; then
+              mkdir -p /tmp/.bridge-prettier-plugins
+              npm --prefix /tmp/.bridge-prettier-plugins install --no-save --no-audit --no-fund prettier@3.4.2 "${PLUGINS[@]}"
+              printf '%s\n' "${PLUGINS[@]}" > /tmp/.bridge-prettier-plugin-args
+            fi
           fi
+
+      - name: Run Prettier (Write)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.prettier_mode == 'write' }}
+        run: |
+          CMD=(npx --yes prettier@3.4.2)
+          if [ -s /tmp/.bridge-prettier-plugin-args ] && [ -x /tmp/.bridge-prettier-plugins/node_modules/.bin/prettier ]; then
+            CMD=(/tmp/.bridge-prettier-plugins/node_modules/.bin/prettier)
+          elif [ -x ./node_modules/.bin/prettier ]; then
+            CMD=(./node_modules/.bin/prettier)
+          fi
+          [ ! -f .prettierignore ] && CMD+=(--ignore-path /tmp/.bridge-prettierignore)
+          if [ -s /tmp/.bridge-prettier-plugin-args ]; then
+            while IFS= read -r plugin_name; do
+              [ -n "$plugin_name" ] && CMD+=(--plugin "$plugin_name")
+            done < /tmp/.bridge-prettier-plugin-args
+          fi
+          "${CMD[@]}" --end-of-line auto --ignore-unknown --no-error-on-unmatched-pattern --write . '!.github/workflows/**' 2>&1 | tee /tmp/.bridge-prettier-write.log
           git checkout -- .github/workflows/ 2>/dev/null || true
+          git diff --name-only -z -- ':(exclude).github/workflows/**' > /tmp/.bridge-prettier-files
+          if [ -s /tmp/.bridge-prettier-write.log ] && ! grep -q "No matching files" /tmp/.bridge-prettier-write.log; then
+            echo "prettier:write" >> /tmp/.bridge-checks-ran
+          fi
 
       - name: Run Check / Typecheck
         if: ${{ inputs.run_check != false && inputs.run_check != 'false' }}
+        env:
+          HAS_NODE: ${{ steps.stacks.outputs.has_node }}
+          HAS_PYTHON: ${{ steps.stacks.outputs.has_python }}
+          HAS_GO: ${{ steps.stacks.outputs.has_go }}
+          HAS_RUST: ${{ steps.stacks.outputs.has_rust }}
         run: |
-          node -e '
-            const fs = require("fs");
-            const { execFileSync } = require("child_process");
-            if (!fs.existsSync("package.json")) process.exit(0);
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const scripts = (pkg && pkg.scripts) || {};
-            const chosen = ["check", "typecheck", "lint"].find((n) => typeof scripts[n] === "string" && scripts[n].trim());
-            if (!chosen) process.exit(0);
-            execFileSync("npm", ["run", chosen], { stdio: "inherit" });
-          '
+          if [ "$HAS_NODE" = "true" ]; then
+            node -e '
+              const fs = require("fs");
+              const { execFileSync } = require("child_process");
+              if (!fs.existsSync("package.json")) process.exit(0);
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              const scripts = (pkg && pkg.scripts) || {};
+              const chosen = ["check", "typecheck", "lint"].find((n) => typeof scripts[n] === "string" && scripts[n].trim());
+              if (!chosen) process.exit(0);
+              execFileSync("npm", ["run", chosen], { stdio: "inherit" });
+              fs.appendFileSync("/tmp/.bridge-checks-ran", "node:" + chosen + "\n");
+            '
+          fi
+          if [ "$HAS_PYTHON" = "true" ]; then
+            ruff check .
+            echo "python:ruff" >> /tmp/.bridge-checks-ran
+          fi
+          if [ "$HAS_GO" = "true" ]; then
+            UNFORMATTED=$(gofmt -l .)
+            if [ -n "$UNFORMATTED" ]; then
+              echo "Unformatted Go files:"
+              echo "$UNFORMATTED"
+              exit 1
+            fi
+            go vet ./...
+            echo "go:fmt+vet" >> /tmp/.bridge-checks-ran
+          fi
+          if [ "$HAS_RUST" = "true" ]; then
+            cargo check --all-targets
+            cargo clippy --all-targets
+            echo "rust:check+clippy" >> /tmp/.bridge-checks-ran
+          fi
 
       - name: Run Tests
         if: ${{ inputs.run_test != false && inputs.run_test != 'false' }}
+        env:
+          HAS_NODE: ${{ steps.stacks.outputs.has_node }}
+          HAS_PYTHON: ${{ steps.stacks.outputs.has_python }}
+          HAS_GO: ${{ steps.stacks.outputs.has_go }}
+          HAS_RUST: ${{ steps.stacks.outputs.has_rust }}
+        run: |
+          if [ "$HAS_NODE" = "true" ]; then
+            node -e '
+              const fs = require("fs");
+              const { execFileSync } = require("child_process");
+              if (!fs.existsSync("package.json")) process.exit(0);
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              const scripts = (pkg && pkg.scripts) || {};
+              if (typeof scripts.test !== "string" || !scripts.test.trim()) process.exit(0);
+              execFileSync("npm", ["test"], { stdio: "inherit" });
+              fs.appendFileSync("/tmp/.bridge-checks-ran", "node:test\n");
+            '
+          fi
+          if [ "$HAS_PYTHON" = "true" ]; then
+            set +e
+            pytest
+            PYTEST_RC=$?
+            set -e
+            if [ "$PYTEST_RC" -eq 0 ]; then
+              echo "python:pytest" >> /tmp/.bridge-checks-ran
+            elif [ "$PYTEST_RC" -ne 5 ]; then
+              exit "$PYTEST_RC"
+            fi
+          fi
+          if [ "$HAS_GO" = "true" ]; then
+            go test ./...
+            echo "go:test" >> /tmp/.bridge-checks-ran
+          fi
+          if [ "$HAS_RUST" = "true" ]; then
+            cargo test
+            echo "rust:test" >> /tmp/.bridge-checks-ran
+          fi
+
+      - name: Run Build
+        if: ${{ inputs.run_build == true || inputs.run_build == 'true' }}
+        env:
+          HAS_NODE: ${{ steps.stacks.outputs.has_node }}
+          HAS_PYTHON: ${{ steps.stacks.outputs.has_python }}
+          HAS_GO: ${{ steps.stacks.outputs.has_go }}
+          HAS_RUST: ${{ steps.stacks.outputs.has_rust }}
+        run: |
+          if [ "$HAS_NODE" = "true" ]; then
+            node -e '
+              const fs = require("fs");
+              const { execFileSync } = require("child_process");
+              if (!fs.existsSync("package.json")) process.exit(0);
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              const scripts = (pkg && pkg.scripts) || {};
+              if (typeof scripts.build !== "string" || !scripts.build.trim()) process.exit(0);
+              execFileSync("npm", ["run", "build"], { stdio: "inherit" });
+              fs.appendFileSync("/tmp/.bridge-checks-ran", "node:build\n");
+            '
+          fi
+          if [ "$HAS_PYTHON" = "true" ]; then
+            python -m compileall -q -x '(\.git|node_modules|\.venv|venv|dist|build)' .
+            echo "python:compileall" >> /tmp/.bridge-checks-ran
+          fi
+          if [ "$HAS_GO" = "true" ]; then
+            go build ./...
+            echo "go:build" >> /tmp/.bridge-checks-ran
+          fi
+          if [ "$HAS_RUST" = "true" ]; then
+            cargo build
+            echo "rust:build" >> /tmp/.bridge-checks-ran
+          fi
+
+      - name: Run Audit & Secret Scan
+        if: ${{ inputs.run_audit == true || inputs.run_audit == 'true' }}
+        env:
+          HAS_NODE: ${{ steps.stacks.outputs.has_node }}
         run: |
           node -e '
             const fs = require("fs");
             const { execFileSync } = require("child_process");
-            if (!fs.existsSync("package.json")) process.exit(0);
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const scripts = (pkg && pkg.scripts) || {};
-            if (typeof scripts.test !== "string" || !scripts.test.trim()) process.exit(0);
-            execFileSync("npm", ["test"], { stdio: "inherit" });
+            const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
+            const skipPath = /(?:^|\/)(?:node_modules|dist|build|\.git)\/|package-lock\.json$|\.min\./i;
+            const ignoreLine = /REDACTED|example|dummy|fake|placeholder|1234567890/i;
+            const rules = [
+              ["Private Key", /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/],
+              ["GitHub Token", /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{30,}\b/],
+              ["GitHub Fine-Grained PAT", /\bgithub_pat_[A-Za-z0-9_]{30,}\b/],
+              ["AWS Access Key", /\bAKIA[0-9A-Z]{16}\b/],
+              ["Google API Key", /\bAIza[0-9A-Za-z_-]{35}\b/],
+              ["Stripe Live Key", /\bsk_live_[0-9A-Za-z]{24,}\b/],
+            ];
+            const hits = [];
+            for (const file of files) {
+              if (skipPath.test(file)) continue;
+              let buf;
+              try { buf = fs.readFileSync(file); } catch { continue; }
+              if (buf.length > 512 * 1024 || buf.includes(0)) continue;
+              const lines = buf.toString("utf8").split(/\r?\n/);
+              for (let i = 0; i < lines.length; i += 1) {
+                const line = lines[i];
+                if (ignoreLine.test(line)) continue;
+                for (const [label, re] of rules) {
+                  if (re.test(line)) hits.push(file + ":" + (i + 1) + ": " + label);
+                }
+              }
+            }
+            if (hits.length > 0) {
+              console.error("Potential secrets detected:\n" + hits.join("\n"));
+              process.exit(1);
+            }
+            fs.appendFileSync("/tmp/.bridge-checks-ran", "audit:secret-scan\n");
           '
+          if [ "$HAS_NODE" = "true" ] && [ -f package-lock.json ]; then
+            npm audit --audit-level=high --omit=dev
+            echo "node:audit" >> /tmp/.bridge-checks-ran
+          fi
 
       - name: Run Prettier (Check)
-        if: ${{ inputs.prettier_mode == 'check' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.prettier_mode == 'check' }}
         run: |
-          IGNORE_ARGS=()
-          if [ ! -f .prettierignore ]; then
-            cat <<'EOF' > /tmp/.bridge-prettierignore
-          node_modules/
-          dist/
-          packages/*/dist/
-          build/
-          .wrangler/
-          .github/workflows/
-          coverage/
-          package-lock.json
-          *.min.*
-          *.jsonc
-          *.md
-          gemini-bridge.user.js
-          EOF
-            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
+          CMD=(npx --yes prettier@3.4.2)
+          if [ -s /tmp/.bridge-prettier-plugin-args ] && [ -x /tmp/.bridge-prettier-plugins/node_modules/.bin/prettier ]; then
+            CMD=(/tmp/.bridge-prettier-plugins/node_modules/.bin/prettier)
+          elif [ -x ./node_modules/.bin/prettier ]; then
+            CMD=(./node_modules/.bin/prettier)
           fi
-          if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "${IGNORE_ARGS[@]}" --end-of-line auto --check . '!.github/workflows/**'
-          else
-            npx --yes prettier@3.4.2 "${IGNORE_ARGS[@]}" --end-of-line auto --check . '!.github/workflows/**'
+          [ ! -f .prettierignore ] && CMD+=(--ignore-path /tmp/.bridge-prettierignore)
+          if [ -s /tmp/.bridge-prettier-plugin-args ]; then
+            while IFS= read -r plugin_name; do
+              [ -n "$plugin_name" ] && CMD+=(--plugin "$plugin_name")
+            done < /tmp/.bridge-prettier-plugin-args
+          fi
+          "${CMD[@]}" --end-of-line auto --ignore-unknown --no-error-on-unmatched-pattern --check . '!.github/workflows/**' 2>&1 | tee /tmp/.bridge-prettier-check.log
+          if [ -s /tmp/.bridge-prettier-check.log ] && ! grep -q "No matching files" /tmp/.bridge-prettier-check.log; then
+            echo "prettier:check" >> /tmp/.bridge-checks-ran
           fi
 
       - name: Commit & Push Prettier Changes
-        if: ${{ inputs.prettier_mode == 'write' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.prettier_mode == 'write' }}
         env:
           TARGET_BRANCH: ${{ github.ref_name }}
         run: |
           git checkout -- .github/workflows/ 2>/dev/null || true
-          if ! git diff --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -u
-            git commit -m "style: auto-format with prettier [skip ci] [no-bump]"
-            git pull --rebase --autostash origin "$TARGET_BRANCH"
-            git push origin "HEAD:$TARGET_BRANCH"
+          if [ -s /tmp/.bridge-prettier-files ]; then
+            xargs -0 -r git add -- < /tmp/.bridge-prettier-files
+            if ! git diff --cached --quiet; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git commit -m "style: auto-format with prettier [skip ci] [no-bump]"
+              git pull --rebase --autostash origin "$TARGET_BRANCH"
+              git push origin "HEAD:$TARGET_BRANCH"
+            fi
           fi
+
+      - name: Summarize Check Coverage
+        id: coverage
+        run: |
+          COUNT=0
+          if [ -f /tmp/.bridge-checks-ran ]; then
+            COUNT=$(wc -l < /tmp/.bridge-checks-ran | tr -d ' ')
+          fi
+          echo "executed=${COUNT}" >> "$GITHUB_OUTPUT"
+          echo "Checks executed: ${COUNT}"
+          if [ -s /tmp/.bridge-checks-ran ]; then
+            cat /tmp/.bridge-checks-ran
+          fi
+
+      - name: No Checks Executed Warning
+        if: ${{ steps.coverage.outputs.executed == '0' }}
+        run: |
+          echo "::warning title=No Checks Executed::0 selected checks executed in this repository."
+
+  pr-checks:
+    name: Pull Request Quality Checks (Read-Only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event_name == 'pull_request' && !contains(github.event.head_commit.message, '[skip ci]') && !contains(github.event.pull_request.title, '[skip ci]')
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect Repository Stacks
+        id: stacks
+        run: |
+          : > /tmp/.bridge-checks-ran
+          HAS_NODE=false
+          HAS_NPM_LOCK=false
+          HAS_PYTHON=false
+          HAS_PIP_CACHE=false
+          HAS_GO=false
+          HAS_GO_SUM=false
+          HAS_RUST=false
+          HAS_CARGO_TOML=false
+          [ -f package.json ] && HAS_NODE=true
+          [ -f package-lock.json ] && HAS_NPM_LOCK=true
+          if [ -f pyproject.toml ] || [ -f requirements.txt ] || [ -f setup.py ] || [ -f setup.cfg ] || [ -n "$(git ls-files '*.py' | head -n 1)" ]; then
+            HAS_PYTHON=true
+          fi
+          if [ -f requirements.txt ] || [ -f pyproject.toml ]; then
+            HAS_PIP_CACHE=true
+          fi
+          [ -f go.mod ] && HAS_GO=true
+          if [ -f go.sum ] || [ -f go.mod ]; then
+            HAS_GO_SUM=true
+          fi
+          [ -f Cargo.toml ] && HAS_RUST=true
+          [ -f Cargo.toml ] && HAS_CARGO_TOML=true
+          echo "has_node=${HAS_NODE}" >> "$GITHUB_OUTPUT"
+          echo "has_npm_lock=${HAS_NPM_LOCK}" >> "$GITHUB_OUTPUT"
+          echo "has_python=${HAS_PYTHON}" >> "$GITHUB_OUTPUT"
+          echo "has_pip_cache=${HAS_PIP_CACHE}" >> "$GITHUB_OUTPUT"
+          echo "has_go=${HAS_GO}" >> "$GITHUB_OUTPUT"
+          echo "has_go_sum=${HAS_GO_SUM}" >> "$GITHUB_OUTPUT"
+          echo "has_rust=${HAS_RUST}" >> "$GITHUB_OUTPUT"
+          echo "has_cargo_toml=${HAS_CARGO_TOML}" >> "$GITHUB_OUTPUT"
+          echo "Detected stacks: node=${HAS_NODE} (lock=${HAS_NPM_LOCK}) python=${HAS_PYTHON} (pip=${HAS_PIP_CACHE}) go=${HAS_GO} (sum=${HAS_GO_SUM}) rust=${HAS_RUST}"
+
+      - name: Setup Node.js (cached npm)
+        if: ${{ steps.stacks.outputs.has_npm_lock == 'true' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Node.js
+        if: ${{ steps.stacks.outputs.has_node == 'true' && steps.stacks.outputs.has_npm_lock != 'true' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Cache npm packages (no lockfile)
+        if: ${{ steps.stacks.outputs.has_node == 'true' && steps.stacks.outputs.has_npm_lock != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('**/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
+
+      - name: Setup Python (cached pip)
+        if: ${{ steps.stacks.outputs.has_python == 'true' && steps.stacks.outputs.has_pip_cache == 'true' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Setup Python
+        if: ${{ steps.stacks.outputs.has_python == 'true' && steps.stacks.outputs.has_pip_cache != 'true' }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Go
+        if: ${{ steps.stacks.outputs.has_go == 'true' }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: true
+
+      - name: Cache Rust Cargo
+        if: ${{ steps.stacks.outputs.has_cargo_toml == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Setup Rust
+        if: ${{ steps.stacks.outputs.has_rust == 'true' }}
+        run: rustup component add clippy || true
+
+      - name: Install Dependencies
+        env:
+          HAS_NODE: ${{ steps.stacks.outputs.has_node }}
+          HAS_PYTHON: ${{ steps.stacks.outputs.has_python }}
+          HAS_GO: ${{ steps.stacks.outputs.has_go }}
+        run: |
+          if [ "$HAS_NODE" = "true" ]; then
+            if [ -f package-lock.json ]; then
+              npm ci || npm install --no-package-lock
+            elif [ -f package.json ]; then
+              npm install --no-package-lock
+            fi
+            node -e '
+              const fs = require("fs");
+              const path = require("path");
+              const { execFileSync } = require("child_process");
+              if (!fs.existsSync("package.json")) process.exit(0);
+              const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              if (rootPkg && rootPkg.workspaces) process.exit(0);
+              if (!fs.existsSync("packages")) process.exit(0);
+              for (const entry of fs.readdirSync("packages", { withFileTypes: true })) {
+                if (!entry.isDirectory()) continue;
+                const pkgDir = path.join("packages", entry.name);
+                const pkgPath = path.join(pkgDir, "package.json");
+                if (!fs.existsSync(pkgPath)) continue;
+                const subPkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+                const hasDeps =
+                  (subPkg.dependencies && Object.keys(subPkg.dependencies).length > 0) ||
+                  (subPkg.devDependencies && Object.keys(subPkg.devDependencies).length > 0);
+                if (!hasDeps) continue;
+                execFileSync("npm", ["install", "--no-package-lock", "--no-audit", "--no-fund"], {
+                  cwd: pkgDir,
+                  stdio: "inherit",
+                });
+              }
+            '
+          fi
+          if [ "$HAS_PYTHON" = "true" ]; then
+            [ -f requirements.txt ] && python -m pip install -q -r requirements.txt || true
+            if [ -f pyproject.toml ] || [ -f setup.py ]; then
+              python -m pip install -q -e . || true
+            fi
+            python -m pip install -q ruff pytest
+          fi
+          if [ "$HAS_GO" = "true" ]; then
+            go mod download
+          fi
+
+      - name: Run Check / Typecheck
+        env:
+          HAS_NODE: ${{ steps.stacks.outputs.has_node }}
+          HAS_PYTHON: ${{ steps.stacks.outputs.has_python }}
+          HAS_GO: ${{ steps.stacks.outputs.has_go }}
+          HAS_RUST: ${{ steps.stacks.outputs.has_rust }}
+        run: |
+          if [ "$HAS_NODE" = "true" ]; then
+            node -e '
+              const fs = require("fs");
+              const { execFileSync } = require("child_process");
+              if (!fs.existsSync("package.json")) process.exit(0);
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              const scripts = (pkg && pkg.scripts) || {};
+              const chosen = ["check", "typecheck", "lint"].find((n) => typeof scripts[n] === "string" && scripts[n].trim());
+              if (!chosen) process.exit(0);
+              execFileSync("npm", ["run", chosen], { stdio: "inherit" });
+              fs.appendFileSync("/tmp/.bridge-checks-ran", "node:" + chosen + "\n");
+            '
+          fi
+          if [ "$HAS_PYTHON" = "true" ]; then
+            ruff check .
+            echo "python:ruff" >> /tmp/.bridge-checks-ran
+          fi
+          if [ "$HAS_GO" = "true" ]; then
+            UNFORMATTED=$(gofmt -l .)
+            if [ -n "$UNFORMATTED" ]; then
+              echo "Unformatted Go files:"
+              echo "$UNFORMATTED"
+              exit 1
+            fi
+            go vet ./...
+            echo "go:fmt+vet" >> /tmp/.bridge-checks-ran
+          fi
+          if [ "$HAS_RUST" = "true" ]; then
+            cargo check --all-targets
+            cargo clippy --all-targets
+            echo "rust:check+clippy" >> /tmp/.bridge-checks-ran
+          fi
+
+      - name: Run Tests
+        env:
+          HAS_NODE: ${{ steps.stacks.outputs.has_node }}
+          HAS_PYTHON: ${{ steps.stacks.outputs.has_python }}
+          HAS_GO: ${{ steps.stacks.outputs.has_go }}
+          HAS_RUST: ${{ steps.stacks.outputs.has_rust }}
+        run: |
+          if [ "$HAS_NODE" = "true" ]; then
+            node -e '
+              const fs = require("fs");
+              const { execFileSync } = require("child_process");
+              if (!fs.existsSync("package.json")) process.exit(0);
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              const scripts = (pkg && pkg.scripts) || {};
+              if (typeof scripts.test !== "string" || !scripts.test.trim()) process.exit(0);
+              execFileSync("npm", ["test"], { stdio: "inherit" });
+              fs.appendFileSync("/tmp/.bridge-checks-ran", "node:test\n");
+            '
+          fi
+          if [ "$HAS_PYTHON" = "true" ]; then
+            set +e
+            pytest
+            PYTEST_RC=$?
+            set -e
+            if [ "$PYTEST_RC" -eq 0 ]; then
+              echo "python:pytest" >> /tmp/.bridge-checks-ran
+            elif [ "$PYTEST_RC" -ne 5 ]; then
+              exit "$PYTEST_RC"
+            fi
+          fi
+          if [ "$HAS_GO" = "true" ]; then
+            go test ./...
+            echo "go:test" >> /tmp/.bridge-checks-ran
+          fi
+          if [ "$HAS_RUST" = "true" ]; then
+            cargo test
+            echo "rust:test" >> /tmp/.bridge-checks-ran
+          fi
+
+      - name: Summarize Check Coverage
+        id: coverage
+        run: |
+          COUNT=0
+          if [ -f /tmp/.bridge-checks-ran ]; then
+            COUNT=$(wc -l < /tmp/.bridge-checks-ran | tr -d ' ')
+          fi
+          echo "executed=${COUNT}" >> "$GITHUB_OUTPUT"
+          echo "Checks executed: ${COUNT}"
+          if [ -s /tmp/.bridge-checks-ran ]; then
+            cat /tmp/.bridge-checks-ran
+          fi
+
+      - name: No Checks Executed Warning
+        if: ${{ steps.coverage.outputs.executed == '0' }}
+        run: |
+          echo "::warning title=No Checks Executed::0 selected checks executed in this repository."

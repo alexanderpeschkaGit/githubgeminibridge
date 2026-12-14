@@ -297,6 +297,54 @@ export function commitRedoTransition(
   return nextScope;
 }
 
+export function syncExternalCommitInHistory(
+  scopeKey: string,
+  input: {
+    previousOid?: string;
+    newOid: string;
+    commitMessage?: string;
+    nowMs?: number;
+  },
+): ScopedApplyHistory | null {
+  const normalized = (scopeKey || '').trim().toLowerCase();
+  if (!normalized || !isValidOid(input.newOid)) return null;
+  const newOid = input.newOid.trim().toLowerCase();
+
+  const map = loadHistoryMap();
+  const existing = map[normalized];
+  if (!existing || !existing.headOid || existing.headOid === newOid) {
+    return null;
+  }
+
+  if (!isValidOid(input.previousOid)) {
+    return null;
+  }
+  const previousOid = input.previousOid.trim().toLowerCase();
+  if (previousOid !== existing.headOid) {
+    return null;
+  }
+
+  const now = input.nowMs ?? Date.now();
+  const entry: ApplyHistoryEntry = {
+    id: `${now.toString(36)}-${newOid.slice(0, 7)}`,
+    beforeOid: existing.headOid,
+    afterOid: newOid,
+    commitMessage: (input.commitMessage || '').trim() || 'style: prettier auto-format (CI)',
+    timestamp: now,
+  };
+
+  const nextScope: ScopedApplyHistory = {
+    headOid: newOid,
+    undoStack: [...existing.undoStack, entry].slice(-MAX_HISTORY_DEPTH_PER_SCOPE),
+    redoStack: [],
+    updatedAt: now,
+  };
+
+  map[normalized] = nextScope;
+  saveHistoryMap(map);
+  return nextScope;
+}
+
 export function clearHistoryScope(scopeKey: string): void {
   const normalized = (scopeKey || '').trim().toLowerCase();
   if (!normalized) return;

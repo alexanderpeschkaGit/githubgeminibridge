@@ -399,7 +399,8 @@ async function main() {
       const missing = requiredHudFiles.filter(
         (rel) => !fs.existsSync(path.join(ROOT_DIR, 'packages/userscript-hud', rel)),
       );
-      const rootUserScriptExists = fs.existsSync(path.join(ROOT_DIR, 'gemini-bridge.user.js'));
+      const distUserScriptPath = path.join(ROOT_DIR, 'packages/userscript-hud/dist/gemini-bridge.user.js');
+      const distUserScriptExists = fs.existsSync(distUserScriptPath);
 
       // Verify sanitizeNoGithubPat behavior via storage.ts content & regex test
       const storageContent = fs.readFileSync(path.join(hudSrcDir, 'services/storage.ts'), 'utf-8');
@@ -409,16 +410,17 @@ async function main() {
       const testGithubPatBlocked = patRegex.test('github_pat_11AAAAAAA0123456789abcdefghijklmnopqrstuvwxyz');
       const testSecretAllowed = !patRegex.test('test-worker-secret-placeholder-value');
 
-      // Verify built bundle contains required Tampermonkey grants & Shadow-DOM mount
-      const rootScriptContent = fs.readFileSync(path.join(ROOT_DIR, 'gemini-bridge.user.js'), 'utf-8');
+      // Verify built dist bundle contains required Tampermonkey grants & Shadow-DOM mount
+      const distScriptContent = distUserScriptExists ? fs.readFileSync(distUserScriptPath, 'utf-8') : '';
       const hasDualMatch =
-        rootScriptContent.includes('@match        https://gemini.google.com/*') &&
-        rootScriptContent.includes('@match        https://aistudio.google.com/*');
-      const hasGmXml = rootScriptContent.includes('@grant        GM_xmlhttpRequest');
+        distScriptContent.includes('@match        https://gemini.google.com/*') &&
+        distScriptContent.includes('@match        https://aistudio.google.com/*');
+      const hasGmXml = distScriptContent.includes('@grant        GM_xmlhttpRequest');
       const hasShadowDom =
-        rootScriptContent.includes('attachShadow') && rootScriptContent.includes('gemini-edge-hud-root');
+        distScriptContent.includes('attachShadow') && distScriptContent.includes('gemini-edge-hud-root');
       const noDefaultTrustedTypesPolicy =
-        !rootScriptContent.includes("createPolicy('default'") && !rootScriptContent.includes('geminiBridgePolicy');
+        !/createPolicy\s*\(\s*['"]default['"]/.test(distScriptContent) &&
+        !distScriptContent.includes('geminiBridgePolicy');
 
       // Verify zero raw .innerHTML / .outerHTML / .insertAdjacentHTML in HUD source files
       function findHudTsFiles(dir) {
@@ -444,7 +446,7 @@ async function main() {
 
       const pass =
         missing.length === 0 &&
-        rootUserScriptExists &&
+        distUserScriptExists &&
         testPatBlocked &&
         testGithubPatBlocked &&
         testSecretAllowed &&
@@ -457,7 +459,7 @@ async function main() {
       return {
         pass,
         missingHudFiles: missing,
-        rootUserScriptExists,
+        distUserScriptExists,
         testPatBlocked,
         testGithubPatBlocked,
         testSecretAllowed,
@@ -483,7 +485,7 @@ async function main() {
         const hudApplyPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudApplyPatch.ts');
         const hudRenderPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudRender.ts');
         const hudDomTreePath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudDomTree.ts');
-        const rootUserScriptPath = path.join(ROOT_DIR, 'gemini-bridge.user.js');
+        const rootUserScriptPath = path.join(ROOT_DIR, 'packages/userscript-hud/dist/gemini-bridge.user.js');
 
         const linterExists = fs.existsSync(linterPath);
         const patcherExists = fs.existsSync(patcherPath);
@@ -655,23 +657,10 @@ async function main() {
         }
       }
 
-      // Check bundle content synchronization (CRLF-normalized; byte identity is
-      // intentionally not required because Git may check bundles out with CRLF).
+      // Verify freshly built dist userscript bundle without requiring tracked root gemini-bridge.user.js
       const distBundlePath = path.join(ROOT_DIR, 'packages/userscript-hud/dist/gemini-bridge.user.js');
-      const rootBundlePath = path.join(ROOT_DIR, 'gemini-bridge.user.js');
-
       const distExists = fs.existsSync(distBundlePath);
-      const rootExists = fs.existsSync(rootBundlePath);
-
-      let bundleContentIdentical = false;
-      let bundleSize = 0;
-      if (distExists && rootExists) {
-        const normalize = (text) => text.replace(/\r\n/g, '\n');
-        const distText = normalize(fs.readFileSync(distBundlePath, 'utf-8'));
-        const rootText = normalize(fs.readFileSync(rootBundlePath, 'utf-8'));
-        bundleContentIdentical = distText.length > 0 && distText === rootText;
-        bundleSize = rootText.length;
-      }
+      const bundleSize = distExists ? fs.readFileSync(distBundlePath, 'utf-8').length : 0;
 
       // Bundle freshness check against source (mtime/hash heuristic)
       let bundleFresh = true;
@@ -683,12 +672,16 @@ async function main() {
           let latest = 0;
           const entries = fs.readdirSync(dir, { withFileTypes: true });
           for (const entry of entries) {
+            if (entry.name === 'dist' || entry.name === 'node_modules') continue;
             const fullPath = path.join(dir, entry.name);
             if (entry.isDirectory()) {
               latest = Math.max(latest, getLatestMtime(fullPath));
             } else if (
               entry.isFile() &&
-              (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx') || entry.name.endsWith('.js'))
+              (entry.name.endsWith('.ts') ||
+                entry.name.endsWith('.tsx') ||
+                entry.name.endsWith('.js') ||
+                entry.name.endsWith('.mjs'))
             ) {
               const stat = fs.statSync(fullPath);
               if (stat.mtimeMs > latest) latest = stat.mtimeMs;
@@ -698,15 +691,13 @@ async function main() {
         };
         const latestSrcMtime = Math.max(
           getLatestMtime(hudSrcDirCheck),
-          getLatestMtime(path.join(ROOT_DIR, 'packages/userscript-hud')),
+          getLatestMtime(path.join(ROOT_DIR, 'packages/userscript-hud/scripts')),
         );
-        if (distExists && rootExists && latestSrcMtime > 0) {
+        if (distExists && latestSrcMtime > 0) {
           const distStat = fs.statSync(distBundlePath);
-          const rootStat = fs.statSync(rootBundlePath);
-          const bundleMtime = Math.max(distStat.mtimeMs, rootStat.mtimeMs);
-          if (bundleMtime < latestSrcMtime) {
+          if (distStat.mtimeMs < latestSrcMtime) {
             bundleFresh = false;
-            bundleStalenessDetails = `Bundle older than source (bundle mtime ${new Date(bundleMtime).toISOString()} < latest source ${new Date(latestSrcMtime).toISOString()})`;
+            bundleStalenessDetails = `Bundle older than source (bundle mtime ${new Date(distStat.mtimeMs).toISOString()} < latest source ${new Date(latestSrcMtime).toISOString()})`;
           }
         }
       } catch (e) {
@@ -734,8 +725,6 @@ async function main() {
         allTsFiles.length > 0 &&
         overLimitZone.length === 0 &&
         distExists &&
-        rootExists &&
-        bundleContentIdentical &&
         bundleSize > 0 &&
         bundleFresh &&
         localCliBundleParity;
@@ -745,7 +734,7 @@ async function main() {
         totalTsFilesAudited: allTsFiles.length,
         warningZoneFilesCount: warningZone.length,
         overLimitFilesCount: overLimitZone.length,
-        bundleContentIdentical,
+        distExists,
         bundleSize,
         bundleFresh,
         localCliBundleParity,
@@ -869,7 +858,7 @@ async function main() {
       const injectorPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/dom/injector.ts');
       const storagePath = path.join(ROOT_DIR, 'packages/userscript-hud/src/services/storage.ts');
       const hudMixPath = path.join(ROOT_DIR, 'packages/userscript-hud/src/ui/hudMixAction.ts');
-      const rootUserScriptPath = path.join(ROOT_DIR, 'gemini-bridge.user.js');
+      const rootUserScriptPath = path.join(ROOT_DIR, 'packages/userscript-hud/dist/gemini-bridge.user.js');
 
       const filesExist = [
         chunkerPath,
@@ -1169,7 +1158,7 @@ async function main() {
       const mixerPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixer.ts');
       const chunkerPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixChunker.ts');
       const chunkerHelpersPath = path.join(ROOT_DIR, 'packages/edge-worker/src/modules/mixChunkerHelpers.ts');
-      const rootUserScriptPath = path.join(ROOT_DIR, 'gemini-bridge.user.js');
+      const rootUserScriptPath = path.join(ROOT_DIR, 'packages/userscript-hud/dist/gemini-bridge.user.js');
 
       const filesExist = [
         recentCommitsPath,

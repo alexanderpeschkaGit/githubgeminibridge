@@ -32,7 +32,7 @@ export async function executeGraphQL<T = any>(
 
   if (!res.ok) {
     const text = await res.text();
-    throw createGitHubHttpError(res.status, res.statusText, text);
+    throw createGitHubHttpError(res.status, res.statusText, text, res.headers);
   }
 
   const json: any = await res.json();
@@ -134,7 +134,7 @@ export async function createBranchRef(
 
   if (!res.ok) {
     const errText = await res.text();
-    throw createGitHubHttpError(res.status, res.statusText, errText);
+    throw createGitHubHttpError(res.status, res.statusText, errText, res.headers);
   }
 
   const json: any = await res.json();

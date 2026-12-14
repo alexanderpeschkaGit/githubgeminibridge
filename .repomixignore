@@ -1,0 +1,6 @@
+# ==============================================================================
+# .repomixignore — CLI Repomix & Worker exclusions for AI Studio overlay files
+# ==============================================================================
+aistudio/**
+.aistudio/**
+public/assets/aistudio/

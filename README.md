@@ -1,43 +1,43 @@
-﻿# Gemini to GitHub Bridge over Cloudflare
+# Gemini to GitHub Bridge over Cloudflare
 
 [![Beta](https://img.shields.io/badge/Status-Beta-orange.svg)](#beta-status)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](#lizenz)
 
-Universelle Edge-Brücke und Browser-Integration für atomare 1-Click-Git-Commits und Search/Replace-Patches direkt aus **Google Gemini** (`gemini.google.com`) und **Google AI Studio** (`aistudio.google.com`) in beliebige GitHub-Repositories.
+Universelle Edge-Brücke und Shadow-DOM Browser-HUD für atomare 1-Click-Git-Commits, Search/Replace-Patches, Repo-Kontext-Uploads, Branch-Merges und GitHub-Actions-Checks direkt aus **Google Gemini** (`gemini.google.com`) und **Google AI Studio** (`aistudio.google.com`) in beliebige GitHub-Repositories.
 
 ## Tech-Stack
 
-- [**TypeScript**](https://www.typescriptlang.org/) – Vanilla TypeScript für HUD, Edge Worker und Local CLI
-- **Shadow-DOM CSS** – Kapseltes Styling ohne Host-DOM-Konflikte
-- [**esbuild**](https://esbuild.github.io/) – Schnelles Bundling für Userscript, Edge Worker und CLI
-- [**Cloudflare Workers**](https://developers.cloudflare.com/workers/) – Serverless Edge-Orchestrierung
-- [**GitHub GraphQL API v4**](https://docs.github.com/en/graphql) – Atomare Commits
-- [**Tampermonkey/Violentmonkey**](https://www.tampermonkey.net/) – Browser-Integration
+- [**TypeScript**](https://www.typescriptlang.org/) – Vanilla TypeScript für Shadow-DOM HUD (`packages/userscript-hud`), Cloudflare Edge Worker (`packages/edge-worker`), Local CLI (`packages/local-cli`) und gemeinsame Verträge (`shared/`)
+- **Shadow-DOM CSS & Trusted Types** – Isoliertes Styling (`#gemini-edge-hud-root`) ohne Host-DOM- oder CSP-Konflikte
+- [**esbuild**](https://esbuild.github.io/) – Lockstep-Bundling für Userscript, Edge Worker und CLI
+- [**Cloudflare Workers**](https://developers.cloudflare.com/workers/) – Zustandslose Edge-Orchestrierung mit Pure Web APIs
+- [**GitHub GraphQL API v4 & REST API**](https://docs.github.com/en/graphql) – Atomare Commits, 1-Subrequest Tarball-Streaming, Squash & Merge, Undo/Redo und Actions-Integration
+- [**Tampermonkey / Violentmonkey**](https://www.tampermonkey.net/) – Browser-Integration mit CSP-Bypass (`GM_xmlhttpRequest`) und In-HUD Update-Erkennung
 
-## Hauptfeatures (v3.5.x)
+## Hauptfeatures
 
-- **Multi-Part Repo-Mix** – Lädt das Repository in 1 Subrequest als atomare `.txt`-Chunks (plattform-adaptiv für Gemini & AI Studio inkl. Multi-Turn Continuation) mit **Only Last Commits** (1–50 Commits), optionalen **Diffs**, **Related Files** (co-locierte Tests/Manifeste & Test-Matcher), **Additional Files** (`includeFiles`), Ordner-Scopes und `.repomixignore`-Overrides
-- **Atomare Batch-Queue** – Erntet V2-JSON- und V1-Search/Replace-Patches (inkl. Gemini Canvas) direkt aus dem Chat mit **🔍 Check All** (Dry-Run-Validierung), **⚡ Apply All** (ein atomarer GraphQL-Commit mit HEAD-OID-Race-Condition-Schutz), **↩/↪ Undo/Redo** (`/api/history`), **🧩 Batch Formula** und **▶ Next Batch** Fortsetzungs-Prompt
-- **Target Branch & Inline Squash-Merge** – Optionaler Ziel-Branch mit automatischer Erstellung, 1-Klick-Übernahme (**←** als aktiver Branch), Semver-**Bump-Selector** (`Auto | Minor | Major | Patch | No Bump`), **🔀**-Button und nicht-blockierender **Inline-Confirm-Leiste** im Shadow DOM (inkl. optionaler Branch-Löschung und Direct-Squash-Fallback)
-- **GitHub Actions CI-Checks-Leiste** – Einklappbare CI-Steuerung direkt im HUD (`/api/ci-checks`) für `Check`, `Test`, `Build`, `Audit` und `Prettier` (`off`/`check`/`write` inkl. automatischem HEAD-OID-Sync), **📋 +Workflow**-Template für `.github/workflows/bridge-checks.yml` und redigierten Fehler-Logs
-- **Chat-/Repo-Mismatch-Guard** – Warnt nicht-blockierend, wenn das im HUD gewählte Repository nicht zum aktuellen Chat-Kontext passt
-- **Self-Deploy Monitor & In-HUD-Update-Check (⟳)** – Überwacht nach einem Merge den GitHub-Actions-Release-Run, die laufende Worker-Version und das publizierte Userscript (`/api/release-status`) inklusive **⟳**-Update-Prüfung direkt im HUD
-- **Hard Guardrails & Manual Ground-Truth Repair Prompt** – Blockiert LLM-Platzhalter-Kommentare sowie Syntaxfehler im Worker-Preflight und erzeugt bei Preflight- oder CI-Fehlern gezielte `#solve`-Korrektur-Prompts mit Live-Code-Kontext zum manuellen Prüfen und Absenden (`autoSubmit = false`)
-- **Shadow-DOM HUD** – Isolierte, verschiebbare UI-Integration ohne Host-DOM-Konflikte und ohne GitHub-PAT im Browser
-- **Local CLI & GitHub-Webhook** – Lokaler CLI-Runner (`packages/local-cli`) mit identischem In-Memory-Preflight sowie asynchroner GitHub-Webhook (`/api/webhook/github`, HMAC-SHA256) für `@gemini`-Trigger in Issues und Pull Requests
+- **Multi-Part Repo-Mix (1-Subrequest Tarball-Stream)** – Lädt Repository-Kontext atomar als `.txt`-Chunks mit plattform-adaptiven Limits (Gemini & AI Studio), `Include Paths` (exklusiv/additiv + `!`-Excludes), `Additional Files`, Ignore-Overrides (`.repomixignore*` & `.bridge.json`) sowie `Only Last Commits` inkl. Commit-Diffs und Related Files
+- **Atomare Patch-Queue & Pre-Flight Linter** – Erntet V2-JSON-, `SEARCH/REPLACE`- und Unified-Diff-Blöcke (`@@ ... @@`) direkt aus Gemini/AI Studio (inkl. Canvas), lehnt mehrdeutige `SEARCH`-Treffer ab, prüft alles holistisch im Dry-Run (`🔍 Check All`), committet gesammelt atomar (`⚡ Apply All`) oder fokussiert einzeln mit HEAD-OID-Konfliktschutz, Syntax-Verifier und Hard Guardrails gegen LLM-Platzhalter
+- **Batch-Workflow & Apply Undo/Redo** – `🧩 Batch Formula` und `▶ Next Batch` für mehrstufige Patch-Serien sowie `↩` / `↪` Hybrid-Undo/Redo pro Repo & Branch inklusive `🛡️` Safe-Revert-Commit-Modus (ohne Force-Push) und Prettier-History-Sync
+- **Target Branch, Multi-Repo `.bridge.json` & Inline Squash-Merge** – Isoliertes Arbeiten auf Feature-/Target-Branches mit 1-Klick-Target-Übernahme (`←`), opt-in `.bridge.json` Merge-/Workflow-Konfiguration, Bump-Auswahl (`Auto | Minor | Major | Patch | No Bump`), kompaktem `🔀`-Button und nicht-blockierender Shadow-DOM Merge-Confirm-Leiste (inkl. optionalem Branch-Delete und Direct-Squash-Fallback)
+- **GitHub Actions CI-Checks im HUD** – Einklappbare CI-Leiste für beliebige Repositories (`check`, `test`, `Prettier: Off | Check | Write`, `Auto on Apply`), 1-Klick-Workflow-Template (`📋 +Workflow` für `.github/workflows/bridge-checks.yml`), automatischer HEAD-OID- & Undo-History-Sync nach `prettier --write` und redigierter CI-Repair-Prompt
+- **Manual Ground-Truth Repair Prompt** – Erzeugt bei Lint-, Syntax- oder CI-Fehlern auf expliziten Klick (`autoSubmit = false`) einen gezielten `#solve`-Korrektur-Prompt mit Live-Code-Kontext
+- **Chat-/Repo-Mismatch-Guard** – Nicht-blockierende Warnkarte und 1-Klick-Wechsel/Pin, wenn der geöffnete Chat oder die App zu einem anderen GitHub-Repository gehört als im HUD gewählt
+- **Self-Deploy Monitor & In-HUD Update-Check** – Überwacht nach einem Merge in `main` automatisch GitHub Actions, Live-Worker (`/health`) und veröffentlichtes Userscript; `⟳` im HUD-Header prüft jederzeit auf neue Versionen
+- **Lokale CLI & GitHub-Webhook-Bridge** – Optionale lokale Ausführung (`packages/local-cli`) und HMAC-SHA256-abgesicherter Webhook-Endpunkt (`/api/webhook/github`, inkl. PR-Branch-Targeting & `gemini-2.5-flash`-Standardmodell)
 
 ## Installation & Start für Entwickler
 
 ### Voraussetzungen
 
-- [Node.js](https://nodejs.org/) (aktuelle LTS-Version)
-- [npm](https://www.npmjs.com/) oder kompatibler Paketmanager
+- [Node.js](https://nodejs.org/) (v22 LTS empfohlen)
+- [npm](https://www.npmjs.com/)
 - [Cloudflare Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/)
-- Ein Fine-Grained GitHub Personal Access Token (PAT) mit:
-  - `Contents: Read and write` (Pflicht für Mix, Patches, Branches und Direct-Squash-Fallback)
-  - `Pull requests: Read and write` (optional, für PR-basierte Squash-Merges)
-  - `Actions: Read and write` (optional, für CI-Checks-Dispatch/Status und Release-Monitor; `Actions: Read` reicht für reines Status-Polling)
-  - `Workflows: Read and write` (optional, für Änderungen unter `.github/workflows/`, z. B. über `📋 +Workflow`)
+- Ein GitHub Personal Access Token (PAT) mit:
+  - `Contents: Read and write` (Pflicht für Mix, Patch, Undo/Redo und Direct-Squash-Fallback)
+  - `Pull requests: Read and write` (optional, empfohlen für PR Squash & Merge)
+  - `Actions: Read and write` (optional, für die HUD CI-Checks-Leiste und den Self-Deploy Monitor)
+  - Hinweis: Änderungen unter `.github/workflows/` sind im Standard-Least-Privilege-PAT bewusst gesperrt – Workflow-Dateien lokal oder direkt über den GitHub-Web-Editor / Pull Request bearbeiten.
 - Tampermonkey oder Violentmonkey im Browser
 
 ### 1. Repository klonen
@@ -54,14 +54,12 @@ cd packages/edge-worker
 npm install
 ```
 
-Secrets für den Worker setzen (primäre Namen):
+Secrets für den Worker setzen (Legacy-Aliase `GITHUB_TOKEN` und `BRIDGE_SECRET` werden weiterhin unterstützt):
 
 ```bash
 npx wrangler secret put GITHUB_PAT
 npx wrangler secret put WORKER_SECRET
 ```
-
-> **Hinweis zur Abwärtskompatibilität:** `GITHUB_TOKEN` und `BRIDGE_SECRET` werden vom Worker weiterhin als Legacy-Aliase unterstützt.
 
 Worker lokal entwickeln oder deployen:
 
@@ -73,40 +71,85 @@ npx wrangler dev
 npx wrangler deploy
 ```
 
-### 3. Userscript bauen (optional)
+### 3. Userscript, Worker & CLI bauen (optional)
 
-Das fertige Userscript liegt als `gemini-bridge.user.js` im Repository-Root. Falls du Änderungen am HUD vornehmen möchtest:
+Das Userscript wird als GitHub-Release-Asset veröffentlicht und lokal nach `packages/userscript-hud/dist/gemini-bridge.user.js` gebaut (Version-SSOT: `shared/version.ts`; `dist/`-Artefakte werden nicht nach `main` eingecheckt). Falls du Änderungen lokal bauen und testen möchtest:
 
 ```bash
-cd packages/userscript-hud
-npm install
+# Alle Pakete bauen (Userscript HUD, Edge Worker, Local CLI)
 npm run build
+
+# Typprüfung, Regressions-Suite und Smoke-Probes
+npm run typecheck
+npm run test:all
 ```
 
-### 4. Userscript im Browser installieren
+### 4. Userscript im Browser installieren & aktuell halten
 
-1. Tampermonkey/Violentmonkey installieren
-2. Öffne [`gemini-bridge.user.js`](./gemini-bridge.user.js) im Browser – Tampermonkey bietet direkt die Installation an
-3. Nach der Installation öffne Gemini oder AI Studio und konfiguriere im HUD: Worker-URL, Worker-Secret, Owner/Repository und Branch
+1. Tampermonkey oder Violentmonkey installieren
+2. Öffne das neueste GitHub-Release-Asset [`gemini-bridge.user.js`](https://github.com/alexanderpeschkaGit/githubgeminibridge/releases/latest/download/gemini-bridge.user.js) im Browser – Tampermonkey bietet direkt die Installation an
+3. Öffne Gemini oder AI Studio und konfiguriere im HUD: `Worker URL`, `Worker Secret`, `GitHub Repository`, `GitHub Owner` und `Branch` (das GitHub-PAT bleibt ausschließlich im Cloudflare Worker)
+4. Nach neuen Releases leuchtet `⟳` im HUD-Header auf (oder klicke manuell `⟳` → `⬆ Install` → Seite neu laden)
 
-## Release / Deploy (kanonisch)
+## Repository-Konfiguration (`.bridge.json`, optional)
 
-**Automatisierter GitHub-Actions-Release-Flow (empfohlen):** [`.github/workflows/release-and-deploy.yml`](./.github/workflows/release-and-deploy.yml) übernimmt bei Push/Merge auf `main` automatisch den Semver-Bump (gesteuert über Commit-Tags `[minor]`/`[major]`/`[patch]`/`[no-bump]`), Lockstep-Build (`shared/version.ts`, `gemini-bridge.user.js`, Edge Worker & Local CLI), die lokale Regressions-Suite sowie das Deployment des Cloudflare Edge Workers (`gemini-git-bridge`).
+Repositories ohne `.bridge.json` im Repo-Root funktionieren ohne Einschränkung mit neutralen Multi-Repo-Defaults (insbesondere **keine** bridge-spezifischen `forbiddenMergePaths`, sodass z. B. `package.json` oder `server.mjs` in beliebigen Projekten frei gemergt werden können). Über eine optionale `.bridge.json` im Repository-Root können projektspezifische Regeln aktiviert werden:
 
-**Kanonischer lokaler Release-Pfad:** [`release-all.bat`](./release-all.bat) → [`scripts/deploy-all.mjs`](./scripts/deploy-all.mjs)
+```json
+{
+  "defaultBranch": "main",
+  "releaseWorkflow": "release-and-deploy.yml",
+  "ciWorkflow": "bridge-checks.yml",
+  "forbiddenMergePaths": [
+    "/package.json",
+    "dist/**",
+    "**/dist/**"
+  ],
+  "ignoreGlobs": [
+    "fixtures/generated/**"
+  ]
+}
+```
+
+| Feld | Typ | Wirkung |
+| :--- | :--- | :--- |
+| `defaultBranch` | `string` | Optionaler Standard-Branch für `/api/release-status` und `/api/ci-checks`, wenn der Aufrufer keinen expliziten `branch` übergibt. |
+| `releaseWorkflow` | `string` | Optionaler Workflow-Dateiname (`.yml`/`.yaml`) für `/api/release-status` (Default: `release-and-deploy.yml`). |
+| `ciWorkflow` | `string` | Optionaler Workflow-Dateiname (`.yml`/`.yaml`) für `/api/ci-checks` (Default: `bridge-checks.yml`). |
+| `forbiddenMergePaths` | `string[]` | Opt-in Glob-Muster, die `/api/merge` vor dem Merge als `PREFLIGHT_FAILED` blockiert (max. 50 Muster à 200 Zeichen, ReDoS-freies lineares Glob-Matching ohne Regex-Kompilierung). |
+| `ignoreGlobs` | `string[]` | Opt-in Glob-Muster, die `/api/mix` (inkl. `<changed_files_diff>`) direkt während des 1-Subrequest-Tarball-Streams ausschließt (0 Extra-Subrequests). |
+
+**Sicherheits- & Präzedenzregeln:** Explizite Request-Parameter (`branch`, `workflowFile`) haben stets Vorrang vor `.bridge.json`. Dateien `> 16 KB` oder ungültiges JSON in einer vorhandenen `.bridge.json` blockieren `/api/merge` fail-closed (`PREFLIGHT_FAILED`).
+
+## Release / Deploy
+
+### 1. Automatisierter GitHub-Actions-Release (Standard via HUD)
+
+Änderungen werden auf einem `Target Branch` gesammelt und im HUD per `🔀` (mit Bump-Auswahl `Auto | Minor | Major | Patch | No Bump`) in `main` gemergt. Beim Push auf `main` übernimmt [`.github/workflows/release-and-deploy.yml`](./.github/workflows/release-and-deploy.yml) vollautomatisch:
+
+1. Version-Bump in `shared/version.ts` (Single Source of Truth; übersprungen bei `[no-bump]` oder bereits gebumpter Version)
+2. Lockstep-Build von Userscript (`packages/userscript-hud/dist/gemini-bridge.user.js`), Edge Worker und Local CLI
+3. Ausführung der kompletten Regressions-Suite (`scripts/patches_and_tests/run-regressions.mjs`)
+4. Commit ausschließlich des Version-Bumps in `shared/version.ts` mit `[skip ci]` (keine `dist/`-Bundles in `main`)
+5. Veröffentlichung von `gemini-bridge.user.js` als GitHub-Release-Asset (`releases/latest/download/gemini-bridge.user.js`)
+6. Deployment des Cloudflare Edge Workers (`gemini-git-bridge`, sofern `CLOUDFLARE_API_TOKEN` als Repository-Secret gesetzt ist)
+
+### 2. Kanonischer lokaler Release-Pfad
+
+**Lokale All-in-One-Pipeline:** [`release-all.bat`](./release-all.bat) → [`scripts/deploy-all.mjs`](./scripts/deploy-all.mjs)
 
 ```bat
 release-all.bat
 ```
 
-Die lokale Pipeline führt in Reihenfolge aus: Userscript-Bump+Build (Lockstep-Versionen), Edge-Worker+Local-CLI-Build, lokale Regressionen, Deploy des Cloudflare Edge Workers (`gemini-git-bridge`), Live-Smoke inkl. Versionsparität, gezieltes `git add/commit/push` auf den aktuellen Branch. Bei Detached HEAD bricht die Pipeline vor dem Release ab.
+Führt lokal in Reihenfolge aus: Userscript-Bump + Lockstep-Build, Edge-Worker + Local-CLI-Build, lokale Regressionen, Deploy des Cloudflare Edge Workers (`gemini-git-bridge`), Live-Smoke inkl. Versionsparität, gezieltes `git add/commit/push` (nur `shared/version.ts` und Baseline, keine `dist/`-Bundles; bricht bei Detached HEAD ab) sowie Upload von `gemini-bridge.user.js` als GitHub-Release-Asset via `gh release`.
 
 **Deploy-only-Shortcut:** [`deploy-worker.bat`](./deploy-worker.bat) deployt nur den Cloudflare Edge Worker (`gemini-git-bridge`) ohne Build, Tests, Version-Bump oder Git-Operationen. Nur verwenden, wenn Build/Test/Artefakte bereits aktuell sind.
 
 ## Beta-Status
 
-> **Dieses Projekt befindet sich im aktiven Beta-Stadium (v3.5.x).**  
-> Multi-Part Repo-Mix, atomare GraphQL-Patches, Target-Branch-/Squash-Merge-Workflows und GitHub-Actions-CI-Checks sind im produktiven Alltagseinsatz; UI-/DOM-Anpassungen für Gemini und AI Studio sowie Breaking Changes bleiben vorbehalten. Feedback, Bug Reports und Verbesserungsvorschläge sind sehr willkommen – sende sie an [vijay.sikanda@gmail.com](mailto:vijay.sikanda@gmail.com) oder erstelle einfach ein [Issue](https://github.com/alexanderpeschkaGit/githubgeminibridge/issues).
+> **Dieses Projekt befindet sich aktiv in der v3.x-Beta-Entwicklung.**  
+> Repo-Mix, atomares Patching, Pre-Flight-Linting, Squash & Merge sowie CI-Checks werden durch automatisierte Regressions-Suiten abgesichert; Änderungen und Erweiterungen bleiben dennoch vorbehalten. Feedback, Bug Reports und Verbesserungsvorschläge sind sehr willkommen – sende sie an [vijay.sikanda@gmail.com](mailto:vijay.sikanda@gmail.com) oder erstelle einfach ein [Issue](https://github.com/alexanderpeschkaGit/githubgeminibridge/issues).
 
 ## Lizenz
 

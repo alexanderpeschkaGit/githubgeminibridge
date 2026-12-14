@@ -6,6 +6,7 @@ import type {
   LinterError,
   MixPart,
   PatchFileContext,
+  WorkerHistoryMode,
 } from '../../../shared/types';
 
 export interface HudConfig {
@@ -19,6 +20,7 @@ export interface HudConfig {
   onlyIncludePaths: boolean;
   includeFiles: string[];
   onlyIncludeFiles: boolean;
+  includeFilesRelated?: boolean;
   persistToGitHub: boolean;
   maxChunkChars: number;
   includeRecentCommits: boolean;
@@ -31,8 +33,13 @@ export interface HudConfig {
   ciRunCheck?: boolean;
   ciRunTest?: boolean;
   ciPrettierMode?: CiPrettierMode;
+  ciRunBuild?: boolean;
+  ciRunAudit?: boolean;
+  ciPrettierPlugins?: boolean;
   ciAutoTriggerOnCommit?: boolean;
   ciChecksExpanded?: boolean;
+  deployMonitorExpanded?: boolean;
+  undoMode?: WorkerHistoryMode;
 }
 
 export interface HarvestedPatch {

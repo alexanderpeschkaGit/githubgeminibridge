@@ -364,7 +364,8 @@ function makeJsonResponse(status, body) {
     assert.equal(ffWorkflowScope.status, 'ERROR');
     assert.equal(ffWorkflowScope.errorCode, 'AUTH_FORBIDDEN');
     assert.equal(ffWorkflowScope.retryable, false);
-    assert.match(ffWorkflowScope.errorMessage, /Workflows: Read and write/i);
+    assert.match(ffWorkflowScope.errorMessage, /least-privilege GITHUB_PAT/i);
+    assert.doesNotMatch(ffWorkflowScope.errorMessage, /Workflows: Read and write/i);
     assert.doesNotMatch(ffWorkflowScope.errorMessage, /branch protection/i);
 
     mockFallbackFastForward403({
@@ -400,6 +401,70 @@ function makeJsonResponse(status, body) {
     );
     assert.equal(ffProtected.status, 'ERROR');
     assert.equal(ffProtected.errorCode, 'BRANCH_PROTECTED');
+
+    // 1g. Explicit preferredMode: 'revert_commit' skips force:true ref-move completely
+    const badMode = await handleHistoryRequest(
+      {
+        repo: 'octo/repo',
+        branch: 'main',
+        direction: 'undo',
+        expectedHeadOid: OID_B,
+        targetOid: OID_A,
+        preferredMode: 'bogus_mode',
+      },
+      'tok',
+    );
+    assert.equal(badMode.status, 'ERROR');
+    assert.equal(badMode.errorCode, 'VALIDATION_FAILED');
+
+    const revertCalls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      const method = init.method || 'GET';
+      const body = init.body ? JSON.parse(String(init.body)) : undefined;
+      revertCalls.push({ method, url: u, body });
+
+      if (method === 'GET' && u.endsWith('/git/ref/heads/feature/linear')) {
+        return makeJsonResponse(200, { object: { sha: OID_B } });
+      }
+      if (method === 'GET' && u.endsWith(`/git/commits/${OID_A}`)) {
+        return makeJsonResponse(200, { sha: OID_A, tree: { sha: TREE_A } });
+      }
+      if (method === 'POST' && u.endsWith('/git/commits')) {
+        return makeJsonResponse(201, {
+          sha: OID_C,
+          html_url: `https://github.com/octo/repo/commit/${OID_C}`,
+        });
+      }
+      if (method === 'PATCH' && u.endsWith('/git/refs/heads/feature/linear')) {
+        assert.equal(body.force, false, 'explicit revert_commit must only use fast-forward force: false');
+        return makeJsonResponse(200, { object: { sha: body.sha } });
+      }
+      throw new Error(`Unexpected revert_commit fetch: ${method} ${u}`);
+    };
+
+    const explicitRevertRes = await handleHistoryRequest(
+      {
+        repo: 'octo/repo',
+        branch: 'feature/linear',
+        direction: 'undo',
+        expectedHeadOid: OID_B,
+        targetOid: OID_A,
+        commitMessage: 'feat: linear history',
+        preferredMode: 'revert_commit',
+      },
+      'tok',
+    );
+    assert.equal(explicitRevertRes.status, 'UPDATED');
+    assert.equal(explicitRevertRes.mode, 'revert_commit');
+    assert.equal(explicitRevertRes.newHeadOid, OID_C);
+    assert.equal(
+      revertCalls.some((c) => c.method === 'PATCH' && c.body?.force === true),
+      false,
+      'preferredMode: revert_commit must make zero force:true PATCH calls',
+    );
+    const explicitCommitCall = revertCalls.find((c) => c.method === 'POST' && c.url.endsWith('/git/commits'));
+    assert.match(explicitCommitCall.body.message, /\(undo revert commit\)/);
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -566,6 +631,52 @@ function makeJsonResponse(status, body) {
   assert.equal(historyStore.getApplyHistorySummary(scopePreview).undoCount, 2);
   assert.equal(historyStore.getApplyHistorySummary(scopePreview).redoCount, 0);
 
+  // Verify HUD undoMode storage persistence and preferredMode forwarding
+  const storageMod = await loadTsModule('packages/userscript-hud/src/services/storage.ts');
+  assert.equal(storageMod.loadHudConfig().undoMode, 'ref_move', 'undoMode defaults to ref_move');
+  storageMod.saveHudConfig({ undoMode: 'revert_commit' });
+  assert.equal(storageMod.loadHudConfig().undoMode, 'revert_commit', 'undoMode persists revert_commit');
+  storageMod.saveHudConfig({ undoMode: 'ref_move' });
+  assert.equal(storageMod.loadHudConfig().undoMode, 'ref_move', 'undoMode persists ref_move');
+
+  let forwardedPreferredMode = null;
+  const revertModeOk = await historyAction.executeHudHistoryStep('undo', {
+    config: { ...config, undoMode: 'revert_commit' },
+    state,
+    openPanel: () => {},
+    updateState,
+    requestStep: async (_cfg, req) => {
+      forwardedPreferredMode = req.preferredMode;
+      return {
+        status: 'UPDATED',
+        mode: 'revert_commit',
+        branch: 'preview',
+        previousHeadOid: OID_E,
+        newHeadOid: OID_D,
+      };
+    },
+  });
+  assert.equal(revertModeOk, true);
+  assert.equal(forwardedPreferredMode, 'revert_commit', 'executeHudHistoryStep forwards undoMode as preferredMode');
+  // Restore back to OID_E for the remainder of PART 2
+  const restoreOk = await historyAction.executeHudHistoryStep('redo', {
+    config,
+    state,
+    openPanel: () => {},
+    updateState,
+    requestStep: async (_cfg, req) => {
+      assert.equal(req.preferredMode, 'ref_move');
+      return {
+        status: 'UPDATED',
+        mode: 'ref_move',
+        branch: 'preview',
+        previousHeadOid: OID_D,
+        newHeadOid: OID_E,
+      };
+    },
+  });
+  assert.equal(restoreOk, true);
+
   // New apply clears redo stack and caps at MAX_HISTORY_DEPTH_PER_SCOPE (10)
   historyStore.commitUndoTransition(scopePreview, historyStore.getApplyHistorySummary(scopePreview).nextUndo.id, OID_B);
   assert.equal(historyStore.getApplyHistorySummary(scopePreview).redoCount, 1);
@@ -586,6 +697,87 @@ function makeJsonResponse(status, body) {
   // clearHistoryScope removes deleted branch history
   historyStore.clearHistoryScope(scopePreview);
   assert.equal(historyStore.getApplyHistorySummary(scopePreview).undoCount, 0);
+
+  // Batch 4: syncExternalCommitInHistory (Prettier CI auto-format commit sync & conflict guard)
+  const scopeCi = historyStore.buildHistoryScopeKey('repo-ci', 'main', 'octo');
+  assert.equal(
+    historyStore.syncExternalCommitInHistory(scopeCi, { previousOid: OID_A, newOid: OID_B }),
+    null,
+    'must be a clean no-op when no history scope exists yet',
+  );
+  assert.equal(historyStore.getApplyHistorySummary(scopeCi).undoCount, 0);
+
+  // HUD apply A -> B
+  historyStore.recordAppliedCommit(scopeCi, {
+    beforeOid: OID_A,
+    afterOid: OID_B,
+    commitMessage: 'feat: user patch',
+    nowMs: 20_000,
+  });
+  assert.equal(
+    historyStore.syncExternalCommitInHistory(scopeCi, { previousOid: OID_B, newOid: OID_B }),
+    null,
+    'same-OID sync must return null',
+  );
+  assert.equal(
+    historyStore.syncExternalCommitInHistory(scopeCi, { previousOid: OID_E, newOid: OID_C }),
+    null,
+    'unrelated external move (previousOid !== scope.headOid) must not overwrite history',
+  );
+  assert.equal(
+    historyStore.syncExternalCommitInHistory(scopeCi, { newOid: OID_C }),
+    null,
+    'missing previousOid must not overwrite history (conflict guard)',
+  );
+  assert.equal(historyStore.getApplyHistorySummary(scopeCi).headOid, OID_B);
+
+  // Contiguous CI Prettier commit B -> C updates headOid=C and pushes B -> C above A -> B
+  const synced = historyStore.syncExternalCommitInHistory(scopeCi, {
+    previousOid: OID_B,
+    newOid: OID_C,
+    nowMs: 21_000,
+  });
+  assert.ok(synced);
+  const ciSummary = historyStore.getApplyHistorySummary(scopeCi);
+  assert.equal(ciSummary.headOid, OID_C);
+  assert.equal(ciSummary.undoCount, 2);
+  assert.equal(ciSummary.nextUndo.beforeOid, OID_B);
+  assert.equal(ciSummary.nextUndo.afterOid, OID_C);
+  assert.equal(ciSummary.nextUndo.commitMessage, 'style: prettier auto-format (CI)');
+
+  const ciConfig = { ...config, repo: 'repo-ci', branch: 'main', targetBranch: '' };
+  const ciState = { ...state, headOid: OID_C, targetHeadOid: '', targetHeadBranch: '', status: 'IDLE' };
+  const undoPrettierOk = await historyAction.executeHudHistoryStep('undo', {
+    config: ciConfig,
+    state: ciState,
+    openPanel: () => {},
+    updateState: (partial) => Object.assign(ciState, partial),
+    requestStep: async (_cfg, req) => {
+      assert.equal(req.expectedHeadOid, OID_C, 'first undo must send Prettier headOid C (no GIT_CONFLICT)');
+      assert.equal(req.targetOid, OID_B);
+      return { status: 'UPDATED', mode: 'ref_move', branch: 'main', previousHeadOid: OID_C, newHeadOid: OID_B };
+    },
+  });
+  assert.equal(undoPrettierOk, true);
+  assert.equal(ciState.headOid, OID_B);
+
+  ciState.status = 'IDLE';
+  const undoUserOk = await historyAction.executeHudHistoryStep('undo', {
+    config: ciConfig,
+    state: ciState,
+    openPanel: () => {},
+    updateState: (partial) => Object.assign(ciState, partial),
+    requestStep: async (_cfg, req) => {
+      assert.equal(req.expectedHeadOid, OID_B, 'second undo must revert user patch B -> A');
+      assert.equal(req.targetOid, OID_A);
+      return { status: 'UPDATED', mode: 'ref_move', branch: 'main', previousHeadOid: OID_B, newHeadOid: OID_A };
+    },
+  });
+  assert.equal(undoUserOk, true);
+  assert.equal(ciState.headOid, OID_A);
+  assert.equal(historyStore.getApplyHistorySummary(scopeCi).undoCount, 0);
+  assert.equal(historyStore.getApplyHistorySummary(scopeCi).redoCount, 2);
+  historyStore.clearHistoryScope(scopeCi);
 }
 
 // ===========================================================================
@@ -603,28 +795,59 @@ function makeJsonResponse(status, body) {
   );
   const { initHudUpdateBanner } = await loadTsModule('packages/userscript-hud/src/ui/updateBanner.ts');
 
-  // 3a. Startup check bypasses 6h throttle & caches latest version
+  // 3a. Startup check respects 6h cooldown; force:true and expired cooldown run with ETag/304 support
   const origFetch = globalThis.fetch;
   globalThis.GM_info = { script: { version: '3.1.1' } };
   backing.set('script_update_last_check', String(Date.now())); // recently checked!
   let fetchCalls = 0;
-  globalThis.fetch = async () => {
+  const seenFetchHeaders = [];
+  globalThis.fetch = async (url, init = {}) => {
     fetchCalls += 1;
-    return new Response('// ==UserScript==\n// @version 3.2.0\n// ==/UserScript==\n', { status: 200 });
+    assert.equal(
+      String(url),
+      'https://github.com/alexanderpeschkaGit/githubgeminibridge/releases/latest/download/gemini-bridge.user.js',
+      'update check must target GitHub Release asset without ?t= cache busting',
+    );
+    seenFetchHeaders.push(init?.headers || {});
+    if (init?.headers?.['If-None-Match'] === '"rel-320"') {
+      return new Response(null, { status: 304, headers: { ETag: '"rel-320"' } });
+    }
+    return new Response('// ==UserScript==\n// @version 3.2.0\n// ==/UserScript==\n', {
+      status: 200,
+      headers: { ETag: '"rel-320"' },
+    });
   };
   try {
     const throttled = await checkForScriptUpdate({ force: false });
     assert.equal(throttled, null, 'non-startup non-forced check remains throttled');
     assert.equal(fetchCalls, 0);
 
-    const startupRes = await checkForScriptUpdate({
+    const startupThrottled = await checkForScriptUpdate({
       force: false,
       startup: true,
     });
-    assert.equal(fetchCalls, 1, 'startup check bypasses 6h throttle');
-    assert.equal(startupRes.hasUpdate, true);
-    assert.equal(startupRes.latestVersion, '3.2.0');
+    assert.equal(startupThrottled, null, 'startup check must respect the 6-hour cooldown window');
+    assert.equal(fetchCalls, 0);
+
+    const forcedRes = await checkForScriptUpdate({ force: true });
+    assert.equal(fetchCalls, 1, 'manual force:true check bypasses 6h cooldown');
+    assert.equal(forcedRes.hasUpdate, true);
+    assert.equal(forcedRes.latestVersion, '3.2.0');
     assert.equal(getCachedLatestVersion(), '3.2.0');
+    assert.equal(backing.get('script_update_etag'), '"rel-320"');
+
+    // Once cooldown expires (> 6h), startup check runs and sends If-None-Match -> 304
+    const oldCheckTs = Date.now() - 6 * 60 * 60 * 1000 - 1_000;
+    backing.set('script_update_last_check', String(oldCheckTs));
+    const afterCooldownRes = await checkForScriptUpdate({ force: false, startup: true });
+    assert.equal(fetchCalls, 2, 'startup check runs after 6h cooldown expires');
+    assert.equal(seenFetchHeaders[1]['If-None-Match'], '"rel-320"');
+    assert.equal(afterCooldownRes.hasUpdate, true);
+    assert.equal(afterCooldownRes.latestVersion, '3.2.0');
+    assert.ok(
+      Number(backing.get('script_update_last_check')) > oldCheckTs,
+      '304 Not Modified must refresh script_update_last_check timestamp',
+    );
   } finally {
     globalThis.fetch = origFetch;
   }

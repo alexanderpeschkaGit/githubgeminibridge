@@ -1,4 +1,5 @@
 import { parseIgnoreLines, matchesIgnorePattern, partitionIncludeExcludePaths } from '../utils/tarUtils';
+import { matchesBridgePathPattern, parseBridgeRepoConfig } from '../utils/repoConfig';
 import { hasRepoPathIgnoreCase, normalizeRepoPath } from '../../../../shared/repoPaths';
 import { MAX_RELATED_TEST_SCAN_CANDIDATES } from './mixRelated';
 import {
@@ -38,6 +39,7 @@ export async function scanTarGzipStream(
       (canonical === '.repomixignore.cf' && options?.disableRepomixIgnoreCf !== true)
     );
   };
+  const isBridgeConfigPath = (path: string): boolean => normalizeRepoPath(path) === '.bridge.json';
   const isExplicitlyIncluded = (path: string): boolean => hasRepoPathIgnoreCase(options?.includeFiles, path);
   const decompressedStream = stream.pipeThrough(new DecompressionStream('gzip'));
   const reader = decompressedStream.getReader();
@@ -50,7 +52,33 @@ export async function scanTarGzipStream(
   const fileTreeEntries: string[] = [];
   const files: { path: string; content: string; bytes?: number }[] = [];
   const dynamicIgnorePatterns: string[] = [];
+  const bridgeIgnoreGlobs: string[] = [];
   const relatedTestCandidates: RelatedTestCandidate[] = [];
+  const matchesDynamicIgnores = (path: string): boolean =>
+    (dynamicIgnorePatterns.length > 0 && matchesIgnorePattern(path, dynamicIgnorePatterns)) ||
+    (bridgeIgnoreGlobs.length > 0 && bridgeIgnoreGlobs.some((pat) => matchesBridgePathPattern(path, pat)));
+  const pruneCollectedByDynamicIgnores = (): void => {
+    for (let i = files.length - 1; i >= 0; i--) {
+      if (!isExplicitlyIncluded(files[i].path) && matchesDynamicIgnores(files[i].path)) {
+        totalCollectedBytes = Math.max(
+          0,
+          totalCollectedBytes - (files[i].bytes ?? new TextEncoder().encode(files[i].content).length),
+        );
+        files.splice(i, 1);
+      }
+    }
+    for (let i = fileTreeEntries.length - 1; i >= 0; i--) {
+      const entryPath = fileTreeEntries[i].replace(/\s+\[SKIPPED:.*\]$/, '');
+      if (!isExplicitlyIncluded(entryPath) && matchesDynamicIgnores(entryPath)) {
+        fileTreeEntries.splice(i, 1);
+      }
+    }
+    for (let i = relatedTestCandidates.length - 1; i >= 0; i--) {
+      if (matchesDynamicIgnores(relatedTestCandidates[i].path)) {
+        relatedTestCandidates.splice(i, 1);
+      }
+    }
+  };
   const textDecoder = new TextDecoder();
   const skippedFiles: Array<{
     path: string;
@@ -144,12 +172,13 @@ export async function scanTarGzipStream(
         }
       }
 
-      // Early skip if dynamic ignore patterns already matched
+      // Early skip if dynamic ignore patterns or .bridge.json ignoreGlobs already matched
       if (
-        dynamicIgnorePatterns.length > 0 &&
+        (dynamicIgnorePatterns.length > 0 || bridgeIgnoreGlobs.length > 0) &&
         !isActiveIgnoreConfig(relPath) &&
+        !isBridgeConfigPath(relPath) &&
         !isExplicitlyIncluded(relPath) &&
-        matchesIgnorePattern(relPath, dynamicIgnorePatterns)
+        matchesDynamicIgnores(relPath)
       ) {
         await tarReader.discardBytes(paddedSize);
         continue;
@@ -169,6 +198,8 @@ export async function scanTarGzipStream(
           onlyIncludePaths: options?.onlyIncludePaths,
           onlyIncludeFiles: options?.onlyIncludeFiles,
           matchRelatedTest: options?.matchRelatedTest,
+          relatedFiles: options?.relatedFiles,
+          matchFilesRelatedTest: options?.matchFilesRelatedTest,
         },
       );
 
@@ -188,21 +219,10 @@ export async function scanTarGzipStream(
       }
 
       const isIgnoreConfig = isActiveIgnoreConfig(relPath);
-      const canonicalPath = normalizeRepoPath(relPath);
-      const includedByAdditiveFolder =
-        options?.onlyIncludePaths === false &&
-        positiveIncludes.length > 0 &&
-        positiveIncludes.some((prefix) => canonicalPath.startsWith(prefix));
+      const isBridgeConfig = isBridgeConfigPath(relPath);
+      const isConfigFile = isIgnoreConfig || isBridgeConfig;
       const relatedTestScore =
-        !isIgnoreConfig &&
-        !isExplicitlyIncluded(relPath) &&
-        !includedByAdditiveFolder &&
-        options?.onlyPaths &&
-        options.onlyPaths.size > 0 &&
-        !options.onlyPaths.has(canonicalPath) &&
-        options.matchRelatedTest
-          ? options.matchRelatedTest(canonicalPath)
-          : 0;
+        !isConfigFile && !isExplicitlyIncluded(relPath) ? (filterDecision.relatedTestScore ?? 0) : 0;
 
       let evictRelatedIdx = -1;
       let evictRelatedBytes = 0;
@@ -216,7 +236,7 @@ export async function scanTarGzipStream(
         evictRelatedBytes = relatedTestCandidates[lowestIdx].bytes;
       }
 
-      if (!isIgnoreConfig && totalCollectedBytes - evictRelatedBytes + size > MAX_TOTAL_TAR_BYTES) {
+      if (!isConfigFile && totalCollectedBytes - evictRelatedBytes + size > MAX_TOTAL_TAR_BYTES) {
         fileTreeEntries.push(`${relPath} [SKIPPED: total mix >24MB]`);
         skippedFiles.push({ path: relPath, reason: 'stream_cap', bytes: size });
         await tarReader.discardBytes(paddedSize);
@@ -232,46 +252,35 @@ export async function scanTarGzipStream(
         continue;
       }
 
-      // Dynamically load ignore rules from .repomixignore.cf or .repomixignore
+      // Dynamically load ignore rules from .repomixignore.cf / .repomixignore or .bridge.json
       if (isIgnoreConfig) {
         const newPatterns = parseIgnoreLines(content);
         if (newPatterns.length > 0) {
           dynamicIgnorePatterns.push(...newPatterns);
-          for (let i = files.length - 1; i >= 0; i--) {
-            if (!isExplicitlyIncluded(files[i].path) && matchesIgnorePattern(files[i].path, dynamicIgnorePatterns)) {
-              totalCollectedBytes = Math.max(
-                0,
-                totalCollectedBytes - (files[i].bytes ?? new TextEncoder().encode(files[i].content).length),
-              );
-              files.splice(i, 1);
-            }
-          }
-          for (let i = fileTreeEntries.length - 1; i >= 0; i--) {
-            const entryPath = fileTreeEntries[i].replace(/\s+\[SKIPPED:.*\]$/, '');
-            if (!isExplicitlyIncluded(entryPath) && matchesIgnorePattern(entryPath, dynamicIgnorePatterns)) {
-              fileTreeEntries.splice(i, 1);
-            }
-          }
-          for (let i = relatedTestCandidates.length - 1; i >= 0; i--) {
-            if (matchesIgnorePattern(relatedTestCandidates[i].path, dynamicIgnorePatterns)) {
-              relatedTestCandidates.splice(i, 1);
-            }
-          }
+          pruneCollectedByDynamicIgnores();
         }
-        if (
-          !matchesSelectionFilters(relPath, includePaths, options?.onlyPaths, options?.includeFiles, {
-            onlyIncludePaths: options?.onlyIncludePaths,
-            onlyIncludeFiles: options?.onlyIncludeFiles,
-          })
-        ) {
-          continue;
+      } else if (isBridgeConfig) {
+        const parsedBridge = parseBridgeRepoConfig(content);
+        if (parsedBridge.ok && parsedBridge.config.ignoreGlobs && parsedBridge.config.ignoreGlobs.length > 0) {
+          bridgeIgnoreGlobs.push(...parsedBridge.config.ignoreGlobs);
+          pruneCollectedByDynamicIgnores();
         }
       }
 
       if (
-        dynamicIgnorePatterns.length > 0 &&
+        isConfigFile &&
+        !matchesSelectionFilters(relPath, includePaths, options?.onlyPaths, options?.includeFiles, {
+          onlyIncludePaths: options?.onlyIncludePaths,
+          onlyIncludeFiles: options?.onlyIncludeFiles,
+        })
+      ) {
+        continue;
+      }
+
+      if (
+        (dynamicIgnorePatterns.length > 0 || bridgeIgnoreGlobs.length > 0) &&
         !isExplicitlyIncluded(relPath) &&
-        matchesIgnorePattern(relPath, dynamicIgnorePatterns)
+        matchesDynamicIgnores(relPath)
       ) {
         continue;
       }
@@ -329,6 +338,7 @@ export async function scanTarGzipStream(
     skippedFiles: skippedFiles.length > 0 ? skippedFiles : undefined,
     ...(pendingIncludes.size > 0 ? { missingIncludePaths: [...pendingIncludes] } : {}),
     ...(dynamicIgnorePatterns.length > 0 ? { ignorePatterns: dynamicIgnorePatterns } : {}),
+    ...(bridgeIgnoreGlobs.length > 0 ? { bridgeIgnoreGlobs } : {}),
     ...(matchedRelatedTestPaths ? { matchedRelatedTestPaths } : {}),
   };
 }

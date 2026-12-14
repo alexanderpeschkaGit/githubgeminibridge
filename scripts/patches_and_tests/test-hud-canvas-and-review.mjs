@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveEsbuild } from './ts-loader.mjs';
+import { ensureBuiltBundle, resolveEsbuild } from './ts-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const esbuild = resolveEsbuild(ROOT);
@@ -224,6 +224,16 @@ class FakeElement {
     return child;
   }
 
+  append(...nodes) {
+    for (const node of nodes) {
+      if (typeof node === 'string') {
+        this._text += node;
+      } else if (node) {
+        this.appendChild(node);
+      }
+    }
+  }
+
   insertBefore(child, reference) {
     const index = this.children.indexOf(reference);
     child.parentElement = this;
@@ -369,6 +379,12 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   globalThis.requestAnimationFrame = (cb) => {
     cb(0);
     return 1;
+  };
+  globalThis.fetch = async (url) => {
+    if (String(url || '').includes('/releases/latest/download/gemini-bridge.user.js')) {
+      return new Response('// ==UserScript==\n// @version 0.0.0\n// ==/UserScript==\n', { status: 200 });
+    }
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
   return { doc, store };
 }
@@ -1216,8 +1232,71 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   assert.equal(state4l.targetHeadOid, targetFeatureOid, 'syncs targetHeadOid');
   assert.match(state4l.statusMessage, /live main HEAD \(1111111 → 511d223\), snapshot synced/);
 
+  // 4m. Focused single-patch apply removes ONLY focusedPatch (even if revision-pending) and preserves other queued patches
+  const reviewMod = await import(await bundleModule('packages/userscript-hud/src/services/patchReviewStore.ts'));
+  const patchThree = {
+    id: 'p-3',
+    mode: 'v2_json',
+    commitMessage: 'fix: step 3',
+    payload: {
+      commitMessage: 'fix: step 3',
+      patches: [{ path: 'src/c.ts', action: 'modify', blocks: [{ search: 'c1', replace: 'c2' }] }],
+    },
+    timestamp: '',
+  };
+  const focusedParkedPatch = {
+    ...singlePatch,
+    id: 'p-focused-parked',
+    reviewStatus: 'revision-pending',
+  };
+  const scope4m = reviewMod.buildHudReviewScope(baseConfig);
+  reviewMod.markRevisionPending(focusedParkedPatch.id, scope4m, ['src/a.ts']);
+  assert.equal(reviewMod.isRevisionPending(focusedParkedPatch.id, scope4m), true);
+
+  nextWorkerResponse = {
+    status: 'COMMITTED',
+    newHeadOid: '8888888888888888888888888888888888888888',
+    targetBranch: 'main',
+  };
+  const state4m = makeState([secondSameFilePatch, focusedParkedPatch, patchThree]);
+  const ok4m = await runHolisticQueuePatch({
+    config: baseConfig,
+    state: state4m,
+    openPanel() {},
+    updateState: (p) => Object.assign(state4m, p),
+    dryRun: false,
+    isFocused: true,
+    focusedPatch: focusedParkedPatch,
+  });
+  assert.equal(ok4m, true, 'focused apply on revision-pending patch returns true');
+  assert.deepEqual(
+    state4m.harvestedPatches.map((p) => p.id),
+    [secondSameFilePatch.id, patchThree.id],
+    'focused apply removes ONLY focusedPatch and keeps the other 2 queued patches intact',
+  );
+  assert.equal(
+    reviewMod.isRevisionPending(focusedParkedPatch.id, scope4m),
+    false,
+    'focused apply clears persisted revision-pending record for focusedPatch',
+  );
+
+  // 4n. Compact HUD undoModeBtn toggles config.undoMode and updates tooltip/aria-pressed
+  const shadowHudMod = await import(await bundleModule('packages/userscript-hud/src/ui/shadowHud.ts'));
+  const hud4n = shadowHudMod.mountShadowHud();
+  const root4n = hud4n.getHostElement().shadowRoot;
+  const undoModeBtn4n = root4n.querySelector('.hud-undo-mode-btn');
+  const undoBtn4n = root4n.querySelectorAll('button').find((b) => b.textContent === '↩');
+  assert.ok(undoModeBtn4n, 'undoModeBtn renders in queue actions');
+  assert.equal(undoModeBtn4n.getAttribute('aria-pressed'), 'false', 'defaults to ref_move (aria-pressed=false)');
+  assert.match(undoBtn4n.title, /ref reset/i);
+  undoModeBtn4n.onclick();
+  assert.equal(undoModeBtn4n.getAttribute('aria-pressed'), 'true', 'clicking undoModeBtn toggles to revert_commit');
+  assert.match(undoBtn4n.title, /revert commit/i);
+  undoModeBtn4n.onclick();
+  assert.equal(undoModeBtn4n.getAttribute('aria-pressed'), 'false', 'second click toggles back to ref_move');
+
   console.log(
-    'PASS: Case 4 — LOCAL_HEAD_MISMATCH, VALIDATED, live-HEAD dry-run sync, legacy retry fallback, improved GIT_CONFLICT copy, and holistic same-file merge',
+    'PASS: Case 4 — LOCAL_HEAD_MISMATCH, VALIDATED, live-HEAD dry-run sync, legacy retry fallback, improved GIT_CONFLICT copy, holistic same-file merge, focused queue preservation, and undoModeBtn toggle',
   );
 }
 
@@ -1227,7 +1306,7 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
 {
   const buildScript = fs.readFileSync(path.join(ROOT, 'packages/userscript-hud/scripts/build-userscript.mjs'), 'utf8');
   assert.equal(
-    buildScript.includes("createPolicy('default'"),
+    /createPolicy\s*\(\s*['"]default['"]/.test(buildScript),
     false,
     'build-userscript.mjs must not register default Trusted Types policy',
   );
@@ -1237,9 +1316,10 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
     'build-userscript.mjs must not register geminiBridgePolicy',
   );
 
+  ensureBuiltBundle(ROOT, 'gemini-bridge.user.js', 'packages/userscript-hud/scripts/build-userscript.mjs');
   const rootBundle = fs.readFileSync(path.join(ROOT, 'gemini-bridge.user.js'), 'utf8');
   assert.equal(
-    rootBundle.includes("createPolicy('default'"),
+    /createPolicy\s*\(\s*['"]default['"]/.test(rootBundle),
     false,
     'built gemini-bridge.user.js must not register default Trusted Types policy',
   );
@@ -1271,6 +1351,9 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   const harvesterLines = fs
     .readFileSync(path.join(ROOT, 'packages/userscript-hud/src/dom/harvester.ts'), 'utf8')
     .split('\n').length;
+  const harvesterThrottleLines = fs
+    .readFileSync(path.join(ROOT, 'packages/userscript-hud/src/dom/harvesterThrottle.ts'), 'utf8')
+    .split('\n').length;
   const harvesterCanvasLines = fs
     .readFileSync(path.join(ROOT, 'packages/userscript-hud/src/dom/harvesterCanvas.ts'), 'utf8')
     .split('\n').length;
@@ -1281,12 +1364,16 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
     .readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudPatchStatus.ts'), 'utf8')
     .split('\n').length;
   assert.ok(harvesterLines < 500, `harvester.ts must stay under 500 lines (got ${harvesterLines})`);
+  assert.ok(
+    harvesterThrottleLines < 300,
+    `harvesterThrottle.ts must stay under 300 lines (got ${harvesterThrottleLines})`,
+  );
   assert.ok(harvesterCanvasLines < 200, `harvesterCanvas.ts must stay under 200 lines (got ${harvesterCanvasLines})`);
   assert.ok(hudApplyLines < 500, `hudApplyPatch.ts must stay under 500 lines (got ${hudApplyLines})`);
   assert.ok(hudPatchStatusLines < 200, `hudPatchStatus.ts must stay under 200 lines (got ${hudPatchStatusLines})`);
 
   console.log(
-    `PASS: Case 5 — Zero default TT policy, zero target_branch_stale CSS, harvester.ts=${harvesterLines}, harvesterCanvas.ts=${harvesterCanvasLines}, hudApplyPatch.ts=${hudApplyLines}, hudPatchStatus.ts=${hudPatchStatusLines}`,
+    `PASS: Case 5 — Zero default TT policy, zero target_branch_stale CSS, harvester.ts=${harvesterLines}, harvesterThrottle.ts=${harvesterThrottleLines}, harvesterCanvas.ts=${harvesterCanvasLines}, hudApplyPatch.ts=${hudApplyLines}, hudPatchStatus.ts=${hudPatchStatusLines}`,
   );
 }
 
@@ -1364,7 +1451,7 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   const origGmXhr = globalThis.GM_xmlhttpRequest;
   let queuedMixResponse = null;
   globalThis.GM_xmlhttpRequest = (opts) => {
-    if (String(opts.url || '').includes('raw.githubusercontent.com')) {
+    if (String(opts.url || '').includes('/releases/latest/download/gemini-bridge.user.js')) {
       opts.onload({
         status: 200,
         statusText: 'OK',
@@ -1805,7 +1892,7 @@ function setupEnv({ origin = 'https://gemini.google.com', pathname = '/app/chat-
   const origGmXhr = globalThis.GM_xmlhttpRequest;
   let queuedPatchRes = null;
   globalThis.GM_xmlhttpRequest = (opts) => {
-    if (String(opts.url || '').includes('raw.githubusercontent.com')) {
+    if (String(opts.url || '').includes('/releases/latest/download/gemini-bridge.user.js')) {
       opts.onload({
         status: 200,
         statusText: 'OK',

@@ -10,6 +10,7 @@ import {
 } from '../services/storage';
 
 import type { HudDomElements } from './hudStylesAndDom';
+import { syncRepoOwnerVisibility } from './hudDomTypes';
 
 let refreshRepoHistorySelect: (() => void) | null = null;
 
@@ -42,6 +43,7 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
   };
 
   const updateRepoTooltips = () => {
+    syncRepoOwnerVisibility(dom.repoOwnerGrid, dom.ownerRow, dom.repoInput.value);
     const full = formatFullRepoName(dom.repoInput.value || config.repo, dom.ownerInput.value || config.owner);
     const tip = full ? `Repository: ${full}` : 'GitHub Repository (owner/repo)';
     dom.repoInput.title = tip;
@@ -159,6 +161,22 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
             : 'Files-only mode: mix strictly Additional Files (bypasses Include Paths, Only Last Commits, and .repomixignore)'
           : 'Additive files: force-include Additional Files alongside the rest of the mix (bypasses .repomixignore)';
     }
+
+    const includeFilesRelated = config.includeFilesRelated === true;
+    if (dom.includeFilesRelatedCheck) {
+      dom.includeFilesRelatedCheck.disabled = !onlyFiles;
+    }
+    if (dom.includeFilesRelatedLabel) {
+      dom.includeFilesRelatedLabel.classList?.toggle('disabled', !onlyFiles);
+      dom.includeFilesRelatedLabel.classList?.toggle('warning', emptyFilesWarning && includeFilesRelated);
+      dom.includeFilesRelatedLabel.title = !onlyFiles
+        ? 'Enable "Only these files" first to also include co-located tests & package manifests for Additional Files'
+        : emptyFilesWarning
+          ? '⚠️ Additional Files is empty — enter at least one exact file path so related tests & manifests can be resolved'
+          : includeFilesRelated
+            ? 'Also includes co-located tests, conventional tests & ancestor manifests related to Additional Files'
+            : 'Include co-located tests, conventional tests & ancestor manifests related to Additional Files';
+    }
   };
 
   dom.includePathsInput.onchange = () => {
@@ -205,6 +223,14 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     dom.onlyIncludeFilesCheck.onchange = () => {
       config.onlyIncludeFiles = dom.onlyIncludeFilesCheck.checked;
       saveHudConfig({ onlyIncludeFiles: config.onlyIncludeFiles });
+      syncScopeCheckTooltips();
+    };
+  }
+
+  if (dom.includeFilesRelatedCheck) {
+    dom.includeFilesRelatedCheck.onchange = () => {
+      config.includeFilesRelated = dom.includeFilesRelatedCheck!.checked;
+      saveHudConfig({ includeFilesRelated: config.includeFilesRelated });
       syncScopeCheckTooltips();
     };
   }
@@ -370,4 +396,12 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
     }
     saveHudConfig({ disableRepomixIgnoreCf: config.disableRepomixIgnoreCf });
   };
+
+  if (dom.undoModeBtn) {
+    dom.undoModeBtn.onclick = () => {
+      const nextMode = config.undoMode === 'revert_commit' ? 'ref_move' : 'revert_commit';
+      config.undoMode = saveHudConfig({ undoMode: nextMode }).undoMode;
+      renderState();
+    };
+  }
 }

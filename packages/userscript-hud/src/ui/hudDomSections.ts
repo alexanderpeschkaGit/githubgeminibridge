@@ -12,8 +12,9 @@ import {
   normalizeBranchForMergeUi,
 } from './hudMergeConfirm';
 import { buildHudMixTogglesAndQueueSection } from './hudDomTree';
+import { shouldShowOwnerField, syncRepoOwnerVisibility } from './hudDomTypes';
 
-export { buildHudMixTogglesAndQueueSection };
+export { buildHudMixTogglesAndQueueSection, shouldShowOwnerField, syncRepoOwnerVisibility };
 
 export function buildHudHostShellSection(config: HudConfig) {
   const existing = document.getElementById('gemini-edge-hud-root');
@@ -144,12 +145,15 @@ export function buildHudRepoFormSection(
 
   const repoComboWrap = createHudElement('div', 'hud-repo-combo-wrap');
   const repoLabel = createHudElement('span', 'hud-label', 'GitHub Repository');
-  repoLabel.title = 'GitHub Repository (owner/repo)';
+  repoLabel.title = 'GitHub Repository (owner/repo or repo name)';
 
   const inputCombo = createHudElement('div', 'hud-input-combo');
   const repoInput = createHudElement('input', 'hud-input');
   repoInput.value = config.repo;
-  const repoTooltip = initialFullRepo ? `Repository: ${initialFullRepo}` : 'GitHub Repository (owner/repo)';
+  repoInput.placeholder = 'owner/repo or repo name';
+  const repoTooltip = initialFullRepo
+    ? `Repository: ${initialFullRepo}`
+    : 'GitHub Repository (owner/repo or repo name)';
   repoInput.title = repoTooltip;
   inputCombo.title = repoTooltip;
 
@@ -176,6 +180,7 @@ export function buildHudRepoFormSection(
   ownerRow.appendChild(ownerLabel);
   ownerRow.appendChild(ownerInput);
   repoOwnerGrid.appendChild(ownerRow);
+  syncRepoOwnerVisibility(repoOwnerGrid, ownerRow, config.repo);
 
   body.appendChild(repoOwnerGrid);
 
@@ -322,8 +327,31 @@ export function buildHudRepoFormSection(
       : 'Additive files: force-include Additional Files alongside the rest of the mix (bypasses .repomixignore)';
   onlyIncludeFilesLabel.appendChild(onlyIncludeFilesCheck);
   onlyIncludeFilesLabel.appendChild(createHudElement('span', undefined, 'Only these files'));
+
+  const includeFilesChecksGroup = createHudElement('div', 'hud-inline-checks-group');
+  const includeFilesRelatedDisabled = !onlyIncludeFilesCheck.checked;
+  const includeFilesRelatedLabel = createHudElement(
+    'label',
+    includeFilesRelatedDisabled ? 'hud-inline-check disabled' : 'hud-inline-check',
+  );
+  const includeFilesRelatedCheck = createHudElement('input');
+  includeFilesRelatedCheck.type = 'checkbox';
+  includeFilesRelatedCheck.checked = config.includeFilesRelated === true;
+  includeFilesRelatedCheck.disabled = includeFilesRelatedDisabled;
+  includeFilesRelatedLabel.title = includeFilesRelatedDisabled
+    ? 'Enable "Only these files" first to also include co-located tests & package manifests for Additional Files'
+    : initialEmptyFilesWarning
+      ? '⚠️ Additional Files is empty — enter at least one exact file path so related tests & manifests can be resolved'
+      : includeFilesRelatedCheck.checked
+        ? 'Also includes co-located tests, conventional tests & ancestor manifests related to Additional Files'
+        : 'Include co-located tests, conventional tests & ancestor manifests related to Additional Files';
+  includeFilesRelatedLabel.appendChild(includeFilesRelatedCheck);
+  includeFilesRelatedLabel.appendChild(createHudElement('span', undefined, '+ Related files'));
+
+  includeFilesChecksGroup.appendChild(onlyIncludeFilesLabel);
+  includeFilesChecksGroup.appendChild(includeFilesRelatedLabel);
   includeFilesHeader.appendChild(includeFilesLabel);
-  includeFilesHeader.appendChild(onlyIncludeFilesLabel);
+  includeFilesHeader.appendChild(includeFilesChecksGroup);
   const includeFilesInput = createHudElement('input', 'hud-input');
   includeFilesInput.placeholder = 'e.g. README.md, shared/types.ts';
   includeFilesInput.value = (config.includeFiles || []).join(', ');
@@ -362,6 +390,8 @@ export function buildHudRepoFormSection(
   body.appendChild(secretGrid);
 
   return {
+    repoOwnerGrid,
+    ownerRow,
     inputCombo,
     repoInput,
     repoHistoryBtn,
@@ -380,6 +410,8 @@ export function buildHudRepoFormSection(
     includeFilesInput,
     onlyIncludeFilesCheck,
     onlyIncludeFilesLabel,
+    includeFilesRelatedCheck,
+    includeFilesRelatedLabel,
     maxChunkCharsInput,
     workerUrlInput,
     secretInput,

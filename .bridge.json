@@ -1,0 +1,17 @@
+{
+  "defaultBranch": "main",
+  "releaseWorkflow": "release-and-deploy.yml",
+  "ciWorkflow": "bridge-checks.yml",
+  "forbiddenMergePaths": [
+    "server.mjs",
+    "**/server.mjs",
+    "/package.json",
+    "dist/**",
+    "**/dist/**",
+    "/gemini-bridge.user.js",
+    "/public/assets/aistudio/**",
+    "/scripts/dev-server*",
+    "/scripts/hud-preview-entry.mjs"
+  ],
+  "ignoreGlobs": ["public/assets/aistudio/", "gemini-bridge.user.js"]
+}

@@ -2,12 +2,16 @@ import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { resolveEsbuild } from './ts-loader.mjs';
+import { ensureBuiltBundle, resolveEsbuild } from './ts-loader.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '../..');
-const WORKER_DIST = path.join(ROOT_DIR, 'packages/edge-worker/dist/worker.mjs');
+const WORKER_DIST = ensureBuiltBundle(
+  ROOT_DIR,
+  'packages/edge-worker/dist/worker.mjs',
+  'packages/edge-worker/scripts/build-worker.mjs',
+);
 
 console.log('=== Stufe III: Funktionaler Test des Edge-Worker GitHub Webhooks (POST /api/webhook/github) ===\n');
 
@@ -109,15 +113,30 @@ assert(
   'HMAC-SHA256 signature format matches GitHub specification (71 chars)',
 );
 
-// 3. Test CORS Preflight OPTIONS /api/webhook/github
+// 3. Test CORS Preflight OPTIONS /api/webhook/github (strict allowlist — never emits *)
 {
-  const req = new Request('https://worker.local/api/webhook/github', {
+  const disallowedReq = new Request('https://worker.local/api/webhook/github', {
     method: 'OPTIONS',
     headers: { Origin: 'https://github.com' },
   });
-  const res = await worker.fetch(req, TEST_ENV);
-  assert(res.status === 204, 'OPTIONS /api/webhook/github returns 204 No Content for CORS preflight');
-  assert(res.headers.get('Access-Control-Allow-Origin') === '*', 'CORS Allow-Origin is *');
+  const disallowedRes = await worker.fetch(disallowedReq, TEST_ENV);
+  assert(disallowedRes.status === 403, 'OPTIONS with disallowed Origin returns 403 Forbidden');
+  assert(
+    disallowedRes.headers.get('Access-Control-Allow-Origin') === null,
+    'Disallowed OPTIONS response omits Access-Control-Allow-Origin',
+  );
+
+  const allowedReq = new Request('https://worker.local/api/webhook/github', {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://gemini.google.com' },
+  });
+  const allowedRes = await worker.fetch(allowedReq, TEST_ENV);
+  assert(allowedRes.status === 204, 'OPTIONS with allowed Origin returns 204 No Content');
+  assert(
+    allowedRes.headers.get('Access-Control-Allow-Origin') === 'https://gemini.google.com',
+    'Allowed OPTIONS response echoes exact Origin (never *)',
+  );
+  assert(allowedRes.headers.get('Vary') === 'Origin', 'Allowed OPTIONS response sets Vary: Origin');
 }
 
 // 4. Test Invalid HTTP Method (GET instead of POST)
@@ -684,7 +703,7 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
         'Custom GEMINI_MODEL sends x-goog-api-key header',
       );
 
-      // 19c. Empty/unset GEMINI_MODEL defaults to gemini-2.0-flash with x-goog-api-key header
+      // 19c. Empty/unset GEMINI_MODEL defaults to gemini-2.5-flash with x-goog-api-key header
       geminiUrls = [];
       geminiHeaders = [];
       const defaultRes = await executeWorkerWorkflow(webhookPayload, {
@@ -694,8 +713,8 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
       });
       assert(defaultRes.status === 'SUCCESS', 'Whitespace/unset GEMINI_MODEL defaults cleanly and succeeds');
       assert(
-        geminiUrls[0] === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
-        'Default GEMINI_MODEL targets /models/gemini-2.0-flash:generateContent',
+        geminiUrls[0] === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+        'Default GEMINI_MODEL targets /models/gemini-2.5-flash:generateContent',
       );
       assert(!geminiUrls[0].includes('?key='), 'Default GEMINI_MODEL URL never embeds ?key=');
       assert(
@@ -889,6 +908,224 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
       } finally {
         globalThis.fetch = prevErrorFetch;
         console.error = prevConsoleError;
+      }
+
+      // 21. PR issue_comment branch resolution (SSRF-safe /pulls/{number}, fork-PR & closed-PR guards)
+      {
+        const prCommentPayload = {
+          action: 'created',
+          repository: { full_name: 'sikanda/test-repo', default_branch: 'main' },
+          issue: {
+            number: 77,
+            comments_url: 'https://api.github.com/repos/sikanda/test-repo/issues/77/comments',
+            pull_request: {
+              url: 'https://evil.example/ssrf-trap/pulls/77',
+              html_url: 'https://github.com/sikanda/test-repo/pull/77',
+            },
+          },
+          comment: {
+            body: '@gemini update x to 2',
+            author_association: 'OWNER',
+          },
+        };
+
+        let prLookupUrls = [];
+        let tarballUrls = [];
+        let graphqlBodies = [];
+        let prGeminiCalls = 0;
+        let prComments = [];
+
+        const installPrFetchMock = (prResponseFactory) => {
+          prLookupUrls = [];
+          tarballUrls = [];
+          graphqlBodies = [];
+          prGeminiCalls = 0;
+          prComments = [];
+          globalThis.fetch = async (url, init) => {
+            const target = String(url);
+            if (target.includes('evil.example')) {
+              throw new Error(`SSRF regression: attempted fetch to untrusted payload URL ${target}`);
+            }
+            if (target === 'https://api.github.com/repos/sikanda/test-repo/pulls/77') {
+              prLookupUrls.push(target);
+              return prResponseFactory();
+            }
+            if (target.includes('/tarball/')) {
+              tarballUrls.push(target);
+              return new Response(tarGz, {
+                status: 200,
+                headers: { 'content-type': 'application/gzip' },
+              });
+            }
+            if (target.startsWith('https://generativelanguage.googleapis.com/')) {
+              prGeminiCalls++;
+              return new Response(
+                JSON.stringify({
+                  candidates: [
+                    {
+                      content: {
+                        parts: [
+                          {
+                            text: JSON.stringify({
+                              commitMessage: 'feat: update x on pr branch',
+                              patches: [
+                                {
+                                  path: 'src/app.ts',
+                                  action: 'modify',
+                                  blocks: [{ search: 'export const x = 1;', replace: 'export const x = 2;' }],
+                                },
+                              ],
+                            }),
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                }),
+                { status: 200, headers: { 'content-type': 'application/json' } },
+              );
+            }
+            if (target === 'https://api.github.com/graphql') {
+              const bodyStr = String(init?.body || '');
+              graphqlBodies.push(bodyStr);
+              return new Response(
+                JSON.stringify({
+                  data: {
+                    repository: {
+                      id: 'R_1',
+                      defaultBranchRef: { name: 'main' },
+                      ref: { name: 'refs/heads/feature/pr-branch', target: { oid: HEAD_OID } },
+                      f0: { text: 'export const x = 1;\n', isTruncated: false, byteSize: 20 },
+                    },
+                    createCommitOnBranch: {
+                      commit: {
+                        oid: NEW_OID,
+                        url: 'https://github.com/sikanda/test-repo/commit/next',
+                        messageHeadline: 'feat: update x on pr branch',
+                      },
+                    },
+                  },
+                }),
+                { status: 200, headers: { 'content-type': 'application/json' } },
+              );
+            }
+            if (target.endsWith('/comments')) {
+              prComments.push(String(init?.body || ''));
+              return new Response('{}', { status: 201, headers: { 'content-type': 'application/json' } });
+            }
+            throw new Error(`Unexpected fetch URL in PR test: ${target}`);
+          };
+        };
+
+        // 21a. Open same-repo PR routes mix & commit to PR head.ref (not main) and ignores payload.issue.pull_request.url
+        installPrFetchMock(
+          () =>
+            new Response(
+              JSON.stringify({
+                state: 'open',
+                head: { ref: 'feature/pr-branch', repo: { full_name: 'sikanda/test-repo' } },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        const openPrRes = await executeWorkerWorkflow(prCommentPayload, {
+          ...TEST_ENV,
+          GEMINI_API_KEY: 'gem-secret-key',
+        });
+        assert(
+          openPrRes.status === 'SUCCESS',
+          `issue_comment on open same-repo PR succeeds (${openPrRes.message || ''})`,
+        );
+        assert(
+          prLookupUrls.length === 1 && prLookupUrls[0] === 'https://api.github.com/repos/sikanda/test-repo/pulls/77',
+          'PR lookup calls strictly constructed https://api.github.com/repos/{owner}/{repo}/pulls/{number}',
+        );
+        assert(
+          tarballUrls.length === 1 && tarballUrls[0].endsWith('/tarball/feature%2Fpr-branch'),
+          'Open PR issue_comment mixes PR head.ref (feature/pr-branch), not main',
+        );
+        assert(
+          graphqlBodies.some((b) => b.includes('feature/pr-branch')) &&
+            !graphqlBodies.some((b) => b.includes('"branchName":"main"')),
+          'Open PR issue_comment commits to PR head.ref (feature/pr-branch), not main',
+        );
+
+        // 21b. Fork PR refuses cleanly without touching main or calling Gemini
+        installPrFetchMock(
+          () =>
+            new Response(
+              JSON.stringify({
+                state: 'open',
+                head: { ref: 'patch-1', repo: { full_name: 'forker/test-repo' } },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        const forkPrRes = await executeWorkerWorkflow(prCommentPayload, {
+          ...TEST_ENV,
+          GEMINI_API_KEY: 'gem-secret-key',
+        });
+        assert(forkPrRes.status === 'ERROR', 'Fork PR issue_comment returns ERROR');
+        assert(/fork pr/i.test(forkPrRes.message || ''), 'Fork PR issue_comment clearly reports fork PR restriction');
+        assert(
+          tarballUrls.length === 0 && prGeminiCalls === 0 && graphqlBodies.length === 0,
+          'Fork PR makes 0 tarball, Gemini, or GraphQL commit calls',
+        );
+        assert(
+          prComments.length === 1 && /fork pr/i.test(prComments[0]),
+          'Fork PR posts refusal comment back to GitHub',
+        );
+
+        // 21c. Closed PR refuses cleanly without committing
+        installPrFetchMock(
+          () =>
+            new Response(
+              JSON.stringify({
+                state: 'closed',
+                head: { ref: 'feature/pr-branch', repo: { full_name: 'sikanda/test-repo' } },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        const closedPrRes = await executeWorkerWorkflow(prCommentPayload, {
+          ...TEST_ENV,
+          GEMINI_API_KEY: 'gem-secret-key',
+        });
+        assert(closedPrRes.status === 'ERROR', 'Closed PR issue_comment returns ERROR');
+        assert(/not open/i.test(closedPrRes.message || ''), 'Closed PR issue_comment reports PR is not open');
+        assert(
+          tarballUrls.length === 0 && prGeminiCalls === 0 && graphqlBodies.length === 0,
+          'Closed PR makes 0 tarball, Gemini, or GraphQL commit calls',
+        );
+        assert(
+          prComments.length === 1 && /not open/i.test(prComments[0]),
+          'Closed PR posts refusal comment back to GitHub',
+        );
+
+        // 21d. PR lookup 404/500 fails cleanly without falling back to main
+        for (const errStatus of [404, 500]) {
+          installPrFetchMock(
+            () =>
+              new Response(JSON.stringify({ message: `HTTP ${errStatus} failure` }), {
+                status: errStatus,
+                headers: { 'content-type': 'application/json' },
+              }),
+          );
+          const lookupFailRes = await executeWorkerWorkflow(prCommentPayload, {
+            ...TEST_ENV,
+            GEMINI_API_KEY: 'gem-secret-key',
+          });
+          assert(lookupFailRes.status === 'ERROR', `PR lookup HTTP ${errStatus} returns ERROR`);
+          assert(
+            (lookupFailRes.message || '').includes(`HTTP ${errStatus}`),
+            `PR lookup HTTP ${errStatus} preserves HTTP status in error message`,
+          );
+          assert(
+            tarballUrls.length === 0 && prGeminiCalls === 0 && graphqlBodies.length === 0,
+            `PR lookup HTTP ${errStatus} never falls back to main or calls Gemini`,
+          );
+          assert(prComments.length === 1, `PR lookup HTTP ${errStatus} posts error comment back to GitHub`);
+        }
       }
     } finally {
       globalThis.fetch = savedFetch;

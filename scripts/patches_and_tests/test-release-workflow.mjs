@@ -68,7 +68,7 @@ check(
   'job-level if: allows workflow_dispatch and skips [skip ci] commits',
 );
 check(
-  /git commit -m "chore\(release\): auto-build gemini-bridge\.user\.js v\$\{VERSION\} \[skip ci\]"/.test(workflowYaml),
+  /git commit -m "chore\(release\): bump version to v\$\{VERSION\} \[skip ci\]"/.test(workflowYaml),
   'bot release commit embeds [skip ci] marker to prevent trigger loops',
 );
 
@@ -109,32 +109,48 @@ check(
   'deploy step enforces timeout-minutes: 6, CI=true, WRANGLER_SEND_METRICS=false, 3-attempt 90s timeout retry loop, and skips retry sleep on attempt 3',
 );
 
-// 1e. Regression gate runs before git commit/push and all 8 lockstep artifacts are staged
+// 1e. npm cache, regression gate, version-only git staging (zero dist/ commits), and GitHub Release asset publishing
+check(
+  /uses:\s*actions\/cache@v4[\s\S]*?path:\s*~\/\.npm/.test(beforeDeploy),
+  'release workflow caches ~/.npm via actions/cache@v4',
+);
 const regIndex = workflowYaml.indexOf('node scripts/patches_and_tests/run-regressions.mjs');
-const commitIndex = workflowYaml.indexOf('- name: Commit & Push Updated Userscript Bundle to GitHub');
+const commitIndex = workflowYaml.indexOf('- name: Commit & Push Version Bump to GitHub');
+const releaseAssetIndex = workflowYaml.indexOf('- name: Publish GitHub Release Asset');
 check(regIndex > 0 && commitIndex > regIndex, 'regression suite runs before bot commit & push');
+check(
+  releaseAssetIndex > commitIndex && releaseAssetIndex < deployStepIndex,
+  'Publish GitHub Release Asset runs after version commit and before Cloudflare deploy',
+);
 check(
   workflowYaml.includes('git push origin HEAD:main'),
   'bot commit step pushes explicitly to origin HEAD:main (run workflow_dispatch from main)',
 );
 
-const expectedStagedFiles = [
-  'shared/version.ts',
-  'gemini-bridge.user.js',
-  'packages/userscript-hud/dist/gemini-bridge.user.js',
-  'packages/edge-worker/dist/worker.mjs',
-  'packages/local-cli/dist/cli.mjs',
-];
-const commitSection = workflowYaml.slice(commitIndex, deployStepIndex);
-for (const file of expectedStagedFiles) {
-  check(commitSection.includes(file), `bot git add stages SSOT/bundle artifact: ${file}`);
-}
+const commitSection = workflowYaml.slice(commitIndex, releaseAssetIndex);
+check(/git add shared\/version\.ts\b/.test(commitSection), 'bot git add stages shared/version.ts SSOT');
+check(
+  !commitSection.includes('dist/') &&
+    !commitSection.includes('gemini-bridge.user.js') &&
+    !commitSection.includes('worker.mjs') &&
+    !commitSection.includes('cli.mjs'),
+  'bot git add never commits dist/ bundles or gemini-bridge.user.js to main',
+);
 check(
   !commitSection.includes('packages/userscript-hud/package.json') &&
     !commitSection.includes('packages/edge-worker/package.json') &&
     !commitSection.includes('packages/local-cli/package.json') &&
     !commitSection.includes('packages/edge-worker/src/index.ts'),
   'bot git add does not stage static sub-package manifests or edge-worker index.ts',
+);
+
+const releaseSection = workflowYaml.slice(releaseAssetIndex, deployStepIndex);
+check(
+  /GH_TOKEN:\s*\$\{\{\s*secrets\.GITHUB_TOKEN\s*\}\}/.test(releaseSection) &&
+    releaseSection.includes('packages/userscript-hud/dist/gemini-bridge.user.js#gemini-bridge.user.js') &&
+    releaseSection.includes('gh release upload') &&
+    releaseSection.includes('gh release create'),
+  'Publish GitHub Release Asset uploads gemini-bridge.user.js via gh release create/upload',
 );
 
 // ---------------------------------------------------------------------------
@@ -641,6 +657,14 @@ check(
   deployAllSource.includes('[skip ci]'),
   'scripts/deploy-all.mjs tags local release commits with [skip ci] to prevent redundant CI deploy',
 );
+check(
+  /runGit\(\['add',\s*'shared\/version\.ts',\s*'scripts\/patches_and_tests\/worker-baseline\.json'\]\)/.test(
+    deployAllSource,
+  ) &&
+    deployAllSource.includes("runGh(['release', 'upload'") &&
+    deployAllSource.includes("runGh(['release', 'create'"),
+  'scripts/deploy-all.mjs commits only version SSOT + baseline (no dist/ bundles) and publishes GitHub Release asset',
+);
 const deployBatSource = fs.readFileSync(path.join(ROOT, 'deploy-worker.bat'), 'utf8');
 check(
   deployBatSource.includes('npx wrangler deploy') && !/account2/i.test(deployBatSource),
@@ -648,7 +672,7 @@ check(
 );
 const mergeReleaseSource = fs.readFileSync(path.join(ROOT, 'scripts/merge-release.mjs'), 'utf8');
 check(
-  /gh\(\s*['"]workflow['"]\s*,\s*['"]run['"]\s*,\s*WORKFLOW\s*,\s*['"]--ref['"]\s*,\s*base\b/.test(mergeReleaseSource),
+  /gh\(\s*['"]workflow['"]\s*,\s*['"]run['"]\s*,\s*workflow\s*,\s*['"]--ref['"]\s*,\s*base\b/.test(mergeReleaseSource),
   'scripts/merge-release.mjs passes --ref base to gh workflow run (--redeploy)',
 );
 const prListCalls = mergeReleaseSource.match(/gh\(\s*['"]pr['"]\s*,\s*['"]list['"][^)]*\)/g) || [];

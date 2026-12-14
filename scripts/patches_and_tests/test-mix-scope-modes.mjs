@@ -714,6 +714,206 @@ try {
   console.log(
     'PASS: handleMixRequest onlyLastCommits covers all 4 combinations, diff retention, and deleted-delta survival',
   );
+
+  // --- 3b. Per-repo .bridge.json ignoreGlobs (in-stream tar filtering, retroactive purge, explicit override, diff filtering, 0 extra subrequests) ---
+  {
+    const bridgeTarball = buildTarGz([
+      // Appears BEFORE .bridge.json in archive to verify retroactive purge
+      { path: 'generated/early.ts', content: 'export const early = 1;\n' },
+      { path: 'src/early.snap.ts', content: 'export const snap1 = 1;\n' },
+      {
+        path: '.bridge.json',
+        content: JSON.stringify({
+          ignoreGlobs: ['generated/', '*.snap.ts', 'docs/hidden.md'],
+        }),
+      },
+      // Appears AFTER .bridge.json in archive to verify forward purge
+      { path: 'generated/late.ts', content: 'export const late = 2;\n' },
+      { path: 'src/late.snap.ts', content: 'export const snap2 = 2;\n' },
+      { path: 'src/keep.ts', content: 'export const keep = 3;\n' },
+      { path: 'docs/hidden.md', content: '# hidden unless explicitly requested\n' },
+    ]);
+
+    // Direct scanTarGzipStream check (both forward & retroactive filtering + explicit includeFiles override)
+    const directScan = await scanTarGzipStream(toReadableStream(bridgeTarball), [], {
+      includeFiles: new Set(['docs/hidden.md']),
+    });
+    assert.deepEqual(
+      directScan.files.map((f) => f.path).sort(),
+      ['.bridge.json', 'docs/hidden.md', 'src/keep.ts'],
+      '.bridge.json ignoreGlobs must purge both retroactive and forward matches while honoring explicit includeFiles',
+    );
+    assert.deepEqual(
+      directScan.fileTreeEntries.sort(),
+      ['.bridge.json', 'docs/hidden.md', 'src/keep.ts'],
+      '.bridge.json ignoreGlobs must also filter fileTreeEntries',
+    );
+    assert.deepEqual(directScan.bridgeIgnoreGlobs, ['generated/', '*.snap.ts', 'docs/hidden.md']);
+
+    // Scoped scan: .bridge.json outside includePaths stays parse-only while still enforcing ignoreGlobs
+    const scopedScan = await scanTarGzipStream(toReadableStream(bridgeTarball), ['src/'], {
+      onlyIncludePaths: true,
+      onlyIncludeFiles: false,
+    });
+    assert.deepEqual(
+      scopedScan.files.map((f) => f.path).sort(),
+      ['src/keep.ts'],
+      '.bridge.json outside includePaths must remain parse-only and still enforce ignoreGlobs',
+    );
+
+    // End-to-end handleMixRequest (normal mode): 0 extra subrequests beyond /tarball/
+    activeTarball = bridgeTarball;
+    commitsFetchCount = 0;
+    compareFetchCount = 0;
+    const mixWithBridgeJson = await handleMixRequest(
+      {
+        repo: 'test/repo',
+        branch: 'main',
+        includeFiles: ['docs/hidden.md'],
+      },
+      'token',
+    );
+    assert.equal(mixWithBridgeJson.status, 'OK');
+    assert.deepEqual(emittedFilePaths(mixWithBridgeJson), ['.bridge.json', 'docs/hidden.md', 'src/keep.ts']);
+    assert.equal(commitsFetchCount, 0);
+    assert.equal(compareFetchCount, 0);
+
+    // End-to-end handleMixRequest (onlyLastCommits + includeDiffs): diffs matching .bridge.json ignoreGlobs are filtered out
+    activeCompareFiles = ['src/keep.ts', 'generated/early.ts', 'src/late.snap.ts'];
+    const mixDiffFiltered = await handleMixRequest(
+      {
+        repo: 'test/repo',
+        branch: 'main',
+        onlyLastCommits: true,
+        includeDiffs: true,
+      },
+      'token',
+    );
+    assert.equal(mixDiffFiltered.status, 'OK');
+    assert.deepEqual(emittedFilePaths(mixDiffFiltered), ['src/keep.ts']);
+    assert.ok(mixDiffFiltered.xmlContent.includes('+new in src/keep.ts'));
+    assert.equal(mixDiffFiltered.xmlContent.includes('generated/early.ts'), false);
+    assert.equal(mixDiffFiltered.xmlContent.includes('src/late.snap.ts'), false);
+
+    // Malformed .bridge.json inside tarball must not crash /api/mix
+    activeTarball = buildTarGz([
+      { path: '.bridge.json', content: '{ invalid json' },
+      { path: 'src/ok.ts', content: 'export const ok = true;\n' },
+    ]);
+    const malformedMix = await handleMixRequest({ repo: 'test/repo', branch: 'main' }, 'token');
+    assert.equal(malformedMix.status, 'OK');
+    assert.deepEqual(emittedFilePaths(malformedMix), ['.bridge.json', 'src/ok.ts']);
+    console.log(
+      'PASS: .bridge.json ignoreGlobs filters tar entries (forward + retroactive) and commit diffs in-stream with 0 extra subrequests',
+    );
+  }
+
+  // --- 3c. includeFilesRelated (+ Related files under Only these files) ---
+  {
+    const tenExtraTests = Array.from({ length: 10 }, (_, i) => ({
+      path: `tests/test-widgetHandler-${String(i + 1).padStart(2, '0')}.mjs`,
+      content: `// related test ${i + 1}\n`,
+    }));
+    activeTarball = buildTarGz([
+      { path: '.repomixignore', content: 'scripts/patches_and_tests/test-widget-ign.mjs\nsrc/pinned.ts\n' },
+      { path: 'package.json', content: '{"name":"root"}\n' },
+      { path: 'packages/app/package.json', content: '{"name":"app"}\n' },
+      { path: 'packages/app/src/widgetHandler.ts', content: 'export const widget = 1;\n' },
+      { path: 'packages/app/src/widgetHandler.test.ts', content: '// colocated test\n' },
+      { path: 'packages/app/src/unrelated.ts', content: 'export const unrelated = 1;\n' },
+      { path: 'shared/helper.ts', content: 'export const helper = 1;\n' },
+      { path: 'src/pinned.ts', content: 'export const pinned = 1;\n' },
+      { path: 'scripts/patches_and_tests/test-widget-ign.mjs', content: '// ignored conventional test\n' },
+      { path: 'node_modules/pkg/index.js', content: 'module.exports = {};\n' },
+      ...tenExtraTests,
+    ]);
+
+    // Files-Only + includeFilesRelated: loads explicit files + co-located test + ancestor manifests + top-8 conventional tests,
+    // keeps .repomixignore parse-only (respected for related tests while bypassed for explicit includeFiles), 0 commit calls.
+    commitsFetchCount = 0;
+    compareFetchCount = 0;
+    const filesOnlyRelated = await handleMixRequest(
+      {
+        repo: 'test/repo',
+        branch: 'main',
+        includePaths: ['shared/'],
+        onlyIncludePaths: false,
+        includeFiles: ['packages/app/src/widgetHandler.ts', 'src/pinned.ts'],
+        onlyIncludeFiles: true,
+        includeFilesRelated: true,
+        onlyLastCommits: true, // Still bypassed by strict Files-Only
+      },
+      'token',
+    );
+    assert.equal(filesOnlyRelated.status, 'OK', filesOnlyRelated.errorMessage || 'filesOnlyRelated succeeds');
+    assert.equal(commitsFetchCount, 0, 'Files-Only + includeFilesRelated skips commits API');
+    assert.equal(compareFetchCount, 0, 'Files-Only + includeFilesRelated skips compare API');
+    const filesOnlyPaths = emittedFilePaths(filesOnlyRelated);
+    assert.ok(filesOnlyPaths.includes('packages/app/src/widgetHandler.ts'), 'keeps explicit widgetHandler.ts');
+    assert.ok(filesOnlyPaths.includes('src/pinned.ts'), 'explicit includeFile bypasses .repomixignore');
+    assert.ok(filesOnlyPaths.includes('packages/app/src/widgetHandler.test.ts'), 'includes co-located test');
+    assert.ok(filesOnlyPaths.includes('packages/app/package.json'), 'includes ancestor package.json');
+    assert.ok(filesOnlyPaths.includes('package.json'), 'includes root package.json');
+    assert.equal(filesOnlyPaths.includes('packages/app/src/unrelated.ts'), false, 'omits unrelated source file');
+    assert.equal(filesOnlyPaths.includes('shared/helper.ts'), false, 'omits additive folder file in Files-Only');
+    assert.equal(filesOnlyPaths.includes('.repomixignore'), false, '.repomixignore stays parse-only');
+    assert.equal(
+      filesOnlyPaths.includes('scripts/patches_and_tests/test-widget-ign.mjs'),
+      false,
+      '.repomixignore excludes matched related test',
+    );
+    const survivingConventional = tenExtraTests.filter((t) => filesOnlyPaths.includes(t.path));
+    assert.equal(survivingConventional.length, 8, 'caps conventional related tests at MAX_RELATED_TEST_FILES=8');
+    assert.equal(filesOnlyRelated.stats.relatedFileCount, 11, 'counts 3 direct related + 8 conventional tests');
+
+    // Union mode (onlyIncludePaths=true, onlyIncludeFiles=true, non-empty includePaths) + includeFilesRelated=true
+    const unionRelated = await handleMixRequest(
+      {
+        repo: 'test/repo',
+        branch: 'main',
+        includePaths: ['shared/'],
+        onlyIncludePaths: true,
+        includeFiles: ['packages/app/src/widgetHandler.ts'],
+        onlyIncludeFiles: true,
+        includeFilesRelated: true,
+      },
+      'token',
+    );
+    assert.equal(unionRelated.status, 'OK', unionRelated.errorMessage || 'unionRelated succeeds');
+    const unionPaths = emittedFilePaths(unionRelated);
+    assert.ok(unionPaths.includes('shared/helper.ts'), 'Union keeps positive includePaths files');
+    assert.ok(unionPaths.includes('packages/app/src/widgetHandler.ts'), 'Union keeps explicit includeFiles');
+    assert.ok(
+      unionPaths.includes('packages/app/src/widgetHandler.test.ts'),
+      'Union + includeFilesRelated includes related test outside includePaths',
+    );
+    assert.ok(unionPaths.includes('package.json'), 'Union + includeFilesRelated includes root manifest');
+    assert.equal(unionPaths.includes('packages/app/src/unrelated.ts'), false, 'Union omits unrelated file');
+
+    // No-op when onlyIncludeFiles is false
+    const additiveNoRelated = await handleMixRequest(
+      {
+        repo: 'test/repo',
+        branch: 'main',
+        includePaths: ['shared/'],
+        onlyIncludePaths: true,
+        includeFiles: ['packages/app/src/widgetHandler.ts'],
+        onlyIncludeFiles: false,
+        includeFilesRelated: true,
+      },
+      'token',
+    );
+    assert.equal(additiveNoRelated.status, 'OK');
+    assert.deepEqual(
+      emittedFilePaths(additiveNoRelated),
+      ['packages/app/src/widgetHandler.ts', 'shared/helper.ts'],
+      'includeFilesRelated has no effect when onlyIncludeFiles is false',
+    );
+    assert.equal(additiveNoRelated.stats.relatedFileCount, undefined);
+    console.log(
+      'PASS: handleMixRequest includeFilesRelated covers Files-Only, Union mode, .repomixignore isolation, and 8-test cap',
+    );
+  }
 } finally {
   globalThis.fetch = realFetch;
 }
@@ -733,24 +933,36 @@ function installStorage(initial = {}) {
   const store = installStorage();
   assert.equal(DEFAULT_HUD_CONFIG.onlyIncludePaths, true, 'DEFAULT_HUD_CONFIG.onlyIncludePaths defaults to true');
   assert.equal(DEFAULT_HUD_CONFIG.onlyIncludeFiles, false, 'DEFAULT_HUD_CONFIG.onlyIncludeFiles defaults to false');
+  assert.equal(
+    DEFAULT_HUD_CONFIG.includeFilesRelated,
+    false,
+    'DEFAULT_HUD_CONFIG.includeFilesRelated defaults to false',
+  );
 
   const initial = loadHudConfig();
   assert.equal(initial.onlyIncludePaths, true, 'fresh storage loads onlyIncludePaths=true');
   assert.equal(initial.onlyIncludeFiles, false, 'fresh storage loads onlyIncludeFiles=false');
+  assert.equal(initial.includeFilesRelated, false, 'fresh storage loads includeFilesRelated=false');
 
   const saved = saveHudConfig({
     onlyIncludePaths: false,
     onlyIncludeFiles: true,
+    includeFilesRelated: true,
   });
   assert.equal(saved.onlyIncludePaths, false);
   assert.equal(saved.onlyIncludeFiles, true);
+  assert.equal(saved.includeFilesRelated, true);
   assert.equal(store.get('only_include_paths'), 'false', 'persists only_include_paths storage key');
   assert.equal(store.get('only_include_files'), 'true', 'persists only_include_files storage key');
+  assert.equal(store.get('include_files_related'), 'true', 'persists include_files_related storage key');
 
   const reloaded = loadHudConfig();
   assert.equal(reloaded.onlyIncludePaths, false);
   assert.equal(reloaded.onlyIncludeFiles, true);
-  console.log('PASS: HUD storage round-trips only_include_paths (default true) and only_include_files (default false)');
+  assert.equal(reloaded.includeFilesRelated, true);
+  console.log(
+    'PASS: HUD storage round-trips only_include_paths (default true), only_include_files (default false), and include_files_related (default false)',
+  );
 }
 
 {
@@ -781,10 +993,16 @@ function installStorage(initial = {}) {
       repo: 'owner/repo',
       onlyIncludePaths: false,
       onlyIncludeFiles: true,
+      includeFilesRelated: true,
       includeFiles: ['README.md'],
     });
     assert.equal(capturedPayloads.at(-1).onlyIncludePaths, false, 'requestRepoMix forwards cfg.onlyIncludePaths');
     assert.equal(capturedPayloads.at(-1).onlyIncludeFiles, true, 'requestRepoMix forwards cfg.onlyIncludeFiles');
+    assert.equal(
+      capturedPayloads.at(-1).includeFilesRelated,
+      true,
+      'requestRepoMix forwards cfg.includeFilesRelated when onlyIncludeFiles is true',
+    );
 
     await requestRepoMix(
       {
@@ -793,11 +1011,17 @@ function installStorage(initial = {}) {
         repo: 'owner/repo',
         onlyIncludePaths: false,
         onlyIncludeFiles: true,
+        includeFilesRelated: true,
       },
       { onlyIncludePaths: true, onlyIncludeFiles: false },
     );
     assert.equal(capturedPayloads.at(-1).onlyIncludePaths, true, 'explicit req.onlyIncludePaths overrides cfg');
     assert.equal(capturedPayloads.at(-1).onlyIncludeFiles, false, 'explicit req.onlyIncludeFiles overrides cfg');
+    assert.equal(
+      capturedPayloads.at(-1).includeFilesRelated,
+      undefined,
+      'requestRepoMix omits includeFilesRelated when onlyIncludeFiles is false',
+    );
 
     const partialCfg = {
       ...DEFAULT_HUD_CONFIG,
@@ -806,9 +1030,15 @@ function installStorage(initial = {}) {
     };
     delete partialCfg.onlyIncludePaths;
     delete partialCfg.onlyIncludeFiles;
+    delete partialCfg.includeFilesRelated;
     await requestRepoMix(partialCfg);
     assert.equal(capturedPayloads.at(-1).onlyIncludePaths, true, 'partial cfg defaults onlyIncludePaths to true');
     assert.equal(capturedPayloads.at(-1).onlyIncludeFiles, false, 'partial cfg defaults onlyIncludeFiles to false');
+    assert.equal(
+      capturedPayloads.at(-1).includeFilesRelated,
+      undefined,
+      'partial cfg omits includeFilesRelated when onlyIncludeFiles defaults false',
+    );
   } finally {
     globalThis.fetch = origFetch;
     if (origGmXhr !== undefined) globalThis.GM_xmlhttpRequest = origGmXhr;
@@ -866,6 +1096,8 @@ function installStorage(initial = {}) {
     includeFilesInput: makeInput(''),
     onlyIncludeFilesCheck: Object.assign(makeInput(), { checked: false }),
     onlyIncludeFilesLabel: makeInput(),
+    includeFilesRelatedCheck: Object.assign(makeInput(), { checked: false }),
+    includeFilesRelatedLabel: makeInput(),
     maxChunkCharsInput: makeInput('100000'),
     recentCommitsCheck: makeInput(),
     onlyLastCommitsCheck: makeInput(),
@@ -889,11 +1121,21 @@ function installStorage(initial = {}) {
     renderState: () => {},
   });
 
-  // Initially unchecked: no warning class
+  // Initially unchecked: no warning class, + Related files disabled
   assert.equal(
     dom.onlyIncludeFilesLabel.classList.contains('warning'),
     false,
     'no warning when Only these files is unchecked',
+  );
+  assert.equal(
+    dom.includeFilesRelatedCheck.disabled,
+    true,
+    '+ Related files checkbox disabled while Only these files is unchecked',
+  );
+  assert.equal(
+    dom.includeFilesRelatedLabel.classList.contains('disabled'),
+    true,
+    '+ Related files label has disabled class while Only these files is unchecked',
   );
   assert.match(
     dom.onlyIncludePathsLabel.title,
@@ -901,11 +1143,17 @@ function installStorage(initial = {}) {
     'initial Only these folders tooltip reflects exclusive mode',
   );
 
-  // Check Only these files while Additional Files is empty -> warning class + empty warning tooltip
+  // Check Only these files while Additional Files is empty -> warning class + empty warning tooltip, + Related files enabled
   dom.onlyIncludeFilesCheck.checked = true;
   dom.onlyIncludeFilesCheck.onchange();
   assert.equal(config.onlyIncludeFiles, true, 'checking Only these files updates config');
   assert.equal(store.get('only_include_files'), 'true', 'checking Only these files persists storage');
+  assert.equal(
+    dom.includeFilesRelatedCheck.disabled,
+    false,
+    '+ Related files enabled when Only these files is checked',
+  );
+  assert.equal(dom.includeFilesRelatedLabel.classList.contains('disabled'), false);
   assert.equal(
     dom.onlyIncludeFilesLabel.classList.contains('warning'),
     true,
@@ -917,6 +1165,13 @@ function installStorage(initial = {}) {
     'tooltip warns when Additional Files is empty',
   );
 
+  // Check + Related files -> persists and highlights warning if Additional Files still empty
+  dom.includeFilesRelatedCheck.checked = true;
+  dom.includeFilesRelatedCheck.onchange();
+  assert.equal(config.includeFilesRelated, true, 'checking + Related files updates config');
+  assert.equal(store.get('include_files_related'), 'true', 'checking + Related files persists storage');
+  assert.equal(dom.includeFilesRelatedLabel.classList.contains('warning'), true);
+
   // Typing a path into Additional Files clears warning live
   dom.includeFilesInput.value = 'README.md';
   dom.includeFilesInput.emit('input');
@@ -925,7 +1180,13 @@ function installStorage(initial = {}) {
     false,
     'typing a file path clears warning live',
   );
+  assert.equal(dom.includeFilesRelatedLabel.classList.contains('warning'), false);
   assert.match(dom.onlyIncludeFilesLabel.title, /Union mode/, 'Both-Only tooltip explains Union mode');
+  assert.match(
+    dom.includeFilesRelatedLabel.title,
+    /Also includes co-located tests/,
+    'active + Related files tooltip explains expansion',
+  );
 
   // Uncheck Only these folders -> Files-Only tooltip + persistence
   dom.onlyIncludePathsCheck.checked = false;
@@ -948,8 +1209,10 @@ function installStorage(initial = {}) {
   const stylesSource = fs.readFileSync(path.join(ROOT, 'packages/userscript-hud/src/ui/hudStylesAndDom.ts'), 'utf8');
   assert.ok(sectionsSource.includes('Only these folders'), 'hudDomSections renders Only these folders checkbox');
   assert.ok(sectionsSource.includes('Only these files'), 'hudDomSections renders Only these files checkbox');
+  assert.ok(sectionsSource.includes('+ Related files'), 'hudDomSections renders + Related files checkbox');
   assert.equal(sectionsSource.includes('innerHTML'), false, 'hudDomSections stays Trusted-Types safe (zero innerHTML)');
   assert.ok(stylesSource.includes('.hud-label-row'), 'hudStylesAndDom defines inline .hud-label-row layout');
+  assert.ok(stylesSource.includes('.hud-inline-checks-group'), 'hudStylesAndDom defines .hud-inline-checks-group');
   assert.ok(
     stylesSource.includes('.hud-inline-check.warning'),
     'hudStylesAndDom defines warning state for empty Additional Files',

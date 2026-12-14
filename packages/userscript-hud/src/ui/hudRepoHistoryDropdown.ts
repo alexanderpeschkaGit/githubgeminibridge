@@ -1,5 +1,6 @@
 import type { HudConfig, HudState } from '../types';
 import { createHudElement, type HudDomElements } from './hudStylesAndDom';
+import { syncRepoOwnerVisibility } from './hudDomTypes';
 import { loadRepoHistory, recordFromConfig, type RepoHistoryEntry } from '../services/repoHistory';
 import { formatFullRepoName, sanitizeRepo, saveHudConfig } from '../services/storage';
 
@@ -61,11 +62,12 @@ export function bindRepoHistoryDropdown(deps: RepoHistoryDropdownDeps): RepoHist
 
     dom.ownerInput.value = config.owner;
     dom.repoInput.value = config.repo;
+    syncRepoOwnerVisibility(dom.repoOwnerGrid, dom.ownerRow, config.repo);
     dom.branchInput.value = config.branch;
     dom.targetBranchInput.value = config.targetBranch || '';
 
     const full = formatFullRepoName(config.repo, config.owner);
-    const tip = full ? `Repository: ${full}` : 'GitHub Repository (owner/repo)';
+    const tip = full ? `Repository: ${full}` : 'GitHub Repository (owner/repo or repo name)';
     dom.repoInput.title = tip;
     dom.inputCombo.title = tip;
     dom.trigger.title = full

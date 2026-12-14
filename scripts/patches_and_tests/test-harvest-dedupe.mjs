@@ -20,6 +20,14 @@ async function loadModules() {
     computePatchSignature: modules.computePatchSignature,
     createStablePatchId: modules.createStablePatchId,
     startDomHarvester: modules.startDomHarvester,
+    DEFAULT_HARVEST_DEBOUNCE_MS: modules.DEFAULT_HARVEST_DEBOUNCE_MS,
+    MAX_STREAMING_DEFER_POLLS: modules.MAX_STREAMING_DEFER_POLLS,
+    STREAMING_ATTRIBUTE_FILTER: modules.STREAMING_ATTRIBUTE_FILTER,
+    attachRootContainerWatcher: modules.attachRootContainerWatcher,
+    isElementActivelyStreaming: modules.isElementActivelyStreaming,
+    isHudInternalMutation: modules.isHudInternalMutation,
+    resolveHarvesterObserveTarget: modules.resolveHarvesterObserveTarget,
+    isUnifiedDiffBlock: modules.isUnifiedDiffBlock,
     parseV2PatchPayloadFromCode: modules.parseV2PatchPayloadFromCode,
     convertLegacyBlocksToV2Payload: modules.convertLegacyBlocksToV2Payload,
     ...selfHealing,
@@ -233,17 +241,30 @@ class FakeDocument {
 class FakeMutationObserver {
   constructor(callback) {
     this.callback = callback;
+    this.observedTargets = [];
+    this.disconnectCount = 0;
   }
 
-  observe() {}
+  observe(target, options) {
+    this.observedTargets.push({ target, options });
+  }
 
-  disconnect() {}
+  disconnect() {
+    this.disconnectCount += 1;
+  }
 }
 
-function mountHarvester(startDomHarvester) {
+function mountHarvester(startDomHarvester, options = { debounceMs: 0 }, setupDoc) {
   const document = new FakeDocument();
+  if (typeof setupDoc === 'function') setupDoc(document);
   globalThis.document = document;
-  globalThis.MutationObserver = FakeMutationObserver;
+  const observers = [];
+  globalThis.MutationObserver = class TrackedMutationObserver extends FakeMutationObserver {
+    constructor(callback) {
+      super(callback);
+      observers.push(this);
+    }
+  };
   globalThis.requestAnimationFrame = (cb) => {
     cb(0);
     return 1;
@@ -253,8 +274,10 @@ function mountHarvester(startDomHarvester) {
   const observer = startDomHarvester(
     (patch) => harvested.push(patch),
     (patch) => inlineApplied.push(patch),
+    undefined,
+    options,
   );
-  return { document, harvested, inlineApplied, observer };
+  return { document, harvested, inlineApplied, observer, observers };
 }
 
 function addCodeBlock(document, codeText, options = {}) {
@@ -302,6 +325,13 @@ const {
   computePatchSignature,
   createStablePatchId,
   startDomHarvester,
+  DEFAULT_HARVEST_DEBOUNCE_MS,
+  MAX_STREAMING_DEFER_POLLS,
+  STREAMING_ATTRIBUTE_FILTER,
+  attachRootContainerWatcher,
+  isElementActivelyStreaming,
+  isHudInternalMutation,
+  resolveHarvesterObserveTarget,
   enqueueHarvestedPatch,
   isDuplicatePatch,
   removeHarvestedPatch,
@@ -313,6 +343,7 @@ const {
   buildNextBatchPrompt,
   MAX_QUEUED_PATCHES,
   partitionQueueForHolisticCheck,
+  isUnifiedDiffBlock,
   parseV2PatchPayloadFromCode,
   convertLegacyBlocksToV2Payload,
   buildSelfHealingPrompt,
@@ -1294,8 +1325,402 @@ const {
   );
   reattachEnv.observer.rescan();
   assert.equal(reattachEnv.harvested.length, 2, 'repeated rescan after virtualized recycle does not duplicate harvest');
+
+  // 17. Unified-diff (@@ -a,b +c,d @@) HUD parsing, multi-file splitting, streaming guard, and DOM harvesting
+  const singleFileUnified = [
+    '--- a/src/utils/math.ts',
+    '+++ b/src/utils/math.ts',
+    '@@ -1,3 +1,3 @@',
+    ' export function add(a: number, b: number) {',
+    '-  return a - b;',
+    '+  return a + b;',
+    ' }',
+  ].join('\n');
+  assert.equal(isUnifiedDiffBlock(singleFileUnified), true, 'detects complete single-file unified diff');
+  const singleUnifiedConverted = convertLegacyBlocksToV2Payload(singleFileUnified);
+  assert.ok(singleUnifiedConverted, 'converts single-file unified diff to V2 payload');
+  assert.equal(singleUnifiedConverted.payload.patches.length, 1);
+  assert.equal(singleUnifiedConverted.payload.patches[0].path, 'src/utils/math.ts');
+  assert.equal(singleUnifiedConverted.payload.patches[0].action, 'modify');
+  assert.ok(singleUnifiedConverted.payload.patches[0].unifiedDiff?.includes('@@ -1,3 +1,3 @@'));
+  assert.equal(singleUnifiedConverted.legacyPayload.files[0].path, 'src/utils/math.ts');
+  assert.ok(singleUnifiedConverted.legacyPayload.files[0].diff?.includes('+  return a + b;'));
+
+  const multiFileUnified = [
+    '```diff',
+    'diff --git a/src/a.ts b/src/a.ts',
+    '--- a/src/a.ts',
+    '+++ b/src/a.ts',
+    '@@ -1,2 +1,2 @@',
+    '-export const A = 1;',
+    '+export const A = 2;',
+    ' export const KEEP_A = true;',
+    'diff --git a/src/b.ts b/src/b.ts',
+    '--- a/src/b.ts',
+    '+++ b/src/b.ts',
+    '@@ -1,2 +1,2 @@',
+    '-export const B = 1;',
+    '+export const B = 2;',
+    ' export const KEEP_B = true;',
+    '```',
+  ].join('\n');
+  const multiUnifiedConverted = convertLegacyBlocksToV2Payload(multiFileUnified);
+  assert.ok(multiUnifiedConverted, 'converts fenced multi-file git unified diff');
+  assert.equal(multiUnifiedConverted.payload.patches.length, 2, 'splits multi-file git diff into 2 operations');
+  assert.deepEqual(
+    multiUnifiedConverted.payload.patches.map((p) => p.path),
+    ['src/a.ts', 'src/b.ts'],
+  );
+  assert.ok(multiUnifiedConverted.payload.patches[0].unifiedDiff?.includes('+export const A = 2;'));
+  assert.ok(!multiUnifiedConverted.payload.patches[0].unifiedDiff?.includes('KEEP_B'));
+  assert.ok(multiUnifiedConverted.payload.patches[1].unifiedDiff?.includes('+export const B = 2;'));
+
+  // Streaming guard: partial/incomplete hunk must NOT harvest or fall through to full-file create
+  const partialUnified = [
+    '--- a/src/streaming.ts',
+    '+++ b/src/streaming.ts',
+    '@@ -1,4 +1,4 @@',
+    ' const a = 1;',
+    '-const b = 2;',
+  ].join('\n');
+  assert.equal(isUnifiedDiffBlock(partialUnified), false, 'incomplete streaming unified diff is not ready');
+  assert.equal(
+    convertLegacyBlocksToV2Payload(partialUnified, 'src/streaming.ts'),
+    null,
+    'incomplete streaming unified diff returns null instead of falling through to create',
+  );
+
+  // DOM harvester harvests complete unified-diff code block once with inline buttons
+  const unifiedDomEnv = mountHarvester(startDomHarvester);
+  addCodeBlock(unifiedDomEnv.document, singleFileUnified);
+  unifiedDomEnv.observer.callback();
+  assert.equal(unifiedDomEnv.harvested.length, 1, 'DOM harvester harvests complete unified diff block once');
+  assert.equal(unifiedDomEnv.harvested[0].payload.patches[0].path, 'src/utils/math.ts');
+  assert.ok(unifiedDomEnv.harvested[0].payload.patches[0].unifiedDiff?.includes('+  return a + b;'));
+  assert.equal(
+    unifiedDomEnv.document.querySelectorAll('.ggb-inline-btn').length,
+    2,
+    'attaches apply and check buttons to harvested unified diff block',
+  );
+
+  // Preserves leading/trailing single-space blank context lines and trailing spaces on + lines
+  const trailingSpaceUnified = [
+    '```diff',
+    '--- a/src/ws.ts',
+    '+++ b/src/ws.ts',
+    '@@ -1,3 +1,3 @@',
+    ' ',
+    '-const x = 1;',
+    '+const x = 1;  ',
+    ' ',
+    '```',
+  ].join('\n');
+  const wsConverted = convertLegacyBlocksToV2Payload(trailingSpaceUnified);
+  assert.ok(wsConverted, 'parses fenced unified diff with trailing blank context line');
+  const wsDiffLines = wsConverted.payload.patches[0].unifiedDiff.split('\n');
+  assert.equal(wsDiffLines[wsDiffLines.length - 1], ' ', 'preserves trailing single-space blank context line');
+  assert.equal(wsDiffLines[wsDiffLines.length - 2], '+const x = 1;  ', 'preserves trailing spaces on added line');
+
+  // Unfenced DOM <pre><code> unified diff ending with trailing ' ' context line & trailing spaces must harvest intact
+  const unfencedTrailingSpace = [
+    '',
+    '--- a/src/ws-dom.ts',
+    '+++ b/src/ws-dom.ts',
+    '@@ -1,3 +1,3 @@',
+    ' ',
+    '-const x = 1;',
+    '+const x = 1;  ',
+    ' ',
+    '',
+  ].join('\n');
+  const wsDomEnv = mountHarvester(startDomHarvester);
+  addCodeBlock(wsDomEnv.document, unfencedTrailingSpace);
+  wsDomEnv.observer.callback();
+  assert.equal(
+    wsDomEnv.harvested.length,
+    1,
+    'DOM harvester harvests unfenced unified diff ending in blank context line',
+  );
+  const wsDomLines = wsDomEnv.harvested[0].payload.patches[0].unifiedDiff.split('\n');
+  assert.equal(
+    wsDomLines[wsDomLines.length - 1],
+    ' ',
+    'DOM harvester preserves trailing single-space blank context line',
+  );
+  assert.equal(
+    wsDomLines[wsDomLines.length - 2],
+    '+const x = 1;  ',
+    'DOM harvester preserves trailing spaces on added line',
+  );
+
+  // Space-stripped trailing blank context line ('') inside a hunk normalizes to ' ' instead of being trimmed
+  const strippedBlankContext = [
+    '--- a/src/ws-stripped.ts',
+    '+++ b/src/ws-stripped.ts',
+    '@@ -1,3 +1,3 @@',
+    ' const a = 1;',
+    '-const x = 1;',
+    '+const x = 2;',
+    '',
+    '',
+  ].join('\n');
+  const strippedConverted = convertLegacyBlocksToV2Payload(strippedBlankContext);
+  assert.ok(strippedConverted, 'parses unified diff with space-stripped trailing blank context line');
+  const strippedLines = strippedConverted.payload.patches[0].unifiedDiff.split('\n');
+  assert.equal(
+    strippedLines[strippedLines.length - 1],
+    ' ',
+    'normalizes space-stripped trailing blank context line to single space',
+  );
+}
+
+// 18. Batch 6 — Debounced harvesting, transcript-root scoping, HUD-root exclusion, SPA re-attach & streaming guard
+{
+  assert.equal(DEFAULT_HARVEST_DEBOUNCE_MS, 300, 'default harvest debounce is 300ms');
+
+  // 18a. Observer attaches to chat transcript/main container instead of document.documentElement, and falls back to document.body
+  const fallbackEnv = mountHarvester(startDomHarvester);
+  assert.equal(
+    fallbackEnv.observer.observedTargets[0]?.target,
+    fallbackEnv.document.body,
+    'falls back to document.body (never documentElement) when no transcript container exists',
+  );
+
+  let chatWin;
+  let mainEl;
+  const scopedEnv = mountHarvester(startDomHarvester, { debounceMs: 50 }, (doc) => {
+    mainEl = doc.createElement('main');
+    chatWin = doc.createElement('chat-window');
+    mainEl.appendChild(chatWin);
+    doc.body.appendChild(mainEl);
+  });
+  assert.equal(
+    scopedEnv.observer.observedTargets[0]?.target,
+    chatWin,
+    'observes narrow chat-window transcript container instead of documentElement',
+  );
+
+  // Widens cleanly to <main> when Canvas panel is a sibling of <chat-window>
+  const canvasSibling = scopedEnv.document.createElement('immersive-editor');
+  mainEl.appendChild(canvasSibling);
+  assert.equal(
+    resolveHarvesterObserveTarget(scopedEnv.document),
+    mainEl,
+    'selects main container when Canvas panel sits beside chat-window',
+  );
+  mainEl.children = mainEl.children.filter((c) => c !== canvasSibling);
+  canvasSibling.parentElement = null;
+
+  // 18b. HUD-internal mutations (#gemini-edge-hud-root) are ignored completely
+  const hudRoot = scopedEnv.document.createElement('div');
+  hudRoot.setAttribute('id', 'gemini-edge-hud-root');
+  const hudChild = scopedEnv.document.createElement('div');
+  hudRoot.appendChild(hudChild);
+  scopedEnv.document.documentElement.appendChild(hudRoot);
+  assert.equal(
+    isHudInternalMutation([{ type: 'childList', target: hudChild, addedNodes: [], removedNodes: [] }]),
+    true,
+    'detects mutations inside #gemini-edge-hud-root',
+  );
+  assert.equal(
+    isHudInternalMutation([
+      { type: 'childList', target: scopedEnv.document.body, addedNodes: [hudRoot], removedNodes: [] },
+    ]),
+    true,
+    'detects mounting of #gemini-edge-hud-root itself as HUD-internal',
+  );
+  assert.equal(
+    isHudInternalMutation([{ type: 'childList', target: chatWin, addedNodes: [], removedNodes: [] }]),
+    false,
+    'non-HUD chat mutations are not filtered',
+  );
+
+  // Add a code block inside chatWin, fire 20 rapid mutations + HUD mutations -> coalesces into 1 debounced scan
+  const burstBlock = scopedEnv.document.createElement('code-block');
+  const burstPre = scopedEnv.document.createElement('pre');
+  const burstCode = scopedEnv.document.createElement('code');
+  burstCode.textContent = payloadJson({ commitMessage: 'feat: burst', pathName: 'src/burst.ts' });
+  burstPre.appendChild(burstCode);
+  burstBlock.appendChild(burstPre);
+  chatWin.appendChild(burstBlock);
+
+  scopedEnv.observer.callback([{ type: 'childList', target: hudChild, addedNodes: [], removedNodes: [] }]);
+  assert.equal(scopedEnv.harvested.length, 0, 'HUD-internal mutation does not harvest immediately');
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(scopedEnv.harvested.length, 0, 'HUD-internal mutation never schedules a scan');
+
+  for (let i = 0; i < 20; i += 1) {
+    scopedEnv.observer.callback([{ type: 'characterData', target: burstCode, addedNodes: [], removedNodes: [] }]);
+  }
+  assert.equal(
+    scopedEnv.harvested.length,
+    0,
+    '20 rapid mutations wait for trailing debounce instead of synchronous/rAF flood',
+  );
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(scopedEnv.harvested.length, 1, '20 rapid mutations coalesce into a single debounced harvest');
+
+  // 18c. SPA navigation container replacement re-attaches observer to the new transcript root
+  mainEl.children = mainEl.children.filter((c) => c !== chatWin);
+  chatWin.parentElement = null;
+  chatWin.isConnected = false;
+  const newChatWin = scopedEnv.document.createElement('chat-window');
+  mainEl.appendChild(newChatWin);
+  const spaBlock2 = scopedEnv.document.createElement('code-block');
+  const spaPre2 = scopedEnv.document.createElement('pre');
+  const spaCode2 = scopedEnv.document.createElement('code');
+  spaCode2.textContent = payloadJson({ commitMessage: 'feat: spa new root', pathName: 'src/spaNew.ts' });
+  spaPre2.appendChild(spaCode2);
+  spaBlock2.appendChild(spaPre2);
+  newChatWin.appendChild(spaBlock2);
+
+  scopedEnv.observer.rescan();
+  assert.equal(
+    scopedEnv.observer.observedTargets[scopedEnv.observer.observedTargets.length - 1]?.target,
+    newChatWin,
+    're-attaches observer to newly mounted transcript container after SPA replacement',
+  );
+  assert.equal(scopedEnv.harvested.length, 2, 'rescan() flushes synchronously and harvests from the new container');
+
+  // 18d. Active streaming (aria-busy="true" / data-is-streaming="true") skips parsing until streaming settles
+  let streamTurn;
+  const streamEnv = mountHarvester(startDomHarvester, { debounceMs: 40 }, (doc) => {
+    streamTurn = doc.createElement('model-response');
+    streamTurn.setAttribute('aria-busy', 'true');
+    doc.body.appendChild(streamTurn);
+  });
+  const streamBlock = streamEnv.document.createElement('code-block');
+  const streamPre = streamEnv.document.createElement('pre');
+  const streamCode = streamEnv.document.createElement('code');
+  streamCode.textContent = payloadJson({ commitMessage: 'feat: streamed', pathName: 'src/streamed.ts' });
+  streamPre.appendChild(streamCode);
+  streamBlock.appendChild(streamPre);
+  streamTurn.appendChild(streamBlock);
+
+  assert.equal(isElementActivelyStreaming(streamPre), true, 'detects active streaming from ancestor aria-busy="true"');
+  streamEnv.observer.rescan();
+  assert.equal(streamEnv.harvested.length, 0, 'skips harvesting while ancestor response has aria-busy="true"');
+
+  streamTurn.setAttribute('aria-busy', 'false');
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(streamEnv.harvested.length, 1, 'harvests once on trailing retry after streaming completes');
+
+  // 18e. disconnect() cancels pending timers cleanly
+  const cancelEnv = mountHarvester(startDomHarvester, { debounceMs: 60 });
+  addCodeBlock(cancelEnv.document, payloadJson({ commitMessage: 'feat: canceled', pathName: 'src/canceled.ts' }));
+  cancelEnv.observer.callback([
+    { type: 'childList', target: cancelEnv.document.body, addedNodes: [], removedNodes: [] },
+  ]);
+  cancelEnv.observer.disconnect();
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(cancelEnv.harvested.length, 0, 'disconnect() cancels pending debounced scan timers');
+
+  // 18f. obsOptions includes attributes: true + attributeFilter with streaming markers
+  const mainObsOpts = scopedEnv.observer.observedTargets[0]?.options;
+  assert.equal(mainObsOpts?.attributes, true, 'observer watches attribute mutations');
+  assert.ok(Array.isArray(mainObsOpts?.attributeFilter), 'observer configures attributeFilter');
+  assert.ok(mainObsOpts.attributeFilter.includes('aria-busy'), 'attributeFilter includes aria-busy');
+  assert.ok(mainObsOpts.attributeFilter.includes('data-is-streaming'), 'attributeFilter includes data-is-streaming');
+  assert.ok(STREAMING_ATTRIBUTE_FILTER.includes('aria-busy'));
+
+  // 18g. Permanently streaming block stops rescheduling after MAX_STREAMING_DEFER_POLLS and still harvests on attribute mutation
+  let stuckTurn;
+  let stuckAttrPolls = 0;
+  const stuckEnv = mountHarvester(startDomHarvester, { debounceMs: 5 }, (doc) => {
+    stuckTurn = doc.createElement('model-response');
+    stuckTurn.setAttribute('aria-busy', 'true');
+    const origGetAttr = stuckTurn.getAttribute.bind(stuckTurn);
+    stuckTurn.getAttribute = (name) => {
+      if (name === 'aria-busy') stuckAttrPolls += 1;
+      return origGetAttr(name);
+    };
+    doc.body.appendChild(stuckTurn);
+  });
+  const stuckBlock = stuckEnv.document.createElement('code-block');
+  const stuckPre = stuckEnv.document.createElement('pre');
+  const stuckCode = stuckEnv.document.createElement('code');
+  stuckCode.textContent = payloadJson({ commitMessage: 'feat: stuck stream', pathName: 'src/stuckStream.ts' });
+  stuckPre.appendChild(stuckCode);
+  stuckBlock.appendChild(stuckPre);
+  stuckTurn.appendChild(stuckBlock);
+
+  stuckEnv.observer.rescan();
+  await new Promise((r) => setTimeout(r, (MAX_STREAMING_DEFER_POLLS + 6) * 8));
+  assert.equal(stuckEnv.harvested.length, 0, 'stuck streaming block does not harvest prematurely');
+  const pollsAfterCap = stuckAttrPolls;
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(
+    stuckAttrPolls,
+    pollsAfterCap,
+    `stops self-polling after MAX_STREAMING_DEFER_POLLS (${MAX_STREAMING_DEFER_POLLS})`,
+  );
+
+  stuckTurn.setAttribute('aria-busy', 'false');
+  stuckEnv.observer.callback([
+    { type: 'attributes', target: stuckTurn, attributeName: 'aria-busy', addedNodes: [], removedNodes: [] },
+  ]);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(stuckEnv.harvested.length, 1, 'harvests immediately when attribute mutation clears aria-busy');
+  stuckEnv.observer.disconnect();
+
+  // 18h. rootWatcher re-targets on late sibling Canvas mount and same-route container swap, and disconnects cleanly
+  let canvasMain;
+  let canvasChat;
+  const canvasWatchEnv = mountHarvester(startDomHarvester, { debounceMs: 5 }, (doc) => {
+    canvasMain = doc.createElement('main');
+    canvasChat = doc.createElement('chat-window');
+    canvasMain.appendChild(canvasChat);
+    doc.body.appendChild(canvasMain);
+  });
+  assert.equal(canvasWatchEnv.observer.observedTargets[0]?.target, canvasChat, 'initially observes chat-window');
+  assert.ok(canvasWatchEnv.observers.length >= 2, 'attaches rootWatcher alongside main observer');
+  const canvasRootWatcher = canvasWatchEnv.observers[1];
+  assert.ok(
+    canvasRootWatcher.observedTargets.some((t) => t.target === canvasMain && t.options?.subtree === false),
+    'rootWatcher observes parent container with subtree: false',
+  );
+
+  // Late sibling <immersive-editor> mount triggers rootWatcher -> re-targets observer to <main>
+  const lateCanvas = canvasWatchEnv.document.createElement('immersive-editor');
+  canvasMain.appendChild(lateCanvas);
+  canvasRootWatcher.callback([{ type: 'childList', target: canvasMain, addedNodes: [lateCanvas], removedNodes: [] }]);
+  assert.equal(
+    canvasWatchEnv.observer.observedTargets[canvasWatchEnv.observer.observedTargets.length - 1]?.target,
+    canvasMain,
+    'late sibling immersive-editor mount re-targets observer from chat-window to main',
+  );
+  const widenedRootWatcher = canvasWatchEnv.observers[canvasWatchEnv.observers.length - 1];
+  canvasWatchEnv.observer.disconnect();
+  assert.ok(canvasWatchEnv.observer.disconnectCount >= 1, 'disconnect() disconnects main observer');
+  assert.ok(widenedRootWatcher.disconnectCount >= 1, 'disconnect() disconnects rootWatcher');
+
+  // Same-route <chat-window> swap triggers rootWatcher -> re-targets observer to replaced <chat-window> without URL change
+  let swapMain;
+  let swapChat1;
+  const swapEnv = mountHarvester(startDomHarvester, { debounceMs: 5 }, (doc) => {
+    swapMain = doc.createElement('main');
+    swapChat1 = doc.createElement('chat-window');
+    swapMain.appendChild(swapChat1);
+    doc.body.appendChild(swapMain);
+  });
+  const swapRootWatcher = swapEnv.observers[1];
+  swapMain.children = swapMain.children.filter((c) => c !== swapChat1);
+  swapChat1.parentElement = null;
+  swapChat1.isConnected = false;
+  const swapChat2 = swapEnv.document.createElement('chat-window');
+  swapMain.appendChild(swapChat2);
+  swapRootWatcher.callback([
+    { type: 'childList', target: swapMain, addedNodes: [swapChat2], removedNodes: [swapChat1] },
+  ]);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(
+    swapEnv.observer.observedTargets[swapEnv.observer.observedTargets.length - 1]?.target,
+    swapChat2,
+    'same-route chat-window swap re-targets observer to replaced chat-window',
+  );
+  swapEnv.observer.disconnect();
 }
 
 console.log(
-  'Harvest dedupe: PASS (stable content ids, one emission per code block, re-renders and repeated scans produce no duplicate queue entries, FIFO queue dedupes by id and payload, atomic batch coalescing, holistic queue partitioning, and importable self-healing prompt stay in contract)',
+  'Harvest dedupe: PASS (stable content ids, one emission per code block, re-renders and repeated scans produce no duplicate queue entries, FIFO queue dedupes by id and payload, atomic batch coalescing, holistic queue partitioning, unified-diff harvesting, debounced transcript-scoped harvesting, and importable self-healing prompt stay in contract)',
 );

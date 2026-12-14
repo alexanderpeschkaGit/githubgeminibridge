@@ -142,6 +142,7 @@ export interface ScopedDiffForMixParams {
   includesRootCommit?: boolean;
   includeFiles?: ReadonlySet<string>;
   ignorePatterns?: string[];
+  bridgeIgnoreGlobs?: string[];
   isDefaultIgnored?: (normalizedPath: string) => boolean;
   filesTotalChars?: number;
 }
@@ -195,6 +196,7 @@ export function buildScopedDiffXmlForMix(params: ScopedDiffForMixParams): {
     onlyIncludePaths: request.onlyIncludePaths,
     includeFiles: params.includeFiles,
     ignorePatterns: params.ignorePatterns,
+    bridgeIgnoreGlobs: params.bridgeIgnoreGlobs,
     isDefaultIgnored: params.isDefaultIgnored,
   });
 }

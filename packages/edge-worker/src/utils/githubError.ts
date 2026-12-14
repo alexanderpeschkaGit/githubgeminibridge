@@ -1,4 +1,7 @@
 import type { GitHubErrorCode } from '../types';
+import { isRateLimitBody, parseGitHubRateLimit, type HeaderLike } from './githubClient';
+
+export { isRateLimitBody };
 
 export interface NormalizedGitHubError {
   code: GitHubErrorCode;
@@ -7,6 +10,8 @@ export interface NormalizedGitHubError {
   message: string;
   actualHeadOid?: string;
   retryable: boolean;
+  retryAfterMs?: number;
+  rateLimitResetAt?: string;
 }
 
 export class ClientValidationError extends Error {
@@ -36,6 +41,8 @@ export class GitHubApiError extends Error {
   readonly graphqlTypes: string[];
   readonly actualHeadOid?: string;
   readonly retryable: boolean;
+  readonly retryAfterMs?: number;
+  readonly rateLimitResetAt?: string;
 
   constructor(params: {
     message: string;
@@ -44,6 +51,8 @@ export class GitHubApiError extends Error {
     graphqlTypes?: string[];
     actualHeadOid?: string;
     retryable: boolean;
+    retryAfterMs?: number;
+    rateLimitResetAt?: string;
   }) {
     super(params.message);
     this.name = 'GitHubApiError';
@@ -52,6 +61,8 @@ export class GitHubApiError extends Error {
     this.graphqlTypes = params.graphqlTypes || [];
     this.actualHeadOid = params.actualHeadOid;
     this.retryable = params.retryable;
+    this.retryAfterMs = params.retryAfterMs;
+    this.rateLimitResetAt = params.rateLimitResetAt;
   }
 }
 
@@ -73,8 +84,6 @@ const BRANCH_PROTECTION_PATTERN =
 
 const GIT_CONFLICT_PATTERN =
   /expectedHeadOid|Expected branch to point to|but it points to|fast[- ]forward|Head sha|reference update failed|cannot lock ref|was at [0-9a-f]{7,40} but expected|stale (?:ref|head|branch|commit)|merge conflict/i;
-
-const RATE_LIMIT_PATTERN = /rate limit|secondary rate limit|abuse detection|HTTP error 429/i;
 
 const AUTH_FORBIDDEN_PATTERN =
   /Bad credentials|Resource not accessible by (?:personal access token|integration)|INSUFFICIENT_SCOPES|requires one of the following scopes|must have push access|write access to repository not granted|without [`'"]?workflow[`'"]? scope|refusing to allow[^\n]*workflow|workflows?:?\s*read and write|HTTP error 401|HTTP error 403/i;
@@ -110,7 +119,7 @@ export function buildAuthFixHint(repo?: string): string {
 
 export function buildWorkflowAuthFixHint(repo?: string): string {
   const repoLabel = repo ? ` for "${repo}"` : '';
-  return ` [Actionable Fix: Modifying ".github/workflows/*" requires the "Workflows: Read and write" repository permission (Fine-grained PAT) or the "workflow" scope (Classic PAT) in addition to "Contents: Read and write" on the Worker's GITHUB_PAT / GITHUB_TOKEN${repoLabel}.]`;
+  return ` [Actionable Fix: Modifying ".github/workflows/*" is intentionally blocked under the standard least-privilege GITHUB_PAT setup${repoLabel}. Edit workflow files locally or via GitHub's web editor / Pull Request instead of granting Workflows write access to the Worker PAT.]`;
 }
 
 export function buildPullRequestAuthFixHint(repo?: string): string {
@@ -118,12 +127,12 @@ export function buildPullRequestAuthFixHint(repo?: string): string {
   return ` [Actionable Fix: Creating or merging Pull Requests requires "Pull requests: Read and write" permission (Fine-grained PAT) or the "repo" scope (Classic PAT) on the Worker's GITHUB_PAT / GITHUB_TOKEN${repoLabel}.]`;
 }
 
-export function isRateLimitBody(body: string): boolean {
-  return RATE_LIMIT_PATTERN.test(body);
-}
-
-export function buildRateLimitHint(repo?: string): string {
+export function buildRateLimitHint(repo?: string, retryAfterMs?: number): string {
   const repoLabel = repo ? ` for "${repo}"` : '';
+  if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
+    const waitSeconds = Math.max(1, Math.ceil(retryAfterMs / 1000));
+    return ` [Actionable Fix: GitHub API rate limit reached${repoLabel}. Wait ~${waitSeconds}s and retry.]`;
+  }
   return ` [Actionable Fix: GitHub API rate limit reached${repoLabel}. Wait 30-60 seconds and retry.]`;
 }
 
@@ -154,6 +163,8 @@ export function classifyGitHubError(
   const graphqlTypes = err instanceof GitHubApiError ? err.graphqlTypes.map((t) => t.toUpperCase()) : [];
   const actualHeadOid =
     (err instanceof GitHubApiError ? err.actualHeadOid : undefined) || extractConflictingHeadOid(rawMessage);
+  const retryAfterMs = err instanceof GitHubApiError ? err.retryAfterMs : undefined;
+  const rateLimitResetAt = err instanceof GitHubApiError ? err.rateLimitResetAt : undefined;
 
   // 1. Branch protection / Repository rulesets (must precede generic conflict/forbidden checks)
   if (BRANCH_PROTECTION_PATTERN.test(rawMessage)) {
@@ -180,14 +191,31 @@ export function classifyGitHubError(
   }
 
   // 3. Rate Limits
-  if (graphqlTypes.includes('RATE_LIMITED') || RATE_LIMIT_PATTERN.test(rawMessage)) {
-    const hint = ' [Actionable Fix: GitHub API rate limit reached. Wait 30-60 seconds and retry.]';
+  if (
+    (err instanceof GitHubApiError && err.code === 'RATE_LIMITED') ||
+    graphqlTypes.includes('RATE_LIMITED') ||
+    isRateLimitBody(rawMessage)
+  ) {
+    const hint = buildRateLimitHint(context?.repo, retryAfterMs);
+    const hasExistingHint = rawMessage.includes('Actionable Fix:');
+    const canUpgradeRepoHint =
+      Boolean(context?.repo) &&
+      hasExistingHint &&
+      !rawMessage.includes(`for "${context?.repo}"`) &&
+      (retryAfterMs !== undefined || !/Wait ~\d+s/.test(rawMessage));
+    const message = canUpgradeRepoHint
+      ? `${rawMessage.replace(/\s*\[Actionable Fix:[^\]]*\]/g, '')}${hint}`
+      : hasExistingHint
+        ? rawMessage
+        : `${rawMessage}${hint}`;
     return {
       code: 'RATE_LIMITED',
       httpStatus: 429,
       patchStatus: 'ERROR',
-      message: rawMessage.includes('Actionable Fix:') ? rawMessage : `${rawMessage}${hint}`,
+      message,
       retryable: true,
+      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      ...(rateLimitResetAt ? { rateLimitResetAt } : {}),
     };
   }
 
@@ -275,15 +303,30 @@ export function classifyGitHubError(
   };
 }
 
-export function createGitHubHttpError(status: number, statusText: string, bodyText: string): GitHubApiError {
-  const message = `GitHub GraphQL HTTP error ${status} (${statusText}): ${bodyText}`;
-  const classified = classifyGitHubError(new Error(message));
+export function createGitHubHttpError(
+  status: number,
+  statusText: string,
+  bodyText: string,
+  headers?: HeaderLike,
+): GitHubApiError {
+  const rateLimit = parseGitHubRateLimit(headers, status, bodyText);
+  const baseMessage = `GitHub GraphQL HTTP error ${status} (${statusText}): ${bodyText}`;
+  const message =
+    rateLimit.isRateLimited && !baseMessage.includes('Actionable Fix:')
+      ? `${baseMessage}${buildRateLimitHint(undefined, rateLimit.retryAfterMs)}`
+      : baseMessage;
+  const classified = classifyGitHubError(new Error(baseMessage));
+  const code: GitHubErrorCode = rateLimit.isRateLimited ? 'RATE_LIMITED' : classified.code;
   return new GitHubApiError({
     message,
-    code: classified.code,
+    code,
     httpStatus: status >= 400 ? status : classified.httpStatus,
     actualHeadOid: classified.actualHeadOid,
-    retryable: status === 429 || status >= 500 || classified.retryable,
+    retryable: rateLimit.isRateLimited || status === 429 || status >= 500 || classified.retryable,
+    ...(rateLimit.isRateLimited && rateLimit.retryAfterMs !== undefined
+      ? { retryAfterMs: rateLimit.retryAfterMs }
+      : {}),
+    ...(rateLimit.isRateLimited && rateLimit.rateLimitResetAt ? { rateLimitResetAt: rateLimit.rateLimitResetAt } : {}),
   });
 }
 

@@ -24,6 +24,8 @@ export interface HybridTaskResult {
   suggestions?: string[];
 }
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+
 // ==========================================
 // 2. HYBRID WORKER ENVIRONMENT CONTRACTS
 // ==========================================
@@ -62,6 +64,10 @@ export interface GitHubWebhookIssue {
   body?: string | null;
   comments_url: string;
   html_url: string;
+  pull_request?: {
+    url?: string;
+    html_url?: string;
+  };
   user?: GitHubWebhookSender;
 }
 
@@ -69,11 +75,16 @@ export interface GitHubWebhookPullRequest {
   number: number;
   title: string;
   body?: string | null;
+  state?: string;
   comments_url: string;
   html_url: string;
   head?: {
     ref: string;
     sha: string;
+    repo?: {
+      full_name?: string;
+      fork?: boolean;
+    } | null;
   };
   base?: {
     ref: string;

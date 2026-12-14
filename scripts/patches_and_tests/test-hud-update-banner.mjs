@@ -58,8 +58,7 @@ function makeElement() {
   };
 }
 
-const UPDATE_URL =
-  'https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/main/gemini-bridge.user.js';
+const RELEASE_BASE_URL = 'https://github.com/alexanderpeschkaGit/githubgeminibridge/releases';
 
 let timers = [];
 globalThis.setTimeout = (fn) => {
@@ -121,7 +120,7 @@ async function mount(checkResult, extraDeps = {}) {
 
   dom.updateBannerBtn.fire('click');
 
-  assert.deepEqual(opened.at(-1), [`${UPDATE_URL}?v=2.0.15`, '_blank', 'noopener']);
+  assert.deepEqual(opened.at(-1), [`${RELEASE_BASE_URL}/download/v2.0.15/gemini-bridge.user.js`, '_blank', 'noopener']);
   assert.match(dom.updateBannerText.textContent, /Reload this page after installing v2\.0\.15/);
   assert.match(dom.updateBanner.className, /\bok\b/);
   assert.equal(dom.updateBanner.style.display, 'flex');
@@ -381,7 +380,7 @@ async function mount(checkResult, extraDeps = {}) {
     );
     assert.equal(dismissCase.dom.updateBanner.style.display, 'none');
 
-    // 7d. Same-version notifyPublishedVersion with a commitSha upgrades an active /main/ Install URL in-place
+    // 7d. Same-version notifyPublishedVersion keeps immutable release-asset Install URL
     const TEST_SHA = 'abcdef0123456789abcdef0123456789abcdef01';
     const shaUpgradeCase = await mount(
       { currentVersion: '3.1.16', latestVersion: '3.2.0', hasUpdate: true },
@@ -397,7 +396,7 @@ async function mount(checkResult, extraDeps = {}) {
     shaUpgradeCase.handle.notifyPublishedVersion('3.2.0', TEST_SHA);
     shaUpgradeCase.dom.updateBannerBtn.fire('click');
     assert.deepEqual(opened.at(-1), [
-      `https://raw.githubusercontent.com/alexanderpeschkaGit/githubgeminibridge/${TEST_SHA}/gemini-bridge.user.js?v=3.2.0`,
+      `${RELEASE_BASE_URL}/download/v3.2.0/gemini-bridge.user.js`,
       '_blank',
       'noopener',
     ]);

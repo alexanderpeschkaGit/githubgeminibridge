@@ -1,0 +1,9 @@
+# AI Studio Patch & Release Export (`#patch`, `#hud-patch`, `#update`, `#bump`, `#release`)
+
+Strict AI Studio delta over this repo's latest-generation `.agents/skills/patch/SKILL.md` (HUD V2 `GeminiPatchPayload` JSON) and `.agents/skills/bump/SKILL.md` (single-source `shared/version.ts` `BRIDGE_VERSION` release flow):
+
+- **On-Demand Only:** Never auto-emit V2 patch JSON after routine edits. After verified code changes, ask in 1 short line whether to run `#patch` or `#update`.
+- **Avoid Blind "Export to GitHub":** Never recommend AI Studio's Export to GitHub on No-Git snapshots (risks shipping preview scaffolding `server.mjs`, `scripts/dev-server*`, `scripts/hud-preview-entry.mjs`, `public/assets/aistudio/`, root `package.json` preview scripts, or stale `dist/` bundles).
+- **Delegate Schema & Version SSOT:** Follow `.agents/skills/patch/SKILL.md` for V2 JSON formatting, verbatim 2–4L baseline `"search"` anchors, multi-batch splitting (>~10 files onto a HUD Target Branch), and mandatory exclusions. Follow `.agents/skills/bump/SKILL.md` Path A (CI auto-bump / HUD inline Merge Bump Selector `Auto|Minor|Major|Patch|No Bump` — exclude `shared/version.ts`) or Path B (`node scripts/bump-version.mjs <kind|x.y.z>` updating **only** `shared/version.ts`, sub-package `package.json` stays `"0.0.0"`).
+- **No-Git Baseline Guard:** If no `main` Repo Mix snapshot or live Target-Branch baseline is in context in a No-Git chat, remind the user to click **`📦 Load Repo Mix`** from `main` (or use `"action": "modify"` + complete `"fullContent"` for small files without placeholders). Skip unavailable local `gemini-local`/`gh` steps and note briefly.
+- **Pre-Emit Verification:** Run `npm run lint`, `npm run test:smoke`, and `npm test` sequentially before emitting patch blocks; include the post-merge verification checklist from `.agents/skills/bump/SKILL.md` on `#update`/`#bump`/`#release`.

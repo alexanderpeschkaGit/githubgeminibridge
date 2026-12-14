@@ -3,12 +3,13 @@ import { normalizeRepoPath } from '../../../../shared/repoPaths';
 import { utf8ToBase64 } from '../utils/encoding';
 import { ClientValidationError, UpstreamRequestError } from '../utils/githubError';
 import { validateNoPlaceholders, parseSearchReplaceBlocks, applySearchReplace } from './searchReplace';
+import { isUnifiedDiff, applyUnifiedDiff, extractUnifiedDiffAddedLines } from './unifiedDiff';
 
 export function fileChangeNeedsExistingContent(fileInput: FileChangeInput): boolean {
   if (typeof fileInput.search === 'string' && typeof fileInput.replace === 'string') return true;
   if (Array.isArray(fileInput.patches) && fileInput.patches.length > 0) return true;
   const diffToCheck = fileInput.diff || fileInput.content || '';
-  return diffToCheck.includes('<<<<<<<') || diffToCheck.includes('=====');
+  return diffToCheck.includes('<<<<<<<') || diffToCheck.includes('=====') || isUnifiedDiff(diffToCheck);
 }
 
 /**
@@ -37,21 +38,29 @@ export async function resolveFileContent(
   }
 
   const diffToCheck = fileInput.diff || fileInput.content || '';
-  if (diffToCheck.includes('<<<<<<<') || diffToCheck.includes('=====')) {
+  const hasSearchReplaceMarkers = diffToCheck.includes('<<<<<<<') || diffToCheck.includes('=====');
+  if (hasSearchReplaceMarkers) {
     const parsed = parseSearchReplaceBlocks(diffToCheck);
     patchesToApply.push(...parsed);
   }
 
-  if (patchesToApply.length === 0) {
+  const hasUnifiedDiff = !hasSearchReplaceMarkers && isUnifiedDiff(diffToCheck);
+
+  if (patchesToApply.length === 0 && !hasUnifiedDiff) {
     if (typeof fileInput.content === 'string') {
       validateNoPlaceholders(fileInput.content, fileInput.path);
       return fileInput.content;
     }
-    throw new Error(`File change for "${fileInput.path}" must provide either "content" or search/replace patches.`);
+    throw new Error(
+      `File change for "${fileInput.path}" must provide either "content", search/replace patches, or a unified diff.`,
+    );
   }
 
   for (const patch of patchesToApply) {
     validateNoPlaceholders(patch.replace, fileInput.path);
+  }
+  if (hasUnifiedDiff) {
+    validateNoPlaceholders(extractUnifiedDiffAddedLines(diffToCheck), fileInput.path);
   }
 
   const existingContent = await existingContentFetcher(fileInput.path);
@@ -59,6 +68,9 @@ export async function resolveFileContent(
 
   for (const patch of patchesToApply) {
     resolved = applySearchReplace(resolved, patch.search, patch.replace, fileInput.path);
+  }
+  if (hasUnifiedDiff) {
+    resolved = applyUnifiedDiff(resolved, diffToCheck, fileInput.path);
   }
 
   validateNoPlaceholders(resolved, fileInput.path);

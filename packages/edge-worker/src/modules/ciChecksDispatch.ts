@@ -8,8 +8,8 @@
  */
 
 import type { CiPrettierMode, WorkerCiChecksRequest, WorkerCiChecksResponse } from '../types';
-import { isRateLimitBody } from '../utils/githubError';
-import { encodeBranchPath, buildGithubRestHeaders, extractGithubApiMessage } from '../utils/githubRest';
+import { githubRestFetch, type GitHubRestFetchResult } from '../utils/githubClient';
+import { encodeBranchPath, extractGithubApiMessage } from '../utils/githubRest';
 
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 export const RATE_LIMIT_MSG = 'GitHub Actions API rate limit reached — wait 30-60 seconds and retry.';
@@ -38,10 +38,12 @@ export interface NormalizedDispatchSelection {
   inputs: Record<string, string>;
 }
 
-export function isRateLimitedResponse(res: Response, bodyText: string): boolean {
-  const rateRemaining = res.headers?.get?.('x-ratelimit-remaining');
-  const detail = extractGithubApiMessage(bodyText);
-  return rateRemaining === '0' || isRateLimitBody(detail) || isRateLimitBody(bodyText);
+export function formatCiRateLimitMessage(retryAfterMs?: number): string {
+  const waitSec =
+    typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+      ? Math.ceil(retryAfterMs / 1000)
+      : undefined;
+  return waitSec ? `GitHub Actions API rate limit reached — wait ${waitSec}s and retry.` : RATE_LIMIT_MSG;
 }
 
 export function normalizePrettierMode(mode: unknown): CiPrettierMode {
@@ -95,22 +97,9 @@ export async function fetchLatestBranchHeadOid(
 ): Promise<string | undefined> {
   const refUrl = `${repoApiBase}/git/ref/heads/${encodeBranchPath(branch)}`;
   try {
-    let refRes = await fetch(refUrl, {
-      method: 'GET',
-      headers: buildGithubRestHeaders(githubToken),
-    });
-    if (refRes.status === 403 && githubToken) {
-      const body = await refRes.text().catch(() => '');
-      if (!isRateLimitedResponse(refRes, body)) {
-        const publicRes = await fetch(refUrl, {
-          method: 'GET',
-          headers: buildGithubRestHeaders(),
-        });
-        if (publicRes.ok) refRes = publicRes;
-      }
-    }
-    if (!refRes.ok) return undefined;
-    const data = (await refRes.json().catch(() => null)) as {
+    const result = await githubRestFetch(refUrl, { token: githubToken });
+    if (!result.ok) return undefined;
+    const data = (await result.response.json().catch(() => null)) as {
       object?: { sha?: unknown };
     } | null;
     const sha = typeof data?.object?.sha === 'string' ? data.object.sha.trim() : '';
@@ -128,12 +117,9 @@ async function fetchBaselineRunId(
 ): Promise<number | undefined> {
   const url = `${repoApiBase}/actions/workflows/${encodeURIComponent(workflowFile)}/runs?branch=${encodeURIComponent(branch)}&per_page=1`;
   try {
-    const res = await fetch(url, {
-      method: 'GET',
-      headers: buildGithubRestHeaders(githubToken),
-    });
-    if (!res.ok) return undefined;
-    const data = (await res.json().catch(() => null)) as {
+    const result = await githubRestFetch(url, { token: githubToken });
+    if (!result.ok) return undefined;
+    const data = (await result.response.json().catch(() => null)) as {
       workflow_runs?: Array<{ id?: unknown }>;
     } | null;
     const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
@@ -149,13 +135,10 @@ async function postWorkflowDispatch(
   branch: string,
   inputs: Record<string, string>,
   githubToken: string,
-): Promise<Response> {
-  return fetch(dispatchUrl, {
+): Promise<GitHubRestFetchResult> {
+  return githubRestFetch(dispatchUrl, {
+    token: githubToken,
     method: 'POST',
-    headers: {
-      ...buildGithubRestHeaders(githubToken),
-      'Content-Type': 'application/json',
-    },
     body: JSON.stringify({ ref: branch, inputs }),
   });
 }
@@ -178,9 +161,9 @@ export async function handleCiChecksDispatch(ctx: CiChecksDispatchContext): Prom
       fetchLatestBranchHeadOid(repoApiBase, branch, githubToken),
     ]);
     const dispatchedAt = new Date().toISOString();
-    const dispatchRes = await postWorkflowDispatch(dispatchUrl, branch, selection.inputs, githubToken);
+    const dispatchResult = await postWorkflowDispatch(dispatchUrl, branch, selection.inputs, githubToken);
 
-    if (dispatchRes.status === 204 || dispatchRes.ok) {
+    if (dispatchResult.status === 204 || dispatchResult.ok) {
       return {
         status: 'DISPATCHED',
         actionsAccess: 'ok',
@@ -193,13 +176,14 @@ export async function handleCiChecksDispatch(ctx: CiChecksDispatchContext): Prom
       };
     }
 
-    const errBody = await dispatchRes.text().catch(() => '');
-    const detail = extractGithubApiMessage(errBody);
+    let activeResult = dispatchResult;
+    let errBody = activeResult.errorBody ?? (await activeResult.response.text().catch(() => ''));
+    let detail = extractGithubApiMessage(errBody);
 
-    if (dispatchRes.status === 422 && selection.hasExtendedInputs && /unexpected input/i.test(detail || errBody)) {
+    if (activeResult.status === 422 && selection.hasExtendedInputs && /unexpected input/i.test(detail || errBody)) {
       if (selection.hasLegacyCheck) {
-        const legacyRes = await postWorkflowDispatch(dispatchUrl, branch, selection.legacyInputs, githubToken);
-        if (legacyRes.status === 204 || legacyRes.ok) {
+        const legacyResult = await postWorkflowDispatch(dispatchUrl, branch, selection.legacyInputs, githubToken);
+        if (legacyResult.status === 204 || legacyResult.ok) {
           return {
             status: 'DISPATCHED',
             actionsAccess: 'ok',
@@ -212,6 +196,9 @@ export async function handleCiChecksDispatch(ctx: CiChecksDispatchContext): Prom
             coverageWarning: `Workflow "${workflowFile}" does not support extended inputs (run_build/run_audit/prettier_plugins) yet; dispatched legacy checks only. Click "📋 +Workflow" to update.`,
           };
         }
+        activeResult = legacyResult;
+        errBody = activeResult.errorBody ?? (await activeResult.response.text().catch(() => ''));
+        detail = extractGithubApiMessage(errBody);
       } else {
         return {
           status: 'ERROR',
@@ -223,14 +210,20 @@ export async function handleCiChecksDispatch(ctx: CiChecksDispatchContext): Prom
       }
     }
 
-    if (dispatchRes.status === 403 && isRateLimitedResponse(dispatchRes, errBody)) {
+    if (activeResult.rateLimit.isRateLimited) {
       return {
         status: 'ERROR',
         actionsAccess: 'unavailable',
-        errorMessage: RATE_LIMIT_MSG,
+        ...(activeResult.rateLimit.retryAfterMs !== undefined
+          ? { retryAfterMs: activeResult.rateLimit.retryAfterMs }
+          : {}),
+        ...(activeResult.rateLimit.rateLimitResetAt
+          ? { rateLimitResetAt: activeResult.rateLimit.rateLimitResetAt }
+          : {}),
+        errorMessage: formatCiRateLimitMessage(activeResult.rateLimit.retryAfterMs),
       };
     }
-    if (dispatchRes.status === 401 || dispatchRes.status === 403) {
+    if (activeResult.status === 401 || activeResult.status === 403) {
       return {
         status: 'ERROR',
         actionsAccess: 'unavailable',
@@ -238,7 +231,7 @@ export async function handleCiChecksDispatch(ctx: CiChecksDispatchContext): Prom
           'GitHub Actions workflow dispatch refused (grant "Actions: Read and write" on GITHUB_PAT to trigger checks from the HUD).',
       };
     }
-    if (dispatchRes.status === 404) {
+    if (activeResult.status === 404) {
       return {
         status: 'ERROR',
         actionsAccess: 'unavailable',
@@ -251,7 +244,7 @@ export async function handleCiChecksDispatch(ctx: CiChecksDispatchContext): Prom
     }
     return {
       status: 'ERROR',
-      errorMessage: `GitHub Actions dispatch failed (HTTP ${dispatchRes.status})${detail ? `: ${detail}` : ''}`,
+      errorMessage: `GitHub Actions dispatch failed (HTTP ${activeResult.status})${detail ? `: ${detail}` : ''}`,
     };
   } catch (err: any) {
     return {

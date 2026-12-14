@@ -11,6 +11,7 @@ import {
   type HudDomElements,
 } from './hudStylesAndDom';
 import { buildHudDomTree } from './hudDomTree';
+import { syncRepoOwnerVisibility } from './hudDomTypes';
 import { initHudUpdateBanner, type HudUpdateBannerHandle } from './updateBanner';
 import { initHudDeployMonitor, type HudDeployMonitorController } from './hudDeployMonitor';
 import { initHudCiChecks, type HudCiChecksController } from './hudCiChecks';
@@ -22,8 +23,9 @@ import {
   evaluateUpdateState,
   setCachedLatestCommitSha,
   setCachedLatestVersion,
+  type WorkerSkewStatus,
 } from '../services/updateChecker';
-import { requestReleaseStatus } from '../services/workerClient';
+import { checkWorkerHealth, requestReleaseStatus } from '../services/workerClient';
 import { bindHudConfigInputs, setRepoHistorySelectRefresher } from './hudConfigBindings';
 import { bindRepoHistoryDropdown } from './hudRepoHistoryDropdown';
 import { renderHudState } from './hudRender';
@@ -91,28 +93,50 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   try {
     updateBannerHandle = initHudUpdateBanner(dom, {
       check: async (opts) => {
-        const info = await checkForScriptUpdate(opts);
-        if (opts?.force && config.workerSecret && (!info || !info.hasUpdate)) {
+        let result = await checkForScriptUpdate(opts);
+        let liveWorkerVersion = '';
+        let workerReachable: boolean | undefined;
+        if (opts?.force && config.workerSecret && (!result || !result.hasUpdate)) {
           try {
             const rel = await requestReleaseStatus(config, {
               repo: SELF_BRIDGE_REPO_SLUG,
               branch: 'main',
               includePublishedScript: true,
             });
+            if (rel.workerVersion) {
+              liveWorkerVersion = rel.workerVersion.trim();
+              workerReachable = true;
+            }
             const apiVer = (rel.publishedScriptVersion || '').trim();
             if (apiVer && runningVersion) {
               const evalApi = evaluateUpdateState(runningVersion, apiVer);
-              if (evalApi.hasUpdate && (!info?.latestVersion || compareVersions(apiVer, info.latestVersion) > 0)) {
+              if (evalApi.hasUpdate && (!result?.latestVersion || compareVersions(apiVer, result.latestVersion) > 0)) {
                 setCachedLatestVersion(apiVer);
                 if (rel.publishedScriptCommitSha) setCachedLatestCommitSha(rel.publishedScriptCommitSha);
-                return { ...evalApi, commitSha: rel.publishedScriptCommitSha };
+                result = { ...evalApi, commitSha: rel.publishedScriptCommitSha };
               }
             }
           } catch {
             // Keep raw CDN result if Worker release-status lookup fails
           }
         }
-        return info;
+        if (result?.hasUpdate && config.workerUrl && !liveWorkerVersion) {
+          try {
+            const health = await checkWorkerHealth(config, { bustCache: true });
+            liveWorkerVersion = (health?.version || '').trim();
+            workerReachable = Boolean(health);
+          } catch {
+            workerReachable = false;
+          }
+        }
+        if (result && (liveWorkerVersion || workerReachable !== undefined)) {
+          return {
+            ...result,
+            ...(liveWorkerVersion ? { liveWorkerVersion } : {}),
+            ...(workerReachable !== undefined ? { workerReachable } : {}),
+          };
+        }
+        return result;
       },
     });
   } catch (bannerErr) {
@@ -124,8 +148,8 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     deployMonitor = initHudDeployMonitor({
       dom,
       config,
-      onScriptUpdateDetected: (publishedVersion, commitSha) => {
-        updateBannerHandle?.notifyPublishedVersion(publishedVersion, commitSha);
+      onScriptUpdateDetected: (publishedVersion, commitSha, workerStatus?: WorkerSkewStatus) => {
+        updateBannerHandle?.notifyPublishedVersion(publishedVersion, commitSha, workerStatus);
       },
     });
   } catch (monitorErr) {
@@ -370,6 +394,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
         config.repo = nextRepo;
         dom.ownerInput.value = config.owner;
         dom.repoInput.value = config.repo;
+        syncRepoOwnerVisibility(dom.repoOwnerGrid, dom.ownerRow, config.repo);
         const tip = `Repository: ${config.repo}`;
         dom.repoInput.title = tip;
         dom.inputCombo.title = tip;

@@ -9,7 +9,7 @@ A practical step-by-step operational guide for the daily development workflow: f
 ## 1. Prerequisites & One-Time Setup
 
 1. **Userscript in the Browser:**
-   - Install or update [`gemini-bridge.user.js`](./gemini-bridge.user.js) in Tampermonkey or Violentmonkey.
+   - Install or update the userscript from the latest GitHub Release asset ([`gemini-bridge.user.js`](https://github.com/alexanderpeschkaGit/githubgeminibridge/releases/latest/download/gemini-bridge.user.js)) in Tampermonkey or Violentmonkey (`dist/` bundles are no longer committed to `main`).
    - Navigate to `gemini.google.com` or `aistudio.google.com` (or reload with `F5`).
 2. **HUD Drawer Configuration (Browser Interface):**
    - Click the floating `⚡ Gemini Edge HUD` button to open the settings panel.
@@ -110,7 +110,7 @@ As Gemini streams its answer, the userscript automatically harvests valid patche
    - Click **`⚡ Apply All`** in the queue header to validate and commit all queued changes.
    - When all file paths are resolved, the HUD coalesces all patches into **one single atomic batch commit** via GitHub GraphQL. If the batch fails, the entire queue remains preserved.
    - If unresolved paths exist, a sequential FIFO fail-fast fallback executes patches one by one, updating the HEAD OID after each successful commit.
-   - If the snapshot OID is missing in the browser, the HUD executes **Live HEAD Recovery** via GitHub GraphQL proxy, resolving the active branch HEAD automatically.
+   - If the snapshot OID is missing in the browser, the HUD executes **Live HEAD Recovery** via the read-only `POST /api/branch-head` endpoint, resolving the active branch HEAD automatically.
 
 3. **Individual Commits (`Apply`):**
    - Each harvested patch displays a diff preview and an individual **`Apply`** button.
@@ -160,4 +160,4 @@ As Gemini streams its answer, the userscript automatically harvests valid patche
 | `401 Unauthorized` | Bridge Secret is incorrect or missing | Check HUD Drawer `Bridge Secret` against Cloudflare Worker `BRIDGE_SECRET`. |
 | Branch does not exist | Target branch not found on GitHub | Create branch on GitHub or switch HUD to an existing branch (e.g. `main`). The worker can only create branches when branch-not-found is verified. |
 | `GIT_CONFLICT` with unchanged branch | Mismatched repo/branch scoped snapshot OID | Re-select Repo/Branch in HUD or reset OID state; HUD will automatically trigger Live HEAD Recovery. |
-| `403/404` when editing `.github/workflows/*` | Fine-grained `GITHUB_PAT` missing `Workflows: Read and write` | Enable **`Workflows: Read and write`** in addition to **`Contents: Read and write`** on the Worker's `GITHUB_PAT`. |
+| `403/404` when editing `.github/workflows/*` | Intentionally blocked under the standard least-privilege `GITHUB_PAT` setup | Edit workflow files locally or via GitHub's web editor / Pull Request instead of granting `Workflows: write` to the Worker's `GITHUB_PAT`. |
