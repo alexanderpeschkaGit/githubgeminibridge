@@ -31,6 +31,8 @@ try {
   assert(helpOut.includes('Gemini Bridge Local CLI'), 'CLI --help displays banner');
   assert(helpOut.includes('--prompt'), 'CLI --help displays --prompt option');
   assert(helpOut.includes('--skip-commit'), 'CLI --help displays --skip-commit option');
+  assert(helpOut.includes('gemini-2.5-flash'), 'CLI --help displays default model gemini-2.5-flash');
+  assert(!helpOut.includes('gemini-2.0-flash'), 'CLI --help no longer references deprecated gemini-2.0-flash');
 } catch (e) {
   assert(false, `CLI --help failed: ${e.message}`);
 }
@@ -514,6 +516,21 @@ try {
       );
       assert(loaderCalls === 0 && fetchCalls === 0, `Malformed model "${badModel}" makes 0 SDK/fetch calls`);
     }
+
+    fetchCalls = 0;
+    capturedUrl = '';
+    await callGeminiForPatch(
+      'Fix bug',
+      [{ path: 'a.ts', content: 'export const a = 1;' }],
+      'secret-local-cli-key',
+      undefined,
+      async () => null,
+    );
+    assert(fetchCalls === 1, 'Omitted model dispatches 1 REST call');
+    assert(
+      capturedUrl === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+      'Omitted model defaults to gemini-2.5-flash',
+    );
 
     fetchCalls = 0;
     capturedUrl = '';

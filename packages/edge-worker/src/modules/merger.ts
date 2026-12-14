@@ -8,200 +8,39 @@
  */
 
 import type { WorkerMergeRequest, WorkerMergeResponse } from '../types';
-import { parseRepoOwner, classifyGitHubError } from '../utils/github';
-import {
-  SAFE_REPO_SEGMENT_PATTERN,
-  normalizeBranchName,
-  isValidBranchName,
-  encodeBranchPath,
-  buildGithubRestHeaders,
-  extractGithubApiMessage,
-} from '../utils/githubRest';
-import {
-  executeDirectSquashFallback,
-  isPullRequestPermissionError,
-  type DirectSquashCompareMeta,
-} from './mergerDirectSquash';
-import { resolveMergeCommitTitle, validateMergeBump } from './mergerTitle';
+import { classifyGitHubError } from '../utils/github';
+import { encodeBranchPath, buildGithubRestHeaders, extractGithubApiMessage } from '../utils/githubRest';
+import { executeDirectSquashFallback } from './mergerDirectSquash';
+import { resolveMergeCommitTitle } from './mergerTitle';
 import { executePrSquashMergeWithRetry, type MergeRetryOptions } from './mergerPrReady';
+import { fetchRepoBridgeConfig, clearRepoBridgeConfigCache } from '../utils/repoConfig';
+import {
+  findForbiddenMergeFiles,
+  validateMergeRequest,
+  extractCompareMeta,
+  type RawCompareResponse,
+} from './mergerPreflight';
+import { deleteBranchRef, findOrCreatePullRequest } from './mergerPullRequest';
 
-export const FORBIDDEN_MERGE_PATTERNS: readonly RegExp[] = [
-  /(^|\/)server\.mjs$/,
-  /^package\.json$/,
-  /(^|\/)dist\//,
-  /^gemini-bridge\.user\.js$/,
-  /^public\/assets\/aistudio\//,
-  /^scripts\/dev-server/,
-  /^scripts\/hud-preview-entry\.mjs$/,
-];
-
-export interface CompareFileEntry {
-  filename?: unknown;
-  previous_filename?: unknown;
-}
-
-interface GitHubPullSummary {
-  number?: unknown;
-  html_url?: unknown;
-}
-
-export const normalizeMergeBranch = normalizeBranchName;
-
-function normalizeAuditPath(rawPath: string): string {
-  return rawPath
-    .replace(/\\/g, '/')
-    .replace(/^(?:\.\/)+/, '')
-    .replace(/^\/+/, '');
-}
-
-/**
- * Checks all changed file entries (including `previous_filename` for renames)
- * against forbidden merge patterns and returns deduplicated matching paths.
- */
-export function findForbiddenMergeFiles(files: ReadonlyArray<CompareFileEntry | null | undefined>): string[] {
-  const seen = new Set<string>();
-  const forbidden: string[] = [];
-
-  for (const entry of files) {
-    if (!entry) continue;
-    const candidates = [entry.filename, entry.previous_filename];
-    for (const candidate of candidates) {
-      if (typeof candidate !== 'string' || !candidate.trim()) continue;
-      const normalized = normalizeAuditPath(candidate.trim());
-      if (!normalized || seen.has(normalized)) continue;
-      if (FORBIDDEN_MERGE_PATTERNS.some((rx) => rx.test(normalized))) {
-        seen.add(normalized);
-        forbidden.push(normalized);
-      }
-    }
-  }
-
-  return forbidden;
-}
-
-async function deleteBranchRef(
-  repoApiBase: string,
-  targetBranch: string,
-  readHeaders: Record<string, string>,
-): Promise<boolean> {
-  try {
-    const delUrl = `${repoApiBase}/git/refs/heads/${encodeBranchPath(targetBranch)}`;
-    const delRes = await fetch(delUrl, {
-      method: 'DELETE',
-      headers: readHeaders,
-    });
-    if (delRes.ok || delRes.status === 404 || delRes.status === 422) {
-      return true;
-    }
-  } catch {
-    // Non-fatal: the merge already succeeded on GitHub.
-  }
-  return false;
-}
-
-class PullRequestApiError extends Error {
-  readonly status: number;
-  readonly detail: string;
-  constructor(status: number, detail: string, operationLabel: string) {
-    super(`GitHub REST ${operationLabel} HTTP error ${status}: ${detail}`);
-    this.name = 'PullRequestApiError';
-    this.status = status;
-    this.detail = detail;
-  }
-}
-
-async function findOpenPullRequest(
-  repoApiBase: string,
-  owner: string,
-  baseBranch: string,
-  targetBranch: string,
-  headers: Record<string, string>,
-): Promise<{ number: number; url: string } | null> {
-  const listUrl =
-    `${repoApiBase}/pulls?state=open&head=${encodeURIComponent(`${owner}:${targetBranch}`)}` +
-    `&base=${encodeURIComponent(baseBranch)}&per_page=10`;
-  const res = await fetch(listUrl, { method: 'GET', headers });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new PullRequestApiError(res.status, extractGithubApiMessage(text) || res.statusText, 'list pulls');
-  }
-  const data = (await res.json().catch(() => null)) as unknown;
-  if (!Array.isArray(data)) return null;
-
-  for (const item of data as GitHubPullSummary[]) {
-    if (typeof item?.number === 'number' && Number.isInteger(item.number) && item.number > 0) {
-      const url = typeof item.html_url === 'string' ? item.html_url : '';
-      return { number: item.number, url };
-    }
-  }
-  return null;
-}
+export { clearRepoBridgeConfigCache };
+export {
+  BRIDGE_SELF_FORBIDDEN_MERGE_PATTERNS,
+  FORBIDDEN_MERGE_PATTERNS,
+  type CompareFileEntry,
+  normalizeMergeBranch,
+  findForbiddenMergeFiles,
+} from './mergerPreflight';
 
 export async function handleMergeRequest(
   req: WorkerMergeRequest,
   githubToken: string,
   options?: MergeRetryOptions,
 ): Promise<WorkerMergeResponse> {
-  if (!req || typeof req !== 'object') {
-    return { status: 'ERROR', errorMessage: 'Missing merge request body.' };
+  const validated = validateMergeRequest(req);
+  if (!validated.ok) {
+    return validated.response;
   }
-
-  const rawRepo = typeof req.repo === 'string' ? req.repo.trim() : '';
-  if (!rawRepo) {
-    return { status: 'ERROR', errorMessage: 'Missing required field: "repo".' };
-  }
-
-  let owner = '';
-  let repo = '';
-  try {
-    const parsed = parseRepoOwner(rawRepo);
-    owner = parsed.owner;
-    repo = parsed.repo;
-  } catch (err: any) {
-    return {
-      status: 'ERROR',
-      errorMessage: err?.message || 'Invalid repository format.',
-    };
-  }
-
-  if (!SAFE_REPO_SEGMENT_PATTERN.test(owner) || !SAFE_REPO_SEGMENT_PATTERN.test(repo)) {
-    return {
-      status: 'ERROR',
-      errorMessage: `Invalid repository format "${rawRepo}". Expected "owner/repo".`,
-    };
-  }
-
-  const baseBranch = normalizeMergeBranch(req.baseBranch);
-  const targetBranch = normalizeMergeBranch(req.targetBranch);
-
-  if (!baseBranch) {
-    return {
-      status: 'ERROR',
-      errorMessage: 'Missing required field: "baseBranch".',
-    };
-  }
-  if (!targetBranch) {
-    return {
-      status: 'ERROR',
-      errorMessage: 'Missing required field: "targetBranch".',
-    };
-  }
-  if (!isValidBranchName(baseBranch) || !isValidBranchName(targetBranch)) {
-    return {
-      status: 'ERROR',
-      errorMessage: 'Invalid branch name provided for baseBranch or targetBranch.',
-    };
-  }
-  if (baseBranch === targetBranch) {
-    return {
-      status: 'ERROR',
-      errorMessage: `baseBranch and targetBranch must be different (both are "${baseBranch}").`,
-    };
-  }
-  const bumpCheck = validateMergeBump(req.bump);
-  if (!bumpCheck.ok) {
-    return { status: 'ERROR', errorMessage: bumpCheck.errorMessage };
-  }
+  const { owner, repo, baseBranch, targetBranch, bump } = validated.value;
 
   const repoSlug = `${owner}/${repo}`;
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
@@ -209,12 +48,15 @@ export async function handleMergeRequest(
   const writeHeaders = buildGithubRestHeaders(githubToken, true);
 
   try {
-    // 1. Compare baseBranch...targetBranch
+    // 1. Compare baseBranch...targetBranch and load optional base-branch .bridge.json in parallel
     const compareUrl = `${repoApiBase}/compare/${encodeBranchPath(baseBranch)}...${encodeBranchPath(targetBranch)}?per_page=300`;
-    const compareRes = await fetch(compareUrl, {
-      method: 'GET',
-      headers: readHeaders,
-    });
+    const [compareRes, repoConfigResult] = await Promise.all([
+      fetch(compareUrl, {
+        method: 'GET',
+        headers: readHeaders,
+      }),
+      fetchRepoBridgeConfig(owner, repo, baseBranch, githubToken),
+    ]);
     if (!compareRes.ok) {
       const errBody = await compareRes.text().catch(() => '');
       if (compareRes.status === 404) {
@@ -231,29 +73,8 @@ export async function handleMergeRequest(
       return { status: 'ERROR', errorMessage: classified.message };
     }
 
-    const compareData = (await compareRes.json().catch(() => null)) as {
-      status?: unknown;
-      behind_by?: unknown;
-      ahead_by?: unknown;
-      base_commit?: { sha?: unknown };
-      commits?: Array<{ sha?: unknown; commit?: { tree?: { sha?: unknown } } }>;
-      files?: CompareFileEntry[];
-    } | null;
-    const files = Array.isArray(compareData?.files) ? compareData.files : [];
-    const changedFileCount = files.length;
-
-    const compareCommits = Array.isArray(compareData?.commits) ? compareData.commits : [];
-    const aheadBy = typeof compareData?.ahead_by === 'number' ? compareData.ahead_by : undefined;
-    const hasExactTipCommit = compareCommits.length > 0 && aheadBy !== undefined && compareCommits.length === aheadBy;
-    const tipCommit = hasExactTipCommit ? compareCommits[compareCommits.length - 1] : undefined;
-    const compareMeta: DirectSquashCompareMeta = {
-      status: typeof compareData?.status === 'string' ? compareData.status : undefined,
-      behindBy: typeof compareData?.behind_by === 'number' ? compareData.behind_by : undefined,
-      aheadBy,
-      baseHeadOid: typeof compareData?.base_commit?.sha === 'string' ? compareData.base_commit.sha.trim() : undefined,
-      targetHeadOid: typeof tipCommit?.sha === 'string' ? tipCommit.sha.trim() : undefined,
-      targetTreeSha: typeof tipCommit?.commit?.tree?.sha === 'string' ? tipCommit.commit.tree.sha.trim() : undefined,
-    };
+    const compareData = (await compareRes.json().catch(() => null)) as RawCompareResponse | null;
+    const { files, changedFileCount, compareMeta } = extractCompareMeta(compareData);
 
     if (changedFileCount === 0) {
       return {
@@ -262,8 +83,22 @@ export async function handleMergeRequest(
       };
     }
 
-    // 2. Forbidden-file preflight audit (strictly before creating/modifying any PR)
-    const forbiddenFiles = findForbiddenMergeFiles(files);
+    // 2. Opt-in forbidden-file preflight audit from .bridge.json (strictly before creating/modifying any PR)
+    if (repoConfigResult.found && repoConfigResult.parseError) {
+      return {
+        status: 'PREFLIGHT_FAILED',
+        changedFileCount,
+        errorMessage: `Invalid .bridge.json on base branch "${baseBranch}": ${repoConfigResult.parseError}`,
+      };
+    }
+    if (repoConfigResult.fetchError) {
+      return {
+        status: 'ERROR',
+        changedFileCount,
+        errorMessage: `Could not load .bridge.json on base branch "${baseBranch}": ${repoConfigResult.fetchError} Aborting merge to avoid bypassing repository merge guards.`,
+      };
+    }
+    const forbiddenFiles = findForbiddenMergeFiles(files, repoConfigResult.config.forbiddenMergePaths);
     if (forbiddenFiles.length > 0) {
       return {
         status: 'PREFLIGHT_FAILED',
@@ -282,24 +117,23 @@ export async function handleMergeRequest(
     }
 
     // 4. Find existing open PR or create a new one (fall back to direct squash on PR 403)
-    const { effectiveTitle, commitTitle } = resolveMergeCommitTitle(
-      baseBranch,
-      targetBranch,
-      req.title,
-      bumpCheck.bump,
-    );
+    const { effectiveTitle, commitTitle } = resolveMergeCommitTitle(baseBranch, targetBranch, req.title, bump);
     const shouldDeleteBranch = req.deleteBranch !== false;
 
-    let pr: { number: number; url: string } | null = null;
-    try {
-      pr = await findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch, readHeaders);
-    } catch (listErr: any) {
-      if (listErr instanceof PullRequestApiError && isPullRequestPermissionError(listErr.status, listErr.detail)) {
-        const classified = classifyGitHubError(listErr, {
-          repo: repoSlug,
-          branch: baseBranch,
-          operation: 'pull_request',
-        });
+    const prResult = await findOrCreatePullRequest({
+      repoApiBase,
+      owner,
+      repo,
+      repoSlug,
+      baseBranch,
+      targetBranch,
+      effectiveTitle,
+      changedFileCount,
+      readHeaders,
+      writeHeaders,
+    });
+    if (!prResult.ok) {
+      if (prResult.permissionFallback) {
         return executeDirectSquashFallback({
           repoApiBase,
           repoSlug,
@@ -311,86 +145,14 @@ export async function handleMergeRequest(
           readHeaders,
           writeHeaders,
           compareMeta,
-          prErrorMessage: classified.message,
+          prErrorMessage: prResult.prErrorMessage,
           deleteBranchRef,
         });
       }
-      throw listErr;
+      return prResult.response;
     }
 
-    if (!pr) {
-      const createRes = await fetch(`${repoApiBase}/pulls`, {
-        method: 'POST',
-        headers: writeHeaders,
-        body: JSON.stringify({
-          title: effectiveTitle,
-          head: targetBranch,
-          base: baseBranch,
-          body: 'Automated Squash & Merge via Cloudflare Edge Bridge.',
-        }),
-      });
-
-      if (createRes.ok) {
-        const created = (await createRes.json().catch(() => null)) as GitHubPullSummary | null;
-        if (typeof created?.number === 'number' && created.number > 0) {
-          pr = {
-            number: created.number,
-            url:
-              typeof created.html_url === 'string'
-                ? created.html_url
-                : `https://github.com/${owner}/${repo}/pull/${created.number}`,
-          };
-        }
-      } else if (createRes.status === 422) {
-        // Recover if a PR was created concurrently between list and create
-        pr = await findOpenPullRequest(repoApiBase, owner, baseBranch, targetBranch, readHeaders);
-        if (!pr) {
-          const errBody = await createRes.text().catch(() => '');
-          return {
-            status: 'ERROR',
-            changedFileCount,
-            errorMessage: `Failed to create Pull Request for "${targetBranch}" -> "${baseBranch}": ${extractGithubApiMessage(errBody) || createRes.statusText}`,
-          };
-        }
-      } else {
-        const errBody = await createRes.text().catch(() => '');
-        const detail = extractGithubApiMessage(errBody) || createRes.statusText;
-        const classified = classifyGitHubError(
-          new Error(`GitHub REST create PR HTTP error ${createRes.status}: ${detail}`),
-          { repo: repoSlug, branch: baseBranch, operation: 'pull_request' },
-        );
-        if (isPullRequestPermissionError(createRes.status, detail)) {
-          return executeDirectSquashFallback({
-            repoApiBase,
-            repoSlug,
-            baseBranch,
-            targetBranch,
-            effectiveTitle,
-            changedFileCount,
-            deleteBranch: shouldDeleteBranch,
-            readHeaders,
-            writeHeaders,
-            compareMeta,
-            prErrorMessage: classified.message,
-            deleteBranchRef,
-          });
-        }
-        return {
-          status: 'ERROR',
-          changedFileCount,
-          errorMessage: classified.message,
-        };
-      }
-    }
-
-    if (!pr) {
-      return {
-        status: 'ERROR',
-        changedFileCount,
-        errorMessage: `Unable to resolve Pull Request number for "${targetBranch}" -> "${baseBranch}".`,
-      };
-    }
-
+    const pr = prResult.pr;
     const pullRequestUrl = pr.url || `https://github.com/${owner}/${repo}/pull/${pr.number}`;
 
     // 5. Execute Squash & Merge (with bounded PR mergeability wait/retry on transient 405/409)

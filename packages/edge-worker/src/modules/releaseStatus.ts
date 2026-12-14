@@ -6,9 +6,9 @@
  *
  * Security:
  * - Strictly validates repo owner/name, branch, workflow filename, and commit SHA.
- * - Keeps GITHUB_PAT strictly server-side; falls back to unauthenticated read on
- *   public repos if a Fine-grained PAT lacks Actions: Read, and degrades cleanly
- *   while still returning `workerVersion`.
+ * - Keeps GITHUB_PAT strictly server-side; fails closed on 403 (zero unauthenticated
+ *   public retries), supports conditional If-None-Match / 304 polling, and surfaces
+ *   structured rate-limit backoff while still returning `workerVersion`.
  * - Validates returned workflow HTML URLs to the https://github.com/ origin.
  *
  * Pure Web APIs only — zero Node.js imports (Cloudflare Edge Worker invariant).
@@ -16,22 +16,23 @@
 
 import type { WorkerReleaseStatusRequest, WorkerReleaseStatusResponse, WorkflowRunSummary } from '../types';
 import { parseRepoOwner } from '../utils/github';
-import { isRateLimitBody } from '../utils/githubError';
+import { githubRestFetch } from '../utils/githubClient';
+import { SAFE_REPO_SEGMENT_PATTERN, normalizeBranchName, isValidBranchName } from '../utils/githubRest';
 import {
-  SAFE_REPO_SEGMENT_PATTERN,
-  normalizeBranchName,
-  isValidBranchName,
-  encodeBranchPath,
-  buildGithubRestHeaders,
-  extractGithubApiMessage,
-} from '../utils/githubRest';
+  clearRepoBridgeConfigCache,
+  fetchRepoBridgeConfig,
+  SAFE_WORKFLOW_FILE_PATTERN,
+  type BridgeRepoConfig,
+} from '../utils/repoConfig';
 
-const SAFE_WORKFLOW_FILE_PATTERN = /^[a-zA-Z0-9._-]+\.ya?ml$/;
+export { clearRepoBridgeConfigCache };
+
 const SAFE_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
+const RELEASE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const DEFAULT_BRANCH = 'main';
 const DEFAULT_WORKFLOW_FILE = 'release-and-deploy.yml';
-const PUBLISHED_USERSCRIPT_PATH = 'gemini-bridge.user.js';
+const PUBLISHED_USERSCRIPT_ASSET_NAME = 'gemini-bridge.user.js';
 
 interface RawWorkflowRun {
   id?: unknown;
@@ -85,18 +86,27 @@ export function selectRelevantRun(runs: RawWorkflowRun[], headSha?: string): Raw
   return runs[0] || null;
 }
 
+function formatRateLimitMessage(retryAfterMs?: number): string {
+  const waitSec =
+    typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+      ? Math.ceil(retryAfterMs / 1000)
+      : undefined;
+  return waitSec
+    ? `GitHub Actions API rate limit reached — wait ${waitSec}s and retry.`
+    : 'GitHub Actions API rate limit reached — wait 30-60 seconds and retry.';
+}
+
 async function fetchFailedStepName(
   repoApiBase: string,
   runId: number,
-  headers: Record<string, string>,
+  githubToken: string,
 ): Promise<string | undefined> {
   try {
-    const res = await fetch(`${repoApiBase}/actions/runs/${runId}/jobs?per_page=10`, {
-      method: 'GET',
-      headers,
+    const result = await githubRestFetch(`${repoApiBase}/actions/runs/${runId}/jobs?per_page=10`, {
+      token: githubToken,
     });
-    if (!res.ok) return undefined;
-    const data = (await res.json().catch(() => null)) as {
+    if (!result.ok) return undefined;
+    const data = (await result.response.json().catch(() => null)) as {
       jobs?: RawWorkflowJob[];
     } | null;
     const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
@@ -148,12 +158,16 @@ function toWorkflowRunSummary(raw: RawWorkflowRun, failedStepName?: string): Wor
   };
 }
 
-function parseUserscriptHeaderVersion(source: string): string {
-  const head = (source || '').slice(0, 8192);
-  const block = head.match(/\/\/\s*==UserScript==\r?\n([\s\S]*?)\/\/\s*==\/UserScript==/);
-  if (!block) return '';
-  const version = block[1].match(/^\/\/\s*@version\s+(\S+)\s*$/m);
-  return version ? version[1].trim() : '';
+interface RawGitHubReleaseAsset {
+  name?: unknown;
+  state?: unknown;
+}
+
+interface RawGitHubRelease {
+  tag_name?: unknown;
+  target_commitish?: unknown;
+  draft?: unknown;
+  assets?: RawGitHubReleaseAsset[];
 }
 
 interface PublishedScriptInfo {
@@ -164,58 +178,33 @@ interface PublishedScriptInfo {
 async function fetchPublishedScriptInfo(
   owner: string,
   repo: string,
-  branch: string,
   githubToken: string,
 ): Promise<PublishedScriptInfo> {
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  const refUrl = `${repoApiBase}/git/ref/heads/${encodeBranchPath(branch)}`;
+  const releaseUrl = `${repoApiBase}/releases/latest`;
   try {
-    let refRes = await fetch(refUrl, {
-      method: 'GET',
-      headers: buildGithubRestHeaders(githubToken),
-    });
-    if (refRes.status === 403 && githubToken) {
-      const rateRemaining = refRes.headers?.get?.('x-ratelimit-remaining');
-      const body = await refRes.text().catch(() => '');
-      const detail = extractGithubApiMessage(body);
-      if (rateRemaining !== '0' && !isRateLimitBody(detail) && !isRateLimitBody(body)) {
-        const publicRefRes = await fetch(refUrl, {
-          method: 'GET',
-          headers: buildGithubRestHeaders(),
-        });
-        if (publicRefRes.ok) {
-          refRes = publicRefRes;
-        }
-      }
-    }
-    if (!refRes.ok) return {};
-    const refData = (await refRes.json().catch(() => null)) as {
-      object?: { sha?: unknown };
-    } | null;
-    const sha = typeof refData?.object?.sha === 'string' ? refData.object.sha.trim() : '';
-    if (!FULL_SHA_PATTERN.test(sha)) return {};
+    const releaseResult = await githubRestFetch(releaseUrl, { token: githubToken });
+    if (!releaseResult.ok) return {};
+    const releaseData = (await releaseResult.response.json().catch(() => null)) as RawGitHubRelease | null;
+    if (!releaseData || releaseData.draft === true) return {};
 
-    // Fetch by immutable commit SHA so raw.githubusercontent.com never serves the 5-minute branch cache.
-    const rawShaUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${sha}/${PUBLISHED_USERSCRIPT_PATH}`;
-    let scriptRes = await fetch(rawShaUrl, { method: 'GET' });
-    if (!scriptRes.ok && githubToken) {
-      const contentsUrl = `${repoApiBase}/contents/${PUBLISHED_USERSCRIPT_PATH}?ref=${encodeURIComponent(sha)}`;
-      scriptRes = await fetch(contentsUrl, {
-        method: 'GET',
-        headers: {
-          ...buildGithubRestHeaders(githubToken),
-          Accept: 'application/vnd.github.v3.raw',
-        },
-      });
-    }
-    if (!scriptRes.ok) {
-      return { publishedScriptCommitSha: sha };
-    }
-    const source = await scriptRes.text().catch(() => '');
-    const version = parseUserscriptHeaderVersion(source);
+    const assets = Array.isArray(releaseData.assets) ? releaseData.assets : [];
+    const hasUserscriptAsset = assets.some(
+      (asset) =>
+        typeof asset?.name === 'string' &&
+        asset.name.trim() === PUBLISHED_USERSCRIPT_ASSET_NAME &&
+        (asset.state === undefined || asset.state === 'uploaded'),
+    );
+    if (!hasUserscriptAsset) return {};
+
+    const rawTag = typeof releaseData.tag_name === 'string' ? releaseData.tag_name.trim() : '';
+    const version = rawTag.replace(/^v/i, '').trim();
+    const targetCommitish =
+      typeof releaseData.target_commitish === 'string' ? releaseData.target_commitish.trim() : '';
+
     return {
-      publishedScriptCommitSha: sha,
-      ...(version ? { publishedScriptVersion: version } : {}),
+      ...(version && RELEASE_VERSION_PATTERN.test(version) ? { publishedScriptVersion: version } : {}),
+      ...(FULL_SHA_PATTERN.test(targetCommitish) ? { publishedScriptCommitSha: targetCommitish } : {}),
     };
   } catch {
     return {};
@@ -264,8 +253,8 @@ export async function handleReleaseStatusRequest(
     };
   }
 
-  const branch = typeof req.branch === 'string' && req.branch.trim() ? normalizeBranchName(req.branch) : DEFAULT_BRANCH;
-  if (!isValidBranchName(branch)) {
+  const explicitBranch = typeof req.branch === 'string' && req.branch.trim() ? normalizeBranchName(req.branch) : '';
+  if (explicitBranch && !isValidBranchName(explicitBranch)) {
     return {
       status: 'ERROR',
       workerVersion,
@@ -273,9 +262,9 @@ export async function handleReleaseStatusRequest(
     };
   }
 
-  const workflowFile =
-    typeof req.workflowFile === 'string' && req.workflowFile.trim() ? req.workflowFile.trim() : DEFAULT_WORKFLOW_FILE;
-  if (!SAFE_WORKFLOW_FILE_PATTERN.test(workflowFile)) {
+  const explicitWorkflowFile =
+    typeof req.workflowFile === 'string' && req.workflowFile.trim() ? req.workflowFile.trim() : '';
+  if (explicitWorkflowFile && !SAFE_WORKFLOW_FILE_PATTERN.test(explicitWorkflowFile)) {
     return {
       status: 'ERROR',
       workerVersion,
@@ -292,6 +281,15 @@ export async function handleReleaseStatusRequest(
     };
   }
 
+  let repoConfig: BridgeRepoConfig = {};
+  if (!explicitBranch || !explicitWorkflowFile) {
+    const cfgRes = await fetchRepoBridgeConfig(owner, repo, explicitBranch || undefined, githubToken);
+    repoConfig = cfgRes.config;
+  }
+
+  const branch = explicitBranch || repoConfig.defaultBranch || DEFAULT_BRANCH;
+  const workflowFile = explicitWorkflowFile || repoConfig.releaseWorkflow || DEFAULT_WORKFLOW_FILE;
+
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const runsUrl =
     `${repoApiBase}/actions/workflows/${encodeURIComponent(workflowFile)}/runs` +
@@ -299,61 +297,42 @@ export async function handleReleaseStatusRequest(
 
   const includePublishedScript = req.includePublishedScript === true;
   const publishedScriptPromise = includePublishedScript
-    ? fetchPublishedScriptInfo(owner, repo, branch, githubToken)
+    ? fetchPublishedScriptInfo(owner, repo, githubToken)
     : Promise.resolve<PublishedScriptInfo>({});
 
+  const reqEtag = typeof req.etag === 'string' && req.etag.trim() ? req.etag.trim() : undefined;
+
   try {
-    let activeHeaders = buildGithubRestHeaders(githubToken);
-    let actionsAccess: 'ok' | 'public_fallback' | 'unavailable' = 'ok';
+    const result = await githubRestFetch(runsUrl, { token: githubToken, etag: reqEtag });
 
-    let res = await fetch(runsUrl, { method: 'GET', headers: activeHeaders });
-    if (res.status === 403) {
-      const rateLimitRemaining = res.headers?.get?.('x-ratelimit-remaining');
-      const errBody = await res.text().catch(() => '');
-      const detail = extractGithubApiMessage(errBody);
-      if (rateLimitRemaining === '0' || isRateLimitBody(detail) || isRateLimitBody(errBody)) {
-        const scriptInfo = await publishedScriptPromise;
-        return {
-          status: 'OK',
-          workerVersion,
-          actionsAccess: 'unavailable',
-          run: null,
-          ...scriptInfo,
-          errorMessage: 'GitHub Actions API rate limit reached — wait 30-60 seconds and retry.',
-        };
-      }
-
-      if (githubToken) {
-        // Fine-grained PAT without Actions: Read — retry unauthenticated for public repos
-        const publicHeaders = buildGithubRestHeaders();
-        const publicRes = await fetch(runsUrl, {
-          method: 'GET',
-          headers: publicHeaders,
-        });
-        if (publicRes.ok) {
-          res = publicRes;
-          activeHeaders = publicHeaders;
-          actionsAccess = 'public_fallback';
-        } else if (publicRes.status === 403) {
-          const publicRemaining = publicRes.headers?.get?.('x-ratelimit-remaining');
-          const publicErrBody = await publicRes.text().catch(() => '');
-          const publicDetail = extractGithubApiMessage(publicErrBody);
-          if (publicRemaining === '0' || isRateLimitBody(publicDetail) || isRateLimitBody(publicErrBody)) {
-            const scriptInfo = await publishedScriptPromise;
-            return {
-              status: 'OK',
-              workerVersion,
-              actionsAccess: 'unavailable',
-              run: null,
-              ...scriptInfo,
-              errorMessage: 'GitHub Actions API rate limit reached — wait 30-60 seconds and retry.',
-            };
-          }
-        }
-      }
+    if (result.notModified) {
+      const scriptInfo = await publishedScriptPromise;
+      const effectiveEtag = result.etag || reqEtag;
+      return {
+        status: 'OK',
+        workerVersion,
+        actionsAccess: 'ok',
+        notModified: true,
+        ...(effectiveEtag ? { etag: effectiveEtag } : {}),
+        ...scriptInfo,
+      };
     }
 
-    if (res.status === 401 || res.status === 403) {
+    if (result.rateLimit.isRateLimited) {
+      const scriptInfo = await publishedScriptPromise;
+      return {
+        status: 'OK',
+        workerVersion,
+        actionsAccess: 'unavailable',
+        run: null,
+        ...(result.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: result.rateLimit.retryAfterMs } : {}),
+        ...(result.rateLimit.rateLimitResetAt ? { rateLimitResetAt: result.rateLimit.rateLimitResetAt } : {}),
+        ...scriptInfo,
+        errorMessage: formatRateLimitMessage(result.rateLimit.retryAfterMs),
+      };
+    }
+
+    if (result.status === 401 || result.status === 403) {
       const scriptInfo = await publishedScriptPromise;
       return {
         status: 'OK',
@@ -366,7 +345,7 @@ export async function handleReleaseStatusRequest(
       };
     }
 
-    if (res.status === 404) {
+    if (result.status === 404) {
       const scriptInfo = await publishedScriptPromise;
       return {
         status: 'OK',
@@ -378,7 +357,7 @@ export async function handleReleaseStatusRequest(
       };
     }
 
-    if (!res.ok) {
+    if (!result.ok) {
       const scriptInfo = await publishedScriptPromise;
       return {
         status: 'OK',
@@ -386,11 +365,11 @@ export async function handleReleaseStatusRequest(
         actionsAccess: 'unavailable',
         run: null,
         ...scriptInfo,
-        errorMessage: `GitHub Actions API returned HTTP ${res.status}.`,
+        errorMessage: `GitHub Actions API returned HTTP ${result.status}.`,
       };
     }
 
-    const payload = (await res.json().catch(() => null)) as {
+    const payload = (await result.response.json().catch(() => null)) as {
       workflow_runs?: RawWorkflowRun[];
     } | null;
     const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
@@ -400,8 +379,9 @@ export async function handleReleaseStatusRequest(
       return {
         status: 'OK',
         workerVersion,
-        actionsAccess,
+        actionsAccess: 'ok',
         run: null,
+        ...(result.etag ? { etag: result.etag } : {}),
         ...scriptInfo,
       };
     }
@@ -413,7 +393,7 @@ export async function handleReleaseStatusRequest(
       isFailureConclusion(conclusion) &&
       typeof selected.id === 'number' &&
       selected.id > 0
-        ? fetchFailedStepName(repoApiBase, selected.id, activeHeaders)
+        ? fetchFailedStepName(repoApiBase, selected.id, githubToken)
         : Promise.resolve(undefined),
       publishedScriptPromise,
     ]);
@@ -421,8 +401,9 @@ export async function handleReleaseStatusRequest(
     return {
       status: 'OK',
       workerVersion,
-      actionsAccess,
+      actionsAccess: 'ok',
       run: toWorkflowRunSummary(selected, failedStepName),
+      ...(result.etag ? { etag: result.etag } : {}),
       ...scriptInfo,
     };
   } catch (err: any) {

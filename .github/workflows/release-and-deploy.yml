@@ -39,7 +39,7 @@ concurrency:
 
 jobs:
   release-and-deploy:
-    name: Build Userscript, Commit Bundle & Deploy Worker
+    name: Build Userscript, Publish Release Asset & Deploy Worker
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Prevent infinite loop when the bot commits back with [skip ci]
@@ -55,6 +55,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Cache npm packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-release-npm-${{ hashFiles('package.json', 'packages/edge-worker/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-release-npm-
 
       - name: Install Edge Worker & Build Dependencies
         working-directory: packages/edge-worker
@@ -158,22 +166,31 @@ jobs:
       - name: Run Regression Suite
         run: node scripts/patches_and_tests/run-regressions.mjs
 
-      - name: Commit & Push Updated Userscript Bundle to GitHub
+      - name: Commit & Push Version Bump to GitHub
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add shared/version.ts \
-                  gemini-bridge.user.js \
-                  packages/userscript-hud/dist/gemini-bridge.user.js \
-                  packages/edge-worker/dist/worker.mjs \
-                  packages/local-cli/dist/cli.mjs
+          git add shared/version.ts
           if ! git diff --cached --quiet; then
             VERSION=$(node scripts/bump-version.mjs --print)
-            git commit -m "chore(release): auto-build gemini-bridge.user.js v${VERSION} [skip ci]"
+            git commit -m "chore(release): bump version to v${VERSION} [skip ci]"
             git pull --rebase --autostash origin main
             git push origin HEAD:main
           else
-            echo "No bundle or version changes to commit."
+            echo "No version changes to commit."
+          fi
+
+      - name: Publish GitHub Release Asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node scripts/bump-version.mjs --print)
+          TAG="v${VERSION}"
+          ASSET="packages/userscript-hud/dist/gemini-bridge.user.js#gemini-bridge.user.js"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --clobber
+          else
+            gh release create "$TAG" "$ASSET" --title "$TAG" --generate-notes
           fi
 
       - name: Deploy Cloudflare Edge Worker

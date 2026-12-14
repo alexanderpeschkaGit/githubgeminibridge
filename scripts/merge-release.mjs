@@ -6,10 +6,12 @@
 //   --redeploy  : skip PR/merge, dispatch workflow (bump=none) on main, watch, verify (use after fixing the CF token)
 // Exit codes: 0 ok | 1 preflight/sanity failed | 2 CI failed | 3 live version mismatch
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseSharedVersionSource } from './bump-version.mjs';
 
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const VALUE_FLAGS = new Set(['--title', '--base', '--bump']);
 export const BUMP_TAGS = {
   patch: '[patch]',
@@ -18,7 +20,7 @@ export const BUMP_TAGS = {
   none: '[no-bump]',
 };
 export const ANY_BUMP_TAG_PATTERN = /\s*\[(?:no-bump|bump:none|major|bump:major|minor|bump:minor|patch|bump:patch)\]/gi;
-const WORKFLOW = 'release-and-deploy.yml';
+const DEFAULT_WORKFLOW = 'release-and-deploy.yml';
 const HEALTH = 'https://gemini-git-bridge.sikanda.workers.dev/health';
 export const FORBIDDEN = [
   /(^|\/)server\.mjs$/,
@@ -29,6 +31,111 @@ export const FORBIDDEN = [
   /^scripts\/dev-server/,
   /^scripts\/hud-preview-entry\.mjs$/,
 ];
+
+function matchSegmentGlob(text, pattern) {
+  let ti = 0;
+  let pi = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (ti < text.length) {
+    if (pi < pattern.length && (pattern[pi] === '?' || pattern[pi] === text[ti])) {
+      ti++;
+      pi++;
+    } else if (pi < pattern.length && pattern[pi] === '*') {
+      starIdx = pi;
+      matchIdx = ti;
+      pi++;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx++;
+      ti = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pattern.length && pattern[pi] === '*') pi++;
+  return pi === pattern.length;
+}
+
+function matchPathSegments(pathSegs, patSegs) {
+  let ti = 0;
+  let pi = 0;
+  let starPi = -1;
+  let matchTi = 0;
+  while (ti < pathSegs.length) {
+    if (pi < patSegs.length && patSegs[pi] === '**') {
+      starPi = pi;
+      matchTi = ti;
+      pi++;
+    } else if (pi < patSegs.length && matchSegmentGlob(pathSegs[ti], patSegs[pi])) {
+      ti++;
+      pi++;
+    } else if (starPi !== -1) {
+      pi = starPi + 1;
+      matchTi++;
+      ti = matchTi;
+    } else {
+      return false;
+    }
+  }
+  while (pi < patSegs.length && patSegs[pi] === '**') pi++;
+  return pi === patSegs.length;
+}
+
+export function matchesBridgeGlob(filePath, pattern) {
+  const normalized = String(filePath || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/^\/+/, '');
+  let pat = String(pattern || '')
+    .trim()
+    .replace(/\\/g, '/');
+  if (!normalized || !pat || pat.startsWith('#')) return false;
+  const isAnchored = pat.startsWith('/');
+  if (isAnchored) pat = pat.replace(/^\/+/, '');
+  if (pat.startsWith('./')) pat = pat.replace(/^(?:\.\/)+/, '');
+  const isDirPrefix = pat.endsWith('/');
+  if (isDirPrefix) pat = pat.replace(/\/+$/, '');
+  if (!pat) return false;
+  const pathSegs = normalized.split('/').filter(Boolean);
+  const rawPatSegs = pat.split('/').filter(Boolean);
+  const patSegs = [];
+  for (const seg of rawPatSegs) {
+    if (seg === '**' && patSegs[patSegs.length - 1] === '**') continue;
+    patSegs.push(seg);
+  }
+  const expanded = isDirPrefix
+    ? [...patSegs, '*', '**']
+    : patSegs.length >= 2 && patSegs[patSegs.length - 1] === '**'
+      ? [...patSegs.slice(0, -1), '*', '**']
+      : patSegs;
+  if (isAnchored) return matchPathSegments(pathSegs, expanded);
+  if (!pat.includes('/') || isDirPrefix) {
+    return matchPathSegments(pathSegs, expanded[0] === '**' ? expanded : ['**', ...expanded]);
+  }
+  return matchPathSegments(pathSegs, expanded);
+}
+
+export function loadRootBridgeConfig(rootDir = REPO_ROOT) {
+  const cfgPath = path.join(rootDir, '.bridge.json');
+  if (!fs.existsSync(cfgPath)) return null;
+  const raw = fs.readFileSync(cfgPath, 'utf8');
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Root .bridge.json must be a JSON object.');
+  }
+  return parsed;
+}
+
+export function findForbiddenReleaseFiles(files, rootDir = REPO_ROOT) {
+  const cfg = loadRootBridgeConfig(rootDir);
+  if (cfg && Array.isArray(cfg.forbiddenMergePaths)) {
+    const patterns = cfg.forbiddenMergePaths.filter((p) => typeof p === 'string' && p.trim());
+    return files.filter((f) => patterns.some((pat) => matchesBridgeGlob(f, pat)));
+  }
+  return files.filter((f) => FORBIDDEN.some((re) => re.test(f)));
+}
 
 export function parseCliArgs(argv = process.argv.slice(2)) {
   const flags = new Set();
@@ -95,11 +202,11 @@ async function verifyLive(expected) {
   return false;
 }
 
-async function watchRun(sha, event, base = 'main') {
+async function watchRun(sha, event, base = 'main', workflow = DEFAULT_WORKFLOW) {
   let id;
   for (let i = 0; i < 12 && !id; i++) {
     const runs = JSON.parse(
-      gh('run', 'list', '--workflow', WORKFLOW, '--branch', base, '--limit', '8', '--json', 'databaseId,headSha,event'),
+      gh('run', 'list', '--workflow', workflow, '--branch', base, '--limit', '8', '--json', 'databaseId,headSha,event'),
     );
     id = runs.find((r) => (sha ? r.headSha === sha : r.event === event))?.databaseId;
     if (!id) await sleep(5000);
@@ -164,7 +271,16 @@ export function applyBumpTag(rawTitle, bump, fallbackTitle = '') {
 
 async function main() {
   const { branch, flag, hasOpt, opt } = parseCliArgs(process.argv.slice(2));
-  const base = opt('--base', 'main');
+  const rootConfig = loadRootBridgeConfig();
+  const workflow =
+    typeof rootConfig?.releaseWorkflow === 'string' && rootConfig.releaseWorkflow.trim()
+      ? rootConfig.releaseWorkflow.trim()
+      : DEFAULT_WORKFLOW;
+  const defaultBase =
+    typeof rootConfig?.defaultBranch === 'string' && rootConfig.defaultBranch.trim()
+      ? rootConfig.defaultBranch.trim()
+      : 'main';
+  const base = opt('--base', defaultBase);
   const bumpOpt = (opt('--bump', '') || '').trim().toLowerCase();
 
   gh('auth', 'status');
@@ -173,9 +289,9 @@ async function main() {
     log('WARN: secret CLOUDFLARE_API_TOKEN not set (deploy would be skipped).');
 
   if (flag('--redeploy')) {
-    gh('workflow', 'run', WORKFLOW, '--ref', base, '-f', 'bump=none');
+    gh('workflow', 'run', workflow, '--ref', base, '-f', 'bump=none');
     await sleep(5000);
-    await watchRun(null, 'workflow_dispatch', base);
+    await watchRun(null, 'workflow_dispatch', base, workflow);
     run('git', ['fetch', 'origin', base]);
     const v = readRefVersion(`origin/${base}`);
     process.exit((await verifyLive(v)) ? 0 : 3);
@@ -200,7 +316,7 @@ async function main() {
     process.exit(1);
   }
   // dist/ + bundle are rebuilt by CI; AI Studio scaffolding must not land on main
-  const bad = files.filter((f) => FORBIDDEN.some((re) => re.test(f)));
+  const bad = findForbiddenReleaseFiles(files);
   if (bad.length) {
     console.error('Forbidden files in branch diff:\n' + bad.join('\n'));
     process.exit(1);
@@ -243,7 +359,7 @@ async function main() {
   const sha = JSON.parse(gh('pr', 'view', String(pr.number), '--json', 'mergeCommit')).mergeCommit.oid;
   log(`merged as ${sha}`);
 
-  await watchRun(sha, undefined, base);
+  await watchRun(sha, undefined, base, workflow);
   run('git', ['fetch', 'origin', base]);
   const finalV = readRefVersion(`origin/${base}`);
   if (!(await verifyLive(finalV))) {

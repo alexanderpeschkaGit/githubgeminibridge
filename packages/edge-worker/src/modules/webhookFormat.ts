@@ -1,4 +1,12 @@
 import type { GitHubWebhookPayload, WorkerPatchResponse } from '../types';
+import { parseRepoOwner } from '../utils/githubRepo';
+import { githubRestFetch } from '../utils/githubClient';
+import {
+  SAFE_REPO_SEGMENT_PATTERN,
+  isValidBranchName,
+  normalizeBranchName,
+  extractGithubApiMessage,
+} from '../utils/githubRest';
 
 const GITHUB_COMMENTS_PATH_RE = /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+\/comments$/;
 
@@ -97,4 +105,106 @@ export function formatWebhookPatchResultComment(
       ? `\n${sanitizePublicErrorMessage(patchResponse.errorMessage)}`
       : '';
   return `⚠️ **Gemini Bridge Patch Result:** ${patchResponse.status}${safeDetail}`;
+}
+
+export type WebhookBranchResolution = { ok: true; branch: string } | { ok: false; errorMessage: string };
+
+function isForkPullRequest(
+  head: { repo?: { full_name?: unknown } | null } | undefined,
+  repoFullName: string,
+): boolean {
+  if (!head) return false;
+  if (head.repo === null) return true;
+  const headRepoName = head.repo?.full_name;
+  return (
+    typeof headRepoName === 'string' &&
+    headRepoName.trim().length > 0 &&
+    headRepoName.trim().toLowerCase() !== repoFullName.trim().toLowerCase()
+  );
+}
+
+/**
+ * Resolves the target commit branch for a webhook event.
+ * For PR `issue_comment` events, fetches PR metadata from a strictly constructed
+ * GitHub API URL (never `payload.issue.pull_request.url`) and rejects closed or fork PRs.
+ */
+export async function resolveWebhookTargetBranch(
+  payload: GitHubWebhookPayload,
+  repo: string,
+  githubToken: string,
+): Promise<WebhookBranchResolution> {
+  if (payload.pull_request?.head?.ref) {
+    if (payload.pull_request.state && payload.pull_request.state !== 'open') {
+      return {
+        ok: false,
+        errorMessage: `PR #${payload.pull_request.number || '?'} is not open (${payload.pull_request.state}); refusing to commit.`,
+      };
+    }
+    if (isForkPullRequest(payload.pull_request.head, repo)) {
+      return { ok: false, errorMessage: 'Fork PRs are not supported for direct webhook commits.' };
+    }
+    const prBranch = normalizeBranchName(payload.pull_request.head.ref);
+    if (!isValidBranchName(prBranch)) {
+      return { ok: false, errorMessage: 'Invalid pull request head branch name.' };
+    }
+    return { ok: true, branch: prBranch };
+  }
+
+  if (payload.issue?.pull_request) {
+    const prNumber = payload.issue.number;
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return { ok: false, errorMessage: 'Invalid pull request number in webhook payload; refusing to commit.' };
+    }
+    let owner = '';
+    let repoName = '';
+    try {
+      const parsed = parseRepoOwner(repo);
+      owner = parsed.owner;
+      repoName = parsed.repo;
+    } catch {
+      return { ok: false, errorMessage: 'Invalid repository identifier in webhook payload.' };
+    }
+    if (!SAFE_REPO_SEGMENT_PATTERN.test(owner) || !SAFE_REPO_SEGMENT_PATTERN.test(repoName)) {
+      return { ok: false, errorMessage: 'Invalid repository identifier in webhook payload.' };
+    }
+    const prUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/pulls/${prNumber}`;
+    let res;
+    try {
+      res = await githubRestFetch(prUrl, { token: githubToken });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, errorMessage: `Failed to look up PR #${prNumber}: ${msg}` };
+    }
+    if (!res.ok) {
+      const errBody = res.errorBody ?? (await res.response.text().catch(() => ''));
+      const detail = extractGithubApiMessage(errBody) || res.response.statusText || 'unknown error';
+      return { ok: false, errorMessage: `Failed to look up PR #${prNumber} (HTTP ${res.status}): ${detail}` };
+    }
+    let prData: { state?: unknown; head?: { ref?: unknown; repo?: { full_name?: unknown } | null } };
+    try {
+      prData = (await res.response.json()) as typeof prData;
+    } catch {
+      return { ok: false, errorMessage: `Invalid response while looking up PR #${prNumber}.` };
+    }
+    if (typeof prData?.state === 'string' && prData.state !== 'open') {
+      return {
+        ok: false,
+        errorMessage: `PR #${prNumber} is not open (${prData.state}); refusing to commit.`,
+      };
+    }
+    if (isForkPullRequest(prData?.head, repo)) {
+      return { ok: false, errorMessage: 'Fork PRs are not supported for direct webhook commits.' };
+    }
+    const prBranch = normalizeBranchName(prData?.head?.ref);
+    if (!isValidBranchName(prBranch)) {
+      return { ok: false, errorMessage: `PR #${prNumber} has a missing or invalid head branch.` };
+    }
+    return { ok: true, branch: prBranch };
+  }
+
+  const defaultBranch = normalizeBranchName(payload.repository?.default_branch) || 'main';
+  if (!isValidBranchName(defaultBranch)) {
+    return { ok: false, errorMessage: 'Invalid repository default branch name.' };
+  }
+  return { ok: true, branch: defaultBranch };
 }

@@ -1,6 +1,7 @@
 import { runLocalHybridTask, applyPatchesInMemory, extractJsonFromResponse } from './localRunner';
 export { runLocalHybridTask, applyPatchesInMemory, extractJsonFromResponse };
 import type { HybridTaskInput } from '../../../shared/types';
+import { DEFAULT_GEMINI_MODEL } from '../../../shared/hybridTypes';
 
 export function parseCliArgs(argv: string[]): {
   input: HybridTaskInput;
@@ -78,7 +79,7 @@ Options:
   -t, --path <filepath>           Target file(s) to include in context (repeatable)
   -r, --repo <owner/repo>         Repository name identifier (default: local/repo)
   -b, --branch <branch>           Branch name (default: main)
-  -m, --model <model>             Gemini model (default: gemini-2.0-flash)
+  -m, --model <model>             Gemini model (default: ${DEFAULT_GEMINI_MODEL})
       --skip-commit               Apply changes to disk without creating a Git commit
       --expected-head-oid <oid>   Expected base HEAD OID to compare against local HEAD
       --allow-head-mismatch       Allow proceeding if local HEAD differs from expected HEAD

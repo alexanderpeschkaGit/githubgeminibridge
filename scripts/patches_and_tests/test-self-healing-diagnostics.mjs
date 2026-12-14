@@ -1116,8 +1116,9 @@ const msgScopeErr = classifyGitHubError(
 );
 assert.equal(msgScopeErr.code, 'AUTH_FORBIDDEN');
 assert.equal(msgScopeErr.httpStatus, 403);
-assert.match(msgScopeErr.message, /Workflows: Read and write/);
-assert.match(msgScopeErr.message, /Contents: Read and write/);
+assert.match(msgScopeErr.message, /least-privilege GITHUB_PAT/);
+assert.match(msgScopeErr.message, /GitHub's web editor \/ Pull Request/);
+assert.doesNotMatch(msgScopeErr.message, /Workflows: Read and write/);
 
 const msgOAuthErr = classifyGitHubError(
   new Error(
@@ -1126,7 +1127,8 @@ const msgOAuthErr = classifyGitHubError(
   { repo: 'owner/repo', branch: 'main' },
 );
 assert.equal(msgOAuthErr.code, 'AUTH_FORBIDDEN');
-assert.match(msgOAuthErr.message, /Workflows: Read and write/);
+assert.match(msgOAuthErr.message, /least-privilege GITHUB_PAT/);
+assert.doesNotMatch(msgOAuthErr.message, /Workflows: Read and write/);
 
 const path403Err = classifyGitHubError(
   new Error('GitHub GraphQL HTTP error 403 (Forbidden): Resource not accessible by personal access token'),
@@ -1139,8 +1141,9 @@ const path403Err = classifyGitHubError(
 );
 assert.equal(path403Err.code, 'AUTH_FORBIDDEN');
 assert.equal(path403Err.httpStatus, 403);
-assert.match(path403Err.message, /Workflows: Read and write/);
-assert.match(path403Err.message, /Contents: Read and write/);
+assert.match(path403Err.message, /least-privilege GITHUB_PAT/);
+assert.match(path403Err.message, /GitHub's web editor \/ Pull Request/);
+assert.doesNotMatch(path403Err.message, /Workflows: Read and write/);
 
 const path404HttpErr = classifyGitHubError(new Error('GitHub GraphQL HTTP error 404 (Not Found): Not Found'), {
   repo: 'owner/repo',
@@ -1150,8 +1153,8 @@ const path404HttpErr = classifyGitHubError(new Error('GitHub GraphQL HTTP error 
 });
 assert.equal(path404HttpErr.code, 'AUTH_FORBIDDEN');
 assert.equal(path404HttpErr.httpStatus, 403);
-assert.match(path404HttpErr.message, /Workflows: Read and write/);
-assert.match(path404HttpErr.message, /Contents: Read and write/);
+assert.match(path404HttpErr.message, /least-privilege GITHUB_PAT/);
+assert.doesNotMatch(path404HttpErr.message, /Workflows: Read and write/);
 
 const path404GraphqlErr = classifyGitHubError(
   new GitHubApiError({
@@ -1169,7 +1172,7 @@ const path404GraphqlErr = classifyGitHubError(
   },
 );
 assert.equal(path404GraphqlErr.code, 'AUTH_FORBIDDEN');
-assert.match(path404GraphqlErr.message, /Workflows: Read and write/);
+assert.match(path404GraphqlErr.message, /least-privilege GITHUB_PAT/);
 
 const nonWorkflow403Err = classifyGitHubError(
   new Error('GitHub GraphQL HTTP error 403 (Forbidden): Resource not accessible by personal access token'),
@@ -1183,7 +1186,7 @@ const nonWorkflow403Err = classifyGitHubError(
 assert.equal(nonWorkflow403Err.code, 'AUTH_FORBIDDEN');
 assert.match(nonWorkflow403Err.message, /Contents: Read and write/);
 assert.ok(
-  !/Workflows: Read and write/.test(nonWorkflow403Err.message),
+  !/least-privilege GITHUB_PAT/.test(nonWorkflow403Err.message),
   'non-workflow 403 preserves standard Contents-only diagnostic',
 );
 
@@ -1199,7 +1202,7 @@ const nonWorkflow404Err = classifyGitHubError(
 );
 assert.equal(nonWorkflow404Err.code, 'REPO_NOT_FOUND');
 assert.equal(nonWorkflow404Err.httpStatus, 404);
-assert.ok(!/Workflows: Read and write/.test(nonWorkflow404Err.message), 'non-workflow 404 stays REPO_NOT_FOUND');
+assert.ok(!/least-privilege GITHUB_PAT/.test(nonWorkflow404Err.message), 'non-workflow 404 stays REPO_NOT_FOUND');
 
 const workflowConflictErr = classifyGitHubError(
   new Error(
@@ -1271,8 +1274,8 @@ assert.equal(
     assert.equal(noop403Res.errorCode, 'AUTH_FORBIDDEN');
     assert.match(noop403Res.errorMessage || '', /Contents: Read and write/);
     assert.ok(
-      !/Workflows: Read and write/.test(noop403Res.errorMessage || ''),
-      'no-op .github/workflows/ read does not misclassify unrelated 403 as missing Workflows scope',
+      !/least-privilege GITHUB_PAT/.test(noop403Res.errorMessage || ''),
+      'no-op .github/workflows/ read does not misclassify unrelated 403 as workflow-refusal',
     );
 
     // 11b. Unrelated 404 during commit when only src/app.ts is mutated must stay REPO_NOT_FOUND (not Workflows AUTH_FORBIDDEN)
@@ -1296,11 +1299,11 @@ assert.equal(
       'no-op workflow read does not turn unrelated 404 into AUTH_FORBIDDEN',
     );
     assert.ok(
-      !/Workflows: Read and write/.test(noop404Res.errorMessage || ''),
-      'no-op .github/workflows/ read does not misclassify unrelated 404 as missing Workflows scope',
+      !/least-privilege GITHUB_PAT/.test(noop404Res.errorMessage || ''),
+      'no-op .github/workflows/ read does not misclassify unrelated 404 as workflow-refusal',
     );
 
-    // 11c. Positive control: actually mutating .github/workflows/ci.yml still surfaces Workflows scope guidance on 403
+    // 11c. Positive control: actually mutating .github/workflows/ci.yml surfaces least-privilege workflow guidance on 403
     globalThis.__diagPatchMocks.createCommitOnBranch = async () => {
       throw new Error('GitHub GraphQL HTTP error 403 (Forbidden): Resource not accessible by personal access token');
     };
@@ -1327,14 +1330,117 @@ assert.equal(
     assert.equal(realWf403Res.errorCode, 'AUTH_FORBIDDEN');
     assert.match(
       realWf403Res.errorMessage || '',
-      /Workflows: Read and write/,
-      'mutating .github/workflows/ci.yml still classifies 403 as missing Workflows scope',
+      /least-privilege GITHUB_PAT/,
+      'mutating .github/workflows/ci.yml surfaces least-privilege workflow guidance on 403',
     );
+    assert.doesNotMatch(realWf403Res.errorMessage || '', /Workflows: Read and write/);
   } finally {
     globalThis.__diagPatchMocks.createCommitOnBranch = origCreateCommit;
   }
 }
 
+// 12. Ambiguous SEARCH/REPLACE PREFLIGHT_FAILED diagnostics & V2 unifiedDiff payload support
+{
+  const OID_AMBIG = '9999999999999999999999999999999999999999';
+  const ambigFile = [
+    'export function alpha() {',
+    '  const status = "idle";',
+    '  return status;',
+    '}',
+    'export function beta() {',
+    '  const status = "idle";',
+    '  return status;',
+    '}',
+    'export const alreadyPresent = "active-status-token";',
+    '',
+  ].join('\n');
+  branches.set('ambig-main', {
+    headOid: OID_AMBIG,
+    files: { 'src/Ambiguous.ts': ambigFile },
+  });
+
+  const ambigRes = await handlePatchRequest(
+    {
+      repo: 'owner/repo',
+      branch: 'ambig-main',
+      expectedHeadOid: OID_AMBIG,
+      dryRun: true,
+      payload: {
+        commitMessage: 'fix: ambiguous update',
+        patches: [
+          {
+            path: 'src/Ambiguous.ts',
+            action: 'modify',
+            blocks: [
+              {
+                search: '  const status = "idle";',
+                replace: 'export const alreadyPresent = "active-status-token";',
+              },
+            ],
+          },
+        ],
+      },
+    },
+    'ghp_test_token',
+    () => [],
+  );
+
+  assert.equal(ambigRes.status, 'PREFLIGHT_FAILED', 'ambiguous block returns PREFLIGHT_FAILED (not NO_CHANGES_NEEDED)');
+  assert.equal(ambigRes.errors.length, 1);
+  assert.equal(ambigRes.errors[0].stage, 'SEARCH_REPLACE');
+  assert.equal(ambigRes.errors[0].line, 2);
+  assert.equal(ambigRes.errors[0].actualLineStart, 2);
+  assert.match(ambigRes.errors[0].message, /matched 2 times \(lines 2, 6\)/i);
+  assert.ok(
+    ambigRes.fileContexts.some((c) => c.path === 'src/Ambiguous.ts' && c.source === 'live'),
+    'emits live file context for ambiguous match diagnostics',
+  );
+
+  const validUnifiedPayloadText = JSON.stringify({
+    commitMessage: 'refactor: update beta via unifiedDiff',
+    patches: [
+      {
+        path: 'src/Ambiguous.ts',
+        action: 'modify',
+        unifiedDiff: [
+          '@@ -5,4 +5,4 @@',
+          ' export function beta() {',
+          '-  const status = "idle";',
+          '+  const status = "ready";',
+          '   return status;',
+          ' }',
+        ].join('\n'),
+      },
+    ],
+  });
+  const parsedUnified = parseV2PatchPayloadFromCode(validUnifiedPayloadText);
+  assert.ok(parsedUnified, 'parseV2PatchPayloadFromCode accepts modify operation with unifiedDiff');
+  assert.equal(parsedUnified.patches[0].path, 'src/Ambiguous.ts');
+
+  const invalidUnifiedPayloadText = JSON.stringify({
+    commitMessage: 'bad: unifiedDiff missing hunk marker',
+    patches: [{ path: 'src/Ambiguous.ts', action: 'modify', unifiedDiff: 'not a diff' }],
+  });
+  assert.equal(
+    parseV2PatchPayloadFromCode(invalidUnifiedPayloadText),
+    null,
+    'parseV2PatchPayloadFromCode rejects modify unifiedDiff lacking @@ hunk header',
+  );
+
+  const unifiedDryRun = await handlePatchRequest(
+    {
+      repo: 'owner/repo',
+      branch: 'ambig-main',
+      expectedHeadOid: OID_AMBIG,
+      dryRun: true,
+      payload: parsedUnified,
+    },
+    'ghp_test_token',
+    () => [],
+  );
+  assert.equal(unifiedDryRun.status, 'VALIDATED', 'valid V2 unifiedDiff passes dry-run validation');
+}
+
 console.log(
-  'PASS: self-healing ground-truth diagnostics, workflow PAT classification, and manual-only repair prompt contracts verified',
+  'PASS: self-healing ground-truth diagnostics, workflow PAT classification, ambiguous-match rejection, unifiedDiff, and manual-only repair prompt contracts verified',
 );

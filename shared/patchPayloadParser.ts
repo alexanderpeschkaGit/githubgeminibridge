@@ -8,7 +8,9 @@ function isValidPatchOperation(p: any): p is FilePatchOperation {
   if (!p || typeof p.path !== 'string') return false;
   if (p.action === 'modify') {
     const hasValidBlocks = Array.isArray(p.blocks) && p.blocks.length > 0 && p.blocks.every(isValidPatchBlock);
-    return hasValidBlocks || typeof p.fullContent === 'string';
+    const hasValidUnifiedDiff =
+      typeof p.unifiedDiff === 'string' && p.unifiedDiff.trim().length > 0 && p.unifiedDiff.includes('@@ ');
+    return hasValidBlocks || hasValidUnifiedDiff || typeof p.fullContent === 'string';
   }
   if (p.action === 'create') {
     return typeof p.fullContent === 'string';

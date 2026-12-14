@@ -1,5 +1,11 @@
 import type { FilePatchOperation, GeminiPatchPayload, LinterError, PatchBlock } from '../types';
-import { LLM_PLACEHOLDER_PATTERNS, applySearchReplace, checkPlaceholderErrors } from './searchReplace';
+import {
+  AmbiguousSearchMatchError,
+  LLM_PLACEHOLDER_PATTERNS,
+  applySearchReplace,
+  checkPlaceholderErrors,
+} from './searchReplace';
+import { applyUnifiedDiff, extractUnifiedDiffAddedLines, UnifiedDiffHunkError } from './unifiedDiff';
 import { runPreflightLinter } from './linter';
 import { compactSnippetPreview, findClosestSearchMatch, stripTargetSnippetTail } from './patchDiagnostics';
 import { runBuiltinPreflightRules } from './preflightRules';
@@ -17,7 +23,7 @@ export type PreflightLinterHook = (
  * Non-throwing helper that checks LLM_PLACEHOLDER_PATTERNS and returns
  * aggregated LinterError items for Stage 2 & 4 non-fail-fast error reporting.
  */
-export { checkPlaceholderErrors, runBuiltinPreflightRules };
+export { AmbiguousSearchMatchError, checkPlaceholderErrors, runBuiltinPreflightRules };
 
 /**
  * Detects an already-applied insert-style block ("add lines around an anchor"):
@@ -108,8 +114,11 @@ export async function applyPatchesInMemory(
     }
 
     if (op.action === 'modify') {
-      // Full content overwrite without search/replace blocks
-      if (typeof op.fullContent === 'string' && (!op.blocks || op.blocks.length === 0)) {
+      const hasBlocks = Array.isArray(op.blocks) && op.blocks.length > 0;
+      const hasUnifiedDiff = typeof op.unifiedDiff === 'string' && op.unifiedDiff.trim().length > 0;
+
+      // Full content overwrite without search/replace blocks or unifiedDiff
+      if (typeof op.fullContent === 'string' && !hasBlocks && !hasUnifiedDiff) {
         const phErrors = checkPlaceholderErrors(op.fullContent, op.path);
         if (phErrors.length > 0) {
           errors.push(...phErrors);
@@ -120,7 +129,7 @@ export async function applyPatchesInMemory(
         continue;
       }
 
-      // Search/replace blocks modification: read the current working buffer so
+      // Search/replace or unified-diff modification: read the current working buffer so
       // multi-operation payloads chain sequentially instead of overwriting.
       const existing = Object.prototype.hasOwnProperty.call(workingFiles, op.path) ? workingFiles[op.path] : null;
       if (existing === null || existing === undefined) {
@@ -133,11 +142,11 @@ export async function applyPatchesInMemory(
         continue;
       }
 
-      if (!op.blocks || op.blocks.length === 0) {
+      if (!hasBlocks && !hasUnifiedDiff) {
         errors.push({
           file: op.path,
           stage: 'SEARCH_REPLACE',
-          message: 'Operation "modify" requires non-empty "blocks" or "fullContent".',
+          message: 'Operation "modify" requires non-empty "blocks", "unifiedDiff", or "fullContent".',
         });
         continue;
       }
@@ -150,70 +159,129 @@ export async function applyPatchesInMemory(
       let currentContent = existing;
       let hasError = false;
 
-      for (let blockIdx = 0; blockIdx < op.blocks.length; blockIdx++) {
-        const block = op.blocks[blockIdx];
-        const blockIndex = blockIdx + 1;
-        const blockCount = op.blocks.length;
-        if (typeof block.search !== 'string' || block.search.trim().length === 0) {
-          errors.push({
-            file: op.path,
-            stage: 'SEARCH_REPLACE',
-            blockIndex,
-            blockCount,
-            message: 'Patch block "search" must be a non-empty string.',
-          });
-          hasError = true;
-          continue;
-        }
-        if (typeof block.replace !== 'string') {
-          errors.push({
-            file: op.path,
-            stage: 'SEARCH_REPLACE',
-            blockIndex,
-            blockCount,
-            message: 'Patch block "replace" must be a string.',
-          });
-          hasError = true;
-          continue;
-        }
-
-        const phErrors = checkPlaceholderErrors(block.replace, op.path);
-        if (phErrors.length > 0) {
-          errors.push(...phErrors);
-          hasError = true;
-        }
-
-        if (isInsertStyleBlockApplied(currentContent, block)) {
-          continue;
-        }
-
-        try {
-          currentContent = applySearchReplace(currentContent, block.search, block.replace, op.path);
-        } catch (err: any) {
-          // Idempotency: a replacement that is already present means this block was
-          // applied by an earlier commit, so re-applying yields NO_CHANGES_NEEDED
-          // instead of a SEARCH_REPLACE failure. Only a specific replacement counts
-          // as proof (see isAlreadyAppliedReplacement).
-          if (isAlreadyAppliedReplacement(currentContent, block.replace)) {
+      if (hasBlocks) {
+        const blocks = op.blocks!;
+        for (let blockIdx = 0; blockIdx < blocks.length; blockIdx++) {
+          const block = blocks[blockIdx];
+          const blockIndex = blockIdx + 1;
+          const blockCount = blocks.length;
+          if (typeof block.search !== 'string' || block.search.trim().length === 0) {
+            errors.push({
+              file: op.path,
+              stage: 'SEARCH_REPLACE',
+              blockIndex,
+              blockCount,
+              message: 'Patch block "search" must be a non-empty string.',
+            });
+            hasError = true;
             continue;
           }
-          const closest = findClosestSearchMatch(baselineContent, block.search);
-          errors.push({
-            file: op.path,
-            stage: 'SEARCH_REPLACE',
-            ...(closest.overlapPct >= 35 && closest.actualLineStart !== undefined
-              ? { line: closest.actualLineStart }
-              : {}),
-            message: stripTargetSnippetTail(
-              err?.message || `Search block could not be resolved for file "${op.path}".`,
-            ),
-            codeSnippet: compactSnippetPreview(block.search),
-            blockIndex,
-            blockCount,
-            ...(closest.matchHint ? { matchHint: closest.matchHint } : {}),
-            ...(closest.actualLineStart !== undefined ? { actualLineStart: closest.actualLineStart } : {}),
-            ...(closest.actualLineEnd !== undefined ? { actualLineEnd: closest.actualLineEnd } : {}),
-          });
+          if (typeof block.replace !== 'string') {
+            errors.push({
+              file: op.path,
+              stage: 'SEARCH_REPLACE',
+              blockIndex,
+              blockCount,
+              message: 'Patch block "replace" must be a string.',
+            });
+            hasError = true;
+            continue;
+          }
+
+          const phErrors = checkPlaceholderErrors(block.replace, op.path);
+          if (phErrors.length > 0) {
+            errors.push(...phErrors);
+            hasError = true;
+          }
+
+          if (isInsertStyleBlockApplied(currentContent, block)) {
+            continue;
+          }
+
+          try {
+            currentContent = applySearchReplace(currentContent, block.search, block.replace, op.path);
+          } catch (err: any) {
+            // Ambiguous match must NEVER fall into the idempotency shortcut (NO_CHANGES_NEEDED).
+            if (err instanceof AmbiguousSearchMatchError) {
+              errors.push({
+                file: op.path,
+                stage: 'SEARCH_REPLACE',
+                line: err.matchLines[0],
+                actualLineStart: err.matchLines[0],
+                message: err.message,
+                codeSnippet: compactSnippetPreview(block.search),
+                blockIndex,
+                blockCount,
+              });
+              hasError = true;
+              continue;
+            }
+            // Idempotency: a replacement that is already present means this block was
+            // applied by an earlier commit, so re-applying yields NO_CHANGES_NEEDED
+            // instead of a SEARCH_REPLACE failure. Only a specific replacement counts
+            // as proof (see isAlreadyAppliedReplacement).
+            if (isAlreadyAppliedReplacement(currentContent, block.replace)) {
+              continue;
+            }
+            const closest = findClosestSearchMatch(baselineContent, block.search);
+            errors.push({
+              file: op.path,
+              stage: 'SEARCH_REPLACE',
+              ...(closest.overlapPct >= 35 && closest.actualLineStart !== undefined
+                ? { line: closest.actualLineStart }
+                : {}),
+              message: stripTargetSnippetTail(
+                err?.message || `Search block could not be resolved for file "${op.path}".`,
+              ),
+              codeSnippet: compactSnippetPreview(block.search),
+              blockIndex,
+              blockCount,
+              ...(closest.matchHint ? { matchHint: closest.matchHint } : {}),
+              ...(closest.actualLineStart !== undefined ? { actualLineStart: closest.actualLineStart } : {}),
+              ...(closest.actualLineEnd !== undefined ? { actualLineEnd: closest.actualLineEnd } : {}),
+            });
+            hasError = true;
+          }
+        }
+      }
+
+      if (hasUnifiedDiff) {
+        const diffText = op.unifiedDiff!;
+        try {
+          currentContent = applyUnifiedDiff(currentContent, diffText, op.path);
+        } catch (err: any) {
+          const addedPhErrors = checkPlaceholderErrors(extractUnifiedDiffAddedLines(diffText), op.path);
+          if (addedPhErrors.length > 0) {
+            errors.push(...addedPhErrors);
+          }
+          if (err instanceof AmbiguousSearchMatchError) {
+            errors.push({
+              file: op.path,
+              stage: 'SEARCH_REPLACE',
+              line: err.matchLines[0],
+              actualLineStart: err.matchLines[0],
+              message: err.message,
+              codeSnippet: compactSnippetPreview(diffText),
+            });
+          } else if (err instanceof UnifiedDiffHunkError) {
+            errors.push({
+              file: op.path,
+              stage: 'SEARCH_REPLACE',
+              line: err.hunkLine,
+              actualLineStart: err.hunkLine,
+              message: stripTargetSnippetTail(err.message),
+              codeSnippet: compactSnippetPreview(diffText),
+            });
+          } else {
+            errors.push({
+              file: op.path,
+              stage: 'SEARCH_REPLACE',
+              message: stripTargetSnippetTail(
+                err?.message || `Unified diff could not be applied to file "${op.path}".`,
+              ),
+              codeSnippet: compactSnippetPreview(diffText),
+            });
+          }
           hasError = true;
         }
       }

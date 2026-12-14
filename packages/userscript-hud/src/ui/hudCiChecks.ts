@@ -13,32 +13,41 @@
 
 import type { GeminiPatchPayload, HudConfig, HudState } from '../types';
 import { injectPromptText } from '../dom/injector';
-import { isSafeGithubRunUrl } from '../services/deployMonitor';
+import { computePollBackoffDelayMs, isSafeGithubRunUrl } from '../services/deployMonitor';
 import { saveHudConfig } from '../services/storage';
 import { requestCiChecks } from '../services/workerClient';
 import {
   CI_CHECKS_INITIAL_DELAY_MS,
   CI_CHECKS_MAX_POLLS,
   CI_CHECKS_POLL_INTERVAL_MS,
-  CI_FAILURE_PROMPT_HEADER_PREFIX,
-  buildBridgeChecksWorkflowPatchPayload,
-  buildCiFailureRepairPrompt,
   evaluateCiCheckRun,
   type CiCheckMonitorPhase,
 } from '../services/ciChecksMonitor';
 import {
+  DEFAULT_CI_MSG,
   applyCiCardPhaseStyle,
   applyCiExpandedState,
   bindCiCheckConfigInputs,
-  buildCiDispatchChecks,
   buildHudCiChecksDom,
   resolveCiActiveBranch,
   resolveCiActiveRepo,
   resolveCiKnownBranchOid,
   resetCiIdleUi,
+  setCiMessage,
   setCiRunLinkButton,
+  setCiStatusTooltip,
+  setCiWorkflowHighlight,
   syncCiBranchOidIfMoved,
 } from './hudCiChecksDom';
+import {
+  clearCiDispatchState,
+  clearCiPollTimer,
+  clearCiRunCache,
+  createInitialCiPollState,
+  executeCiDispatchCycle,
+  handleCiRepairPromptClick,
+  handleCiTemplateQueueClick,
+} from './hudCiChecksDispatch';
 import type { HudDomElements } from './hudStylesAndDom';
 
 export interface HudCiChecksDeps {
@@ -83,76 +92,92 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   }
 
   const domRefs = buildHudCiChecksDom(slot, config);
-  const { card, titleEl, ciPill, toggleBtn, runBtn, checkBtn, openRunBtn, templateBtn, msgEl, repairBtn, bodyEl } =
-    domRefs;
+  const {
+    card,
+    titleEl,
+    infoBtn,
+    ciPill,
+    toggleBtn,
+    runBtn,
+    checkBtn,
+    openRunBtn,
+    templateBtn,
+    msgEl,
+    repairBtn,
+    bodyEl,
+  } = domRefs;
 
+  const pollState = createInitialCiPollState();
   let isExpanded = config.ciChecksExpanded === true;
   const applyExpandedUi = (expanded: boolean) => {
     isExpanded = expanded;
     applyCiExpandedState(bodyEl, toggleBtn, expanded);
   };
   applyExpandedUi(isExpanded);
+  const maybeAutoExpand = (eventKey: string) => {
+    pollState.currentAutoExpandKey = eventKey;
+    if (eventKey && pollState.suppressedAutoExpandKey === eventKey) return;
+    applyExpandedUi(true);
+  };
   toggleBtn.onclick = () => {
     const next = !isExpanded;
     applyExpandedUi(next);
+    if (!next && pollState.currentAutoExpandKey) {
+      pollState.suppressedAutoExpandKey = pollState.currentAutoExpandKey;
+    } else if (next) {
+      pollState.suppressedAutoExpandKey = '';
+    }
     config.ciChecksExpanded = saveHudConfig({ ciChecksExpanded: next }).ciChecksExpanded;
+  };
+  infoBtn.onclick = () => {
+    if (msgEl.textContent === DEFAULT_CI_MSG) {
+      const currentlyHidden = msgEl.style.display === 'none';
+      if (currentlyHidden) {
+        if (!isExpanded) applyExpandedUi(true);
+        msgEl.className = 'hud-deploy-msg';
+        msgEl.style.display = 'block';
+      } else {
+        msgEl.className = 'hud-deploy-msg is-idle';
+        msgEl.style.display = 'none';
+      }
+    } else if (!isExpanded) {
+      applyExpandedUi(true);
+    }
   };
   bindCiCheckConfigInputs(domRefs, config);
 
-  let polling = false;
-  let pollTimer: ReturnType<typeof setTimeout> | null = null;
-  let pollCount = 0;
-  let inFlight = false;
-  let cycleToken = 0;
-  let activeRunUrl = '';
-  let baselineBranchHeadOid = '';
-  let dispatchedHeadSha = '';
-  let baselineRunId: number | undefined;
-  let dispatchedAt = '';
-  let trackedBranch = '';
-  let lastFailedStepName = '';
-  let lastFailureLogExcerpt = '';
-  let lastFailedHeadSha = '';
-
-  const clearTimer = () => {
-    if (pollTimer !== null) {
-      clearTimeout(pollTimer);
-      pollTimer = null;
-    }
-  };
-  const clearDispatchState = () => {
-    dispatchedHeadSha = '';
-    baselineRunId = undefined;
-    dispatchedAt = '';
-  };
-  const applyPhaseStyle = (phase: CiCheckMonitorPhase) => {
-    applyCiCardPhaseStyle(card, titleEl, phase, polling, pollCount, maxPolls);
-  };
+  const applyPhaseStyle = (phase: CiCheckMonitorPhase) =>
+    applyCiCardPhaseStyle(card, titleEl, phase, pollState.polling, pollState.pollCount, maxPolls);
 
   openRunBtn.onclick = () => {
-    if (!activeRunUrl || !isSafeGithubRunUrl(activeRunUrl)) return;
+    if (!pollState.activeRunUrl || !isSafeGithubRunUrl(pollState.activeRunUrl)) return;
     if (typeof window !== 'undefined' && typeof window.open === 'function') {
-      window.open(activeRunUrl, '_blank', 'noopener,noreferrer');
+      window.open(pollState.activeRunUrl, '_blank', 'noopener,noreferrer');
     }
   };
 
-  const syncBranchOidIfMoved = (branch: string, newOid: string) => {
-    syncCiBranchOidIfMoved(dom, config, state, updateState, branch, newOid);
-    baselineBranchHeadOid = newOid;
+  const syncBranchOidIfMoved = (branch: string, newOid: string, previousOid?: string) => {
+    const reason = config.ciPrettierMode === 'write' ? 'style: prettier auto-format (CI)' : undefined;
+    syncCiBranchOidIfMoved(dom, config, state, updateState, branch, newOid, previousOid, reason);
+    pollState.baselineBranchHeadOid = newOid;
   };
 
   const stopPolling = (reason?: string) => {
-    clearTimer();
-    cycleToken += 1;
-    polling = false;
-    inFlight = false;
-    activeRunUrl = '';
-    lastFailedStepName = '';
-    lastFailureLogExcerpt = '';
-    lastFailedHeadSha = '';
-    baselineBranchHeadOid = '';
-    clearDispatchState();
-    trackedBranch = '';
+    clearCiPollTimer(pollState);
+    pollState.cycleToken += 1;
+    pollState.polling = false;
+    pollState.inFlight = false;
+    pollState.suppressedAutoExpandKey = '';
+    pollState.currentAutoExpandKey = '';
+    pollState.activeRunUrl =
+      pollState.lastFailedStepName =
+      pollState.lastFailureLogExcerpt =
+      pollState.lastFailedHeadSha =
+      pollState.baselineBranchHeadOid =
+        '';
+    pollState.trackedBranch = pollState.trackedRepo = '';
+    clearCiDispatchState(pollState);
+    clearCiRunCache(pollState);
     resetCiIdleUi(domRefs, maxPolls, reason);
   };
 
@@ -162,54 +187,68 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
   dom.targetBranchAdoptBtn?.addEventListener?.('click', () => stopPolling());
 
   const scheduleNextPoll = (delayMs: number) => {
-    clearTimer();
-    if (!polling) return;
-    pollTimer = setTimeout(() => {
-      if (!polling) return;
-      pollCount += 1;
+    clearCiPollTimer(pollState);
+    if (!pollState.polling) return;
+    pollState.pollTimer = setTimeout(() => {
+      if (!pollState.polling) return;
+      pollState.pollCount += 1;
       applyPhaseStyle('running');
       void runStatusCycle(true);
     }, delayMs);
   };
 
   const runStatusCycle = async (fromPoll: boolean): Promise<void> => {
-    if (inFlight) return;
+    if (pollState.inFlight) return;
     if (!config.workerSecret) {
       if (!fromPoll) {
-        msgEl.textContent = '⚠️ Set your Worker Secret before checking GitHub Actions status.';
-        applyExpandedUi(true);
+        const warnMsg = '⚠️ Set your Worker Secret before checking GitHub Actions status.';
+        setCiMessage(domRefs, warnMsg);
+        setCiStatusTooltip(ciPill, warnMsg);
+        maybeAutoExpand('no-secret');
       }
       return;
     }
-    const token = cycleToken;
-    inFlight = true;
+    const token = pollState.cycleToken;
+    pollState.inFlight = true;
     checkBtn.disabled = true;
 
     try {
+      const repo = resolveCiActiveRepo(dom, config);
       const branch = resolveCiActiveBranch(dom, config);
-      if (trackedBranch && trackedBranch !== branch) {
-        baselineBranchHeadOid = '';
-        clearDispatchState();
+      if (
+        (pollState.trackedBranch && pollState.trackedBranch !== branch) ||
+        (pollState.trackedRepo && pollState.trackedRepo !== repo)
+      ) {
+        pollState.baselineBranchHeadOid = '';
+        clearCiDispatchState(pollState);
+        clearCiRunCache(pollState);
       }
-      trackedBranch = branch;
+      pollState.trackedBranch = branch;
+      pollState.trackedRepo = repo;
 
-      const pollHeadSha = dispatchedHeadSha || baselineBranchHeadOid;
+      const pollHeadSha = pollState.dispatchedHeadSha || pollState.baselineBranchHeadOid;
       const res = await fetchCi(config, {
         action: 'status',
-        repo: resolveCiActiveRepo(dom, config),
+        repo,
         branch,
         includeFailureLogs: true,
-        ...(polling && pollHeadSha ? { headSha: pollHeadSha } : {}),
-        ...(polling && baselineRunId !== undefined ? { afterRunId: baselineRunId } : {}),
-        ...(polling && dispatchedAt ? { minCreatedAt: dispatchedAt } : {}),
+        includeJobSummary: true,
+        ...(pollState.lastRunsEtag ? { etag: pollState.lastRunsEtag } : {}),
+        ...(pollState.polling && pollHeadSha ? { headSha: pollHeadSha } : {}),
+        ...(pollState.polling && pollState.baselineRunId !== undefined ? { afterRunId: pollState.baselineRunId } : {}),
+        ...(pollState.polling && pollState.dispatchedAt ? { minCreatedAt: pollState.dispatchedAt } : {}),
       });
-      if (token !== cycleToken) return;
+      if (token !== pollState.cycleToken) return;
 
-      const run = res.status === 'OK' ? (res.run ?? null) : null;
-      activeRunUrl = setCiRunLinkButton(openRunBtn, run);
+      if (res.status === 'OK') {
+        if (typeof res.etag === 'string' && res.etag.trim()) pollState.lastRunsEtag = res.etag.trim();
+        if (res.notModified !== true) pollState.lastRun = res.run ?? null;
+      }
+      const run = res.status === 'OK' ? (res.notModified === true ? pollState.lastRun : (res.run ?? null)) : null;
+      pollState.activeRunUrl = setCiRunLinkButton(openRunBtn, run);
       const latestOid = (res.latestBranchHeadOid || '').trim();
-      const currentOid = baselineBranchHeadOid || resolveCiKnownBranchOid(dom, config, state, branch);
-      const comparisonBaseOid = (polling && dispatchedHeadSha) || currentOid;
+      const currentOid = pollState.baselineBranchHeadOid || resolveCiKnownBranchOid(dom, config, state, branch);
+      const comparisonBaseOid = (pollState.polling && pollState.dispatchedHeadSha) || currentOid;
 
       const evalResult = evaluateCiCheckRun({
         run,
@@ -220,188 +259,142 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
         latestBranchHeadOid: res.latestBranchHeadOid,
         failedStepName: res.failedStepName,
         failureLogExcerpt: res.failureLogExcerpt,
-        polling,
+        polling: pollState.polling,
         prettierMode: config.ciPrettierMode,
+        workflowMissing: res.workflowMissing,
+        fallbackToRepoRuns: res.fallbackToRepoRuns,
+        checksOutcome: res.checksOutcome,
+        coverageWarning: res.coverageWarning,
       });
 
       const isFullSha = (v: string) => /^[0-9a-f]{40}$/i.test(v);
-      const midRunMoved = Boolean(
-        polling &&
-          !evalResult.shouldStopPolling &&
-          isFullSha(latestOid) &&
-          isFullSha(currentOid) &&
-          latestOid.toLowerCase() !== currentOid.toLowerCase(),
-      );
+      const midRunMoved =
+        pollState.polling &&
+        !evalResult.shouldStopPolling &&
+        isFullSha(latestOid) &&
+        isFullSha(currentOid) &&
+        latestOid.toLowerCase() !== currentOid.toLowerCase();
       if (evalResult.headMoved && evalResult.newBranchHeadOid) {
-        if (evalResult.newBranchHeadOid.toLowerCase() !== currentOid.toLowerCase()) {
-          syncBranchOidIfMoved(branch, evalResult.newBranchHeadOid);
-        }
+        if (evalResult.newBranchHeadOid.toLowerCase() !== currentOid.toLowerCase())
+          syncBranchOidIfMoved(branch, evalResult.newBranchHeadOid, currentOid);
       } else if (midRunMoved) {
-        syncBranchOidIfMoved(branch, latestOid);
-      } else if (!baselineBranchHeadOid && latestOid) {
-        baselineBranchHeadOid = latestOid;
+        syncBranchOidIfMoved(branch, latestOid, currentOid);
+      } else if (!pollState.baselineBranchHeadOid && latestOid) {
+        pollState.baselineBranchHeadOid = latestOid;
       }
 
       ciPill.className = `hud-deploy-pill ${evalResult.badgeTone}`;
       ciPill.textContent = evalResult.badgeText;
-      msgEl.textContent = evalResult.summaryMessage;
+      setCiMessage(domRefs, evalResult.summaryMessage);
+      setCiStatusTooltip(ciPill, evalResult.summaryMessage);
+      setCiWorkflowHighlight(templateBtn, Boolean(evalResult.highlightWorkflowButton));
+
+      const eventKey =
+        evalResult.phase === 'failed'
+          ? `failed:${run?.id || branch}`
+          : pollState.activeRunKey
+            ? pollState.activeRunKey
+            : run?.id
+              ? `run:${run.id}`
+              : evalResult.phase === 'warn'
+                ? `warn:${evalResult.badgeText}:${branch}`
+                : evalResult.phase !== 'idle'
+                  ? `ci:${evalResult.phase}:${branch}`
+                  : '';
+      if (eventKey) pollState.currentAutoExpandKey = eventKey;
 
       if (evalResult.canInjectRepair) {
-        lastFailedStepName = res.failedStepName || run?.failedStepName || 'Quality Checks';
-        lastFailureLogExcerpt = res.failureLogExcerpt || '';
-        lastFailedHeadSha = run?.headSha || res.latestBranchHeadOid || '';
+        pollState.lastFailedStepName = res.failedStepName || run?.failedStepName || 'Quality Checks';
+        pollState.lastFailureLogExcerpt = res.failureLogExcerpt || '';
+        pollState.lastFailedHeadSha = run?.headSha || res.latestBranchHeadOid || '';
         repairBtn.textContent = '🔧 Send CI Failure to Chat';
         repairBtn.style.display = 'inline-flex';
-        applyExpandedUi(true);
+        maybeAutoExpand(eventKey || 'ci-failed');
       } else {
         repairBtn.style.display = 'none';
-        if (res.actionsAccess === 'unavailable' && res.errorMessage) {
-          applyExpandedUi(true);
+        if (evalResult.shouldAutoExpand || (res.actionsAccess === 'unavailable' && res.errorMessage)) {
+          maybeAutoExpand(eventKey || 'ci-status');
         }
       }
 
-      if (polling) {
-        if (evalResult.shouldStopPolling) {
-          clearTimer();
-          polling = false;
-          clearDispatchState();
+      if (pollState.polling) {
+        const hasBackoff = typeof res.retryAfterMs === 'number' && res.retryAfterMs > 0;
+        const nextDelay = computePollBackoffDelayMs(pollIntervalMs, res.retryAfterMs);
+        if (evalResult.shouldStopPolling && !hasBackoff) {
+          clearCiPollTimer(pollState);
+          pollState.polling = false;
+          clearCiDispatchState(pollState);
           applyPhaseStyle(evalResult.phase);
-        } else if (fromPoll && pollCount >= maxPolls) {
-          clearTimer();
-          polling = false;
-          clearDispatchState();
+        } else if (fromPoll && pollState.pollCount >= maxPolls) {
+          clearCiPollTimer(pollState);
+          pollState.polling = false;
+          clearCiDispatchState(pollState);
           applyPhaseStyle('idle');
-          msgEl.textContent = `⏱️ CI check polling timed out after ${maxPolls} polls — click ↻ to refresh.`;
-          applyExpandedUi(true);
+          const timeoutMsg = `⏱️ CI check polling timed out after ${maxPolls} polls — click ↻ to refresh.`;
+          setCiMessage(domRefs, timeoutMsg);
+          setCiStatusTooltip(ciPill, timeoutMsg);
+          maybeAutoExpand('timeout');
         } else {
+          if (hasBackoff) {
+            const backoffMsg = `⏳ GitHub Actions rate-limited — backing off ${Math.ceil(nextDelay / 1000)}s before next poll…`;
+            setCiMessage(domRefs, backoffMsg);
+            setCiStatusTooltip(ciPill, backoffMsg);
+          }
           applyPhaseStyle('running');
-          scheduleNextPoll(pollIntervalMs);
+          scheduleNextPoll(nextDelay);
         }
       } else {
         applyPhaseStyle(evalResult.phase);
       }
     } catch (err: any) {
-      if (token !== cycleToken) return;
-      msgEl.textContent = `⚠️ CI check error: ${err?.message || String(err)}`;
-      applyExpandedUi(true);
-      if (polling && pollCount < maxPolls) {
+      if (token !== pollState.cycleToken) return;
+      const errMsg = `⚠️ CI check error: ${err?.message || String(err)}`;
+      setCiMessage(domRefs, errMsg);
+      setCiStatusTooltip(ciPill, errMsg);
+      maybeAutoExpand('error');
+      if (pollState.polling && pollState.pollCount < maxPolls) {
         scheduleNextPoll(pollIntervalMs);
       } else {
-        polling = false;
-        clearDispatchState();
+        pollState.polling = false;
+        clearCiDispatchState(pollState);
         applyPhaseStyle('idle');
       }
     } finally {
-      if (token === cycleToken) {
-        inFlight = false;
+      if (token === pollState.cycleToken) {
+        pollState.inFlight = false;
         checkBtn.disabled = false;
         runBtn.disabled = false;
       }
     }
   };
 
-  const dispatchChecksNow = async (): Promise<void> => {
-    if (!config.workerSecret) {
-      msgEl.textContent = '⚠️ Set your Worker Secret before triggering GitHub Actions checks.';
-      applyExpandedUi(true);
-      return;
-    }
-    clearTimer();
-    polling = false;
-    clearDispatchState();
-    cycleToken += 1;
-    const token = cycleToken;
-    inFlight = true;
-    runBtn.disabled = true;
-    checkBtn.disabled = true;
-    repairBtn.style.display = 'none';
-
-    const branch = resolveCiActiveBranch(dom, config);
-    ciPill.className = 'hud-deploy-pill info';
-    ciPill.textContent = 'CI: dispatching';
-    msgEl.textContent = `⏳ Triggering GitHub Actions checks on ${branch}…`;
-
-    try {
-      const res = await fetchCi(config, {
-        action: 'dispatch',
-        repo: resolveCiActiveRepo(dom, config),
-        branch,
-        checks: buildCiDispatchChecks(config),
-      });
-      if (token !== cycleToken) return;
-
-      if (res.status !== 'DISPATCHED') {
-        ciPill.className = 'hud-deploy-pill error';
-        ciPill.textContent = 'CI: error';
-        msgEl.textContent = `❌ ${res.errorMessage || 'Could not dispatch GitHub Actions checks.'}`;
-        applyPhaseStyle('idle');
-        applyExpandedUi(true);
-        return;
-      }
-
-      trackedBranch = branch;
-      baselineBranchHeadOid = res.latestBranchHeadOid || resolveCiKnownBranchOid(dom, config, state, branch);
-      dispatchedHeadSha = baselineBranchHeadOid;
-      baselineRunId = typeof res.baselineRunId === 'number' ? res.baselineRunId : undefined;
-      dispatchedAt = typeof res.dispatchedAt === 'string' ? res.dispatchedAt : '';
-      polling = true;
-      pollCount = 0;
-      ciPill.className = 'hud-deploy-pill info';
-      ciPill.textContent = 'CI: queued';
-      msgEl.textContent = `🚀 Dispatched checks on ${branch} — watching GitHub Actions…`;
-      applyPhaseStyle('running');
-      scheduleNextPoll(initialDelayMs);
-    } catch (err: any) {
-      if (token !== cycleToken) return;
-      ciPill.className = 'hud-deploy-pill error';
-      ciPill.textContent = 'CI: error';
-      msgEl.textContent = `❌ Dispatch error: ${err?.message || String(err)}`;
-      applyPhaseStyle('idle');
-      applyExpandedUi(true);
-    } finally {
-      if (token === cycleToken) {
-        inFlight = false;
-        runBtn.disabled = false;
-        checkBtn.disabled = false;
-      }
-    }
-  };
-
-  runBtn.onclick = () => {
-    void dispatchChecksNow();
-  };
-  checkBtn.onclick = () => {
-    void runStatusCycle(false);
-  };
-  templateBtn.onclick = () => {
-    deps.onQueueWorkflowPatch?.(buildBridgeChecksWorkflowPatchPayload());
-    msgEl.textContent =
-      '📋 Added .github/workflows/bridge-checks.yml to Harvested Patches — click "⚡ Apply All" to commit.';
-    applyExpandedUi(true);
-  };
-  repairBtn.onclick = () => {
-    const prompt = buildCiFailureRepairPrompt({
-      repo: resolveCiActiveRepo(dom, config),
-      branch: resolveCiActiveBranch(dom, config),
-      headSha: lastFailedHeadSha,
-      failedStepName: lastFailedStepName,
-      failureLogExcerpt: lastFailureLogExcerpt,
-      runUrl: activeRunUrl || undefined,
+  const dispatchChecksNow = (): Promise<void> =>
+    executeCiDispatchCycle({
+      dom,
+      config,
+      state,
+      domRefs,
+      pollState,
+      fetchCi,
+      initialDelayMs,
+      maybeAutoExpand,
+      applyPhaseStyle,
+      scheduleNextPoll,
     });
-    if (injectFn(prompt, false, { replacePrefix: CI_FAILURE_PROMPT_HEADER_PREFIX }) === false) {
-      updateState({
-        statusMessage: '⚠️ Could not locate chat prompt input to insert CI repair prompt.',
-      });
-      return;
-    }
-    repairBtn.textContent = '✅ CI Repair Prompt Inserted';
-    msgEl.textContent = '🔧 Inserted #solve CI repair prompt into chat composer (review & send).';
-  };
+
+  runBtn.onclick = () => void dispatchChecksNow();
+  checkBtn.onclick = () => void runStatusCycle(false);
+  templateBtn.onclick = () =>
+    handleCiTemplateQueueClick(domRefs, pollState, deps.onQueueWorkflowPatch, maybeAutoExpand);
+  repairBtn.onclick = () => handleCiRepairPromptClick({ dom, config, domRefs, pollState, injectFn, updateState });
 
   const notifyCommitLanded = (info: { branch: string; newHeadOid?: string }) => {
-    if (info.branch) trackedBranch = info.branch.replace(/^refs\/heads\//, '').trim();
-    if (info.newHeadOid) baselineBranchHeadOid = info.newHeadOid;
-    if (config.ciAutoTriggerOnCommit) void dispatchChecksNow();
+    if (info.branch) pollState.trackedBranch = info.branch.replace(/^refs\/heads\//, '').trim();
+    if (info.newHeadOid) pollState.baselineBranchHeadOid = info.newHeadOid;
+    if (config.ciAutoTriggerOnCommit) {
+      pollState.suppressedAutoExpandKey = '';
+      void dispatchChecksNow();
+    }
   };
 
   return {
@@ -409,6 +402,6 @@ export function initHudCiChecks(deps: HudCiChecksDeps): HudCiChecksController {
     checkStatusNow: () => runStatusCycle(false),
     notifyCommitLanded,
     stopPolling,
-    isPolling: () => polling,
+    isPolling: () => pollState.polling,
   };
 }

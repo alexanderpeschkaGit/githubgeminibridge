@@ -18,12 +18,20 @@ import {
 } from './patchInMemory';
 
 export {
+  AmbiguousSearchMatchError,
   LLM_PLACEHOLDER_PATTERNS,
   validateNoPlaceholders,
   checkPlaceholderErrors,
   parseSearchReplaceBlocks,
   applySearchReplace,
 } from './searchReplace';
+export {
+  isUnifiedDiff,
+  parseUnifiedDiffHunks,
+  extractUnifiedDiffAddedLines,
+  applyUnifiedDiff,
+  type UnifiedDiffHunk,
+} from './unifiedDiff';
 export { ClientValidationError, UpstreamRequestError } from '../utils/githubError';
 export { resolveFileContent, handleCommitRequest, type LegacyCommitHttpResult } from './commitLegacy';
 

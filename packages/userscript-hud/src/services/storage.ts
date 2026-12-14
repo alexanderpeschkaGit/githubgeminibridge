@@ -24,7 +24,24 @@ export function sanitizeNoGithubPat(value: string, fieldName = 'value'): string 
   return value.trim();
 }
 
+const GM_ONLY_SECRET_KEYS = new Set(['worker_secret', 'account1_worker_secret']);
+
+function scrubLocalSecret(key: string): void {
+  try {
+    if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
+      localStorage.removeItem('gemini_bridge_' + key);
+    }
+  } catch {
+    // Best-effort cleanup of legacy leaked localStorage secret entries.
+  }
+}
+
 export function getStoredValue(key: string, defaultValue = ''): string {
+  const isGmOnlySecret = GM_ONLY_SECRET_KEYS.has(key);
+  if (isGmOnlySecret) {
+    scrubLocalSecret(key);
+  }
+
   try {
     if (typeof GM_getValue === 'function') {
       const val = GM_getValue<string>(key);
@@ -34,6 +51,10 @@ export function getStoredValue(key: string, defaultValue = ''): string {
     }
   } catch (err) {
     console.warn(`[Gemini Bridge Storage] GM_getValue error for ${key}:`, err);
+  }
+
+  if (isGmOnlySecret) {
+    return defaultValue;
   }
 
   try {
@@ -81,6 +102,11 @@ export function setStoredValue(key: string, value: string): void {
     console.warn(`[Gemini Bridge Storage] GM_setValue error for ${key}:`, err);
   }
 
+  if (GM_ONLY_SECRET_KEYS.has(key)) {
+    scrubLocalSecret(key);
+    return;
+  }
+
   try {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem('gemini_bridge_' + key, safeVal);
@@ -105,6 +131,7 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   onlyIncludePaths: true,
   includeFiles: [],
   onlyIncludeFiles: false,
+  includeFilesRelated: false,
   persistToGitHub: false,
   // Baseline fallback only; loadHudConfig/saveHudConfig resolve platform-scoped maxChunkChars at runtime.
   maxChunkChars: PLATFORM_MIX_LIMITS.gemini.defaultChars,
@@ -118,8 +145,13 @@ export const DEFAULT_HUD_CONFIG: HudConfig = {
   ciRunCheck: true,
   ciRunTest: true,
   ciPrettierMode: 'off',
+  ciRunBuild: false,
+  ciRunAudit: false,
+  ciPrettierPlugins: false,
   ciAutoTriggerOnCommit: false,
   ciChecksExpanded: false,
+  deployMonitorExpanded: false,
+  undoMode: 'ref_move',
 };
 
 const RECENT_COMMITS_MIGRATION_KEY = 'recent_commits_opt_in_migration_v1';
@@ -174,6 +206,7 @@ export function loadHudConfig(): HudConfig {
   const onlyIncludePathsStr = getStoredValue('only_include_paths', 'true');
   const includeFilesStr = getStoredValue('include_files', '');
   const onlyIncludeFilesStr = getStoredValue('only_include_files', 'false');
+  const includeFilesRelatedStr = getStoredValue('include_files_related', 'false');
   const includeRecentCommitsStr = getStoredValue('include_recent_commits', 'false');
   const onlyLastCommitsStr = getStoredValue('only_last_commits', 'false');
   const lastCommitsCountStr = getStoredValue('last_commits_count', String(DEFAULT_LAST_COMMITS_COUNT));
@@ -184,8 +217,13 @@ export function loadHudConfig(): HudConfig {
   const ciRunCheckStr = getStoredValue('ci_run_check', 'true');
   const ciRunTestStr = getStoredValue('ci_run_test', 'true');
   const ciPrettierModeStr = getStoredValue('ci_prettier_mode', 'off');
+  const ciRunBuildStr = getStoredValue('ci_run_build', 'false');
+  const ciRunAuditStr = getStoredValue('ci_run_audit', 'false');
+  const ciPrettierPluginsStr = getStoredValue('ci_prettier_plugins', 'false');
   const ciAutoTriggerStr = getStoredValue('ci_auto_trigger_on_commit', 'false');
   const ciChecksExpandedStr = getStoredValue('ci_checks_expanded', 'false');
+  const deployMonitorExpandedStr = getStoredValue('deploy_monitor_expanded', 'false');
+  const undoModeStr = getStoredValue('undo_mode', 'ref_move');
 
   let includePaths: string[] = [];
   if (includePathsStr) {
@@ -225,6 +263,7 @@ export function loadHudConfig(): HudConfig {
   const includeDiffs = includeDiffsStr !== 'false';
   const includeRelatedFiles = includeRelatedFilesStr === 'true';
   const ciPrettierMode = ciPrettierModeStr === 'check' || ciPrettierModeStr === 'write' ? ciPrettierModeStr : 'off';
+  const undoMode = undoModeStr === 'revert_commit' ? 'revert_commit' : 'ref_move';
 
   return {
     workerUrl: workerUrl.replace(/\/+$/, ''),
@@ -237,6 +276,7 @@ export function loadHudConfig(): HudConfig {
     onlyIncludePaths: onlyIncludePathsStr !== 'false',
     includeFiles,
     onlyIncludeFiles: onlyIncludeFilesStr === 'true',
+    includeFilesRelated: includeFilesRelatedStr === 'true',
     persistToGitHub: persistStr === 'true',
     maxChunkChars,
     includeRecentCommits,
@@ -249,8 +289,13 @@ export function loadHudConfig(): HudConfig {
     ciRunCheck: ciRunCheckStr !== 'false',
     ciRunTest: ciRunTestStr !== 'false',
     ciPrettierMode,
+    ciRunBuild: ciRunBuildStr === 'true',
+    ciRunAudit: ciRunAuditStr === 'true',
+    ciPrettierPlugins: ciPrettierPluginsStr === 'true',
     ciAutoTriggerOnCommit: ciAutoTriggerStr === 'true',
     ciChecksExpanded: ciChecksExpandedStr === 'true',
+    deployMonitorExpanded: deployMonitorExpandedStr === 'true',
+    undoMode,
   };
 }
 
@@ -293,6 +338,9 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
   if (cfg.onlyIncludeFiles !== undefined) {
     setStoredValue('only_include_files', updated.onlyIncludeFiles ? 'true' : 'false');
   }
+  if (cfg.includeFilesRelated !== undefined) {
+    setStoredValue('include_files_related', updated.includeFilesRelated ? 'true' : 'false');
+  }
   if (cfg.maxChunkChars !== undefined) {
     setStoredValue(getMaxChunkCharsStorageKey(detectClientPlatform()), String(updated.maxChunkChars));
   }
@@ -333,11 +381,28 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
     updated.ciPrettierMode = mode;
     setStoredValue('ci_prettier_mode', mode);
   }
+  if (cfg.ciRunBuild !== undefined) {
+    setStoredValue('ci_run_build', updated.ciRunBuild ? 'true' : 'false');
+  }
+  if (cfg.ciRunAudit !== undefined) {
+    setStoredValue('ci_run_audit', updated.ciRunAudit ? 'true' : 'false');
+  }
+  if (cfg.ciPrettierPlugins !== undefined) {
+    setStoredValue('ci_prettier_plugins', updated.ciPrettierPlugins ? 'true' : 'false');
+  }
   if (cfg.ciAutoTriggerOnCommit !== undefined) {
     setStoredValue('ci_auto_trigger_on_commit', updated.ciAutoTriggerOnCommit ? 'true' : 'false');
   }
   if (cfg.ciChecksExpanded !== undefined) {
     setStoredValue('ci_checks_expanded', updated.ciChecksExpanded ? 'true' : 'false');
+  }
+  if (cfg.deployMonitorExpanded !== undefined) {
+    setStoredValue('deploy_monitor_expanded', updated.deployMonitorExpanded ? 'true' : 'false');
+  }
+  if (cfg.undoMode !== undefined) {
+    const undoMode = updated.undoMode === 'revert_commit' ? 'revert_commit' : 'ref_move';
+    updated.undoMode = undoMode;
+    setStoredValue('undo_mode', undoMode);
   }
 
   return updated;

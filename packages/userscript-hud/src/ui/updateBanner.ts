@@ -4,6 +4,7 @@ import {
   checkForScriptUpdate,
   compareVersions,
   evaluateUpdateState,
+  evaluateWorkerSkewWarning,
   getCachedLatestCommitSha,
   getCachedLatestVersion,
   getLastExecutedVersion,
@@ -11,6 +12,7 @@ import {
   setCachedLatestCommitSha,
   setCachedLatestVersion,
   setLastExecutedVersion,
+  type WorkerSkewStatus,
 } from '../services/updateChecker';
 import { getRunningScriptVersion } from '../services/runtimeInfo';
 
@@ -42,7 +44,7 @@ export interface HudUpdateBannerDeps {
 }
 
 export interface HudUpdateBannerHandle {
-  notifyPublishedVersion: (publishedVersion: string, commitSha?: string) => void;
+  notifyPublishedVersion: (publishedVersion: string, commitSha?: string, workerStatus?: WorkerSkewStatus) => void;
 }
 
 function toggleElementClass(
@@ -69,7 +71,7 @@ function toggleElementClass(
 /**
  * Surfaces the self-update state inside the panel AND lights up both the header
  * update button and collapsed floating trigger whenever a newer release is waiting.
- * The raw-URL button only opens Tampermonkey's install page — updates are never
+ * The release-asset button only opens Tampermonkey's install page — updates are never
  * triggered programmatically.
  */
 export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDeps = {}): HudUpdateBannerHandle {
@@ -103,6 +105,7 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
   let installVersion = '';
   let installCommitSha = '';
   let lastNotifiedPublishedVersion = '';
+  let lastWorkerStatus: WorkerSkewStatus | undefined;
 
   const runningVersion = (getRunningVersion() || '').trim();
   const baseHeaderTitle = runningVersion
@@ -200,12 +203,31 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     }
   };
 
-  const showAvailableUpdate = (currentVer: string, latestVer: string, commitSha?: string) => {
+  const formatAvailableUpdateText = (
+    currentVer: string,
+    latestVer: string,
+    workerStatus?: WorkerSkewStatus,
+  ): string => {
+    const base = `⬆ HUD v${latestVer} is available (running v${currentVer}).`;
+    const warning = evaluateWorkerSkewWarning(latestVer, workerStatus);
+    return warning ? `${base} ⚠️ ${warning}` : base;
+  };
+
+  const showAvailableUpdate = (
+    currentVer: string,
+    latestVer: string,
+    commitSha?: string,
+    workerStatus?: WorkerSkewStatus,
+  ) => {
     const cleanSha = (commitSha || '').trim();
+    if (workerStatus !== undefined) {
+      lastWorkerStatus = workerStatus;
+    }
+    const effectiveWorkerStatus = workerStatus !== undefined ? workerStatus : lastWorkerStatus;
     lastNotifiedPublishedVersion = latestVer;
     setUpdateWaitingIndicator(latestVer);
     show(
-      `⬆ HUD v${latestVer} is available (running v${currentVer}).`,
+      formatAvailableUpdateText(currentVer, latestVer, effectiveWorkerStatus),
       'update',
       {
         label: `⬆ Install v${latestVer}`,
@@ -273,7 +295,17 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
         if (info.commitSha) {
           setCachedLatestSha(info.commitSha);
         }
-        showAvailableUpdate(info.currentVersion, info.latestVersion, info.commitSha);
+        const workerStatus: WorkerSkewStatus | undefined =
+          info.liveWorkerVersion !== undefined ||
+          info.workerReachable !== undefined ||
+          info.workerCheckError !== undefined
+            ? {
+                liveWorkerVersion: info.liveWorkerVersion,
+                workerReachable: info.workerReachable,
+                workerCheckError: info.workerCheckError,
+              }
+            : undefined;
+        showAvailableUpdate(info.currentVersion, info.latestVersion, info.commitSha, workerStatus);
       } else {
         setCachedLatestSha('');
         setUpdateWaitingIndicator(null);
@@ -327,12 +359,12 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
     }
   }
 
-  // Live startup check on every page load (bypasses 6h throttle, stays silent on
-  // offline errors and up-to-date responses).
+  // Startup check respects the 6-hour cooldown (cached updates already hydrate
+  // synchronously above), while staying silent on offline errors and up-to-date responses.
   void runCheck(false, true);
 
   return {
-    notifyPublishedVersion: (publishedVersion: string, commitSha?: string) => {
+    notifyPublishedVersion: (publishedVersion: string, commitSha?: string, workerStatus?: WorkerSkewStatus) => {
       const latest = (publishedVersion || '').trim();
       const sha = (commitSha || '').trim();
       if (!latest || !runningVersion) return;
@@ -342,6 +374,9 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
         ? compareVersions(evaluated.latestVersion, lastNotifiedPublishedVersion)
         : 1;
       if (cmp < 0) return;
+      if (workerStatus !== undefined) {
+        lastWorkerStatus = workerStatus;
+      }
       setCachedLatest(latest);
       if (sha) {
         setCachedLatestSha(sha);
@@ -356,9 +391,22 @@ export function initHudUpdateBanner(dom: HudDomElements, deps: HudUpdateBannerDe
           installUrl = nextUrl;
           currentAction.url = nextUrl;
         }
+        if (
+          workerStatus !== undefined &&
+          dom.updateBanner.style.display !== 'none' &&
+          currentAction &&
+          !currentAction.onClick &&
+          installVersion === evaluated.latestVersion
+        ) {
+          dom.updateBannerText.textContent = formatAvailableUpdateText(
+            evaluated.currentVersion,
+            evaluated.latestVersion,
+            workerStatus,
+          );
+        }
         return;
       }
-      showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion, sha || undefined);
+      showAvailableUpdate(evaluated.currentVersion, evaluated.latestVersion, sha || undefined, workerStatus);
     },
   };
 }

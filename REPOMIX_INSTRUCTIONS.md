@@ -8,22 +8,21 @@
 
 Damit die eingebetteten Regeln niemals mit deinem eigentlichen Benutzer-Prompt kollidieren, unterscheidet Gemini strikt zwischen zwei Aufgabenarten:
 
-- **Modus 1: Reine Lese- & Analyse-Aufgaben (Read-Only):**
+* **Modus 1: Reine Lese- & Analyse-Aufgaben (Read-Only):**
   Wenn du Fragen stellst, Code-Erklärungen wünschst, Architekturen besprichst oder ein Review anforderst:
-  - Gemini antwortet ganz normal und flüssig in natürlicher Sprache (z. B. auf Deutsch).
-  - Es werden **keine** Patches oder leere JSON-Blöcke erzeugt.
-- **Modus 2: Codeänderungen & Implementierungen (Modification):**
+  * Gemini antwortet ganz normal und flüssig in natürlicher Sprache (z. B. auf Deutsch).
+  * Es werden **keine** Patches oder leere JSON-Blöcke erzeugt.
+* **Modus 2: Codeänderungen & Implementierungen (Modification):**
   **Nur wenn** du explizit Codeänderungen, Fehlerbehebungen, Refactorings oder neue Dateien verlangst:
-  - Gemini gibt niemals ganze bestehende Dateien neu aus.
-  - Gemini verwendet **keine Platzhalter** (`// ... existing code ...`).
-  - Gemini formatiert Änderungen strikt nach Format A (JSON) oder Format B (Search/Replace).
+  * Gemini gibt niemals ganze bestehende Dateien neu aus.
+  * Gemini verwendet **keine Platzhalter** (`// ... existing code ...`).
+  * Gemini formatiert Änderungen strikt nach Format A (JSON) oder Format B (Search/Replace).
 
 ---
 
 ## 2. Struktur des RepoMix-Snapshots
 
 Jede generierte Textdatei enthält eine strukturierte XML-Momentaufnahme:
-
 1. `<repository repo="..." branch="..." headOid="..." part="1" totalParts="N">`: Basis-Metadaten.
 2. `<instructions>`: Die universellen Systemleitplanken direkt am Dokumentanfang.
 3. `<file_tree>`: Vollständiger Dateibaum des Projekts (in Part 1).
@@ -37,7 +36,6 @@ Jede generierte Textdatei enthält eine strukturierte XML-Momentaufnahme:
 ## 3. Ausgabe-Formate bei Codeänderungen (GitHub-Bridge)
 
 ### Format A: V2 Patch-JSON (Standard für atomare Multi-File Commits)
-
 ```json
 {
   "commitMessage": "feat: präzise beschreibung der änderung",
@@ -64,11 +62,9 @@ Jede generierte Textdatei enthält eine strukturierte XML-Momentaufnahme:
   ]
 }
 ```
-
 `modify` benötigt `blocks` mit einem oder mehreren exakten `search`/`replace`-Paaren, `create` benötigt den vollständigen `fullContent`, `delete` benötigt keine Inhaltsfelder. `branch`, `expectedHeadOid`, `expectedTargetHeadOid` und `targetBranch` sind Worker-Request-Felder und dürfen nicht im Payload stehen.
 
 ### Format B: V1 SEARCH/REPLACE Blöcke (Separater Fallback für Einzelfiles)
-
 ```text
 // filepath: relativer/pfad/zur/datei.ts
 <<<<<<< SEARCH
@@ -77,15 +73,13 @@ exakter bisheriger Codeausschnitt aus dem RepoMix
 neuer ersetzter Code
 >>>>>>> REPLACE
 ```
-
-- **Pfad-Position:** Die `// filepath:`-Zeile ist die **erste Zeile innerhalb** des Codeblocks (vor `<<<<<<< SEARCH`). Der Dateiname darf **nicht** außerhalb des Blocks stehen (keine Überschrift, kein `3. \`src/datei.ts\``, keine Backtick-Zeile darüber).
-- **Granularität:** Eine Datei pro Codeblock, jede mit eigener `// filepath:`-Zeile.
+* **Pfad-Position:** Die `// filepath:`-Zeile ist die **erste Zeile innerhalb** des Codeblocks (vor `<<<<<<< SEARCH`). Der Dateiname darf **nicht** außerhalb des Blocks stehen (keine Überschrift, kein `3. \`src/datei.ts\``, keine Backtick-Zeile darüber).
+* **Granularität:** Eine Datei pro Codeblock, jede mit eigener `// filepath:`-Zeile.
 
 ---
 
 ## 4. Strikte Guardrails
-
-- **Verbot von Auslassungen:** Niemals `// ... existing code ...`, `/* rest unchanged */` oder `# ...` verwenden.
-- **Exakte Übereinstimmung:** Der `search`-Block muss exakt Zeichen für Zeichen mit dem RepoMix übereinstimmen (inkl. Einrückung).
-- **Single Source of Truth:** Nur vorhandene Pfade und Signaturen aus dem `<file_tree>` verwenden.
-- **TRUNCATION GUARD (`truncation_notice`):** Wenn eine zu ändernde Datei in der `truncation_notice` am Ende des Dateibaums aufgeführt ist, musst du die Datei vor dem Patchen aktiv von der Festplatte lesen oder ihren vollständigen Inhalt anfordern.
+* **Verbot von Auslassungen:** Niemals `// ... existing code ...`, `/* rest unchanged */` oder `# ...` verwenden.
+* **Exakte Übereinstimmung:** Der `search`-Block muss exakt Zeichen für Zeichen mit dem RepoMix übereinstimmen (inkl. Einrückung).
+* **Single Source of Truth:** Nur vorhandene Pfade und Signaturen aus dem `<file_tree>` verwenden.
+* **TRUNCATION GUARD (`truncation_notice`):** Wenn eine zu ändernde Datei in der `truncation_notice` am Ende des Dateibaums aufgeführt ist, musst du die Datei vor dem Patchen aktiv von der Festplatte lesen oder ihren vollständigen Inhalt anfordern.

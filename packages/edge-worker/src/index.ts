@@ -8,6 +8,7 @@ import type {
   WorkerHistoryRequest,
   WorkerReleaseStatusRequest,
   WorkerCiChecksRequest,
+  WorkerBranchHeadRequest,
 } from './types';
 import {
   handleCommitRequest,
@@ -20,28 +21,32 @@ import { handleMergeRequest } from './modules/merger';
 import { handleHistoryRequest } from './modules/history';
 import { handleReleaseStatusRequest } from './modules/releaseStatus';
 import { handleCiChecksRequest } from './modules/ciChecks';
+import { handleBranchHeadRequest } from './modules/branchHead';
 import { handleGithubWebhookRequest } from './modules/webhookHandler';
-import { executeGraphQL, classifyGitHubError } from './utils/github';
+import { classifyGitHubError } from './utils/github';
+import { resolveCorsHeaders, handleCorsPreflight } from './utils/cors';
 import { BRIDGE_VERSION } from '../../../shared/version';
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-bridge-secret',
-  'Access-Control-Max-Age': '86400',
-};
-
-export function jsonResponse(data: any, status = 200): Response {
+export function jsonResponse(
+  data: any,
+  status = 200,
+  corsHeaders: Record<string, string> = { Vary: 'Origin' },
+): Response {
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
-      ...CORS_HEADERS,
+      ...corsHeaders,
       'Content-Type': 'application/json',
     },
   });
 }
 
-export function errorResponse(message: string, status = 400, details?: any): Response {
+export function errorResponse(
+  message: string,
+  status = 400,
+  details?: any,
+  corsHeaders: Record<string, string> = { Vary: 'Origin' },
+): Response {
   return jsonResponse(
     {
       success: false,
@@ -49,6 +54,7 @@ export function errorResponse(message: string, status = 400, details?: any): Res
       ...(details ? { details } : {}),
     },
     status,
+    corsHeaders,
   );
 }
 
@@ -101,25 +107,27 @@ export default {
   async fetch(request: Request, env: WorkerEnv, ctx?: any): Promise<Response> {
     // 1. Handle CORS Preflight
     if (request.method === 'OPTIONS') {
-      return new Response(null, {
-        status: 204,
-        headers: CORS_HEADERS,
-      });
+      return handleCorsPreflight(request, env);
     }
 
+    const corsHeaders = resolveCorsHeaders(request, env);
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
     // 2. Health check endpoint (public)
     if (request.method === 'GET' && (path === '/' || path === '/health')) {
-      return jsonResponse({
-        status: 'ok',
-        service: 'gemini-git-bridge',
-        version: BRIDGE_VERSION,
-        timestamp: new Date().toISOString(),
-        hasBridgeSecret: Boolean(resolveSecret(env)),
-        hasGithubToken: Boolean(resolveGithubToken(env)),
-      });
+      return jsonResponse(
+        {
+          status: 'ok',
+          service: 'gemini-git-bridge',
+          version: BRIDGE_VERSION,
+          timestamp: new Date().toISOString(),
+          hasBridgeSecret: Boolean(resolveSecret(env)),
+          hasGithubToken: Boolean(resolveGithubToken(env)),
+        },
+        200,
+        corsHeaders,
+      );
     }
 
     // 2b. GitHub Webhook endpoint (authenticated via HMAC-SHA256 signature, not Bearer token)
@@ -132,6 +140,8 @@ export default {
       return errorResponse(
         'Unauthorized: Invalid or missing WORKER_SECRET / BRIDGE_SECRET in Authorization or x-bridge-secret header',
         401,
+        undefined,
+        corsHeaders,
       );
     }
 
@@ -140,6 +150,8 @@ export default {
       return errorResponse(
         'Server configuration error: GITHUB_PAT / GITHUB_TOKEN secret is not set in Worker environment.',
         500,
+        undefined,
+        corsHeaders,
       );
     }
 
@@ -154,7 +166,7 @@ export default {
         })) as CommitRequest;
 
         const commitRes = await handleCommitRequest(body, githubToken);
-        return jsonResponse(commitRes.body, commitRes.httpStatus);
+        return jsonResponse(commitRes.body, commitRes.httpStatus, corsHeaders);
       }
 
       // 5. V2 Mix Engine Endpoint (Stage 1)
@@ -164,7 +176,7 @@ export default {
         })) as MixRequest;
 
         const mixResult = await handleMixRequest(body, githubToken);
-        return jsonResponse(mixResult, mixResult.status === 'OK' ? 200 : 400);
+        return jsonResponse(mixResult, mixResult.status === 'OK' ? 200 : 400, corsHeaders);
       }
 
       // 6. V2 In-Memory Patcher Endpoint (Stage 2 & Stage 4)
@@ -174,7 +186,7 @@ export default {
         })) as WorkerPatchRequest;
 
         const patchResult = await handlePatchRequest(body, githubToken);
-        return jsonResponse(patchResult, patchResult.status === 'ERROR' ? 400 : 200);
+        return jsonResponse(patchResult, patchResult.status === 'ERROR' ? 400 : 200, corsHeaders);
       }
 
       // 6b. V2 Squash & Merge Endpoint (Track 1)
@@ -184,7 +196,7 @@ export default {
         })) as WorkerMergeRequest;
 
         const mergeResult = await handleMergeRequest(body, githubToken);
-        return jsonResponse(mergeResult, mergeResult.status === 'ERROR' ? 400 : 200);
+        return jsonResponse(mergeResult, mergeResult.status === 'ERROR' ? 400 : 200, corsHeaders);
       }
 
       // 6c. V2 Apply History Undo / Redo Endpoint
@@ -194,7 +206,7 @@ export default {
         })) as WorkerHistoryRequest;
 
         const historyResult = await handleHistoryRequest(body, githubToken);
-        return jsonResponse(historyResult, historyResult.status === 'ERROR' ? 400 : 200);
+        return jsonResponse(historyResult, historyResult.status === 'ERROR' ? 400 : 200, corsHeaders);
       }
 
       // 6d. V2 Self-Hosting Release & Deploy Status Endpoint
@@ -204,7 +216,7 @@ export default {
         })) as WorkerReleaseStatusRequest;
 
         const releaseResult = await handleReleaseStatusRequest(body, githubToken, BRIDGE_VERSION);
-        return jsonResponse(releaseResult, releaseResult.status === 'ERROR' ? 400 : 200);
+        return jsonResponse(releaseResult, releaseResult.status === 'ERROR' ? 400 : 200, corsHeaders);
       }
 
       // 6e. V2 Configurable GitHub Actions Quality Checks Endpoint
@@ -214,40 +226,46 @@ export default {
         })) as WorkerCiChecksRequest;
 
         const ciResult = await handleCiChecksRequest(body, githubToken);
-        return jsonResponse(ciResult, ciResult.status === 'ERROR' ? 400 : 200);
+        return jsonResponse(ciResult, ciResult.status === 'ERROR' ? 400 : 200, corsHeaders);
       }
 
-      // 7. Raw GraphQL Proxy Endpoint
-      if (request.method === 'POST' && path === '/graphql') {
-        const body: any = await request.json().catch(() => {
-          throw new Error('Malformed JSON payload');
-        });
+      // 7. V2 Read-Only Branch Head Lookup Endpoint (replaces removed POST /graphql proxy)
+      if (request.method === 'POST' && path === '/api/branch-head') {
+        const body = (await request.json().catch(() => {
+          throw new ClientValidationError('Malformed JSON payload');
+        })) as WorkerBranchHeadRequest;
 
-        if (!body.query) {
-          return errorResponse('Missing required field: "query" in GraphQL request.');
-        }
-
-        const result = await executeGraphQL(body.query, body.variables || {}, githubToken);
-        return jsonResponse({ success: true, data: result });
+        const headResult = await handleBranchHeadRequest(body, githubToken);
+        return jsonResponse(headResult, headResult.status === 'OK' ? 200 : 400, corsHeaders);
       }
 
-      return errorResponse(`Endpoint not found: ${request.method} ${path}`, 404);
+      return errorResponse(`Endpoint not found: ${request.method} ${path}`, 404, undefined, corsHeaders);
     } catch (err: any) {
       if (err instanceof ClientValidationError) {
-        return errorResponse(err.message, 400);
+        return errorResponse(err.message, 400, undefined, corsHeaders);
       }
       if (err instanceof UpstreamRequestError) {
-        return errorResponse(err.message, err.httpStatus, {
-          errorCode: err.errorCode,
-          retryable: err.retryable,
-        });
+        return errorResponse(
+          err.message,
+          err.httpStatus,
+          {
+            errorCode: err.errorCode,
+            retryable: err.retryable,
+          },
+          corsHeaders,
+        );
       }
       const classified = classifyGitHubError(err);
       console.error('Request processing error:', err);
-      return errorResponse(classified.message || 'Internal server error', 500, {
-        errorCode: classified.code,
-        retryable: classified.retryable,
-      });
+      return errorResponse(
+        classified.message || 'Internal server error',
+        500,
+        {
+          errorCode: classified.code,
+          retryable: classified.retryable,
+        },
+        corsHeaders,
+      );
     }
   },
 };

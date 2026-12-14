@@ -15,6 +15,8 @@ export interface TarScanOptions {
   onlyIncludePaths?: boolean;
   onlyIncludeFiles?: boolean;
   matchRelatedTest?: (normalizedPath: string) => number;
+  relatedFiles?: ReadonlySet<string>;
+  matchFilesRelatedTest?: (normalizedPath: string) => number;
 }
 
 export interface TarScanResult {
@@ -29,6 +31,7 @@ export interface TarScanResult {
   }>;
   missingIncludePaths?: string[];
   ignorePatterns?: string[];
+  bridgeIgnoreGlobs?: string[];
   matchedRelatedTestPaths?: string[];
 }
 
@@ -198,10 +201,13 @@ export function shouldSkipTarEntry(
     onlyIncludePaths?: boolean;
     onlyIncludeFiles?: boolean;
     matchRelatedTest?: (normalizedPath: string) => number;
+    relatedFiles?: ReadonlySet<string>;
+    matchFilesRelatedTest?: (normalizedPath: string) => number;
   },
 ): {
   skip: boolean;
   reason?: 'DIR_OR_NON_FILE' | 'IGNORED_PATH' | 'OVERSIZED' | 'NOT_INCLUDED' | 'GENERATED_BUNDLE';
+  relatedTestScore?: number;
 } {
   // 1. Directories, extended headers or non-regular files
   // In POSIX/USTAR tar: '0', '', '\0' are regular files. '5' is directory, 'g' PAX global, 'x' PAX extended.
@@ -226,6 +232,7 @@ export function shouldSkipTarEntry(
   const isActiveIgnoreConfig =
     (canonicalPath === '.repomixignore' && options?.disableRepomixIgnore !== true) ||
     (canonicalPath === '.repomixignore.cf' && options?.disableRepomixIgnoreCf !== true);
+  const isBridgeConfig = canonicalPath === '.bridge.json';
 
   const segments = normalized.split('/');
   const filename = segments[segments.length - 1];
@@ -235,10 +242,18 @@ export function shouldSkipTarEntry(
     return { skip: true, reason: 'GENERATED_BUNDLE' };
   }
 
+  let relatedTestScore = 0;
+
   if (!explicitlyIncluded) {
+    const filesOnlyActive = isFilesOnlyScopeActive(includePaths, includeFiles, options);
+    const hasFilesRelated = Boolean(
+      (options?.relatedFiles && options.relatedFiles.size > 0) || options?.matchFilesRelatedTest,
+    );
+
     // Files-Only mode (Case b, or Case a fallback when positive includePaths is empty):
-    // strictly keep only explicitly listed includeFiles (bypasses includePaths, onlyPaths, and .repomixignore*).
-    if (isFilesOnlyScopeActive(includePaths, includeFiles, options)) {
+    // strictly keep only explicitly listed includeFiles (bypasses includePaths, onlyPaths, and .repomixignore*)
+    // unless opt-in related-files expansion is active for includeFiles.
+    if (filesOnlyActive && !hasFilesRelated) {
       return { skip: true, reason: 'NOT_INCLUDED' };
     }
 
@@ -246,32 +261,57 @@ export function shouldSkipTarEntry(
       return { skip: true, reason: 'IGNORED_PATH' };
     }
 
-    // 6. Whitelist / Negation includePaths & onlyPaths 2x2 filter matrix
-    if (!isActiveIgnoreConfig) {
+    const matchesFilesRelated = Boolean(
+      options?.relatedFiles && (options.relatedFiles.has(normalized) || options.relatedFiles.has(canonicalPath)),
+    );
+
+    if (filesOnlyActive) {
+      if (!isActiveIgnoreConfig && !isBridgeConfig && !matchesFilesRelated) {
+        const score = options?.matchFilesRelatedTest ? options.matchFilesRelatedTest(normalized) : 0;
+        if (score > 0) {
+          relatedTestScore = score;
+        } else {
+          return { skip: true, reason: 'NOT_INCLUDED' };
+        }
+      }
+    } else if (!isActiveIgnoreConfig && !isBridgeConfig) {
+      // 6. Whitelist / Negation includePaths & onlyPaths 2x2 filter matrix
       const onlyIncludePaths = options?.onlyIncludePaths !== false;
       const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(includePaths);
       if (negativeExcludes.length > 0 && matchesIgnorePattern(normalized, negativeExcludes)) {
         return { skip: true, reason: 'IGNORED_PATH' };
       }
 
-      const hasPositiveIncludes = positiveIncludes.length > 0;
-      const matchesPositive = hasPositiveIncludes && positiveIncludes.some((prefix) => normalized.startsWith(prefix));
-      const hasOnlyPaths = Boolean(onlyPaths && onlyPaths.size > 0);
-      const matchesOnly =
-        hasOnlyPaths &&
-        (onlyPaths!.has(normalized) ||
-          onlyPaths!.has(canonicalPath) ||
-          Boolean(options?.matchRelatedTest && options.matchRelatedTest(normalized) > 0));
+      if (!matchesFilesRelated) {
+        const hasPositiveIncludes = positiveIncludes.length > 0;
+        const matchesPositive = hasPositiveIncludes && positiveIncludes.some((prefix) => normalized.startsWith(prefix));
+        const hasOnlyPaths = Boolean(onlyPaths && onlyPaths.size > 0);
+        const matchesDirectOnlyPath = Boolean(
+          hasOnlyPaths && (onlyPaths!.has(normalized) || onlyPaths!.has(canonicalPath)),
+        );
+        const commitRelatedTestScore =
+          hasOnlyPaths && !matchesDirectOnlyPath && options?.matchRelatedTest
+            ? options.matchRelatedTest(normalized)
+            : 0;
+        const matchesOnly = matchesDirectOnlyPath || commitRelatedTestScore > 0;
 
-      if (onlyIncludePaths) {
-        if (hasPositiveIncludes && !matchesPositive) {
-          return { skip: true, reason: 'NOT_INCLUDED' };
+        const passesNormalScope = onlyIncludePaths
+          ? (!hasPositiveIncludes || matchesPositive) && (!hasOnlyPaths || matchesOnly)
+          : !hasOnlyPaths || matchesOnly || matchesPositive;
+
+        if (!passesNormalScope) {
+          const filesScore = options?.matchFilesRelatedTest ? options.matchFilesRelatedTest(normalized) : 0;
+          if (filesScore > 0) {
+            relatedTestScore = filesScore;
+          } else {
+            return { skip: true, reason: 'NOT_INCLUDED' };
+          }
+        } else {
+          const includedByAdditiveFolder = !onlyIncludePaths && matchesPositive;
+          if (commitRelatedTestScore > 0 && !includedByAdditiveFolder) {
+            relatedTestScore = commitRelatedTestScore;
+          }
         }
-        if (hasOnlyPaths && !matchesOnly) {
-          return { skip: true, reason: 'NOT_INCLUDED' };
-        }
-      } else if (hasOnlyPaths && !matchesOnly && !matchesPositive) {
-        return { skip: true, reason: 'NOT_INCLUDED' };
       }
     }
   }
@@ -281,7 +321,7 @@ export function shouldSkipTarEntry(
     return { skip: true, reason: 'OVERSIZED' };
   }
 
-  return { skip: false };
+  return relatedTestScore > 0 ? { skip: false, relatedTestScore } : { skip: false };
 }
 
 /**

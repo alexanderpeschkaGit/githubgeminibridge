@@ -1,6 +1,7 @@
 import { PLATFORM_MIX_LIMITS } from '../../../../shared/platformLimits';
 import { hasRepoPathIgnoreCase, normalizeRepoPath } from '../../../../shared/repoPaths';
 import { matchesIgnorePattern, partitionIncludeExcludePaths } from '../utils/tarUtils';
+import { matchesBridgePathPattern } from '../utils/repoConfig';
 import { escapeCdata } from './mixerTarScan';
 
 export interface ChangedFileDiff {
@@ -34,6 +35,7 @@ export interface DiffFormatOptions {
   onlyIncludePaths?: boolean;
   includeFiles?: ReadonlySet<string>;
   ignorePatterns?: string[];
+  bridgeIgnoreGlobs?: string[];
   isDefaultIgnored?: (normalizedPath: string) => boolean;
 }
 
@@ -242,6 +244,13 @@ export function filterAndSortDiffEntries(
         options.ignorePatterns &&
         options.ignorePatterns.length > 0 &&
         matchesIgnorePattern(path, options.ignorePatterns)
+      ) {
+        continue;
+      }
+      if (
+        options.bridgeIgnoreGlobs &&
+        options.bridgeIgnoreGlobs.length > 0 &&
+        options.bridgeIgnoreGlobs.some((pat) => matchesBridgePathPattern(path, pat))
       ) {
         continue;
       }

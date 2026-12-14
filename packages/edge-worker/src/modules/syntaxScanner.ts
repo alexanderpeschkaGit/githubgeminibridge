@@ -1,7 +1,5 @@
 import type { LinterError } from '../types';
 import {
-  type BracketEntry,
-  type SyntaxLexerState,
   SUPPORTED_EXTENSIONS,
   REGEX_PRECEDING_KEYWORDS,
   validateJson,
@@ -9,6 +7,17 @@ import {
   handleClosingBracket,
   collectEofAndBracketDiagnostics,
 } from './syntaxScannerHelpers';
+import {
+  createScannerCursor,
+  clearWordAndFlags,
+  checkMergeConflictMarker,
+  stepLineComment,
+  stepBlockComment,
+  stepQuotedString,
+  stepTemplateLiteral,
+  stepRegexLiteral,
+  isRegexStartContext,
+} from './syntaxScannerStates';
 
 export * from './syntaxScannerHelpers';
 
@@ -42,250 +51,77 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
 
   // 3. Fast In-Worker Lexer and Bracket/Conflict-Marker Verifier
   const allowsJsx = ext === '.tsx' || ext === '.jsx' || ext === '.js' || ext === '.mjs' || ext === '.cjs';
-  let currentLine = 1;
-  let currentCol = 1;
-  const bracketStack: BracketEntry[] = [];
-  let state: 'CODE' | 'SINGLE_QUOTE' | 'DOUBLE_QUOTE' | 'TEMPLATE' | 'BLOCK_COMMENT' | 'LINE_COMMENT' | 'REGEX' =
-    'CODE';
-  let stringStartLine = 1;
-  let stringStartCol = 1;
-  let lastNonWhitespaceChar = '';
-  let inRegexCharClass = false;
-  let lastTokenWasString = false;
-  let lastStringLine = 0;
-  let lastWord = '';
-  let previousWord = '';
-  let lastWordPrecededByDot = false;
-  let forHeadDepth = 0;
-  let inIdentifier = false;
-  let lastBangWasPostfix = false;
-  let lastWasArrow = false;
-
-  const clearWordAndFlags = (nextChar: string) => {
-    lastNonWhitespaceChar = nextChar;
-    lastWord = '';
-    lastWordPrecededByDot = false;
-    inIdentifier = false;
-    lastBangWasPostfix = false;
-    lastWasArrow = false;
-  };
-
+  const cur = createScannerCursor();
   const len = content.length;
-  let i = 0;
 
-  while (i < len) {
-    const ch = content[i];
-    const nextCh = i + 1 < len ? content[i + 1] : '';
+  while (cur.i < len) {
+    const ch = content[cur.i];
+    const nextCh = cur.i + 1 < len ? content[cur.i + 1] : '';
 
     // Check merge conflict markers at the start of a line
-    if (currentCol === 1 && (ch === '<' || ch === '=' || ch === '>')) {
-      const restOfLine = content.slice(i, i + 10);
-      if (restOfLine.startsWith('<<<<<<<') || restOfLine.startsWith('=======') || restOfLine.startsWith('>>>>>>>')) {
-        const marker = restOfLine.slice(0, 7);
-        errors.push({
-          file: filePath,
-          stage: 'OXC_SYNTAX',
-          line: currentLine,
-          column: currentCol,
-          message: `Git merge conflict marker detected ("${marker}"). Resolve all conflict markers before committing.`,
-          codeSnippet: getSnippet(currentLine),
-        });
-      }
-    }
+    checkMergeConflictMarker(cur, ch, content, filePath, getSnippet, errors);
 
-    if (state === 'LINE_COMMENT') {
-      if (ch === '\n') {
-        state = 'CODE';
-        currentLine++;
-        currentCol = 1;
-      } else {
-        currentCol++;
-      }
-      i++;
+    if (cur.state === 'LINE_COMMENT') {
+      stepLineComment(cur, ch);
       continue;
     }
 
-    if (state === 'BLOCK_COMMENT') {
-      if (ch === '*' && nextCh === '/') {
-        state = 'CODE';
-        i += 2;
-        currentCol += 2;
-        continue;
-      }
-      if (ch === '\n') {
-        currentLine++;
-        currentCol = 1;
-      } else {
-        currentCol++;
-      }
-      i++;
+    if (cur.state === 'BLOCK_COMMENT') {
+      stepBlockComment(cur, ch, nextCh);
       continue;
     }
 
-    if (state === 'SINGLE_QUOTE' || state === 'DOUBLE_QUOTE') {
-      const quoteChar = state === 'SINGLE_QUOTE' ? "'" : '"';
-      if (ch === '\\') {
-        i += 2;
-        currentCol += 2;
-        continue;
-      }
-      if (ch === quoteChar) {
-        state = 'CODE';
-        clearWordAndFlags(quoteChar);
-        lastTokenWasString = true;
-        lastStringLine = currentLine;
-        i++;
-        currentCol++;
-        continue;
-      }
-      if (ch === '\n') {
-        errors.push({
-          file: filePath,
-          stage: 'OXC_SYNTAX',
-          line: stringStartLine,
-          column: stringStartCol,
-          message: `Unterminated ${state === 'SINGLE_QUOTE' ? 'single' : 'double'}-quoted string literal.`,
-          codeSnippet: getSnippet(stringStartLine),
-        });
-        state = 'CODE';
-        inIdentifier = false;
-        currentLine++;
-        currentCol = 1;
-        i++;
-        continue;
-      }
-      currentCol++;
-      i++;
+    if (cur.state === 'SINGLE_QUOTE' || cur.state === 'DOUBLE_QUOTE') {
+      stepQuotedString(cur, ch, filePath, getSnippet, errors);
       continue;
     }
 
-    if (state === 'TEMPLATE') {
-      if (ch === '\\') {
-        i += 2;
-        currentCol += 2;
-        continue;
-      }
-      if (ch === '$' && nextCh === '{') {
-        bracketStack.push({ char: '${', line: currentLine, col: currentCol });
-        clearWordAndFlags('{');
-        state = 'CODE';
-        i += 2;
-        currentCol += 2;
-        continue;
-      }
-      if (ch === '`') {
-        state = 'CODE';
-        clearWordAndFlags('`');
-        i++;
-        currentCol++;
-        continue;
-      }
-      if (ch === '\n') {
-        currentLine++;
-        currentCol = 1;
-      } else {
-        currentCol++;
-      }
-      i++;
+    if (cur.state === 'TEMPLATE') {
+      stepTemplateLiteral(cur, ch, nextCh);
       continue;
     }
 
-    if (state === 'REGEX') {
-      if (ch === '\\') {
-        i += 2;
-        currentCol += 2;
-        continue;
-      }
-      if (ch === '[' && !inRegexCharClass) {
-        inRegexCharClass = true;
-        i++;
-        currentCol++;
-        continue;
-      }
-      if (ch === ']' && inRegexCharClass) {
-        inRegexCharClass = false;
-        i++;
-        currentCol++;
-        continue;
-      }
-      if (ch === '/' && !inRegexCharClass) {
-        state = 'CODE';
-        clearWordAndFlags('/');
-        i++;
-        currentCol++;
-        while (i < len && /[a-z]/i.test(content[i])) {
-          i++;
-          currentCol++;
-        }
-        continue;
-      }
-      if (ch === '\n') {
-        errors.push({
-          file: filePath,
-          stage: 'OXC_SYNTAX',
-          line: stringStartLine,
-          column: stringStartCol,
-          message: 'Unterminated regular expression literal.',
-          codeSnippet: getSnippet(stringStartLine),
-        });
-        state = 'CODE';
-        inIdentifier = false;
-        currentLine++;
-        currentCol = 1;
-        i++;
-        continue;
-      }
-      currentCol++;
-      i++;
+    if (cur.state === 'REGEX') {
+      stepRegexLiteral(cur, ch, content, len, filePath, getSnippet, errors);
       continue;
     }
 
     // STATE: 'CODE'
     if (ch === '/' && nextCh === '/') {
-      state = 'LINE_COMMENT';
-      inIdentifier = false;
-      i += 2;
-      currentCol += 2;
+      cur.state = 'LINE_COMMENT';
+      cur.inIdentifier = false;
+      cur.i += 2;
+      cur.currentCol += 2;
       continue;
     }
     if (ch === '/' && nextCh === '*') {
-      state = 'BLOCK_COMMENT';
-      inIdentifier = false;
-      stringStartLine = currentLine;
-      stringStartCol = currentCol;
-      i += 2;
-      currentCol += 2;
+      cur.state = 'BLOCK_COMMENT';
+      cur.inIdentifier = false;
+      cur.stringStartLine = cur.currentLine;
+      cur.stringStartCol = cur.currentCol;
+      cur.i += 2;
+      cur.currentCol += 2;
       continue;
     }
 
     if (ch === '/') {
       // In JSX the sequence "</tag" closes an element; treating that slash as a
       // regex start made every .tsx/.jsx file report "Unterminated regular expression".
-      if (allowsJsx && lastNonWhitespaceChar === '<') {
-        clearWordAndFlags(ch);
-        lastTokenWasString = false;
-        i++;
-        currentCol++;
+      if (allowsJsx && cur.lastNonWhitespaceChar === '<') {
+        clearWordAndFlags(cur, ch);
+        cur.lastTokenWasString = false;
+        cur.i++;
+        cur.currentCol++;
         continue;
       }
-      const regexPreceders = '=([{:;,?!&|+-*^~<%';
-      const isBangRegex = lastNonWhitespaceChar === '!' && !lastBangWasPostfix;
-      const isPrecederRegex =
-        lastNonWhitespaceChar !== '' &&
-        (lastNonWhitespaceChar === '!' ? isBangRegex : regexPreceders.includes(lastNonWhitespaceChar));
-      const isKeywordRegex =
-        /[A-Za-z0-9_$]/.test(lastNonWhitespaceChar) &&
-        (REGEX_PRECEDING_KEYWORDS.has(lastWord) || (lastWord === 'of' && forHeadDepth > 0)) &&
-        !lastWordPrecededByDot;
-      const isRegex = lastNonWhitespaceChar === '' || isPrecederRegex || lastWasArrow || isKeywordRegex;
-      if (isRegex) {
-        state = 'REGEX';
-        inRegexCharClass = false;
-        inIdentifier = false;
-        stringStartLine = currentLine;
-        stringStartCol = currentCol;
-        i++;
-        currentCol++;
+      if (isRegexStartContext(cur)) {
+        cur.state = 'REGEX';
+        cur.inRegexCharClass = false;
+        cur.inIdentifier = false;
+        cur.stringStartLine = cur.currentLine;
+        cur.stringStartCol = cur.currentCol;
+        cur.i++;
+        cur.currentCol++;
         continue;
       }
     }
@@ -293,75 +129,75 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
     // JSX text may contain contractions ("Don't", "it's") that are not string
     // delimiters; only the letter-quote-letter shape is treated as literal text.
     if (allowsJsx && (ch === "'" || ch === '"')) {
-      const prevChar = i > 0 ? content[i - 1] : '';
+      const prevChar = cur.i > 0 ? content[cur.i - 1] : '';
       if (/[A-Za-z0-9]/.test(prevChar) && /[A-Za-z0-9]/.test(nextCh)) {
-        clearWordAndFlags(ch);
-        lastTokenWasString = false;
-        i++;
-        currentCol++;
+        clearWordAndFlags(cur, ch);
+        cur.lastTokenWasString = false;
+        cur.i++;
+        cur.currentCol++;
         continue;
       }
     }
 
     if (ch === "'" || ch === '"') {
-      if (lastTokenWasString && lastStringLine === currentLine) {
+      if (cur.lastTokenWasString && cur.lastStringLine === cur.currentLine) {
         errors.push({
           file: filePath,
           stage: 'OXC_SYNTAX',
-          line: currentLine,
-          column: currentCol,
+          line: cur.currentLine,
+          column: cur.currentCol,
           message: 'Unexpected adjacent string literal without operator or separator (missing "|" or ",").',
-          codeSnippet: getSnippet(currentLine),
+          codeSnippet: getSnippet(cur.currentLine),
         });
       }
-      lastTokenWasString = false;
-      inIdentifier = false;
-      state = ch === "'" ? 'SINGLE_QUOTE' : 'DOUBLE_QUOTE';
-      stringStartLine = currentLine;
-      stringStartCol = currentCol;
-      i++;
-      currentCol++;
+      cur.lastTokenWasString = false;
+      cur.inIdentifier = false;
+      cur.state = ch === "'" ? 'SINGLE_QUOTE' : 'DOUBLE_QUOTE';
+      cur.stringStartLine = cur.currentLine;
+      cur.stringStartCol = cur.currentCol;
+      cur.i++;
+      cur.currentCol++;
       continue;
     }
 
     if (ch === '`') {
-      lastTokenWasString = false;
-      inIdentifier = false;
-      state = 'TEMPLATE';
-      stringStartLine = currentLine;
-      stringStartCol = currentCol;
-      i++;
-      currentCol++;
+      cur.lastTokenWasString = false;
+      cur.inIdentifier = false;
+      cur.state = 'TEMPLATE';
+      cur.stringStartLine = cur.currentLine;
+      cur.stringStartCol = cur.currentCol;
+      cur.i++;
+      cur.currentCol++;
       continue;
     }
 
-    if ((ch === '>' || ch === ')' || ch === ']' || ch === ',' || ch === ';') && lastNonWhitespaceChar === '|') {
+    if ((ch === '>' || ch === ')' || ch === ']' || ch === ',' || ch === ';') && cur.lastNonWhitespaceChar === '|') {
       errors.push({
         file: filePath,
         stage: 'OXC_SYNTAX',
-        line: currentLine,
-        column: currentCol,
+        line: cur.currentLine,
+        column: cur.currentCol,
         message: `Unexpected trailing "|" operator before "${ch}".`,
-        codeSnippet: getSnippet(currentLine),
+        codeSnippet: getSnippet(cur.currentLine),
       });
     }
 
     if (ch === '(' || ch === '[' || ch === '{') {
       const isForHead =
         ch === '(' &&
-        !lastWordPrecededByDot &&
-        (lastWord === 'for' || (lastWord === 'await' && previousWord === 'for'));
-      bracketStack.push({
+        !cur.lastWordPrecededByDot &&
+        (cur.lastWord === 'for' || (cur.lastWord === 'await' && cur.previousWord === 'for'));
+      cur.bracketStack.push({
         char: ch,
-        line: currentLine,
-        col: currentCol,
+        line: cur.currentLine,
+        col: cur.currentCol,
         forHead: isForHead,
       });
-      if (isForHead) forHeadDepth++;
-      lastTokenWasString = false;
-      clearWordAndFlags(ch);
-      i++;
-      currentCol++;
+      if (isForHead) cur.forHeadDepth++;
+      cur.lastTokenWasString = false;
+      clearWordAndFlags(cur, ch);
+      cur.i++;
+      cur.currentCol++;
       continue;
     }
 
@@ -369,78 +205,78 @@ export async function validateSyntaxInWorker(filePath: string, content: string):
       const updated = handleClosingBracket(
         ch,
         filePath,
-        currentLine,
-        currentCol,
-        bracketStack,
-        forHeadDepth,
-        state,
+        cur.currentLine,
+        cur.currentCol,
+        cur.bracketStack,
+        cur.forHeadDepth,
+        cur.state,
         getSnippet,
         errors,
       );
-      forHeadDepth = updated.forHeadDepth;
-      state = updated.state;
-      clearWordAndFlags(ch);
-      lastTokenWasString = false;
-      i++;
-      currentCol++;
+      cur.forHeadDepth = updated.forHeadDepth;
+      cur.state = updated.state;
+      clearWordAndFlags(cur, ch);
+      cur.lastTokenWasString = false;
+      cur.i++;
+      cur.currentCol++;
       continue;
     }
 
     if (ch === '\n') {
-      inIdentifier = false;
-      currentLine++;
-      currentCol = 1;
-      i++;
+      cur.inIdentifier = false;
+      cur.currentLine++;
+      cur.currentCol = 1;
+      cur.i++;
       continue;
     }
     if (/\s/.test(ch)) {
-      inIdentifier = false;
-      currentCol++;
-      i++;
+      cur.inIdentifier = false;
+      cur.currentCol++;
+      cur.i++;
       continue;
     }
 
     if (/[A-Za-z0-9_$]/.test(ch)) {
-      if (!inIdentifier) {
-        previousWord = lastWord;
-        lastWordPrecededByDot = lastNonWhitespaceChar === '.';
-        lastWord = ch;
-        inIdentifier = true;
+      if (!cur.inIdentifier) {
+        cur.previousWord = cur.lastWord;
+        cur.lastWordPrecededByDot = cur.lastNonWhitespaceChar === '.';
+        cur.lastWord = ch;
+        cur.inIdentifier = true;
       } else {
-        lastWord += ch;
+        cur.lastWord += ch;
       }
-      lastNonWhitespaceChar = ch;
-      lastTokenWasString = false;
-      lastBangWasPostfix = false;
-      lastWasArrow = false;
-      currentCol++;
-      i++;
+      cur.lastNonWhitespaceChar = ch;
+      cur.lastTokenWasString = false;
+      cur.lastBangWasPostfix = false;
+      cur.lastWasArrow = false;
+      cur.currentCol++;
+      cur.i++;
       continue;
     }
 
-    inIdentifier = false;
+    cur.inIdentifier = false;
     if (ch === '!') {
-      lastBangWasPostfix =
-        /[A-Za-z0-9_$)\]]/.test(lastNonWhitespaceChar) &&
-        !(REGEX_PRECEDING_KEYWORDS.has(lastWord) && !lastWordPrecededByDot);
+      cur.lastBangWasPostfix =
+        /[A-Za-z0-9_$)\]]/.test(cur.lastNonWhitespaceChar) &&
+        !(REGEX_PRECEDING_KEYWORDS.has(cur.lastWord) && !cur.lastWordPrecededByDot);
     } else {
-      lastBangWasPostfix = false;
+      cur.lastBangWasPostfix = false;
     }
-    lastWasArrow = ch === '>' && i > 0 && content[i - 1] === '=';
-    lastWord = '';
-    lastWordPrecededByDot = false;
-    lastNonWhitespaceChar = ch;
-    lastTokenWasString = false;
-    currentCol++;
-    i++;
+    cur.lastWasArrow = ch === '>' && cur.i > 0 && content[cur.i - 1] === '=';
+    cur.lastWord = '';
+    cur.lastWordPrecededByDot = false;
+    cur.lastNonWhitespaceChar = ch;
+    cur.lastTokenWasString = false;
+    cur.currentCol++;
+    cur.i++;
   }
 
   return collectEofAndBracketDiagnostics(
     filePath,
-    state as SyntaxLexerState,
-    stringStartLine,
-    stringStartCol,
-    bracketStack,
+    cur.state,
+    cur.stringStartLine,
+    cur.stringStartCol,
+    cur.bracketStack,
     getSnippet,
     errors,
   );

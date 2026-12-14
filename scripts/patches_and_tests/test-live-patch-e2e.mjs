@@ -102,28 +102,39 @@ function pass(label) {
 }
 
 async function blobText(expression) {
-  const res = await callWorker('/graphql', {
-    query:
-      'query Blob($owner: String!, $repo: String!, $expr: String!) { repository(owner: $owner, name: $repo) { object(expression: $expr) { ... on Blob { text } } } }',
-    variables: { owner, repo: repoName, expr: expression },
+  const response = await fetch('https://api.github.com/graphql', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'User-Agent': 'gemini-git-bridge-e2e',
+    },
+    body: JSON.stringify({
+      query:
+        'query Blob($owner: String!, $repo: String!, $expr: String!) { repository(owner: $owner, name: $repo) { object(expression: $expr) { ... on Blob { text } } } }',
+      variables: { owner, repo: repoName, expr: expression },
+    }),
   });
-  assert.equal(res.httpStatus, 200, JSON.stringify(res.body));
-  return res.body?.data?.repository?.object?.text ?? null;
+  const json = await response.json();
+  assert.equal(response.ok, true, JSON.stringify(json));
+  assert.equal(Boolean(json?.errors?.length), false, JSON.stringify(json));
+  return json?.data?.repository?.object?.text ?? null;
 }
 
 try {
-  // 1. Health + HEAD resolution through the real proxy
+  // 1. Health + HEAD resolution through POST /api/branch-head
   const health = await callWorker('/health');
   assert.equal(health.body.status, 'ok');
   assert.equal(health.body.hasGithubToken, true);
   pass('/health reports a configured token');
 
-  const head = await callWorker('/graphql', {
-    query:
-      'query Head($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { ref(qualifiedName: $branch) { target { oid } } } }',
-    variables: { owner, repo: repoName, branch: `refs/heads/${BRANCH}` },
+  const head = await callWorker('/api/branch-head', {
+    repo: REPO,
+    branch: BRANCH,
   });
-  const headOid = head.body?.data?.repository?.ref?.target?.oid;
+  assert.equal(head.httpStatus, 200, JSON.stringify(head.body));
+  assert.equal(head.body?.status, 'OK', JSON.stringify(head.body));
+  const headOid = head.body?.headOid;
   assert.match(String(headOid), /^[0-9a-f]{40}$/, `HEAD of ${BRANCH} must resolve: ${JSON.stringify(head.body)}`);
   console.log(`[live-e2e] ${BRANCH} HEAD ${headOid}`);
 

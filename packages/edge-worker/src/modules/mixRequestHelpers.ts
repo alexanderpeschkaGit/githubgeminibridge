@@ -91,13 +91,18 @@ export function countSurvivingRelatedFiles(
   includableFiles: ReadonlyArray<{ path: string }>,
   relatedSet?: ReadonlySet<string>,
   changedSet?: ReadonlySet<string>,
+  includeFileSet?: ReadonlySet<string>,
 ): number {
-  if (!relatedSet || !changedSet) {
+  if (!relatedSet) {
     return 0;
   }
   return includableFiles.filter((file) => {
     const canonical = normalizeRepoPath(file.path);
-    return relatedSet.has(canonical) && !changedSet.has(canonical);
+    return (
+      relatedSet.has(canonical) &&
+      (!changedSet || !changedSet.has(canonical)) &&
+      !hasRepoPathIgnoreCase(includeFileSet, canonical)
+    );
   }).length;
 }
 
@@ -207,7 +212,9 @@ export function buildMixBaseResponse(params: BuildMixBaseResponseParams) {
               }
             : {}),
         }
-      : {};
+      : includeRelatedFiles
+        ? { relatedFileCount }
+        : {};
 
   const nonEmptySkippedFiles = skippedFiles && skippedFiles.length > 0 ? skippedFiles : undefined;
 

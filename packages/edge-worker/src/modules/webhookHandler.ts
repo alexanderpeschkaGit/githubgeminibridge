@@ -1,3 +1,4 @@
+import { DEFAULT_GEMINI_MODEL } from '../types';
 import type { HybridWorkerEnv, HybridTaskResult, GitHubWebhookPayload, GeminiPatchPayload } from '../types';
 import { handleMixRequest } from './mixer';
 import { handlePatchRequest } from './patcher';
@@ -7,10 +8,11 @@ import {
   formatWebhookPatchResultComment,
   isSafeGithubCommentsUrl,
   resolveSafeGithubCommentsUrl,
+  resolveWebhookTargetBranch,
   sanitizePublicErrorMessage,
 } from './webhookFormat';
 
-export { isSafeGithubCommentsUrl, resolveSafeGithubCommentsUrl, sanitizePublicErrorMessage };
+export { isSafeGithubCommentsUrl, resolveSafeGithubCommentsUrl, resolveWebhookTargetBranch, sanitizePublicErrorMessage };
 
 /**
  * Computes an HMAC-SHA256 signature in GitHub format ("sha256=<hex>").
@@ -135,8 +137,6 @@ export async function executeWorkerWorkflow(
     };
   }
 
-  const branch = payload.pull_request?.head?.ref || payload.repository?.default_branch || 'main';
-
   const triggerEntity = resolveWebhookTriggerEntity(payload);
   const rawComment = typeof triggerEntity?.body === 'string' ? triggerEntity.body : '';
 
@@ -169,9 +169,23 @@ export async function executeWorkerWorkflow(
     }
     return { mode: 'worker', status: 'ERROR', message: err };
   }
-  const model = rawModel || 'gemini-2.0-flash';
+  const model = rawModel || DEFAULT_GEMINI_MODEL;
 
   try {
+    const branchResolution = await resolveWebhookTargetBranch(payload, repo, githubToken);
+    if (!branchResolution.ok) {
+      const safeErr = sanitizePublicErrorMessage(branchResolution.errorMessage);
+      if (commentsUrl) {
+        await postGithubComment(
+          commentsUrl,
+          formatWebhookErrorComment('❌ **Gemini Bridge Error:** ', branchResolution.errorMessage),
+          githubToken,
+        );
+      }
+      return { mode: 'worker', status: 'ERROR', message: safeErr };
+    }
+    const branch = branchResolution.branch;
+
     // 1. Repo Mix
     const mixResult = await handleMixRequest({ repo, branch }, githubToken);
     if (mixResult.status !== 'OK') {

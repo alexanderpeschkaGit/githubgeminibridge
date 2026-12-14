@@ -96,14 +96,18 @@ export function bindMixAction({
             ? ' (⚠️ GitHub compare capped at 300 files; some changed files may be missing — reduce the commit count or narrow includePaths)'
             : '';
         const relatedSuffix = (res.stats.relatedFileCount ?? 0) > 0 ? `, +${res.stats.relatedFileCount} related` : '';
+        const filesRelatedNotice =
+          res.stats.changedFileCount === undefined && (res.stats.relatedFileCount ?? 0) > 0
+            ? ` (+${res.stats.relatedFileCount} related)`
+            : '';
         const diffSuffix = (res.stats.diffFileCount ?? 0) > 0 ? `, diff: ${res.stats.diffFileCount} files` : '';
         const diffTruncatedNotice = res.stats.diffTruncated === true ? ' (⚠️ diff truncated)' : '';
         const metaCommits =
           (res.stats.changedFileCount !== undefined
             ? ` (only last ${res.stats.recentCommitsCount ?? config.lastCommitsCount} commits: ${res.stats.changedFileCount} changed files${relatedSuffix}${diffSuffix})${diffTruncatedNotice}`
             : res.stats.recentCommitsCount
-              ? ` (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)`
-              : '') + changedFilesCapNotice;
+              ? `${filesRelatedNotice} (incl. ${res.stats.recentCommitsCount} recent commits, ${res.stats.volatileFilesCount ?? 0} volatile files)`
+              : filesRelatedNotice) + changedFilesCapNotice;
 
         const skipped = res.skippedFiles || [];
         const skippedNotice =

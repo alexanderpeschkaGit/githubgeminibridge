@@ -9,6 +9,185 @@ export function isSearchReplace(text: string): boolean {
   return text.includes('<<<<<<<') && text.includes('=======') && text.includes('>>>>>>>');
 }
 
+const UNIFIED_HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:\s.*)?$/;
+
+interface ParsedUnifiedDiffSection {
+  path: string;
+  unifiedDiff: string;
+}
+
+function unwrapDiffFence(text: string): string {
+  const trimmed = text.trim();
+  const match = trimmed.match(/^```(?:diff|patch|udiff)?\r?\n([\s\S]*?)\r?\n```$/i);
+  return match ? match[1] : text;
+}
+
+function extractUnifiedHeaderPath(line: string, prefix: '--- ' | '+++ '): string {
+  const raw = line.slice(prefix.length).split('\t')[0].trim().replace(/^["']|["']$/g, '');
+  if (!raw || raw === '/dev/null') return '';
+  const stripped = prefix === '--- ' ? raw.replace(/^a\//, '') : raw.replace(/^b\//, '');
+  return normalizeRepoPath(stripped);
+}
+
+function extractGitDiffTargetPath(line: string): string {
+  const match = line.match(/^diff --git a\/(.+?) b\/(.+)$/);
+  if (!match || !match[2]) return '';
+  return normalizeRepoPath(match[2].trim().replace(/^["']|["']$/g, ''));
+}
+
+function parseUnifiedDiffSections(
+  rawText: string,
+  fallbackPath: string,
+): { hasUnifiedMarker: boolean; sections: ParsedUnifiedDiffSection[] | null } {
+  const unwrapped = unwrapDiffFence(rawText);
+  const normalized = unwrapped.replace(/\r\n/g, '\n');
+  const lines = normalized.endsWith('\n') ? normalized.slice(0, -1).split('\n') : normalized.split('\n');
+
+  const hasHeaderMarker = lines.some(
+    (line) => UNIFIED_HUNK_HEADER_RE.test(line) || line.startsWith('diff --git '),
+  );
+  if (!hasHeaderMarker) {
+    return { hasUnifiedMarker: false, sections: null };
+  }
+
+  type RawSection = {
+    path: string;
+    lines: string[];
+    prelude: string[];
+    hunkCount: number;
+    hasFileHeader: boolean;
+  };
+  const makeSection = (): RawSection => ({
+    path: '',
+    lines: [],
+    prelude: [],
+    hunkCount: 0,
+    hasFileHeader: false,
+  });
+
+  const completed: RawSection[] = [];
+  let current = makeSection();
+  let inHunk: { oldCount: number; newCount: number; oldSeen: number; newSeen: number } | null = null;
+
+  const isHunkComplete = (): boolean =>
+    !inHunk ||
+    (inHunk.oldSeen >= inHunk.oldCount &&
+      inHunk.newSeen >= inHunk.newCount &&
+      inHunk.oldSeen + inHunk.newSeen > 0);
+
+  const flushCurrent = (): void => {
+    if (current.hunkCount > 0 || current.hasFileHeader) {
+      completed.push(current);
+    }
+    current = makeSection();
+    inHunk = null;
+  };
+
+  for (const line of lines) {
+    if (line.startsWith('diff --git ')) {
+      if (!isHunkComplete()) return { hasUnifiedMarker: true, sections: null };
+      if (current.hunkCount > 0 || current.hasFileHeader) flushCurrent();
+      current.path = extractGitDiffTargetPath(line);
+      current.hasFileHeader = true;
+      current.lines.push(line);
+      continue;
+    }
+
+    if (line.startsWith('--- ') && (!inHunk || isHunkComplete())) {
+      if (current.hunkCount > 0) flushCurrent();
+      const fromPath = extractUnifiedHeaderPath(line, '--- ');
+      if (!current.path && fromPath) current.path = fromPath;
+      current.hasFileHeader = true;
+      current.lines.push(line);
+      inHunk = null;
+      continue;
+    }
+
+    if (line.startsWith('+++ ') && (!inHunk || isHunkComplete())) {
+      const toPath = extractUnifiedHeaderPath(line, '+++ ');
+      if (toPath) current.path = toPath;
+      current.hasFileHeader = true;
+      current.lines.push(line);
+      inHunk = null;
+      continue;
+    }
+
+    const hunkMatch = line.match(UNIFIED_HUNK_HEADER_RE);
+    if (hunkMatch) {
+      if (!isHunkComplete()) return { hasUnifiedMarker: true, sections: null };
+      const oldCount = hunkMatch[2] !== undefined ? parseInt(hunkMatch[2], 10) : 1;
+      const newCount = hunkMatch[4] !== undefined ? parseInt(hunkMatch[4], 10) : 1;
+      inHunk = { oldCount, newCount, oldSeen: 0, newSeen: 0 };
+      current.hunkCount++;
+      if (!current.path && current.prelude.length > 0) {
+        current.path = extractSectionPath(current.prelude.join('\n'));
+      }
+      current.lines.push(line);
+      continue;
+    }
+
+    if (inHunk) {
+      if (line.startsWith(' ')) {
+        current.lines.push(line);
+        inHunk.oldSeen++;
+        inHunk.newSeen++;
+      } else if (line.startsWith('-')) {
+        current.lines.push(line);
+        inHunk.oldSeen++;
+      } else if (line.startsWith('+')) {
+        current.lines.push(line);
+        inHunk.newSeen++;
+      } else if (line === '') {
+        if (inHunk.oldSeen < inHunk.oldCount || inHunk.newSeen < inHunk.newCount) {
+          current.lines.push(' ');
+          inHunk.oldSeen++;
+          inHunk.newSeen++;
+        } else {
+          current.lines.push(line);
+        }
+      } else {
+        current.lines.push(line);
+      }
+      continue;
+    }
+
+    current.prelude.push(line);
+    if (current.hasFileHeader) {
+      current.lines.push(line);
+    }
+  }
+
+  if (!isHunkComplete()) {
+    return { hasUnifiedMarker: true, sections: null };
+  }
+  flushCurrent();
+
+  if (completed.length === 0 || completed.some((sec) => sec.hunkCount === 0)) {
+    return { hasUnifiedMarker: true, sections: null };
+  }
+
+  const trimEmptyBoundaryLines = (sectionLines: string[]): string[] => {
+    let start = 0;
+    let end = sectionLines.length;
+    while (start < end && sectionLines[start] === '') start += 1;
+    while (end > start && sectionLines[end - 1] === '') end -= 1;
+    return sectionLines.slice(start, end);
+  };
+
+  const sections: ParsedUnifiedDiffSection[] = completed.map((sec) => ({
+    path: sec.path || fallbackPath,
+    unifiedDiff: trimEmptyBoundaryLines(sec.lines).join('\n'),
+  }));
+
+  return { hasUnifiedMarker: true, sections };
+}
+
+export function isUnifiedDiffBlock(text: string): boolean {
+  if (!text || text.includes('<<<<<<<')) return false;
+  const { sections } = parseUnifiedDiffSections(text, '');
+  return Boolean(sections && sections.length > 0);
+}
+
 export function extractSectionPath(sectionText: string): string {
   if (!sectionText || !sectionText.trim()) return '';
 
@@ -45,7 +224,7 @@ export function extractSectionPath(sectionText: string): string {
 }
 
 /**
- * Parses search/replace blocks or raw file content into both V2 GeminiPatchPayload and V1 CommitRequest.
+ * Parses search/replace blocks, unified diffs, or raw file content into both V2 GeminiPatchPayload and V1 CommitRequest.
  */
 export function convertLegacyBlocksToV2Payload(
   codeText: string,
@@ -129,7 +308,42 @@ export function convertLegacyBlocksToV2Payload(
     }
   }
 
-  // Not search/replace: Treat as full file update
+  // Unified diff (@@ -a,b +c,d @@): parse complete hunks or hold off while streaming
+  const unifiedResult = parseUnifiedDiffSections(codeText, detectedPath);
+  if (unifiedResult.hasUnifiedMarker) {
+    if (!unifiedResult.sections || unifiedResult.sections.length === 0) {
+      return null;
+    }
+
+    const patches: FilePatchOperation[] = unifiedResult.sections.map((sec) => ({
+      path: sec.path,
+      action: 'modify',
+      unifiedDiff: sec.unifiedDiff,
+    }));
+
+    const commitMessage =
+      patches.length === 1
+        ? `refactor(${patches[0].path || 'no path detected'}): apply unified diff patch`
+        : `refactor(multi-file): apply unified diff across ${patches.length} files`;
+
+    const payload: GeminiPatchPayload = {
+      commitMessage,
+      patches,
+    };
+
+    const legacyPayload: CommitRequest = {
+      repo: '',
+      message: payload.commitMessage,
+      files: patches.map((p) => ({
+        path: p.path,
+        diff: p.unifiedDiff,
+      })),
+    };
+
+    return { payload, legacyPayload };
+  }
+
+  // Not search/replace or unified diff: Treat as full file update
   const fileOp: FilePatchOperation = {
     path: detectedPath,
     action: 'create',

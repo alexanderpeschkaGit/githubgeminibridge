@@ -14,6 +14,7 @@
 
 import type { CiChecksOutcome, WorkerCiChecksRequest, WorkerCiChecksResponse, WorkflowRunSummary } from '../types';
 import { parseRepoOwner } from '../utils/github';
+import { githubRestFetch } from '../utils/githubClient';
 import {
   SAFE_REPO_SEGMENT_PATTERN,
   normalizeBranchName,
@@ -30,16 +31,28 @@ import {
   fetchJobSummary,
 } from './ciChecksLogs';
 import {
-  RATE_LIMIT_MSG,
-  isRateLimitedResponse,
+  formatCiRateLimitMessage,
+  normalizeDispatchSelection,
   normalizePrettierMode,
   fetchLatestBranchHeadOid,
   handleCiChecksDispatch,
 } from './ciChecksDispatch';
+import {
+  clearRepoBridgeConfigCache,
+  fetchRepoBridgeConfig,
+  SAFE_WORKFLOW_FILE_PATTERN,
+  type BridgeRepoConfig,
+} from '../utils/repoConfig';
 
-export { MAX_FAILURE_LOG_CHARS, sanitizeCiLogExcerpt, readResponseTailText, normalizePrettierMode, fetchJobSummary };
+export {
+  MAX_FAILURE_LOG_CHARS,
+  sanitizeCiLogExcerpt,
+  readResponseTailText,
+  normalizePrettierMode,
+  fetchJobSummary,
+  clearRepoBridgeConfigCache,
+};
 
-const SAFE_WORKFLOW_FILE_PATTERN = /^[a-zA-Z0-9._-]+\.ya?ml$/;
 const SAFE_SHA_PATTERN = /^[0-9a-f]{7,40}$/i;
 const DEFAULT_BRANCH = 'main';
 export const DEFAULT_CI_WORKFLOW_FILE = 'bridge-checks.yml';
@@ -88,7 +101,7 @@ function buildStatusError(
   branch: string,
   latestBranchHeadOid: string | undefined,
   errorMessage: string,
-  flags?: { workflowMissing?: boolean },
+  flags?: { workflowMissing?: boolean; retryAfterMs?: number; rateLimitResetAt?: string },
 ): WorkerCiChecksResponse {
   return {
     status: 'OK',
@@ -98,6 +111,8 @@ function buildStatusError(
     run: null,
     ...(latestBranchHeadOid ? { latestBranchHeadOid } : {}),
     ...(flags?.workflowMissing ? { workflowMissing: true } : {}),
+    ...(flags?.retryAfterMs !== undefined ? { retryAfterMs: flags.retryAfterMs } : {}),
+    ...(flags?.rateLimitResetAt ? { rateLimitResetAt: flags.rateLimitResetAt } : {}),
     errorMessage,
   };
 }
@@ -135,15 +150,13 @@ export async function handleCiChecksRequest(
     };
   }
 
-  const branch = typeof req.branch === 'string' && req.branch.trim() ? normalizeBranchName(req.branch) : DEFAULT_BRANCH;
-  if (!isValidBranchName(branch)) return { status: 'ERROR', errorMessage: 'Invalid branch name.' };
+  const explicitBranch = typeof req.branch === 'string' && req.branch.trim() ? normalizeBranchName(req.branch) : '';
+  if (explicitBranch && !isValidBranchName(explicitBranch)) return { status: 'ERROR', errorMessage: 'Invalid branch name.' };
 
-  const rawWorkflow =
-    typeof req.workflowFile === 'string' && req.workflowFile.trim()
-      ? req.workflowFile.trim()
-      : DEFAULT_CI_WORKFLOW_FILE;
-  const isAutoWorkflow = action === 'status' && rawWorkflow.toLowerCase() === 'auto';
-  if (!isAutoWorkflow && !SAFE_WORKFLOW_FILE_PATTERN.test(rawWorkflow)) {
+  const explicitWorkflow =
+    typeof req.workflowFile === 'string' && req.workflowFile.trim() ? req.workflowFile.trim() : '';
+  const isExplicitAutoWorkflow = action === 'status' && explicitWorkflow.toLowerCase() === 'auto';
+  if (explicitWorkflow && !isExplicitAutoWorkflow && !SAFE_WORKFLOW_FILE_PATTERN.test(explicitWorkflow)) {
     return { status: 'ERROR', errorMessage: 'Invalid workflowFile name.' };
   }
 
@@ -166,6 +179,23 @@ export async function handleCiChecksRequest(
     if (Number.isFinite(parsed)) minCreatedAtMs = parsed;
   }
 
+  if (action === 'dispatch' && !normalizeDispatchSelection(req.checks).hasAnyCheck) {
+    return {
+      status: 'ERROR',
+      errorMessage: 'Select at least one check (check, test, build, audit, or prettier) before running.',
+    };
+  }
+
+  let repoConfig: BridgeRepoConfig = {};
+  if (!explicitBranch || !explicitWorkflow) {
+    const cfgRes = await fetchRepoBridgeConfig(owner, repo, explicitBranch || undefined, githubToken);
+    repoConfig = cfgRes.config;
+  }
+
+  const branch = explicitBranch || repoConfig.defaultBranch || DEFAULT_BRANCH;
+  const rawWorkflow = explicitWorkflow || repoConfig.ciWorkflow || DEFAULT_CI_WORKFLOW_FILE;
+  const isAutoWorkflow = action === 'status' && rawWorkflow.toLowerCase() === 'auto';
+
   const repoApiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 
   if (action === 'dispatch') {
@@ -187,78 +217,66 @@ export async function handleCiChecksRequest(
   const fallbackRunsUrl = `${repoApiBase}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=8`;
   const branchHeadPromise = fetchLatestBranchHeadOid(repoApiBase, branch, githubToken);
 
+  const reqEtag = typeof req.etag === 'string' && req.etag.trim() ? req.etag.trim() : undefined;
+
   try {
-    let activeHeaders = buildGithubRestHeaders(githubToken);
-    let actionsAccess: 'ok' | 'public_fallback' | 'unavailable' = 'ok';
+    const activeHeaders = buildGithubRestHeaders(githubToken);
     let workflowMissing = false;
     let fallbackToRepoRuns = false;
-    let res = await fetch(workflowRunsUrl, {
-      method: 'GET',
-      headers: activeHeaders,
-    });
+    let result = await githubRestFetch(workflowRunsUrl, { token: githubToken, etag: reqEtag });
 
-    if (res.status === 403) {
-      const errBody = await res.text().catch(() => '');
-      if (isRateLimitedResponse(res, errBody)) {
-        return buildStatusError(rawWorkflow, branch, await branchHeadPromise, RATE_LIMIT_MSG);
-      }
-
-      if (githubToken) {
-        const publicHeaders = buildGithubRestHeaders();
-        const publicRes = await fetch(workflowRunsUrl, {
-          method: 'GET',
-          headers: publicHeaders,
-        });
-        if (publicRes.ok) {
-          res = publicRes;
-          activeHeaders = publicHeaders;
-          actionsAccess = 'public_fallback';
-        } else if (publicRes.status === 404 && !isAutoWorkflow) {
-          const publicFallbackRes = await fetch(fallbackRunsUrl, {
-            method: 'GET',
-            headers: publicHeaders,
-          });
-          if (publicFallbackRes.ok) {
-            res = publicFallbackRes;
-            activeHeaders = publicHeaders;
-            actionsAccess = 'public_fallback';
-            workflowMissing = true;
-            fallbackToRepoRuns = true;
-          }
-        } else if (publicRes.status === 403) {
-          const publicErrBody = await publicRes.text().catch(() => '');
-          if (isRateLimitedResponse(publicRes, publicErrBody)) {
-            return buildStatusError(rawWorkflow, branch, await branchHeadPromise, RATE_LIMIT_MSG);
-          }
-        }
-      }
-    }
-
-    if (res.status === 404 && !isAutoWorkflow) {
+    if (result.status === 404 && !isAutoWorkflow) {
       workflowMissing = true;
-      const fallbackRes = await fetch(fallbackRunsUrl, {
-        method: 'GET',
-        headers: activeHeaders,
-      });
-      if (fallbackRes.ok) {
-        res = fallbackRes;
-        fallbackToRepoRuns = true;
+      const fallbackResult = await githubRestFetch(fallbackRunsUrl, { token: githubToken, etag: reqEtag });
+      if (fallbackResult.notModified || fallbackResult.ok || fallbackResult.rateLimit.isRateLimited) {
+        result = fallbackResult;
+        fallbackToRepoRuns = !fallbackResult.rateLimit.isRateLimited;
       }
     }
 
-    if (!res.ok) {
+    if (result.notModified) {
+      const latestBranchHeadOid = await branchHeadPromise;
+      const effectiveEtag = result.etag || reqEtag;
+      return {
+        status: 'OK',
+        actionsAccess: 'ok',
+        workflowFile: rawWorkflow,
+        branch,
+        notModified: true,
+        ...(effectiveEtag ? { etag: effectiveEtag } : {}),
+        ...(latestBranchHeadOid ? { latestBranchHeadOid } : {}),
+        ...(workflowMissing ? { workflowMissing: true } : {}),
+        ...(fallbackToRepoRuns ? { fallbackToRepoRuns: true } : {}),
+      };
+    }
+
+    if (result.rateLimit.isRateLimited) {
+      return buildStatusError(
+        rawWorkflow,
+        branch,
+        await branchHeadPromise,
+        formatCiRateLimitMessage(result.rateLimit.retryAfterMs),
+        {
+          workflowMissing,
+          retryAfterMs: result.rateLimit.retryAfterMs,
+          rateLimitResetAt: result.rateLimit.rateLimitResetAt,
+        },
+      );
+    }
+
+    if (!result.ok) {
       const errorMessage =
-        res.status === 401 || res.status === 403
+        result.status === 401 || result.status === 403
           ? 'GitHub Actions status unavailable (grant "Actions: Read" on GITHUB_PAT to track workflow runs).'
-          : res.status === 404
+          : result.status === 404
             ? `Workflow "${rawWorkflow}" not found in ${owner}/${repo}.`
-            : `GitHub Actions API returned HTTP ${res.status}.`;
+            : `GitHub Actions API returned HTTP ${result.status}.`;
       return buildStatusError(rawWorkflow, branch, await branchHeadPromise, errorMessage, {
         workflowMissing,
       });
     }
 
-    const payload = (await res.json().catch(() => null)) as {
+    const payload = (await result.response.json().catch(() => null)) as {
       workflow_runs?: RawWorkflowRun[];
     } | null;
     const runs = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
@@ -275,10 +293,11 @@ export async function handleCiChecksRequest(
       const latestBranchHeadOid = await branchHeadPromise;
       return {
         status: 'OK',
-        actionsAccess,
+        actionsAccess: 'ok',
         workflowFile: rawWorkflow,
         branch,
         run: null,
+        ...(result.etag ? { etag: result.etag } : {}),
         ...(latestBranchHeadOid ? { latestBranchHeadOid } : {}),
         ...(workflowMissing ? { workflowMissing: true } : {}),
         ...(fallbackToRepoRuns ? { fallbackToRepoRuns: true } : {}),
@@ -326,10 +345,11 @@ export async function handleCiChecksRequest(
 
     return {
       status: 'OK',
-      actionsAccess,
+      actionsAccess: 'ok',
       workflowFile: rawWorkflow,
       branch,
       run: toWorkflowRunSummary(selected, failureDetails.failedStepName),
+      ...(result.etag ? { etag: result.etag } : {}),
       ...(latestBranchHeadOid ? { latestBranchHeadOid } : {}),
       ...(failureDetails.failedStepName ? { failedStepName: failureDetails.failedStepName } : {}),
       ...(failureDetails.failureLogExcerpt ? { failureLogExcerpt: failureDetails.failureLogExcerpt } : {}),

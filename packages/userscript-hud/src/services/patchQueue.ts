@@ -201,7 +201,10 @@ export function partitionQueueForHolisticCheck(
     for (const op of operations) {
       const issue = findRepoPathIssue(op.path);
       if (issue !== null) {
-        const preview = (op.blocks?.[0]?.search || op.fullContent || entry.commitMessage || '').slice(0, 120);
+        const preview = (op.blocks?.[0]?.search || op.unifiedDiff || op.fullContent || entry.commitMessage || '').slice(
+          0,
+          120,
+        );
         localErrors.push({
           file: op.path?.trim() || `(missing path in snippet #${snippetIndex + 1})`,
           stage: 'SEARCH_REPLACE',
@@ -244,7 +247,9 @@ export function partitionQueueForHolisticCheck(
         existingOp.blocks &&
         clonedOp.blocks &&
         typeof existingOp.fullContent !== 'string' &&
-        typeof clonedOp.fullContent !== 'string'
+        typeof clonedOp.fullContent !== 'string' &&
+        typeof existingOp.unifiedDiff !== 'string' &&
+        typeof clonedOp.unifiedDiff !== 'string'
       ) {
         existingOp.blocks.push(...clonedOp.blocks);
       } else {

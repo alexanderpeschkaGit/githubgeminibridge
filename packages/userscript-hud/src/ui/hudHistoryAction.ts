@@ -1,4 +1,10 @@
-import type { HudConfig, HudState, WorkerHistoryDirection, WorkerPatchResponse } from '../types';
+import type {
+  HudConfig,
+  HudState,
+  WorkerHistoryDirection,
+  WorkerHistoryMode,
+  WorkerPatchResponse,
+} from '../types';
 import {
   buildConfigHistoryScopeKey,
   commitRedoTransition,
@@ -82,6 +88,10 @@ function applyHistoryOidToHud(config: HudConfig, state: HudState, branch: string
   setStoredValue('target_head_branch', cleanTarget);
 }
 
+function resolveUndoMode(config: HudConfig): WorkerHistoryMode {
+  return config.undoMode === 'revert_commit' ? 'revert_commit' : 'ref_move';
+}
+
 /** Syncs the compact Undo (↩) and Redo (↪) buttons and quiet counter with the active repo/branch scope. */
 export function syncHistoryButtons(dom: Partial<HudDomElements>, config: HudConfig, state: HudState): void {
   const isBusy = state.status === 'MIXING' || state.status === 'PATCHING';
@@ -90,14 +100,28 @@ export function syncHistoryButtons(dom: Partial<HudDomElements>, config: HudConf
   const scopeLabel = fullRepo && branch ? `${fullRepo}@${branch}` : branch || 'current branch';
   const scopeKey = buildConfigHistoryScopeKey(config, branch);
   const summary = getApplyHistorySummary(scopeKey);
+  const undoMode = resolveUndoMode(config);
+  const undoModeLabel = undoMode === 'revert_commit' ? 'revert commit' : 'ref reset';
+
+  if (dom.undoModeBtn) {
+    const isRevert = undoMode === 'revert_commit';
+    dom.undoModeBtn.disabled = isBusy;
+    dom.undoModeBtn.setAttribute('aria-pressed', isRevert ? 'true' : 'false');
+    dom.undoModeBtn.classList?.toggle('revert-commit', isRevert);
+    dom.undoModeBtn.title = isBusy
+      ? 'Busy — wait for current operation to finish'
+      : isRevert
+        ? 'Undo Mode: Safe Revert Commit (non-destructive forward commit — click to switch to Fast Ref Reset)'
+        : 'Undo Mode: Fast Ref Reset (force-moves ref — click to switch to Safe Revert Commit)';
+  }
 
   if (dom.undoApplyBtn) {
     const entry = summary.nextUndo;
     const canUndo = Boolean(!isBusy && entry && summary.headOid);
     dom.undoApplyBtn.disabled = !canUndo;
     const tip = entry
-      ? `Undo "${entry.commitMessage}" on ${branch} (${summary.headOid.slice(0, 7)} → ${entry.beforeOid.slice(0, 7)})`
-      : `Nothing to undo for ${scopeLabel}`;
+      ? `Undo via ${undoModeLabel}: "${entry.commitMessage}" on ${branch} (${summary.headOid.slice(0, 7)} → ${entry.beforeOid.slice(0, 7)})`
+      : `Nothing to undo for ${scopeLabel} (mode: ${undoModeLabel})`;
     dom.undoApplyBtn.title = isBusy ? 'Busy — wait for current operation to finish' : tip;
     dom.undoApplyBtn.setAttribute('aria-label', entry ? `Undo last apply: ${entry.commitMessage}` : 'Undo last apply');
   }
@@ -161,6 +185,7 @@ export async function executeHudHistoryStep(
       expectedHeadOid: summary.headOid,
       targetOid,
       commitMessage: entry.commitMessage,
+      preferredMode: resolveUndoMode(config),
     });
 
     if (res.status === 'UPDATED' && res.newHeadOid) {

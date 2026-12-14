@@ -157,6 +157,21 @@ export function buildHudMixTogglesAndQueueSection(body: HTMLElement, config: Hud
   redoApplyBtn.title = 'Nothing to redo';
   redoApplyBtn.setAttribute('aria-label', 'Redo apply');
 
+  const isRevertMode = config.undoMode === 'revert_commit';
+  const undoModeBtn = createHudElement(
+    'button',
+    isRevertMode
+      ? 'hud-btn hud-btn-secondary hud-btn-icon-sm hud-undo-mode-btn revert-commit'
+      : 'hud-btn hud-btn-secondary hud-btn-icon-sm hud-undo-mode-btn',
+    '🛡️',
+  );
+  undoModeBtn.type = 'button';
+  undoModeBtn.setAttribute('aria-pressed', isRevertMode ? 'true' : 'false');
+  undoModeBtn.setAttribute('aria-label', 'Toggle Undo Mode');
+  undoModeBtn.title = isRevertMode
+    ? 'Undo Mode: Safe Revert Commit (non-destructive forward commit — click to switch to Fast Ref Reset)'
+    : 'Undo Mode: Fast Ref Reset (force-moves ref — click to switch to Safe Revert Commit)';
+
   const clearQueueBtn = createHudElement('button', 'hud-btn hud-btn-secondary', '🗑️ Clear');
   clearQueueBtn.type = 'button';
   clearQueueBtn.style.cssText = 'padding: 3px 8px; font-size: 11px; white-space: nowrap; margin-left: auto;';
@@ -167,6 +182,7 @@ export function buildHudMixTogglesAndQueueSection(body: HTMLElement, config: Hud
   queueActions.appendChild(applyAllBtn);
   queueActions.appendChild(undoApplyBtn);
   queueActions.appendChild(redoApplyBtn);
+  queueActions.appendChild(undoModeBtn);
   queueActions.appendChild(clearQueueBtn);
   queueHeaderRow.appendChild(queueTitleRow);
   queueHeaderRow.appendChild(queueActions);
@@ -202,6 +218,7 @@ export function buildHudMixTogglesAndQueueSection(body: HTMLElement, config: Hud
     applyAllBtn,
     undoApplyBtn,
     redoApplyBtn,
+    undoModeBtn,
     clearQueueBtn,
     patchQueueEl,
     emptyQueueMsg,

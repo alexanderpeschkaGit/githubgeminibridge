@@ -22,7 +22,6 @@ When a rule requires `#grillme`, read `.agents/skills/grillme/SKILL.md` and reso
 Kimi Code operates under a strict limit of **3 Requests Per Minute (RPM)**. All tool calls, model inferences, and subagent spawns count against this quota.
 
 To prevent `429 Too Many Requests`:
-
 1. **Pacing Throttle:** Enforce a minimum pause of **25 seconds** between state-changing steps, subagent invocations, and build/validation commands.
 2. **Strict Sequential Execution (Concurrency = 1):** Never spawn subagents in parallel. All tasks, delegations, and subagent runs must execute strictly **one at a time**.
 3. **Rate-Limit Backoff:** Upon receiving a `429`, immediately pause execution for **40 seconds** before attempting the next request.

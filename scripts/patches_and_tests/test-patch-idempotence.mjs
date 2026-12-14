@@ -47,11 +47,34 @@ const build = await esbuild.build({
 
 const moduleUrl = `data:text/javascript;base64,${Buffer.from(build.outputFiles[0].text).toString('base64')}`;
 const {
+  AmbiguousSearchMatchError,
   applyPatchesInMemory,
   isInsertStyleBlockApplied,
   isAlreadyAppliedReplacement,
   MIN_ALREADY_APPLIED_REPLACE_CHARS,
 } = await import(moduleUrl);
+
+const searchReplaceBuild = await esbuild.build({
+  entryPoints: [path.join(ROOT, 'packages/edge-worker/src/modules/searchReplace.ts')],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+});
+const { applySearchReplace } = await import(
+  `data:text/javascript;base64,${Buffer.from(searchReplaceBuild.outputFiles[0].text).toString('base64')}`
+);
+
+const v1AdapterBuild = await esbuild.build({
+  entryPoints: [path.join(ROOT, 'packages/edge-worker/src/modules/v1PatchAdapter.ts')],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+});
+const { fileChangeNeedsExistingContent, resolveFileContent } = await import(
+  `data:text/javascript;base64,${Buffer.from(v1AdapterBuild.outputFiles[0].text).toString('base64')}`
+);
 
 const FILE = 'src/store/example.ts';
 const noLint = () => [];
@@ -121,8 +144,8 @@ assert.ok(
 
 // 4. Mixed queue: an already applied block plus a new one applies only the new one.
 const SECOND_BLOCK = {
-  search: '    }',
-  replace: ['    }', '    runSideEffect(data);'].join('\n'),
+  search: [SOCIAL_LINE, '    }'].join('\n'),
+  replace: [SOCIAL_LINE, '    }', '    runSideEffect(data);'].join('\n'),
 };
 const mixed = await apply(patched, [INSERT_STYLE, SECOND_BLOCK]);
 assert.equal(mixed.errors.length, 0, 'mixed queue stays error-free');
@@ -254,4 +277,218 @@ assert.equal(crlfInsertReplay.errors.length, 0, 'CRLF insert-style replay stays 
 assert.equal(crlfInsertReplay.hasEffectiveChanges, false, 'CRLF insert-style replay is a no-op');
 assert.equal(count(crlfPatched, SOCIAL_LINE), 1, 'CRLF insert-style replay does not duplicate lines');
 
-console.log('PASS: insert-style patches are idempotent, replace-style idempotency needs a specific marker');
+// 12. Ambiguous SEARCH/REPLACE blocks matching > 1 time are rejected across all 3 tiers
+//     with AmbiguousSearchMatchError carrying 1-based line numbers and bypassing idempotency.
+{
+  // Tier 1: exact multi-match
+  const dupExact = ['function a() {', '  return value;', '}', 'function b() {', '  return value;', '}'].join('\n');
+  assert.throws(
+    () => applySearchReplace(dupExact, '  return value;', '  return nextValue;', FILE),
+    (err) =>
+      err?.name === 'AmbiguousSearchMatchError' &&
+      err.matchCount === 2 &&
+      err.matchLines.length === 2 &&
+      err.matchLines[0] === 2 &&
+      err.matchLines[1] === 5 &&
+      /matched 2 times \(lines 2, 5\)/i.test(err.message),
+    'Tier 1 exact duplicate match throws AmbiguousSearchMatchError with exact 1-based lines',
+  );
+
+  // Even if the replacement already exists elsewhere in the file (>= 8 non-ws chars),
+  // an ambiguous search block must NEVER collapse into NO_CHANGES_NEEDED.
+  const dupWithExistingReplacement = [
+    'const target = computeValue();',
+    'const alreadyHere = computeUpdatedValue();',
+    'const target = computeValue();',
+  ].join('\n');
+  const ambigExactRes = await apply(dupWithExistingReplacement, [
+    { search: 'const target = computeValue();', replace: 'const alreadyHere = computeUpdatedValue();' },
+  ]);
+  assert.equal(ambigExactRes.errors.length, 1, 'ambiguous Tier 1 block reports an error');
+  assert.equal(ambigExactRes.errors[0].stage, 'SEARCH_REPLACE');
+  assert.equal(ambigExactRes.errors[0].line, 1, 'reports first match line on error');
+  assert.equal(ambigExactRes.errors[0].actualLineStart, 1, 'sets actualLineStart to first match line');
+  assert.match(ambigExactRes.errors[0].message, /matched 2 times \(lines 1, 3\)/i);
+  assert.equal(ambigExactRes.hasEffectiveChanges, false, 'ambiguous block never mutates file');
+  assert.equal(ambigExactRes.additions.length, 0);
+
+  // Tier 2: CRLF file with LF search snippet matching multiple times
+  const dupCrlf = ['const x = 1;', 'if (ready) {', '  run();', '}', 'if (ready) {', '  run();', '}'].join('\r\n');
+  const ambigTier2 = await apply(dupCrlf, [
+    { search: 'if (ready) {\n  run();\n}', replace: 'if (ready) {\n  runSafely();\n}' },
+  ]);
+  assert.equal(ambigTier2.errors.length, 1, 'ambiguous Tier 2 CRLF->LF block fails');
+  assert.equal(ambigTier2.errors[0].line, 2);
+  assert.match(ambigTier2.errors[0].message, /matched 2 times \(lines 2, 5\)/i);
+  assert.equal(ambigTier2.hasEffectiveChanges, false);
+
+  // Tier 3: trimmed-line match with differing indentation matching multiple times
+  const dupTrimmed = [
+    'function one() {',
+    '    const count = 1;',
+    '    return count;',
+    '}',
+    'function two() {',
+    '\t\tconst count = 1;',
+    '\t\treturn count;',
+    '}',
+  ].join('\n');
+  const ambigTier3 = await apply(dupTrimmed, [
+    { search: 'const count = 1;\nreturn count;', replace: 'const count = 2;\nreturn count;' },
+  ]);
+  assert.equal(ambigTier3.errors.length, 1, 'ambiguous Tier 3 trimmed block fails');
+  assert.equal(ambigTier3.errors[0].line, 2);
+  assert.match(ambigTier3.errors[0].message, /matched 2 times \(lines 2, 6\)/i);
+  assert.equal(ambigTier3.hasEffectiveChanges, false);
+  assert.equal(AmbiguousSearchMatchError.name, 'AmbiguousSearchMatchError');
+}
+
+// 13. Unified-diff (@@ -a,b +c,d @@) support in V2 applyPatchesInMemory & V1 v1PatchAdapter
+{
+  const sourceFile = [
+    'export const A = 1;',
+    'export const B = 2;',
+    'export const C = 3;',
+    'export const D = 4;',
+    'export const E = 5;',
+    'export const F = 6;',
+    '',
+  ].join('\n');
+
+  // 13a. Multi-hunk V2 unifiedDiff
+  const multiHunkDiff = [
+    '--- a/src/store/example.ts',
+    '+++ b/src/store/example.ts',
+    '@@ -1,3 +1,4 @@',
+    ' export const A = 1;',
+    '-export const B = 2;',
+    '+export const B = 20;',
+    '+export const B2 = 21;',
+    ' export const C = 3;',
+    '@@ -5,2 +6,2 @@',
+    ' export const E = 5;',
+    '-export const F = 6;',
+    '+export const F = 60;',
+  ].join('\n');
+
+  const v2MultiRes = await applyPatchesInMemory(
+    [{ path: FILE, action: 'modify', unifiedDiff: multiHunkDiff }],
+    { [FILE]: sourceFile },
+    undefined,
+    noLint,
+  );
+  assert.equal(v2MultiRes.errors.length, 0, 'multi-hunk V2 unifiedDiff applies cleanly');
+  assert.equal(v2MultiRes.hasEffectiveChanges, true);
+  assert.equal(
+    v2MultiRes.additions[0].content,
+    [
+      'export const A = 1;',
+      'export const B = 20;',
+      'export const B2 = 21;',
+      'export const C = 3;',
+      'export const D = 4;',
+      'export const E = 5;',
+      'export const F = 60;',
+      '',
+    ].join('\n'),
+  );
+
+  // 13b. Shifted-line hunk (oldStart off by several lines) resolves uniquely
+  const shiftedDiff = [
+    '@@ -12,3 +12,3 @@',
+    ' export const C = 3;',
+    '-export const D = 4;',
+    '+export const D = 40;',
+    ' export const E = 5;',
+  ].join('\n');
+  const shiftedRes = await applyPatchesInMemory(
+    [{ path: FILE, action: 'modify', unifiedDiff: shiftedDiff }],
+    { [FILE]: sourceFile },
+    undefined,
+    noLint,
+  );
+  assert.equal(shiftedRes.errors.length, 0, 'shifted unique hunk resolves cleanly');
+  assert.ok(shiftedRes.additions[0].content.includes('export const D = 40;'));
+
+  // 13c. CRLF preservation when applying LF unifiedDiff to CRLF file
+  const crlfSource = sourceFile.replace(/\n/g, '\r\n');
+  const crlfDiffRes = await applyPatchesInMemory(
+    [{ path: FILE, action: 'modify', unifiedDiff: multiHunkDiff }],
+    { [FILE]: crlfSource },
+    undefined,
+    noLint,
+  );
+  assert.equal(crlfDiffRes.errors.length, 0, 'CRLF unifiedDiff applies cleanly');
+  assert.ok(crlfDiffRes.additions[0].content.includes('\r\n'), 'preserves CRLF line endings');
+  assert.ok(!crlfDiffRes.additions[0].content.replace(/\r\n/g, '').includes('\n'), 'zero stray LF lines');
+
+  // 13d. Ambiguous shifted hunk is rejected with AmbiguousSearchMatchError -> SEARCH_REPLACE error
+  const dupHunkTarget = ['const header = 0;', 'const dup = 1;', 'const mid = 2;', 'const dup = 1;', ''].join('\n');
+  const ambigHunkDiff = ['@@ -10,1 +10,1 @@', '-const dup = 1;', '+const dup = 9;'].join('\n');
+  const ambigHunkRes = await applyPatchesInMemory(
+    [{ path: FILE, action: 'modify', unifiedDiff: ambigHunkDiff }],
+    { [FILE]: dupHunkTarget },
+    undefined,
+    noLint,
+  );
+  assert.equal(ambigHunkRes.errors.length, 1, 'ambiguous unifiedDiff hunk fails');
+  assert.equal(ambigHunkRes.errors[0].stage, 'SEARCH_REPLACE');
+  assert.equal(ambigHunkRes.errors[0].line, 2);
+  assert.match(ambigHunkRes.errors[0].message, /Ambiguous unified diff hunk #1/i);
+  assert.match(ambigHunkRes.errors[0].message, /lines 2, 4/i);
+  assert.equal(ambigHunkRes.hasEffectiveChanges, false);
+
+  // 13e. LLM placeholder inside unifiedDiff `+` line is rejected
+  const placeholderDiff = [
+    '@@ -1,3 +1,4 @@',
+    ' export const A = 1;',
+    '+// ... existing code ...',
+    ' export const B = 2;',
+    ' export const C = 3;',
+  ].join('\n');
+  const phDiffRes = await applyPatchesInMemory(
+    [{ path: FILE, action: 'modify', unifiedDiff: placeholderDiff }],
+    { [FILE]: sourceFile },
+    undefined,
+    noLint,
+  );
+  const phCustomErrors = phDiffRes.errors.filter((e) => e.stage === 'CUSTOM_RULE' && /placeholder/i.test(e.message));
+  assert.equal(phCustomErrors.length, 1, 'emits exactly one deduplicated CUSTOM_RULE placeholder error');
+  assert.equal(phCustomErrors[0].line, 2, 'reports placeholder error at file-relative line 2');
+  assert.equal(phDiffRes.hasEffectiveChanges, false);
+
+  // 13f. V1 adapter (fileChangeNeedsExistingContent & resolveFileContent) supports unified diffs
+  const v1Input = { path: FILE, diff: multiHunkDiff };
+  assert.equal(fileChangeNeedsExistingContent(v1Input), true, 'V1 detects unified diff needs existing content');
+  const v1Resolved = await resolveFileContent(v1Input, async () => sourceFile);
+  assert.equal(v1Resolved, v2MultiRes.additions[0].content, 'V1 resolveFileContent matches V2 unifiedDiff output');
+
+  await assert.rejects(
+    () => resolveFileContent({ path: FILE, diff: placeholderDiff }, async () => sourceFile),
+    /Hard Guardrail Rejection/i,
+    'V1 rejects LLM placeholders inside unifiedDiff + lines',
+  );
+
+  // 13g. Non-ambiguous unifiedDiff hunk mismatch populates line and actualLineStart from hunk.oldStart
+  const badHunkDiff = [
+    '@@ -12,2 +12,2 @@',
+    ' export const NON_EXISTENT_A = 999;',
+    '-export const NON_EXISTENT_B = 888;',
+    '+export const NON_EXISTENT_B = 777;',
+  ].join('\n');
+  const badHunkRes = await applyPatchesInMemory(
+    [{ path: FILE, action: 'modify', unifiedDiff: badHunkDiff }],
+    { [FILE]: sourceFile },
+    undefined,
+    noLint,
+  );
+  assert.equal(badHunkRes.errors.length, 1, 'non-ambiguous hunk mismatch emits one SEARCH_REPLACE error');
+  assert.equal(badHunkRes.errors[0].stage, 'SEARCH_REPLACE');
+  assert.equal(badHunkRes.errors[0].line, 12, 'sets line to hunk.oldStart (12)');
+  assert.equal(badHunkRes.errors[0].actualLineStart, 12, 'sets actualLineStart to hunk.oldStart (12)');
+  assert.equal(badHunkRes.hasEffectiveChanges, false);
+}
+
+console.log(
+  'PASS: insert-style patches are idempotent, ambiguous matches fail across all tiers, and V1/V2 unified diffs apply safely',
+);

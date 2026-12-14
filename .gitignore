@@ -6,10 +6,6 @@ node_modules/
 
 # Build outputs
 dist/
-!packages/*/dist/
-!packages/*/dist/*.mjs
-!packages/*/dist/*.js
-!packages/*/dist/*.user.js
 build/
 out/
 *.tsbuildinfo
@@ -56,6 +52,8 @@ coverage/
 *.lcov
 playwright-report/
 test-results/
+.playwright-cli/
+bun.lock
 
 # Caches
 .cache/
@@ -91,6 +89,4 @@ plans/EXECUTION_LOG.md
 plans/TEST_LOG.md
 plans/STATE.md
 *.user.js
-!gemini-bridge.user.js
-!packages/userscript-hud/dist/gemini-bridge.user.js
 *.user.js.map

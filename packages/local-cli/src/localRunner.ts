@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { HybridTaskInput, HybridTaskResult, GeminiPatchPayload, FilePatchOperation } from '../../../shared/types';
+import { DEFAULT_GEMINI_MODEL } from '../../../shared/hybridTypes';
 import { applyPatchesInMemory } from '../../edge-worker/src/modules/patchInMemory';
 import { findRepoPathIssue, normalizeRepoPath } from '../../../shared/repoPaths';
 export { applyPatchesInMemory };
@@ -55,7 +56,7 @@ export async function callGeminiForPatch(
   prompt: string,
   contextFiles: { path: string; content: string }[],
   apiKey: string,
-  model = 'gemini-2.0-flash',
+  model = DEFAULT_GEMINI_MODEL,
   loadGenAiModule?: GenAiModuleLoader,
 ): Promise<GeminiPatchPayload> {
   const safeModel = typeof model === 'string' ? model.trim() : '';

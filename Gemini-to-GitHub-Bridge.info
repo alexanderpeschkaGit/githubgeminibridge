@@ -10,9 +10,9 @@ Universal Edge Bridge and browser integration for atomic 1-click Git commits and
 
 To use the 1-click commit buttons and HUD drawer in Google Gemini and Google AI Studio:
 
-1. Open **Tampermonkey** or **Violentmonkey** in your browser.
-2. Create a new userscript.
-3. Paste the contents of [`gemini-bridge.user.js`](./gemini-bridge.user.js) and save.
+1. Install **Tampermonkey** or **Violentmonkey** in your browser.
+2. Open the latest GitHub Release asset [`gemini-bridge.user.js`](https://github.com/alexanderpeschkaGit/githubgeminibridge/releases/latest/download/gemini-bridge.user.js) — Tampermonkey will prompt to install/update it directly (`dist/` bundles are published as Release assets and no longer committed to `main`).
+3. Alternatively, build locally via `npm run build:hud` and install from `packages/userscript-hud/dist/gemini-bridge.user.js`.
 
 ### Browser Configuration (Shadow-DOM HUD):
 - The floating trigger icon (`⚡ Gemini Edge HUD`) appears at the top-right (draggable, persisted position) of `gemini.google.com` and `aistudio.google.com`.
@@ -36,7 +36,7 @@ npx wrangler secret put BRIDGE_SECRET  # Shared secret for browser-to-worker aut
 ```
 
 ### Credentials & Cloudflare Secrets
-- `GITHUB_TOKEN` / `GITHUB_PAT`: Fine-Grained Personal Access Token (Repository permissions: `Contents: Read and write`, plus `Workflows: Read and write` when committing changes under `.github/workflows/`). Stored encrypted in Cloudflare, never sent to the browser.
+- `GITHUB_TOKEN` / `GITHUB_PAT`: Fine-Grained Personal Access Token (Repository permissions: `Contents: Read and write`, plus optional `Pull requests: Read and write` and `Actions: Read and write` for PR merges and CI checks; modifying `.github/workflows/*` is intentionally blocked under the standard least-privilege PAT — edit workflow files locally or via GitHub's web editor / Pull Request). Stored encrypted in Cloudflare, never sent to the browser.
 - `BRIDGE_SECRET`: Shared secret used to authenticate incoming API requests (`Authorization: Bearer <token>` or `x-bridge-secret: <token>`).
 
 ---
@@ -47,7 +47,7 @@ npx wrangler secret put BRIDGE_SECRET  # Shared secret for browser-to-worker aut
 - `POST /api/mix`: V2 Tarball streaming (1 subrequest), RAM-filtered code extraction, atomic Repomix chunking, and 40-character `headOid` retrieval.
 - `POST /api/patch`: V2 multi-file search/replace, preflight linter, dry-run simulation, and atomic commit against `expectedHeadOid`.
 - `POST /push` (or `/commit`): V1 legacy unified endpoint (100% backward compatible with identical validation semantics).
-- `POST /graphql`: Authenticated proxy for raw GitHub GraphQL API operations.
+- `POST /api/branch-head`: Authenticated read-only branch HEAD OID lookup (replaces the removed raw `/graphql` proxy).
 - `POST /api/webhook/github`: HMAC-SHA256 validated webhook bridge (`202 Accepted` with asynchronous processing via `ctx.waitUntil`).
 
 ---
@@ -74,7 +74,7 @@ To prevent *mid-air collisions* (accidentally overwriting commits pushed by othe
   2. The worker resolves the remote branch HEAD via GitHub GraphQL.
   3. **Match (`remoteHead === expectedHeadOid`):** Patch applies in memory and commits atomically via GraphQL `createCommitOnBranch(expectedHeadOid)`.
   4. **Mismatch:** Immediate abort with `status: "GIT_CONFLICT"` — protects against dirty overwrites.
-- **Live HEAD Recovery:** If the snapshot OID is missing in the browser (e.g. fresh session or cleared storage), the HUD automatically resolves the current remote HEAD in 1 GraphQL call without forcing a full "Mix Repo" reload.
+- **Live HEAD Recovery:** If the snapshot OID is missing in the browser (e.g. fresh session or cleared storage), the HUD automatically resolves the current remote HEAD via the read-only `POST /api/branch-head` endpoint without forcing a full "Mix Repo" reload.
 
 ---
 

@@ -73,12 +73,71 @@ export function parseSearchReplaceBlocks(text: string): PatchItem[] {
 }
 
 /**
+ * Typed error raised when a SEARCH/REPLACE block or unified-diff hunk matches
+ * multiple locations in a file. Carries 1-based match line numbers so callers
+ * can surface exact disambiguation diagnostics and bypass idempotency shortcuts.
+ */
+export class AmbiguousSearchMatchError extends Error {
+  readonly matchCount: number;
+  readonly matchLines: number[];
+
+  constructor(filePath: string, matchLines: number[], detail?: string) {
+    const previewLines = matchLines.slice(0, 10).join(', ') + (matchLines.length > 10 ? ', ...' : '');
+    const target = filePath ? ` in "${filePath}"` : '';
+    const message =
+      detail ||
+      `Ambiguous search block${target}: matched ${matchLines.length} times (lines ${previewLines}). Include more surrounding context lines to make the match unique.`;
+    super(message);
+    this.name = 'AmbiguousSearchMatchError';
+    this.matchCount = matchLines.length;
+    this.matchLines = [...matchLines];
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+/**
+ * Finds all non-overlapping occurrences of `needle` in `haystack` and returns
+ * their 1-based starting line numbers.
+ */
+function findAllSubstringLines(haystack: string, needle: string): number[] {
+  if (!needle) return [];
+  const lines: number[] = [];
+  let pos = 0;
+  let currentLine = 1;
+  let countedUpTo = 0;
+
+  while (pos <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, pos);
+    if (idx === -1) break;
+    for (let i = countedUpTo; i < idx; i++) {
+      if (haystack.charCodeAt(i) === 10) {
+        currentLine++;
+      }
+    }
+    countedUpTo = idx;
+    lines.push(currentLine);
+    pos = idx + needle.length;
+  }
+
+  return lines;
+}
+
+/**
  * Applies a single search & replace transformation to a file content string.
- * Handles exact matches, CRLF vs LF differences, and trimmed line matches.
+ * Handles exact matches, CRLF vs LF differences, and trimmed line matches,
+ * while rejecting ambiguous blocks that match more than once in any tier.
  */
 export function applySearchReplace(original: string, search: string, replace: string, filePath: string = ''): string {
+  if (!search) {
+    throw new Error(`Search block could not be resolved for file "${filePath}". Target snippet:\n`);
+  }
+
   // 1. Direct match
-  if (original.includes(search)) {
+  const exactLines = findAllSubstringLines(original, search);
+  if (exactLines.length > 1) {
+    throw new AmbiguousSearchMatchError(filePath, exactLines);
+  }
+  if (exactLines.length === 1) {
     return original.replace(search, () => replace);
   }
 
@@ -87,7 +146,11 @@ export function applySearchReplace(original: string, search: string, replace: st
   const normSearch = search.replace(/\r\n/g, '\n');
   const normReplace = replace.replace(/\r\n/g, '\n');
 
-  if (normOriginal.includes(normSearch)) {
+  const normLines = findAllSubstringLines(normOriginal, normSearch);
+  if (normLines.length > 1) {
+    throw new AmbiguousSearchMatchError(filePath, normLines);
+  }
+  if (normLines.length === 1) {
     const updated = normOriginal.replace(normSearch, () => normReplace);
     if (original.includes('\r\n')) {
       return updated.replace(/\n/g, '\r\n');
@@ -95,11 +158,11 @@ export function applySearchReplace(original: string, search: string, replace: st
     return updated;
   }
 
-  // 3. Relaxed line-by-line trimmed match
+  // 3. Relaxed line-by-line trimmed match (scan entire file to detect ambiguity)
   const origLines = normOriginal.split('\n');
   const searchLines = normSearch.split('\n');
 
-  let matchStart = -1;
+  const matchStarts: number[] = [];
   for (let i = 0; i <= origLines.length - searchLines.length; i++) {
     let matches = true;
     for (let j = 0; j < searchLines.length; j++) {
@@ -109,15 +172,24 @@ export function applySearchReplace(original: string, search: string, replace: st
       }
     }
     if (matches) {
-      matchStart = i;
-      break;
+      matchStarts.push(i);
     }
   }
 
-  if (matchStart !== -1) {
-    const before = origLines.slice(0, matchStart).join('\n');
-    const after = origLines.slice(matchStart + searchLines.length).join('\n');
-    const updated = (before ? before + '\n' : '') + normReplace + (after ? '\n' + after : '');
+  if (matchStarts.length > 1) {
+    throw new AmbiguousSearchMatchError(
+      filePath,
+      matchStarts.map((idx) => idx + 1),
+    );
+  }
+
+  if (matchStarts.length === 1) {
+    const matchStart = matchStarts[0];
+    const updated = [
+      ...origLines.slice(0, matchStart),
+      ...normReplace.split('\n'),
+      ...origLines.slice(matchStart + searchLines.length),
+    ].join('\n');
     if (original.includes('\r\n')) {
       return updated.replace(/\n/g, '\r\n');
     }

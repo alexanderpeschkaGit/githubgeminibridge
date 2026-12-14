@@ -4,6 +4,7 @@
  * & Shadow-DOM HUD Inline Merge Button.
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolveEsbuild } from './ts-loader.mjs';
@@ -44,7 +45,15 @@ const INITIAL_SHA = '1111111111111111111111111111111111111111';
 // PART 1: Edge Worker merger.ts + POST /api/merge route
 // ============================================================================
 const mergerUrl = await bundleModule('packages/edge-worker/src/modules/merger.ts');
-const { handleMergeRequest, findForbiddenMergeFiles, FORBIDDEN_MERGE_PATTERNS } = await import(mergerUrl);
+const {
+  handleMergeRequest,
+  findForbiddenMergeFiles,
+  FORBIDDEN_MERGE_PATTERNS,
+  clearRepoBridgeConfigCache,
+} = await import(mergerUrl);
+
+const repoConfigUrl = await bundleModule('packages/edge-worker/src/utils/repoConfig.ts');
+const { parseBridgeRepoConfig, matchesBridgePathPattern } = await import(repoConfigUrl);
 
 const mergerTitleUrl = await bundleModule('packages/edge-worker/src/modules/mergerTitle.ts');
 const { resolveMergeCommitTitle } = await import(mergerTitleUrl);
@@ -54,10 +63,13 @@ const mergeReleaseCli = await import(pathToFileURL(path.join(ROOT, 'scripts/merg
 const workerEntryUrl = await bundleModule('packages/edge-worker/src/index.ts');
 const { default: workerEntry } = await import(workerEntryUrl);
 
-// 1.1: Forbidden-file matcher covers all 7 patterns and renames, allows package-nested package.json & src files
+const ROOT_BRIDGE_JSON_RAW = fs.readFileSync(path.join(ROOT, '.bridge.json'), 'utf8');
+const ROOT_BRIDGE_PARSED = parseBridgeRepoConfig(ROOT_BRIDGE_JSON_RAW);
+assert.equal(ROOT_BRIDGE_PARSED.ok, true, 'root .bridge.json must parse cleanly');
+
+// 1.1: Opt-in-only forbidden-file matcher, root .bridge.json parity, bounds validation & ReDoS safety
 {
-  assert.equal(FORBIDDEN_MERGE_PATTERNS.length, 7);
-  const blocked = findForbiddenMergeFiles([
+  const sampleFiles = [
     { filename: 'server.mjs' },
     { filename: 'sub/server.mjs' },
     { filename: 'package.json' },
@@ -72,8 +84,8 @@ const { default: workerEntry } = await import(workerEntryUrl);
     { filename: 'packages/edge-worker/package.json' },
     { filename: 'packages/edge-worker/src/modules/merger.ts' },
     { filename: 'shared/types.ts' },
-  ]);
-  assert.deepEqual(blocked, [
+  ];
+  const expectedBlocked = [
     'server.mjs',
     'sub/server.mjs',
     'package.json',
@@ -83,9 +95,57 @@ const { default: workerEntry } = await import(workerEntryUrl);
     'public/assets/aistudio/logo.png',
     'scripts/dev-server-ui.mjs',
     'scripts/hud-preview-entry.mjs',
-  ]);
+  ];
+
+  assert.deepEqual(
+    findForbiddenMergeFiles(sampleFiles),
+    [],
+    'findForbiddenMergeFiles must be opt-in only and return [] when no patterns are passed',
+  );
+  assert.deepEqual(findForbiddenMergeFiles(sampleFiles, []), []);
+  assert.equal(FORBIDDEN_MERGE_PATTERNS.length, 7);
+  assert.deepEqual(findForbiddenMergeFiles(sampleFiles, FORBIDDEN_MERGE_PATTERNS), expectedBlocked);
+  assert.deepEqual(
+    findForbiddenMergeFiles(sampleFiles, ROOT_BRIDGE_PARSED.config.forbiddenMergePaths),
+    expectedBlocked,
+    'root .bridge.json forbiddenMergePaths must block all 7 bridge patterns (including renames) and permit nested package.json',
+  );
+  assert.deepEqual(
+    mergeReleaseCli.findForbiddenReleaseFiles(sampleFiles.map((f) => f.filename)),
+    expectedBlocked,
+    'scripts/merge-release.mjs must read root .bridge.json with identical forbidden-file parity',
+  );
+
+  // Bounded parsing & ReDoS-safe glob matching
+  assert.equal(parseBridgeRepoConfig('x'.repeat(16_385)).ok, false, 'must reject .bridge.json > 16 KB');
+  assert.equal(parseBridgeRepoConfig('[]').ok, false, 'must reject non-object root');
+  assert.equal(
+    parseBridgeRepoConfig(JSON.stringify({ defaultBranch: 'bad/../branch' })).ok,
+    false,
+    'must reject invalid defaultBranch',
+  );
+  assert.equal(
+    parseBridgeRepoConfig(JSON.stringify({ releaseWorkflow: '../evil.sh' })).ok,
+    false,
+    'must reject invalid releaseWorkflow',
+  );
+  assert.equal(
+    parseBridgeRepoConfig(JSON.stringify({ forbiddenMergePaths: Array.from({ length: 51 }, (_, i) => `f${i}`) })).ok,
+    false,
+    'must reject > 50 forbiddenMergePaths entries',
+  );
+  assert.equal(
+    parseBridgeRepoConfig(JSON.stringify({ ignoreGlobs: ['a'.repeat(201)] })).ok,
+    false,
+    'must reject > 200-char glob pattern',
+  );
+
+  const redosStart = Date.now();
+  const redosMatched = matchesBridgePathPattern('a'.repeat(400) + 'c', 'a*a*a*a*a*a*a*a*a*a*a*a*a*a*b');
+  assert.equal(redosMatched, false);
+  assert.ok(Date.now() - redosStart < 100, 'glob matcher must remain ReDoS-safe and linear-time');
   console.log(
-    'PASS: forbidden-file preflight matcher catches all 7 forbidden patterns (including renames) and permits valid paths',
+    'PASS: opt-in forbidden-file matcher, root .bridge.json parity, bounded parsing, and ReDoS-safe globs work cleanly',
   );
 }
 
@@ -148,6 +208,9 @@ try {
     globalThis.fetch = async (url, init) => {
       const u = String(url);
       const m = (init?.method || 'GET').toUpperCase();
+      if (u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
       if (u.includes('/compare/')) {
         return makeJsonResponse(200, {
           status: 'ahead',
@@ -195,6 +258,9 @@ try {
     globalThis.fetch = async (url, init) => {
       const u = String(url);
       const m = (init?.method || 'GET').toUpperCase();
+      if (u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
       if (u.includes('/compare/')) {
         return makeJsonResponse(200, {
           status: 'ahead',
@@ -323,9 +389,14 @@ try {
 
   // 1.3: Empty diff returns NO_CHANGES_NEEDED without touching PRs
   {
+    clearRepoBridgeConfigCache();
     const requests = [];
     globalThis.fetch = async (url, init) => {
-      requests.push({ url: String(url), method: init?.method || 'GET' });
+      const u = String(url);
+      requests.push({ url: u, method: init?.method || 'GET' });
+      if (u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
       return makeJsonResponse(200, { status: 'identical', files: [] });
     };
 
@@ -335,16 +406,50 @@ try {
     );
     assert.equal(res.status, 'NO_CHANGES_NEEDED');
     assert.equal(res.changedFileCount, 0);
-    assert.equal(requests.length, 1);
-    assert.match(requests[0].url, /\/compare\/main\.\.\.feat\/empty/);
+    assert.equal(
+      requests.some((r) => r.url.includes('/pulls')),
+      false,
+    );
+    assert.ok(requests.some((r) => /\/compare\/main\.\.\.feat\/empty/.test(r.url)));
     console.log('PASS: 0-file compare returns NO_CHANGES_NEEDED without creating PRs');
   }
 
-  // 1.4: Forbidden files block with PREFLIGHT_FAILED without touching PRs
+  // 1.4: Opt-in .bridge.json blocks forbidden files with PREFLIGHT_FAILED; repos without .bridge.json merge freely; malformed .bridge.json fails closed
   {
+    // 1.4a: Repo WITHOUT .bridge.json merges package.json, server.mjs, and dist/ cleanly
+    clearRepoBridgeConfigCache();
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
+      if (u.includes('/compare/')) {
+        return makeJsonResponse(200, {
+          files: [{ filename: 'package.json' }, { filename: 'server.mjs' }, { filename: 'dist/index.js' }],
+        });
+      }
+      throw new Error(`Unexpected fetch in 1.4a: ${u}`);
+    };
+    const noConfigRes = await handleMergeRequest(
+      { repo: 'external/normal-app', baseBranch: 'main', targetBranch: 'feat/pkg-update', dryRun: true },
+      'gh-token',
+    );
+    assert.equal(
+      noConfigRes.status,
+      'VALIDATED',
+      'repo without .bridge.json must be able to merge package.json, server.mjs, and dist/',
+    );
+    assert.equal(noConfigRes.changedFileCount, 3);
+
+    // 1.4b: Repo WITH root .bridge.json blocks forbidden paths with PREFLIGHT_FAILED and zero PR calls
+    clearRepoBridgeConfigCache();
     const requests = [];
     globalThis.fetch = async (url, init) => {
-      requests.push({ url: String(url), method: init?.method || 'GET' });
+      const u = String(url);
+      requests.push({ url: u, method: init?.method || 'GET' });
+      if (u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(200, ROOT_BRIDGE_JSON_RAW);
+      }
       return makeJsonResponse(200, {
         files: [
           { filename: 'shared/types.ts' },
@@ -361,15 +466,105 @@ try {
     assert.equal(res.status, 'PREFLIGHT_FAILED');
     assert.deepEqual(res.forbiddenFiles, ['server.mjs', 'packages/userscript-hud/dist/gemini-bridge.user.js']);
     assert.equal(res.changedFileCount, 3);
-    assert.equal(requests.length, 1, 'forbidden files must abort after compare without PR calls');
-    console.log('PASS: forbidden-file preflight returns PREFLIGHT_FAILED with forbiddenFiles[] and zero PR calls');
+    assert.equal(
+      requests.some((r) => r.url.includes('/pulls')),
+      false,
+      'forbidden files must abort after compare without PR calls',
+    );
+
+    // 1.4c: Malformed .bridge.json on base branch fails closed with PREFLIGHT_FAILED
+    clearRepoBridgeConfigCache();
+    const badCfgRequests = [];
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      badCfgRequests.push({ url: u, method: init?.method || 'GET' });
+      if (u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(200, '{ not valid json');
+      }
+      return makeJsonResponse(200, { files: [{ filename: 'README.md' }] });
+    };
+    const badCfgRes = await handleMergeRequest(
+      { repo: 'acme/broken-config', baseBranch: 'main', targetBranch: 'feat/x' },
+      'gh-token',
+    );
+    assert.equal(badCfgRes.status, 'PREFLIGHT_FAILED');
+    assert.match(badCfgRes.errorMessage, /Invalid \.bridge\.json/);
+    assert.equal(
+      badCfgRequests.some((r) => r.url.includes('/pulls')),
+      false,
+    );
+
+    // 1.4d: Non-404 HTTP 403/500 or network error fetching .bridge.json fails closed with ERROR and zero PR writes, while 404 still merges cleanly
+    for (const mode of ['http-403', 'http-500', 'network-error']) {
+      clearRepoBridgeConfigCache();
+      const errRequests = [];
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        errRequests.push({ url: u, method: init?.method || 'GET' });
+        if (u.includes('/contents/.bridge.json')) {
+          if (mode === 'network-error') {
+            throw new Error('simulated network timeout');
+          }
+          if (mode === 'http-403') {
+            return makeJsonResponse(403, { message: 'Resource not accessible by integration' });
+          }
+          return makeJsonResponse(500, { message: 'Internal Server Error' });
+        }
+        if (u.includes('/compare/')) {
+          return makeJsonResponse(200, {
+            files: [{ filename: 'package.json' }],
+          });
+        }
+        throw new Error(`Unexpected request in 1.4d (${mode}): ${u}`);
+      };
+
+      const errRes = await handleMergeRequest(
+        { repo: 'acme/transient-err', baseBranch: 'main', targetBranch: 'feat/pkg-change' },
+        'gh-token',
+      );
+      assert.equal(errRes.status, 'ERROR', `mode ${mode} must fail closed with ERROR`);
+      assert.match(errRes.errorMessage, /\.bridge\.json/);
+      assert.equal(
+        errRequests.some((r) => r.url.includes('/pulls')),
+        false,
+        `mode ${mode} must perform zero /pulls writes`,
+      );
+    }
+
+    clearRepoBridgeConfigCache();
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
+      if (u.includes('/compare/')) {
+        return makeJsonResponse(200, {
+          files: [{ filename: 'package.json' }],
+        });
+      }
+      throw new Error(`Unexpected request in 1.4d 404 check: ${u}`);
+    };
+    const optOut404Res = await handleMergeRequest(
+      { repo: 'acme/no-config', baseBranch: 'main', targetBranch: 'feat/pkg-change', dryRun: true },
+      'gh-token',
+    );
+    assert.equal(optOut404Res.status, 'VALIDATED', 'HTTP 404 .bridge.json must still opt out cleanly');
+
+    console.log(
+      'PASS: .bridge.json opt-in merge guards allow unconfigured repos, block configured forbidden files, reject malformed configs, and fail closed on fetch errors',
+    );
   }
 
   // 1.5: dryRun returns VALIDATED with changedFileCount and zero PR calls
   {
+    clearRepoBridgeConfigCache();
     const requests = [];
     globalThis.fetch = async (url, init) => {
-      requests.push({ url: String(url), method: init?.method || 'GET' });
+      const u = String(url);
+      requests.push({ url: u, method: init?.method || 'GET' });
+      if (u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(200, ROOT_BRIDGE_JSON_RAW);
+      }
       return makeJsonResponse(200, {
         files: [{ filename: 'shared/types.ts' }, { filename: 'packages/edge-worker/src/modules/merger.ts' }],
       });
@@ -386,17 +581,24 @@ try {
     );
     assert.equal(res.status, 'VALIDATED');
     assert.equal(res.changedFileCount, 2);
-    assert.equal(requests.length, 1);
+    assert.equal(
+      requests.some((r) => r.url.includes('/pulls')),
+      false,
+    );
     console.log('PASS: dryRun validates clean branch diff and returns VALIDATED without PR calls');
   }
 
   // 1.6: Happy-path Squash & Merge (create PR -> squash merge -> delete branch)
   {
+    clearRepoBridgeConfigCache();
     const requests = [];
     globalThis.fetch = async (url, init) => {
       const u = String(url);
       const method = init?.method || 'GET';
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
       requests.push({ url: u, method, body });
 
       if (method === 'GET' && u.includes('/compare/')) {
@@ -445,10 +647,14 @@ try {
 
   // 1.7: Reuses existing open PR and gracefully ignores 422/404 on branch delete; deleteBranch: false skips delete
   {
+    clearRepoBridgeConfigCache();
     const requests = [];
     globalThis.fetch = async (url, init) => {
       const u = String(url);
       const method = init?.method || 'GET';
+      if (u.includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
       requests.push({ url: u, method });
 
       if (method === 'GET' && u.includes('/compare/')) {
@@ -506,11 +712,15 @@ try {
   // 1.8: 405 and 409 genuine conflicts (mergeable: false / dirty) fail fast as GIT_CONFLICT without sleeping or deleting branch
   {
     for (const conflictStatus of [405, 409]) {
+      clearRepoBridgeConfigCache();
       const requests = [];
       const sleeps = [];
       globalThis.fetch = async (url, init) => {
         const u = String(url);
         const method = init?.method || 'GET';
+        if (u.includes('/contents/.bridge.json')) {
+          return makeJsonResponse(404, { message: 'Not Found' });
+        }
         requests.push({ url: u, method });
 
         if (method === 'GET' && u.includes('/compare/')) {
@@ -568,6 +778,7 @@ try {
   {
     // (a) unknown -> clean auto-retry succeeds seamlessly
     {
+      clearRepoBridgeConfigCache();
       let mergeAttempts = 0;
       let prPolls = 0;
       const sleeps = [];
@@ -575,6 +786,9 @@ try {
       globalThis.fetch = async (url, init) => {
         const u = String(url);
         const method = init?.method || 'GET';
+        if (u.includes('/contents/.bridge.json')) {
+          return makeJsonResponse(404, { message: 'Not Found' });
+        }
         requests.push({ url: u, method });
         if (method === 'GET' && u.includes('/compare/')) {
           return makeJsonResponse(200, {
@@ -635,11 +849,15 @@ try {
 
     // (b) still unknown after bounded retry budget -> MERGE_PENDING without deleting branch
     {
+      clearRepoBridgeConfigCache();
       const sleeps = [];
       const requests = [];
       globalThis.fetch = async (url, init) => {
         const u = String(url);
         const method = init?.method || 'GET';
+        if (u.includes('/contents/.bridge.json')) {
+          return makeJsonResponse(404, { message: 'Not Found' });
+        }
         requests.push({ url: u, method });
         if (method === 'GET' && u.includes('/compare/')) {
           return makeJsonResponse(200, {
@@ -693,10 +911,14 @@ try {
 
     // (c) mergeable_state === 'blocked' returns MERGE_PENDING immediately with 0 sleeps
     {
+      clearRepoBridgeConfigCache();
       const sleeps = [];
       globalThis.fetch = async (url, init) => {
         const u = String(url);
         const method = init?.method || 'GET';
+        if (u.includes('/contents/.bridge.json')) {
+          return makeJsonResponse(404, { message: 'Not Found' });
+        }
         if (method === 'GET' && u.includes('/compare/')) {
           return makeJsonResponse(200, {
             files: [{ filename: 'shared/types.ts' }],
@@ -742,10 +964,14 @@ try {
 
     // (d) 409 "Head branch was modified" recovers when PR is already clean
     {
+      clearRepoBridgeConfigCache();
       let mergeAttempts = 0;
       globalThis.fetch = async (url, init) => {
         const u = String(url);
         const method = init?.method || 'GET';
+        if (u.includes('/contents/.bridge.json')) {
+          return makeJsonResponse(404, { message: 'Not Found' });
+        }
         if (method === 'GET' && u.includes('/compare/')) {
           return makeJsonResponse(200, {
             files: [{ filename: 'shared/types.ts' }],
@@ -794,9 +1020,13 @@ try {
   // 1.8b: Direct-squash fallback fast-forward 403 rate-limit / workflow-scope must not report branch protection
   {
     const setupDirectSquashPatch403 = (patchBody) => {
+      clearRepoBridgeConfigCache();
       globalThis.fetch = async (url, init) => {
         const u = String(url);
         const m = (init?.method || 'GET').toUpperCase();
+        if (u.includes('/contents/.bridge.json')) {
+          return makeJsonResponse(404, { message: 'Not Found' });
+        }
         if (u.includes('/compare/')) {
           return makeJsonResponse(200, {
             status: 'ahead',
@@ -851,7 +1081,8 @@ try {
       'gh-token',
     );
     assert.equal(workflowRes.status, 'ERROR');
-    assert.match(workflowRes.errorMessage, /Workflows: Read and write/i);
+    assert.match(workflowRes.errorMessage, /least-privilege GITHUB_PAT/i);
+    assert.doesNotMatch(workflowRes.errorMessage, /Workflows: Read and write/i);
     assert.doesNotMatch(workflowRes.errorMessage, /branch protection/i);
 
     setupDirectSquashPatch403({
@@ -904,7 +1135,12 @@ try {
     const unauthRes = await workerEntry.fetch(unauthReq, env);
     assert.equal(unauthRes.status, 401, 'POST /api/merge must require auth');
 
-    globalThis.fetch = async () => makeJsonResponse(200, { files: [{ filename: 'shared/types.ts' }] });
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/contents/.bridge.json')) {
+        return makeJsonResponse(404, { message: 'Not Found' });
+      }
+      return makeJsonResponse(200, { files: [{ filename: 'shared/types.ts' }] });
+    };
     const dryReq = new Request('https://worker.test/api/merge', {
       method: 'POST',
       headers: {
@@ -1523,6 +1759,7 @@ try {
     gmStore.set('owner_repo', 'acme/bridge');
     gmStore.set('branch', 'main');
     gmStore.set('target_branch', 'feat/esc-test');
+    gmStore.set('script_update_last_check', String(Date.now()));
     const mounted = mountShadowHud();
     mounted.openPanel();
     const hostEl = mounted.getHostElement();

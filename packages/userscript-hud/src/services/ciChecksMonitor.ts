@@ -4,23 +4,27 @@
  * Kept free of Shadow-DOM dependencies so it is deterministically unit-testable in Node.
  */
 
-import type { CiPrettierMode, GeminiPatchPayload, WorkflowRunSummary } from '../types';
+import type { CiChecksOutcome, CiPrettierMode, WorkflowRunSummary } from '../types';
 import {
   ANCHOR_CONTEXT_RULE_SELF_HEALING,
   PLACEHOLDER_BAN_EXAMPLES_EXTENDED,
 } from '../../../../shared/promptContracts';
+export {
+  CI_CHECKS_WORKFLOW_PATH,
+  BRIDGE_CHECKS_WORKFLOW_YAML,
+  buildBridgeChecksWorkflowPatchPayload,
+} from './bridgeChecksWorkflowTemplate';
 
-export const CI_CHECKS_WORKFLOW_PATH = '.github/workflows/bridge-checks.yml';
 export const CI_CHECKS_POLL_INTERVAL_MS = 6_000;
 export const CI_CHECKS_INITIAL_DELAY_MS = 2_500;
 export const CI_CHECKS_MAX_POLLS = 35;
 export const CI_FAILURE_PROMPT_HEADER_PREFIX = '#solve CI Workflow Failure Repair Prompt';
 
-export type CiCheckMonitorPhase = 'idle' | 'running' | 'passed' | 'failed';
+export type CiCheckMonitorPhase = 'idle' | 'running' | 'passed' | 'failed' | 'warn';
 
 export interface CiCheckEvaluationInput {
   run: WorkflowRunSummary | null;
-  actionsAccess?: 'ok' | 'public_fallback' | 'unavailable';
+  actionsAccess?: 'ok' | 'unavailable';
   errorMessage?: string;
   branch: string;
   baselineBranchHeadOid?: string;
@@ -29,6 +33,10 @@ export interface CiCheckEvaluationInput {
   failureLogExcerpt?: string;
   polling: boolean;
   prettierMode?: CiPrettierMode;
+  workflowMissing?: boolean;
+  fallbackToRepoRuns?: boolean;
+  checksOutcome?: CiChecksOutcome;
+  coverageWarning?: string;
 }
 
 export interface CiCheckEvaluationResult {
@@ -40,6 +48,8 @@ export interface CiCheckEvaluationResult {
   newBranchHeadOid?: string;
   shouldStopPolling: boolean;
   canInjectRepair: boolean;
+  highlightWorkflowButton?: boolean;
+  shouldAutoExpand?: boolean;
 }
 
 const FULL_SHA_REGEX = /^[0-9a-f]{40}$/i;
@@ -60,6 +70,10 @@ export function evaluateCiCheckRun(input: CiCheckEvaluationInput): CiCheckEvalua
     failureLogExcerpt,
     polling,
     prettierMode,
+    workflowMissing,
+    fallbackToRepoRuns,
+    checksOutcome,
+    coverageWarning,
   } = input;
 
   const baseOid = (baselineBranchHeadOid || '').trim();
@@ -76,16 +90,26 @@ export function evaluateCiCheckRun(input: CiCheckEvaluationInput): CiCheckEvalua
   const failed = completed && isFailureConclusion(run?.conclusion);
   const running = Boolean(run && !completed);
   const stepName = (failedStepName || run?.failedStepName || '').trim();
+  const missingWf = Boolean(workflowMissing);
+  const missingWfSuffix = missingWf
+    ? fallbackToRepoRuns
+      ? ' · ⚠️ bridge-checks.yml missing (fallback workflow shown — click "📋 +Workflow").'
+      : ' · ⚠️ bridge-checks.yml missing (click "📋 +Workflow").'
+    : '';
 
   if (actionsAccess === 'unavailable' && errorMessage) {
     return {
-      phase: 'idle',
-      badgeText: 'CI: n/a',
+      phase: missingWf ? 'warn' : 'idle',
+      badgeText: missingWf ? 'CI: no workflow' : 'CI: n/a',
       badgeTone: 'warn',
-      summaryMessage: errorMessage,
+      summaryMessage: missingWf
+        ? `⚠️ .github/workflows/bridge-checks.yml is missing on ${branch} — click "📋 +Workflow" to queue it.`
+        : errorMessage,
       headMoved: false,
       shouldStopPolling: true,
       canInjectRepair: false,
+      highlightWorkflowButton: missingWf,
+      shouldAutoExpand: true,
     };
   }
 
@@ -96,11 +120,13 @@ export function evaluateCiCheckRun(input: CiCheckEvaluationInput): CiCheckEvalua
       phase: 'failed',
       badgeText: `CI: ${run?.conclusion || 'failed'}`,
       badgeTone: 'error',
-      summaryMessage: `❌ Checks failed on ${branch}${shaSuffix}${stepSuffix}. Click "🔧 Send CI Failure to Chat" to repair.`,
+      summaryMessage: `❌ Checks failed on ${branch}${shaSuffix}${stepSuffix}. Click "🔧 Send CI Failure to Chat" to repair.${missingWfSuffix}`,
       headMoved,
       ...(headMoved ? { newBranchHeadOid: latestOid } : {}),
       shouldStopPolling: true,
       canInjectRepair: Boolean(stepName || failureLogExcerpt || run),
+      highlightWorkflowButton: missingWf,
+      shouldAutoExpand: true,
     };
   }
 
@@ -111,14 +137,34 @@ export function evaluateCiCheckRun(input: CiCheckEvaluationInput): CiCheckEvalua
       phase: 'running',
       badgeText: statusLabel,
       badgeTone: 'info',
-      summaryMessage: `⏳ Running GitHub Actions checks on ${branch}${shaSuffix}…`,
+      summaryMessage: `⏳ Running GitHub Actions checks on ${branch}${shaSuffix}…${missingWfSuffix}`,
       headMoved: false,
       shouldStopPolling: false,
       canInjectRepair: false,
+      highlightWorkflowButton: missingWf,
+      shouldAutoExpand: true,
     };
   }
 
   if (succeeded) {
+    if (checksOutcome === 'no_checks') {
+      const warnDetail =
+        (coverageWarning || '').trim() ||
+        `Workflow completed on ${branch} with 0 checks executed. Verify detected language/scripts or selected checks — open Logs ↗.`;
+      return {
+        phase: 'warn',
+        badgeText: 'CI: no checks',
+        badgeTone: 'warn',
+        summaryMessage: `⚠️ ${warnDetail}${missingWfSuffix}`,
+        headMoved,
+        ...(headMoved ? { newBranchHeadOid: latestOid } : {}),
+        shouldStopPolling: true,
+        canInjectRepair: false,
+        highlightWorkflowButton: missingWf,
+        shouldAutoExpand: true,
+      };
+    }
+
     const shortSha = (latestOid || run?.headSha || '').slice(0, 7);
     const shaLabel = shortSha ? ` (@${shortSha})` : '';
     const formattedSuffix =
@@ -131,11 +177,27 @@ export function evaluateCiCheckRun(input: CiCheckEvaluationInput): CiCheckEvalua
       phase: 'passed',
       badgeText: 'CI: passed ✓',
       badgeTone: 'success',
-      summaryMessage: `✅ GitHub Actions checks passed on ${branch}${shaLabel}${formattedSuffix}.`,
+      summaryMessage: `✅ GitHub Actions checks passed on ${branch}${shaLabel}${formattedSuffix}.${missingWfSuffix}`,
       headMoved,
       ...(headMoved ? { newBranchHeadOid: latestOid } : {}),
       shouldStopPolling: true,
       canInjectRepair: false,
+      highlightWorkflowButton: missingWf,
+      shouldAutoExpand: true,
+    };
+  }
+
+  if (missingWf) {
+    return {
+      phase: 'warn',
+      badgeText: 'CI: no workflow',
+      badgeTone: 'warn',
+      summaryMessage: `⚠️ .github/workflows/bridge-checks.yml is missing on ${branch} — click "📋 +Workflow" to add it.`,
+      headMoved: false,
+      shouldStopPolling: true,
+      canInjectRepair: false,
+      highlightWorkflowButton: true,
+      shouldAutoExpand: true,
     };
   }
 
@@ -148,6 +210,7 @@ export function evaluateCiCheckRun(input: CiCheckEvaluationInput): CiCheckEvalua
       headMoved: false,
       shouldStopPolling: false,
       canInjectRepair: false,
+      shouldAutoExpand: true,
     };
   }
 
@@ -155,7 +218,7 @@ export function evaluateCiCheckRun(input: CiCheckEvaluationInput): CiCheckEvalua
     phase: 'idle',
     badgeText: 'CI: idle',
     badgeTone: 'idle',
-    summaryMessage: 'Select checks (check / test / prettier) and click ▶️ Run.',
+    summaryMessage: 'Select checks (check / test / build / audit / prettier) and click ▶️ Run.',
     headMoved: false,
     shouldStopPolling: true,
     canInjectRepair: false,
@@ -197,201 +260,4 @@ Fix Instructions:
 3. ${ANCHOR_CONTEXT_RULE_SELF_HEALING}
 4. Output Format: Emit exactly ONE directly importable Markdown/JSON patch block (\`\`\`json or \`\`\`md) containing a single valid GeminiPatchPayload JSON object (payload only — do NOT include worker fields like "branch" or "expectedHeadOid") with "commitMessage": "fix(ci): resolve ${stepName} failure" and "patches": [...].
 `;
-}
-
-export const BRIDGE_CHECKS_WORKFLOW_YAML = `name: Bridge Quality Checks (Check, Test & Prettier)
-
-on:
-  workflow_dispatch:
-    inputs:
-      run_check:
-        description: 'Run check / typecheck / lint from package.json'
-        required: false
-        default: true
-        type: boolean
-      run_test:
-        description: 'Run unit / regression tests (npm test)'
-        required: false
-        default: true
-        type: boolean
-      prettier_mode:
-        description: 'Prettier mode (off, check, or write)'
-        required: false
-        default: 'off'
-        type: choice
-        options:
-          - 'off'
-          - 'check'
-          - 'write'
-
-permissions:
-  contents: write
-
-concurrency:
-  group: bridge-checks-\${{ github.ref }}
-  cancel-in-progress: true
-
-jobs:
-  quality-checks:
-    name: Configurable Quality Checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install Dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci || npm install --no-package-lock
-          elif [ -f package.json ]; then
-            npm install --no-package-lock
-          fi
-          node -e '
-            const fs = require("fs");
-            const path = require("path");
-            const { execFileSync } = require("child_process");
-            if (!fs.existsSync("package.json")) process.exit(0);
-            const rootPkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            if (rootPkg && rootPkg.workspaces) process.exit(0);
-            if (!fs.existsSync("packages")) process.exit(0);
-            for (const entry of fs.readdirSync("packages", { withFileTypes: true })) {
-              if (!entry.isDirectory()) continue;
-              const pkgDir = path.join("packages", entry.name);
-              const pkgPath = path.join(pkgDir, "package.json");
-              if (!fs.existsSync(pkgPath)) continue;
-              const subPkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-              const hasDeps =
-                (subPkg.dependencies && Object.keys(subPkg.dependencies).length > 0) ||
-                (subPkg.devDependencies && Object.keys(subPkg.devDependencies).length > 0);
-              if (!hasDeps) continue;
-              execFileSync("npm", ["install", "--no-package-lock", "--no-audit", "--no-fund"], {
-                cwd: pkgDir,
-                stdio: "inherit",
-              });
-            }
-          '
-
-      - name: Run Prettier (Write)
-        if: \${{ inputs.prettier_mode == 'write' }}
-        run: |
-          IGNORE_ARGS=()
-          if [ ! -f .prettierignore ]; then
-            cat <<'EOF' > /tmp/.bridge-prettierignore
-          node_modules/
-          dist/
-          packages/*/dist/
-          build/
-          .wrangler/
-          .github/workflows/
-          coverage/
-          package-lock.json
-          *.min.*
-          *.jsonc
-          *.md
-          gemini-bridge.user.js
-          EOF
-            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
-          fi
-          if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --end-of-line auto --write . '!.github/workflows/**'
-          else
-            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --end-of-line auto --write . '!.github/workflows/**'
-          fi
-          git checkout -- .github/workflows/ 2>/dev/null || true
-
-      - name: Run Check / Typecheck
-        if: \${{ inputs.run_check != false && inputs.run_check != 'false' }}
-        run: |
-          node -e '
-            const fs = require("fs");
-            const { execFileSync } = require("child_process");
-            if (!fs.existsSync("package.json")) process.exit(0);
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const scripts = (pkg && pkg.scripts) || {};
-            const chosen = ["check", "typecheck", "lint"].find((n) => typeof scripts[n] === "string" && scripts[n].trim());
-            if (!chosen) process.exit(0);
-            execFileSync("npm", ["run", chosen], { stdio: "inherit" });
-          '
-
-      - name: Run Tests
-        if: \${{ inputs.run_test != false && inputs.run_test != 'false' }}
-        run: |
-          node -e '
-            const fs = require("fs");
-            const { execFileSync } = require("child_process");
-            if (!fs.existsSync("package.json")) process.exit(0);
-            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-            const scripts = (pkg && pkg.scripts) || {};
-            if (typeof scripts.test !== "string" || !scripts.test.trim()) process.exit(0);
-            execFileSync("npm", ["test"], { stdio: "inherit" });
-          '
-
-      - name: Run Prettier (Check)
-        if: \${{ inputs.prettier_mode == 'check' }}
-        run: |
-          IGNORE_ARGS=()
-          if [ ! -f .prettierignore ]; then
-            cat <<'EOF' > /tmp/.bridge-prettierignore
-          node_modules/
-          dist/
-          packages/*/dist/
-          build/
-          .wrangler/
-          .github/workflows/
-          coverage/
-          package-lock.json
-          *.min.*
-          *.jsonc
-          *.md
-          gemini-bridge.user.js
-          EOF
-            IGNORE_ARGS=(--ignore-path /tmp/.bridge-prettierignore)
-          fi
-          if [ -x ./node_modules/.bin/prettier ]; then
-            ./node_modules/.bin/prettier "\${IGNORE_ARGS[@]}" --end-of-line auto --check . '!.github/workflows/**'
-          else
-            npx --yes prettier@3.4.2 "\${IGNORE_ARGS[@]}" --end-of-line auto --check . '!.github/workflows/**'
-          fi
-
-      - name: Commit & Push Prettier Changes
-        if: \${{ inputs.prettier_mode == 'write' }}
-        env:
-          TARGET_BRANCH: \${{ github.ref_name }}
-        run: |
-          git checkout -- .github/workflows/ 2>/dev/null || true
-          if ! git diff --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -u
-            git commit -m "style: auto-format with prettier [skip ci] [no-bump]"
-            git pull --rebase --autostash origin "$TARGET_BRANCH"
-            git push origin "HEAD:$TARGET_BRANCH"
-          fi
-`;
-
-/**
- * Generates a ready-to-apply V2 GeminiPatchPayload creating `.github/workflows/bridge-checks.yml`
- * so any target repository can install the configurable checks workflow in 1 click.
- */
-export function buildBridgeChecksWorkflowPatchPayload(): GeminiPatchPayload {
-  return {
-    commitMessage: 'ci: add configurable bridge-checks GitHub Actions workflow',
-    patches: [
-      {
-        path: CI_CHECKS_WORKFLOW_PATH,
-        action: 'create',
-        fullContent: BRIDGE_CHECKS_WORKFLOW_YAML,
-      },
-    ],
-  };
 }

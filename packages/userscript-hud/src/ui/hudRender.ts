@@ -6,6 +6,7 @@ import { analyzeWrongRepoOrBranchFailure, formatWrongRepoWarning } from '../serv
 import { formatFullRepoName } from '../services/storage';
 import { injectManualRepairPrompt } from '../services/selfHealing';
 import { createHudElement, type HudDomElements } from './hudStylesAndDom';
+import { syncRepoOwnerVisibility } from './hudDomTypes';
 import {
   buildHudReviewScope,
   buildReviewScopeKey,
@@ -65,6 +66,7 @@ export function renderHudState({
   }
   dom.trigger.classList?.toggle('active-state', state.status !== 'IDLE');
 
+  syncRepoOwnerVisibility(dom.repoOwnerGrid, dom.ownerRow, dom.repoInput?.value ?? config.repo);
   const fullRepo = formatFullRepoName(dom.repoInput?.value || config.repo, dom.ownerInput?.value || config.owner);
   const repoTip = fullRepo ? `Repository: ${fullRepo}` : 'GitHub Repository (owner/repo)';
   if (dom.repoInput) {
