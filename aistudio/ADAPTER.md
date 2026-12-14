@@ -19,5 +19,6 @@ Root `agents.md` + matching `.agents/rules/*.md` are authoritative. Keep AI Stud
 | `#repomix`, `#bundle`, `#repomix-split` | `aistudio/skills/repomix/SKILL.md` |
 | `#zip-clean`, `#zip`, `#export-zip` | `aistudio/skills/zip-clean/SKILL.md` |
 | `#patch`, `#hud-patch`, `#update`, `#bump`, `#release` | `aistudio/skills/patch-export/SKILL.md` |
+| `#sync-check`, `#parity-check`, `#sync-github`, `#gh-sync`, `#sync-main` | `aistudio/skills/github-sync/SKILL.md` |
 
 Unlisted commands (`#ask`, `#grillme`, `#flash`/`#dflash`, `#fetch-skill`, `#merge`) fall back to `.agents/WORKFLOWS.md` with Baseline Deltas above (in No-Git sandboxes, use the HUD `🔀 Merge` button instead of `scripts/merge-release.mjs`).

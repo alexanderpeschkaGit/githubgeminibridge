@@ -85,8 +85,10 @@ Run `unzip -l githubgeminibridge_sync_clean.zip` (or Python inspection) and conf
 2. Zero forbidden entries: `server.mjs`, `scripts/dev-server*`, `scripts/hud-preview-entry.mjs`, root `package.json`, `shared/version.ts`, `public/assets/aistudio/`, `.aistudio/`, `.env`, `.dev.vars`, `.git/`, `node_modules/`, `dist/`, `*.user.js`, `bun.lock`, `output.md`, `*.zip`.
 
 ## Local Git Sync Workflow (Option A — Safe Branch + PR)
-1. Update local `main` and create a feature branch (`git fetch origin`, `git checkout -b feat/aistudio-sync origin/main`).
-2. Unpack `githubgeminibridge_sync_clean.zip` into the repo root (`unzip -o githubgeminibridge_sync_clean.zip`).
+> **Full Sync & Parity Workflow:** For the complete end-to-end GitHub sync procedure (read-only `main` parity check via `#sync-check` / `#parity-check`, pre-export sequential quality gates, mandatory ZIP audit script, PowerShell/Bash copy-paste instructions, version protection, and post-sync hygiene), use **`aistudio/skills/github-sync/SKILL.md`** (`#sync-github`, `#gh-sync`, `#sync-main`).
+
+1. Update local `main` and create a feature branch (`git fetch origin`, `git checkout -B feat/aistudio-sync origin/main`).
+2. Unpack `githubgeminibridge_sync_clean.zip` into the repo root (`Expand-Archive` in PowerShell or `unzip -o githubgeminibridge_sync_clean.zip` in Bash).
 3. If `dist/` or `gemini-bridge.user.js` are still tracked on `main` after `.gitignore` removal, untrack them once (`git rm --cached --ignore-unmatch gemini-bridge.user.js packages/userscript-hud/dist/gemini-bridge.user.js packages/edge-worker/dist/worker.mjs packages/local-cli/dist/cli.mjs`).
 4. Inspect `git status` and `git diff --stat`, run local checks (`npm run typecheck`, `npm run build`, `npm run test:all`), commit, push the branch, and open a PR to `main` (Squash & Merge with `[minor]` or `[patch]` tag if desired).
 5. Enable GitHub Branch Protection on `main` (block Force Push, require PR) to prevent accidental AI Studio Force Push overwrites.
