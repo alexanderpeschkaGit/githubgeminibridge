@@ -4,88 +4,15 @@
  * check/commit, and coverage summary steps.
  */
 
+import {
+  buildRunCheckStepYaml,
+  buildRunTestsStepYaml,
+  COVERAGE_SUMMARY_STEPS_YAML,
+} from './bridgeChecksWorkflowSharedSteps';
+
 export const BRIDGE_CHECKS_DISPATCH_CHECKS_YAML = `
-      - name: Run Check / Typecheck
-        if: \${{ inputs.run_check != false && inputs.run_check != 'false' }}
-        env:
-          HAS_NODE: \${{ steps.stacks.outputs.has_node }}
-          HAS_PYTHON: \${{ steps.stacks.outputs.has_python }}
-          HAS_GO: \${{ steps.stacks.outputs.has_go }}
-          HAS_RUST: \${{ steps.stacks.outputs.has_rust }}
-        run: |
-          if [ "$HAS_NODE" = "true" ]; then
-            node -e '
-              const fs = require("fs");
-              const { execFileSync } = require("child_process");
-              if (!fs.existsSync("package.json")) process.exit(0);
-              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-              const scripts = (pkg && pkg.scripts) || {};
-              const chosen = ["check", "typecheck", "lint"].find((n) => typeof scripts[n] === "string" && scripts[n].trim());
-              if (!chosen) process.exit(0);
-              execFileSync("npm", ["run", chosen], { stdio: "inherit" });
-              fs.appendFileSync("/tmp/.bridge-checks-ran", "node:" + chosen + "\\n");
-            '
-          fi
-          if [ "$HAS_PYTHON" = "true" ]; then
-            ruff check .
-            echo "python:ruff" >> /tmp/.bridge-checks-ran
-          fi
-          if [ "$HAS_GO" = "true" ]; then
-            UNFORMATTED=$(gofmt -l .)
-            if [ -n "$UNFORMATTED" ]; then
-              echo "Unformatted Go files:"
-              echo "$UNFORMATTED"
-              exit 1
-            fi
-            go vet ./...
-            echo "go:fmt+vet" >> /tmp/.bridge-checks-ran
-          fi
-          if [ "$HAS_RUST" = "true" ]; then
-            cargo check --all-targets
-            cargo clippy --all-targets
-            echo "rust:check+clippy" >> /tmp/.bridge-checks-ran
-          fi
-
-      - name: Run Tests
-        if: \${{ inputs.run_test != false && inputs.run_test != 'false' }}
-        env:
-          HAS_NODE: \${{ steps.stacks.outputs.has_node }}
-          HAS_PYTHON: \${{ steps.stacks.outputs.has_python }}
-          HAS_GO: \${{ steps.stacks.outputs.has_go }}
-          HAS_RUST: \${{ steps.stacks.outputs.has_rust }}
-        run: |
-          if [ "$HAS_NODE" = "true" ]; then
-            node -e '
-              const fs = require("fs");
-              const { execFileSync } = require("child_process");
-              if (!fs.existsSync("package.json")) process.exit(0);
-              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-              const scripts = (pkg && pkg.scripts) || {};
-              if (typeof scripts.test !== "string" || !scripts.test.trim()) process.exit(0);
-              execFileSync("npm", ["test"], { stdio: "inherit" });
-              fs.appendFileSync("/tmp/.bridge-checks-ran", "node:test\\n");
-            '
-          fi
-          if [ "$HAS_PYTHON" = "true" ]; then
-            set +e
-            pytest
-            PYTEST_RC=$?
-            set -e
-            if [ "$PYTEST_RC" -eq 0 ]; then
-              echo "python:pytest" >> /tmp/.bridge-checks-ran
-            elif [ "$PYTEST_RC" -ne 5 ]; then
-              exit "$PYTEST_RC"
-            fi
-          fi
-          if [ "$HAS_GO" = "true" ]; then
-            go test ./...
-            echo "go:test" >> /tmp/.bridge-checks-ran
-          fi
-          if [ "$HAS_RUST" = "true" ]; then
-            cargo test
-            echo "rust:test" >> /tmp/.bridge-checks-ran
-          fi
-
+${buildRunCheckStepYaml("inputs.run_check != false && inputs.run_check != 'false'")}
+${buildRunTestsStepYaml("inputs.run_test != false && inputs.run_test != 'false'")}
       - name: Run Build
         if: \${{ inputs.run_build == true || inputs.run_build == 'true' }}
         env:
@@ -201,21 +128,4 @@ export const BRIDGE_CHECKS_DISPATCH_CHECKS_YAML = `
             fi
           fi
 
-      - name: Summarize Check Coverage
-        id: coverage
-        run: |
-          COUNT=0
-          if [ -f /tmp/.bridge-checks-ran ]; then
-            COUNT=$(wc -l < /tmp/.bridge-checks-ran | tr -d ' ')
-          fi
-          echo "executed=\${COUNT}" >> "$GITHUB_OUTPUT"
-          echo "Checks executed: \${COUNT}"
-          if [ -s /tmp/.bridge-checks-ran ]; then
-            cat /tmp/.bridge-checks-ran
-          fi
-
-      - name: No Checks Executed Warning
-        if: \${{ steps.coverage.outputs.executed == '0' }}
-        run: |
-          echo "::warning title=No Checks Executed::0 selected checks executed in this repository."
-`;
+${COVERAGE_SUMMARY_STEPS_YAML}`;
