@@ -96,8 +96,8 @@ export class AmbiguousSearchMatchError extends Error {
 }
 
 /**
- * Finds all non-overlapping occurrences of `needle` in `haystack` and returns
- * their 1-based starting line numbers.
+ * Finds all occurrences (including overlapping matches) of `needle` in `haystack`
+ * and returns their 1-based starting line numbers.
  */
 function findAllSubstringLines(haystack: string, needle: string): number[] {
   if (!needle) return [];
@@ -116,7 +116,7 @@ function findAllSubstringLines(haystack: string, needle: string): number[] {
     }
     countedUpTo = idx;
     lines.push(currentLine);
-    pos = idx + needle.length;
+    pos = idx + 1;
   }
 
   return lines;
@@ -161,12 +161,14 @@ export function applySearchReplace(original: string, search: string, replace: st
   // 3. Relaxed line-by-line trimmed match (scan entire file to detect ambiguity)
   const origLines = normOriginal.split('\n');
   const searchLines = normSearch.split('\n');
+  const trimmedOrig = origLines.map((line) => line.trim());
+  const trimmedSearch = searchLines.map((line) => line.trim());
 
   const matchStarts: number[] = [];
-  for (let i = 0; i <= origLines.length - searchLines.length; i++) {
+  for (let i = 0; i <= trimmedOrig.length - trimmedSearch.length; i++) {
     let matches = true;
-    for (let j = 0; j < searchLines.length; j++) {
-      if (origLines[i + j].trim() !== searchLines[j].trim()) {
+    for (let j = 0; j < trimmedSearch.length; j++) {
+      if (trimmedOrig[i + j] !== trimmedSearch[j]) {
         matches = false;
         break;
       }

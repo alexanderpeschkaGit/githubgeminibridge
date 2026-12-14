@@ -21,7 +21,7 @@ import { handleMergeRequest } from './modules/merger';
 import { handleHistoryRequest } from './modules/history';
 import { handleReleaseStatusRequest } from './modules/releaseStatus';
 import { handleCiChecksRequest } from './modules/ciChecks';
-import { handleBranchHeadRequest } from './modules/branchHead';
+import { handleBranchHeadRequest, handleLegacyBranchHeadGraphqlRequest } from './modules/branchHead';
 import { handleGithubWebhookRequest } from './modules/webhookHandler';
 import { classifyGitHubError } from './utils/github';
 import { resolveCorsHeaders, handleCorsPreflight } from './utils/cors';
@@ -229,7 +229,7 @@ export default {
         return jsonResponse(ciResult, ciResult.status === 'ERROR' ? 400 : 200, corsHeaders);
       }
 
-      // 7. V2 Read-Only Branch Head Lookup Endpoint (replaces removed POST /graphql proxy)
+      // 7. V2 Read-Only Branch Head Lookup Endpoint (replaces removed open POST /graphql proxy)
       if (request.method === 'POST' && path === '/api/branch-head') {
         const body = (await request.json().catch(() => {
           throw new ClientValidationError('Malformed JSON payload');
@@ -237,6 +237,17 @@ export default {
 
         const headResult = await handleBranchHeadRequest(body, githubToken);
         return jsonResponse(headResult, headResult.status === 'OK' ? 200 : 400, corsHeaders);
+      }
+
+      // 7b. Bounded 1-cycle compatibility shim for stale HUD BranchHead queries only
+      // (all other queries/mutations/shapes return 404 with zero upstream GitHub calls)
+      if (request.method === 'POST' && path === '/graphql') {
+        const body = await request.json().catch(() => null);
+        const shimResult = await handleLegacyBranchHeadGraphqlRequest(body, githubToken);
+        if (shimResult) {
+          return jsonResponse(shimResult.body, shimResult.status, corsHeaders);
+        }
+        return errorResponse(`Endpoint not found: ${request.method} ${path}`, 404, undefined, corsHeaders);
       }
 
       return errorResponse(`Endpoint not found: ${request.method} ${path}`, 404, undefined, corsHeaders);

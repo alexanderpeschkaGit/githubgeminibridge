@@ -1,5 +1,10 @@
 import { parseIgnoreLines, matchesIgnorePattern, partitionIncludeExcludePaths } from '../utils/tarUtils';
-import { matchesBridgePathPattern, parseBridgeRepoConfig } from '../utils/repoConfig';
+import {
+  compileBridgePathPatterns,
+  matchesCompiledBridgePathPatterns,
+  parseBridgeRepoConfig,
+  type CompiledBridgePathPattern,
+} from '../utils/repoConfig';
 import { hasRepoPathIgnoreCase, normalizeRepoPath } from '../../../../shared/repoPaths';
 import { MAX_RELATED_TEST_SCAN_CANDIDATES } from './mixRelated';
 import {
@@ -53,10 +58,11 @@ export async function scanTarGzipStream(
   const files: { path: string; content: string; bytes?: number }[] = [];
   const dynamicIgnorePatterns: string[] = [];
   const bridgeIgnoreGlobs: string[] = [];
+  const compiledBridgeIgnoreGlobs: CompiledBridgePathPattern[] = [];
   const relatedTestCandidates: RelatedTestCandidate[] = [];
   const matchesDynamicIgnores = (path: string): boolean =>
     (dynamicIgnorePatterns.length > 0 && matchesIgnorePattern(path, dynamicIgnorePatterns)) ||
-    (bridgeIgnoreGlobs.length > 0 && bridgeIgnoreGlobs.some((pat) => matchesBridgePathPattern(path, pat)));
+    (compiledBridgeIgnoreGlobs.length > 0 && matchesCompiledBridgePathPatterns(path, compiledBridgeIgnoreGlobs));
   const pruneCollectedByDynamicIgnores = (): void => {
     for (let i = files.length - 1; i >= 0; i--) {
       if (!isExplicitlyIncluded(files[i].path) && matchesDynamicIgnores(files[i].path)) {
@@ -172,11 +178,14 @@ export async function scanTarGzipStream(
         }
       }
 
+      const isIgnoreConfig = isActiveIgnoreConfig(relPath);
+      const isBridgeConfig = isBridgeConfigPath(relPath);
+      const isConfigFile = isIgnoreConfig || isBridgeConfig;
+
       // Early skip if dynamic ignore patterns or .bridge.json ignoreGlobs already matched
       if (
-        (dynamicIgnorePatterns.length > 0 || bridgeIgnoreGlobs.length > 0) &&
-        !isActiveIgnoreConfig(relPath) &&
-        !isBridgeConfigPath(relPath) &&
+        (dynamicIgnorePatterns.length > 0 || compiledBridgeIgnoreGlobs.length > 0) &&
+        !isConfigFile &&
         !isExplicitlyIncluded(relPath) &&
         matchesDynamicIgnores(relPath)
       ) {
@@ -218,9 +227,6 @@ export async function scanTarGzipStream(
         continue;
       }
 
-      const isIgnoreConfig = isActiveIgnoreConfig(relPath);
-      const isBridgeConfig = isBridgeConfigPath(relPath);
-      const isConfigFile = isIgnoreConfig || isBridgeConfig;
       const relatedTestScore =
         !isConfigFile && !isExplicitlyIncluded(relPath) ? (filterDecision.relatedTestScore ?? 0) : 0;
 
@@ -263,6 +269,7 @@ export async function scanTarGzipStream(
         const parsedBridge = parseBridgeRepoConfig(content);
         if (parsedBridge.ok && parsedBridge.config.ignoreGlobs && parsedBridge.config.ignoreGlobs.length > 0) {
           bridgeIgnoreGlobs.push(...parsedBridge.config.ignoreGlobs);
+          compiledBridgeIgnoreGlobs.push(...compileBridgePathPatterns(parsedBridge.config.ignoreGlobs));
           pruneCollectedByDynamicIgnores();
         }
       }
@@ -278,7 +285,8 @@ export async function scanTarGzipStream(
       }
 
       if (
-        (dynamicIgnorePatterns.length > 0 || bridgeIgnoreGlobs.length > 0) &&
+        isConfigFile &&
+        (dynamicIgnorePatterns.length > 0 || compiledBridgeIgnoreGlobs.length > 0) &&
         !isExplicitlyIncluded(relPath) &&
         matchesDynamicIgnores(relPath)
       ) {

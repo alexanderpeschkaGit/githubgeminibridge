@@ -9,7 +9,7 @@
 import type { MergeBumpKind, WorkerMergeRequest, WorkerMergeResponse } from '../types';
 import { parseRepoOwner } from '../utils/github';
 import { SAFE_REPO_SEGMENT_PATTERN, normalizeBranchName, isValidBranchName } from '../utils/githubRest';
-import { matchesBridgePathPattern } from '../utils/repoConfig';
+import { compileBridgePathPatterns, matchesCompiledBridgePathPatterns } from '../utils/repoConfig';
 import type { DirectSquashCompareMeta } from './mergerDirectSquash';
 import { validateMergeBump } from './mergerTitle';
 
@@ -69,6 +69,16 @@ export function findForbiddenMergeFiles(
   if (!forbiddenPatterns || forbiddenPatterns.length === 0) {
     return [];
   }
+  const stringPatterns: string[] = [];
+  const regexPatterns: RegExp[] = [];
+  for (const pattern of forbiddenPatterns) {
+    if (typeof pattern === 'string') {
+      stringPatterns.push(pattern);
+    } else {
+      regexPatterns.push(pattern);
+    }
+  }
+  const compiledGlobs = stringPatterns.length > 0 ? compileBridgePathPatterns(stringPatterns) : [];
   const seen = new Set<string>();
   const forbidden: string[] = [];
 
@@ -79,9 +89,9 @@ export function findForbiddenMergeFiles(
       if (typeof candidate !== 'string' || !candidate.trim()) continue;
       const normalized = normalizeAuditPath(candidate.trim());
       if (!normalized || seen.has(normalized)) continue;
-      const isBlocked = forbiddenPatterns.some((pattern) =>
-        typeof pattern === 'string' ? matchesBridgePathPattern(normalized, pattern) : pattern.test(normalized),
-      );
+      const isBlocked =
+        (compiledGlobs.length > 0 && matchesCompiledBridgePathPatterns(normalized, compiledGlobs)) ||
+        regexPatterns.some((pattern) => pattern.test(normalized));
       if (isBlocked) {
         seen.add(normalized);
         forbidden.push(normalized);
