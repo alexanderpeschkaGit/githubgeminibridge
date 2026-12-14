@@ -2,12 +2,16 @@ import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
 import { fileURLToPath, pathToFileURL } from 'url';
-import { resolveEsbuild } from './ts-loader.mjs';
+import { ensureBuiltBundle, resolveEsbuild } from './ts-loader.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '../..');
-const WORKER_DIST = path.join(ROOT_DIR, 'packages/edge-worker/dist/worker.mjs');
+const WORKER_DIST = ensureBuiltBundle(
+  ROOT_DIR,
+  'packages/edge-worker/dist/worker.mjs',
+  'packages/edge-worker/scripts/build-worker.mjs',
+);
 
 console.log('=== Stufe III: Funktionaler Test des Edge-Worker GitHub Webhooks (POST /api/webhook/github) ===\n');
 

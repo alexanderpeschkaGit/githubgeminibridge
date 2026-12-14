@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 const ESBUILD_PACKAGE_ANCHORS = [
@@ -91,4 +92,32 @@ export async function bundleTsToDataUrl(rootDir, entryRelativePath, options = {}
 export async function loadTsModule(rootDir, entryRelativePath, options = {}) {
   const url = await bundleTsToDataUrl(rootDir, entryRelativePath, options);
   return import(url);
+}
+
+/**
+ * Ensures a gitignored build artifact exists on disk before a test reads or executes it.
+ * Runs the corresponding package build script once when missing (e.g. fresh CI checkout).
+ */
+export function ensureBuiltBundle(rootDir, targetRelPath, buildScriptRelPath) {
+  const targetPath = path.isAbsolute(targetRelPath) ? targetRelPath : path.join(rootDir, targetRelPath);
+  if (fs.existsSync(targetPath)) return targetPath;
+
+  const buildScript = path.isAbsolute(buildScriptRelPath)
+    ? buildScriptRelPath
+    : path.join(rootDir, buildScriptRelPath);
+  const result = spawnSync(process.execPath, [buildScript], {
+    cwd: rootDir,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) {
+    throw new Error(`Failed to build ${targetRelPath} via ${buildScriptRelPath}: ${result.error.message}`);
+  }
+  if (result.status !== 0 || !fs.existsSync(targetPath)) {
+    const details = (result.stderr || result.stdout || '').trim();
+    throw new Error(
+      `Failed to build ${targetRelPath} via ${buildScriptRelPath} (exit ${result.status ?? 'null'}): ${details || 'output missing'}`,
+    );
+  }
+  return targetPath;
 }

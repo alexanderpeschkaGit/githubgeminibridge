@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveEsbuild } from './ts-loader.mjs';
+import { ensureBuiltBundle, resolveEsbuild } from './ts-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const esbuild = resolveEsbuild(ROOT);
@@ -102,6 +102,7 @@ assert.equal(evaluateUpdateState('2.0.26', '2.0.26').hasUpdate, false);
 // ---------------------------------------------------------------------------
 // 3. Update URL targets GitHub Release assets (never raw.githubusercontent.com)
 // ---------------------------------------------------------------------------
+ensureBuiltBundle(ROOT, 'gemini-bridge.user.js', 'packages/userscript-hud/scripts/build-userscript.mjs');
 const rootBundle = fs.readFileSync(path.join(ROOT, 'gemini-bridge.user.js'), 'utf8');
 const { readSharedVersion } = await import(pathToFileURL(path.join(ROOT, 'scripts/bump-version.mjs')).href);
 const sharedVersion = readSharedVersion(ROOT);
