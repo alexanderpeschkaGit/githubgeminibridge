@@ -8,11 +8,16 @@
  */
 
 import type { CiPrettierMode, WorkerCiChecksRequest, WorkerCiChecksResponse } from '../types';
-import { githubRestFetch, type GitHubRestFetchResult } from '../utils/githubClient';
+import {
+  ACTIONS_RATE_LIMIT_DEFAULT_MSG,
+  formatActionsRateLimitMessage,
+  githubRestFetch,
+  type GitHubRestFetchResult,
+} from '../utils/githubClient';
 import { encodeBranchPath, extractGithubApiMessage } from '../utils/githubRest';
 
 const FULL_SHA_PATTERN = /^[0-9a-f]{40}$/i;
-export const RATE_LIMIT_MSG = 'GitHub Actions API rate limit reached — wait 30-60 seconds and retry.';
+export const RATE_LIMIT_MSG = ACTIONS_RATE_LIMIT_DEFAULT_MSG;
 
 export interface CiChecksDispatchContext {
   owner: string;
@@ -38,13 +43,7 @@ export interface NormalizedDispatchSelection {
   inputs: Record<string, string>;
 }
 
-export function formatCiRateLimitMessage(retryAfterMs?: number): string {
-  const waitSec =
-    typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
-      ? Math.ceil(retryAfterMs / 1000)
-      : undefined;
-  return waitSec ? `GitHub Actions API rate limit reached — wait ${waitSec}s and retry.` : RATE_LIMIT_MSG;
-}
+export const formatCiRateLimitMessage = formatActionsRateLimitMessage;
 
 export function normalizePrettierMode(mode: unknown): CiPrettierMode {
   return mode === 'check' || mode === 'write' ? mode : 'off';

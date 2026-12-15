@@ -16,7 +16,7 @@
 
 import type { WorkerReleaseStatusRequest, WorkerReleaseStatusResponse, WorkflowRunSummary } from '../types';
 import { parseRepoOwner } from '../utils/github';
-import { githubRestFetch } from '../utils/githubClient';
+import { formatActionsRateLimitMessage, githubRestFetch } from '../utils/githubClient';
 import { SAFE_REPO_SEGMENT_PATTERN, normalizeBranchName, isValidBranchName } from '../utils/githubRest';
 import {
   clearRepoBridgeConfigCache,
@@ -84,16 +84,6 @@ export function selectRelevantRun(runs: RawWorkflowRun[], headSha?: string): Raw
     return exactMatch || null;
   }
   return runs[0] || null;
-}
-
-function formatRateLimitMessage(retryAfterMs?: number): string {
-  const waitSec =
-    typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
-      ? Math.ceil(retryAfterMs / 1000)
-      : undefined;
-  return waitSec
-    ? `GitHub Actions API rate limit reached — wait ${waitSec}s and retry.`
-    : 'GitHub Actions API rate limit reached — wait 30-60 seconds and retry.';
 }
 
 async function fetchFailedStepName(
@@ -199,7 +189,8 @@ async function fetchPublishedScriptInfo(
 
     const rawTag = typeof releaseData.tag_name === 'string' ? releaseData.tag_name.trim() : '';
     const version = rawTag.replace(/^v/i, '').trim();
-    const targetCommitish = typeof releaseData.target_commitish === 'string' ? releaseData.target_commitish.trim() : '';
+    const targetCommitish =
+      typeof releaseData.target_commitish === 'string' ? releaseData.target_commitish.trim() : '';
 
     return {
       ...(version && RELEASE_VERSION_PATTERN.test(version) ? { publishedScriptVersion: version } : {}),
@@ -327,7 +318,7 @@ export async function handleReleaseStatusRequest(
         ...(result.rateLimit.retryAfterMs !== undefined ? { retryAfterMs: result.rateLimit.retryAfterMs } : {}),
         ...(result.rateLimit.rateLimitResetAt ? { rateLimitResetAt: result.rateLimit.rateLimitResetAt } : {}),
         ...scriptInfo,
-        errorMessage: formatRateLimitMessage(result.rateLimit.retryAfterMs),
+        errorMessage: formatActionsRateLimitMessage(result.rateLimit.retryAfterMs),
       };
     }
 

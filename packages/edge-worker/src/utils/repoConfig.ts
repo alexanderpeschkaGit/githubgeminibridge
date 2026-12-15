@@ -25,7 +25,9 @@ export interface BridgeRepoConfig {
   ignoreGlobs?: string[];
 }
 
-export type ParseBridgeRepoConfigResult = { ok: true; config: BridgeRepoConfig } | { ok: false; error: string };
+export type ParseBridgeRepoConfigResult =
+  | { ok: true; config: BridgeRepoConfig }
+  | { ok: false; error: string };
 
 export interface RepoBridgeConfigFetchResult {
   found: boolean;
@@ -168,131 +170,15 @@ export function parseBridgeRepoConfig(rawJson: string): ParseBridgeRepoConfigRes
   return { ok: true, config };
 }
 
-function matchSegmentGlob(text: string, pattern: string): boolean {
-  let ti = 0;
-  let pi = 0;
-  let starIdx = -1;
-  let matchIdx = 0;
-
-  while (ti < text.length) {
-    if (pi < pattern.length && (pattern[pi] === '?' || pattern[pi] === text[ti])) {
-      ti++;
-      pi++;
-    } else if (pi < pattern.length && pattern[pi] === '*') {
-      starIdx = pi;
-      matchIdx = ti;
-      pi++;
-    } else if (starIdx !== -1) {
-      pi = starIdx + 1;
-      matchIdx++;
-      ti = matchIdx;
-    } else {
-      return false;
-    }
-  }
-
-  while (pi < pattern.length && pattern[pi] === '*') {
-    pi++;
-  }
-  return pi === pattern.length;
-}
-
-function matchPathSegments(pathSegs: readonly string[], patSegs: readonly string[]): boolean {
-  let ti = 0;
-  let pi = 0;
-  let starPi = -1;
-  let matchTi = 0;
-
-  while (ti < pathSegs.length) {
-    if (pi < patSegs.length && patSegs[pi] === '**') {
-      starPi = pi;
-      matchTi = ti;
-      pi++;
-    } else if (pi < patSegs.length && matchSegmentGlob(pathSegs[ti], patSegs[pi])) {
-      ti++;
-      pi++;
-    } else if (starPi !== -1) {
-      pi = starPi + 1;
-      matchTi++;
-      ti = matchTi;
-    } else {
-      return false;
-    }
-  }
-
-  while (pi < patSegs.length && patSegs[pi] === '**') {
-    pi++;
-  }
-  return pi === patSegs.length;
-}
-
-function normalizeMatchPath(rawPath: string): string {
-  return rawPath
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^(?:\.\/)+/, '')
-    .replace(/^\/+/, '');
-}
-
-/**
- * ReDoS-safe segment/glob matcher for `.bridge.json` path patterns.
- * Supports leading `/` (root anchor), trailing `/` (directory prefix), `**`, `*`, and `?`.
- */
-export function matchesBridgePathPattern(normalizedPath: string, pattern: string): boolean {
-  const path = normalizeMatchPath(normalizedPath);
-  if (!path || typeof pattern !== 'string') return false;
-
-  let pat = pattern.trim().replace(/\\/g, '/');
-  if (!pat || pat.startsWith('#')) return false;
-
-  const isAnchored = pat.startsWith('/');
-  if (isAnchored) {
-    pat = pat.replace(/^\/+/, '');
-  }
-  if (pat.startsWith('./')) {
-    pat = pat.replace(/^(?:\.\/)+/, '');
-  }
-
-  const isDirPrefix = pat.endsWith('/');
-  if (isDirPrefix) {
-    pat = pat.replace(/\/+$/, '');
-  }
-  if (!pat) return false;
-
-  const pathSegs = path.split('/').filter(Boolean);
-  if (pathSegs.length === 0) return false;
-
-  const rawPatSegs = pat.split('/').filter(Boolean);
-  if (rawPatSegs.length === 0) return false;
-
-  // Expand trailing `/**` or trailing `/` so directory globs match entries inside the directory
-  const patSegs: string[] = [];
-  for (let i = 0; i < rawPatSegs.length; i++) {
-    const seg = rawPatSegs[i];
-    if (seg === '**' && patSegs[patSegs.length - 1] === '**') {
-      continue;
-    }
-    patSegs.push(seg);
-  }
-
-  const expanded: string[] = isDirPrefix
-    ? [...patSegs, '*', '**']
-    : patSegs.length >= 2 && patSegs[patSegs.length - 1] === '**'
-      ? [...patSegs.slice(0, -1), '*', '**']
-      : patSegs;
-
-  if (isAnchored) {
-    return matchPathSegments(pathSegs, expanded);
-  }
-
-  const hasSlash = pat.includes('/');
-  if (!hasSlash || isDirPrefix) {
-    const unanchored = expanded[0] === '**' ? expanded : ['**', ...expanded];
-    return matchPathSegments(pathSegs, unanchored);
-  }
-
-  return matchPathSegments(pathSegs, expanded);
-}
+export {
+  type CompiledBridgePathPattern,
+  splitBridgeMatchPath,
+  compileBridgePathPattern,
+  compileBridgePathPatterns,
+  matchesCompiledBridgePathPattern,
+  matchesCompiledBridgePathPatterns,
+  matchesBridgePathPattern,
+} from './bridgeGlob';
 
 function setCachedConfig(key: string, result: RepoBridgeConfigFetchResult, nowMs: number, ttlMs: number): void {
   if (repoConfigCache.has(key)) {

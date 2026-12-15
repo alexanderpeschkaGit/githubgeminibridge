@@ -128,13 +128,21 @@ check(
 );
 
 const commitSection = workflowYaml.slice(commitIndex, releaseAssetIndex);
-check(/git add shared\/version\.ts\b/.test(commitSection), 'bot git add stages shared/version.ts SSOT');
+check(
+  /git add shared\/version\.ts gemini-bridge\.user\.js\b/.test(commitSection) &&
+    /1-release @updateURL migration bridge/i.test(commitSection),
+  'bot git add stages shared/version.ts SSOT + temporary 1-release root gemini-bridge.user.js migration bridge',
+);
 check(
   !commitSection.includes('dist/') &&
-    !commitSection.includes('gemini-bridge.user.js') &&
     !commitSection.includes('worker.mjs') &&
     !commitSection.includes('cli.mjs'),
-  'bot git add never commits dist/ bundles or gemini-bridge.user.js to main',
+  'bot git add never commits dist/ bundles, worker.mjs, or cli.mjs to main',
+);
+const gitignoreText = fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8').replace(/\r\n/g, '\n');
+check(
+  /^\*\.user\.js$/m.test(gitignoreText) && /^!\/gemini-bridge\.user\.js$/m.test(gitignoreText),
+  '.gitignore keeps *.user.js ignored while allowing temporary 1-release root !/gemini-bridge.user.js exception',
 );
 check(
   !commitSection.includes('packages/userscript-hud/package.json') &&

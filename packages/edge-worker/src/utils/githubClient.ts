@@ -43,8 +43,25 @@ const MAX_RETRY_AFTER_MS = 300_000;
 const DEFAULT_RATE_LIMIT_RETRY_MS = 60_000;
 const RESET_JITTER_FLOOR_MS = 1_000;
 
+export const ACTIONS_RATE_LIMIT_DEFAULT_MSG =
+  'GitHub Actions API rate limit reached — wait 30-60 seconds and retry.';
+
 export function isRateLimitBody(body: string): boolean {
   return RATE_LIMIT_BODY_PATTERN.test(body);
+}
+
+/**
+ * Formats a consistent user-facing rate-limit message for GitHub Actions endpoints
+ * from a structured `retryAfterMs` duration.
+ */
+export function formatActionsRateLimitMessage(retryAfterMs?: number): string {
+  const waitSec =
+    typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+      ? Math.ceil(retryAfterMs / 1000)
+      : undefined;
+  return waitSec
+    ? `GitHub Actions API rate limit reached — wait ${waitSec}s and retry.`
+    : ACTIONS_RATE_LIMIT_DEFAULT_MSG;
 }
 
 function readHeader(headers: HeaderLike, name: string): string | null {
@@ -93,7 +110,8 @@ export function parseGitHubRateLimit(
   const resetSec = resetRaw !== null && /^\d+$/.test(resetRaw) ? Number.parseInt(resetRaw, 10) : undefined;
   const rawResetAtMs =
     resetSec !== undefined && Number.isFinite(resetSec) && resetSec > 0 ? resetSec * 1000 : undefined;
-  const resetDate = rawResetAtMs !== undefined && Number.isFinite(rawResetAtMs) ? new Date(rawResetAtMs) : undefined;
+  const resetDate =
+    rawResetAtMs !== undefined && Number.isFinite(rawResetAtMs) ? new Date(rawResetAtMs) : undefined;
   const resetAtMs = resetDate && Number.isFinite(resetDate.getTime()) ? rawResetAtMs : undefined;
   const rateLimitResetAt = resetDate && resetAtMs !== undefined ? resetDate.toISOString() : undefined;
 

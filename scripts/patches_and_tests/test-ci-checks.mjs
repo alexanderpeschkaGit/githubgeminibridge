@@ -323,40 +323,79 @@ try {
       /permissions:\r?\n\s+contents: read/,
       'pr-checks job must declare read-only contents: read permission',
     );
-    assert.doesNotMatch(prJobSection, /contents:\s*write/, 'pr-checks job must NEVER acquire contents: write');
+    assert.doesNotMatch(
+      prJobSection,
+      /contents:\s*write/,
+      'pr-checks job must NEVER acquire contents: write',
+    );
     assert.doesNotMatch(
       prJobSection,
       /Commit & Push Prettier Changes|Run Prettier \(Write\)/,
       'pr-checks job must never run write/commit Prettier steps',
     );
-    assert.match(
-      yamlText,
-      /has_npm_lock=/,
-      'workflow must detect package-lock.json before enabling setup-node npm cache',
-    );
+    const extractJobSteps = (jobYaml) => {
+      const normalized = jobYaml.replace(/\r\n/g, '\n');
+      const stepsIdx = normalized.indexOf('\n    steps:\n');
+      assert.ok(stepsIdx !== -1, 'job must define steps:');
+      const stepsBlock = normalized.slice(stepsIdx + '\n    steps:\n'.length);
+      const stepMap = new Map();
+      const chunks = stepsBlock.split(/(?=^      - name: )/m).filter((c) => c.trim().length > 0);
+      for (const chunk of chunks) {
+        const nlIdx = chunk.indexOf('\n');
+        const header = nlIdx === -1 ? chunk : chunk.slice(0, nlIdx);
+        const nameMatch = header.match(/^      - name: (.+)$/);
+        assert.ok(nameMatch, `unexpected workflow step header: ${header}`);
+        const stepName = nameMatch[1].trim();
+        const body = (nlIdx === -1 ? '' : chunk.slice(nlIdx + 1)).replace(/\n+$/, '');
+        stepMap.set(stepName, body);
+      }
+      return stepMap;
+    };
+    const dispatchSteps = extractJobSteps(dispatchJobSection);
+    const prSteps = extractJobSteps(prJobSection);
+    for (const exactStep of [
+      'Detect Repository Stacks',
+      'Setup Node.js (cached npm)',
+      'Cache npm packages (no lockfile)',
+      'Setup Python (cached pip)',
+      'Setup Python',
+      'Setup Go',
+      'Cache Rust Cargo',
+      'Setup Rust',
+      'Install Dependencies',
+      'Summarize Check Coverage',
+      'No Checks Executed Warning',
+    ]) {
+      assert.ok(dispatchSteps.has(exactStep), `quality-checks must define step "${exactStep}"`);
+      assert.ok(prSteps.has(exactStep), `pr-checks must define step "${exactStep}"`);
+      assert.equal(
+        prSteps.get(exactStep),
+        dispatchSteps.get(exactStep),
+        `quality-checks and pr-checks must share identical "${exactStep}" step body`,
+      );
+    }
+    const stripIfLine = (body) => body.replace(/^        if: .*\n/, '');
+    for (const conditionalStep of ['Setup Node.js', 'Run Check / Typecheck', 'Run Tests']) {
+      assert.ok(dispatchSteps.has(conditionalStep), `quality-checks must define step "${conditionalStep}"`);
+      assert.ok(prSteps.has(conditionalStep), `pr-checks must define step "${conditionalStep}"`);
+      assert.equal(
+        stripIfLine(prSteps.get(conditionalStep)),
+        stripIfLine(dispatchSteps.get(conditionalStep)),
+        `quality-checks and pr-checks must share identical "${conditionalStep}" step body (modulo if: guard)`,
+      );
+    }
+    assert.match(yamlText, /has_npm_lock=/, 'workflow must detect package-lock.json before enabling setup-node npm cache');
     assert.match(yamlText, /cache:\s*'npm'/, 'workflow must enable setup-node npm caching when lockfile exists');
     assert.match(yamlText, /path:\s*~\/\.npm/, 'workflow must cache ~/.npm when package-lock.json is absent');
-    assert.match(
-      yamlText,
-      /cache:\s*'pip'/,
-      'workflow must enable setup-python pip caching when requirements/pyproject exists',
-    );
-    assert.match(
-      yamlText,
-      /uses:\s*actions\/setup-go@v5[\s\S]*?cache:\s*true/,
-      'workflow must enable setup-go caching',
-    );
-    assert.match(
-      yamlText,
-      /~\/\.cargo\/registry\/cache\//,
-      'workflow must cache Rust Cargo registry and target directories',
-    );
+    assert.match(yamlText, /cache:\s*'pip'/, 'workflow must enable setup-python pip caching when requirements/pyproject exists');
+    assert.match(yamlText, /uses:\s*actions\/setup-go@v5[\s\S]*?cache:\s*true/, 'workflow must enable setup-go caching');
+    assert.match(yamlText, /~\/\.cargo\/registry\/cache\//, 'workflow must cache Rust Cargo registry and target directories');
     const prettierIgnoreText = fs.readFileSync(path.join(ROOT, '.prettierignore'), 'utf8').replace(/\r\n/g, '\n');
     assert.match(prettierIgnoreText, /^\.github\/workflows\/$/m, '.prettierignore must exclude .github/workflows/');
     assert.match(prettierIgnoreText, /^\*\.jsonc$/m, '.prettierignore must exclude *.jsonc');
     assert.match(prettierIgnoreText, /^\*\.md$/m, '.prettierignore must exclude *.md');
     console.log(
-      'PASS: .github/workflows/bridge-checks.yml satisfies multi-language, caching, least-privilege PR, coverage, security, and byte-identity invariants',
+      'PASS: .github/workflows/bridge-checks.yml satisfies multi-language, caching, least-privilege PR, step-body parity, coverage, security, and byte-identity invariants',
     );
   }
 
@@ -664,7 +703,8 @@ try {
       },
       {
         label: '403 permission refused',
-        makeRetryResponse: () => makeJsonResponse(403, { message: 'Resource not accessible by personal access token' }),
+        makeRetryResponse: () =>
+          makeJsonResponse(403, { message: 'Resource not accessible by personal access token' }),
         verify: (res) => {
           assert.equal(res.status, 'ERROR');
           assert.equal(res.actionsAccess, 'unavailable');
@@ -747,7 +787,8 @@ try {
     assert.equal(rateLimitRes.rateLimitResetAt, new Date(dispatchResetSec * 1000).toISOString());
     assert.match(rateLimitRes.errorMessage, /rate limit/i);
 
-    globalThis.fetch = async () => makeJsonResponse(429, { message: 'Too Many Requests' }, { 'Retry-After': '18' });
+    globalThis.fetch = async () =>
+      makeJsonResponse(429, { message: 'Too Many Requests' }, { 'Retry-After': '18' });
     const retryAfterDispatchRes = await handleCiChecksRequest(
       { repo: 'acme/app', branch: 'main', action: 'dispatch' },
       'gh-pat',
@@ -1784,10 +1825,7 @@ try {
       'collapsible CI bar elements must exist',
     );
     for (const el of [titleEl, toggleBtn, ciPill, runBtn, checkBtn, openRunBtn, addWfBtn, repairBtn]) {
-      assert.ok(
-        el && typeof el.title === 'string' && el.title.trim().length > 0,
-        'CI element must have descriptive .title',
-      );
+      assert.ok(el && typeof el.title === 'string' && el.title.trim().length > 0, 'CI element must have descriptive .title');
     }
     assert.match(ciPill.title, /Select checks/);
     assert.equal(bodyEl.className, 'hud-ci-checks-body collapsed');
@@ -2239,15 +2277,7 @@ try {
     const b3Msg = b3Slot.querySelectorAll('.hud-deploy-msg')[0];
 
     assert.ok(
-      buildCb &&
-        auditCb &&
-        pluginsCb &&
-        autoCb &&
-        pluginsLabel &&
-        b3TemplateBtn &&
-        b3MoreBtn &&
-        b3MoreRow &&
-        b3SecondaryRow,
+      buildCb && auditCb && pluginsCb && autoCb && pluginsLabel && b3TemplateBtn && b3MoreBtn && b3MoreRow && b3SecondaryRow,
       'Batch 3 checkboxes and compact CI controls must exist',
     );
     assert.equal(buildCb.checked, false);
@@ -2619,44 +2649,10 @@ try {
       const supState = { ...state, headOid: BASE_SHA, targetHeadOid: '', targetHeadBranch: '' };
       let supStep = 0;
       const supResponses = [
-        {
-          status: 'DISPATCHED',
-          actionsAccess: 'ok',
-          baselineRunId: 1700,
-          dispatchedAt: '2026-12-12T03:00:00.000Z',
-          latestBranchHeadOid: BASE_SHA,
-        },
-        {
-          status: 'OK',
-          actionsAccess: 'ok',
-          latestBranchHeadOid: BASE_SHA,
-          run: {
-            id: 1701,
-            status: 'in_progress',
-            conclusion: null,
-            headSha: BASE_SHA,
-            htmlUrl: 'https://github.com/acme/app/actions/runs/1701',
-          },
-        },
-        {
-          status: 'OK',
-          actionsAccess: 'ok',
-          latestBranchHeadOid: BASE_SHA,
-          run: {
-            id: 1701,
-            status: 'completed',
-            conclusion: 'success',
-            headSha: BASE_SHA,
-            htmlUrl: 'https://github.com/acme/app/actions/runs/1701',
-          },
-        },
-        {
-          status: 'DISPATCHED',
-          actionsAccess: 'ok',
-          baselineRunId: 1701,
-          dispatchedAt: '2026-12-12T03:05:00.000Z',
-          latestBranchHeadOid: BASE_SHA,
-        },
+        { status: 'DISPATCHED', actionsAccess: 'ok', baselineRunId: 1700, dispatchedAt: '2026-12-12T03:00:00.000Z', latestBranchHeadOid: BASE_SHA },
+        { status: 'OK', actionsAccess: 'ok', latestBranchHeadOid: BASE_SHA, run: { id: 1701, status: 'in_progress', conclusion: null, headSha: BASE_SHA, htmlUrl: 'https://github.com/acme/app/actions/runs/1701' } },
+        { status: 'OK', actionsAccess: 'ok', latestBranchHeadOid: BASE_SHA, run: { id: 1701, status: 'completed', conclusion: 'success', headSha: BASE_SHA, htmlUrl: 'https://github.com/acme/app/actions/runs/1701' } },
+        { status: 'DISPATCHED', actionsAccess: 'ok', baselineRunId: 1701, dispatchedAt: '2026-12-12T03:05:00.000Z', latestBranchHeadOid: BASE_SHA },
       ];
       const supController = initHudCiChecks({
         dom: { ciChecksSlot: supSlot, oidBadge: makeEl('span') },
@@ -2675,23 +2671,11 @@ try {
       supToggle.click();
       assert.equal(supBody.className, 'hud-ci-checks-body collapsed', 'manual collapse hides body');
       await supController.checkStatusNow(); // running (run 1701)
-      assert.equal(
-        supBody.className,
-        'hud-ci-checks-body collapsed',
-        'manual collapse suppresses auto-expand during running poll',
-      );
+      assert.equal(supBody.className, 'hud-ci-checks-body collapsed', 'manual collapse suppresses auto-expand during running poll');
       await supController.checkStatusNow(); // passed (run 1701)
-      assert.equal(
-        supBody.className,
-        'hud-ci-checks-body collapsed',
-        'manual collapse suppresses auto-expand on pass of same run',
-      );
+      assert.equal(supBody.className, 'hud-ci-checks-body collapsed', 'manual collapse suppresses auto-expand on pass of same run');
       await supController.dispatchChecksNow(); // new dispatch resets suppression
-      assert.equal(
-        supBody.className,
-        'hud-ci-checks-body',
-        'new dispatch resets manual-collapse suppression and expands',
-      );
+      assert.equal(supBody.className, 'hud-ci-checks-body', 'new dispatch resets manual-collapse suppression and expands');
       supController.stopPolling();
     }
 
@@ -2757,6 +2741,10 @@ try {
       'packages/userscript-hud/src/services/storage.ts',
       'packages/userscript-hud/src/services/ciChecksMonitor.ts',
       'packages/userscript-hud/src/services/bridgeChecksWorkflowTemplate.ts',
+      'packages/userscript-hud/src/services/bridgeChecksWorkflowSharedSteps.ts',
+      'packages/userscript-hud/src/services/bridgeChecksWorkflowDispatchSetup.ts',
+      'packages/userscript-hud/src/services/bridgeChecksWorkflowDispatchChecks.ts',
+      'packages/userscript-hud/src/services/bridgeChecksWorkflowPrJob.ts',
     ];
     const counts = [];
     for (const relPath of checkedFiles) {

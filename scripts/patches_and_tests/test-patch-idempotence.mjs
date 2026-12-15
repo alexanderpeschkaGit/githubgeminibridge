@@ -489,6 +489,164 @@ assert.equal(count(crlfPatched, SOCIAL_LINE), 1, 'CRLF insert-style replay does 
   assert.equal(badHunkRes.hasEffectiveChanges, false);
 }
 
+// 14. Problem A & F: Overlapping matches in Tiers 1-2 & exact ambiguity counts in Tier 3
+{
+  // Tier 1 multi-line overlap: "}\n}\n}" with "}\n}" matches at lines 1 and 2
+  assert.throws(
+    () => applySearchReplace('}\n}\n}', '}\n}', '}\n// replaced\n}', FILE),
+    (err) =>
+      err?.name === 'AmbiguousSearchMatchError' &&
+      err.matchCount === 2 &&
+      err.matchLines.length === 2 &&
+      err.matchLines[0] === 1 &&
+      err.matchLines[1] === 2,
+    'Tier 1 detects multi-line overlapping matches',
+  );
+
+  // Tier 1 single-line overlap: "ababab" with "abab" matches twice on line 1
+  assert.throws(
+    () => applySearchReplace('ababab', 'abab', 'xxxx', FILE),
+    (err) =>
+      err?.name === 'AmbiguousSearchMatchError' &&
+      err.matchCount === 2 &&
+      err.matchLines.length === 2 &&
+      err.matchLines[0] === 1 &&
+      err.matchLines[1] === 1,
+    'Tier 1 detects single-line overlapping matches',
+  );
+
+  // Tier 2 (CRLF file, LF search) multi-line overlap: 2 matches and 3 matches preserve exact counts
+  assert.throws(
+    () => applySearchReplace('}\r\n}\r\n}', '}\n}', '}\n// replaced\n}', FILE),
+    (err) =>
+      err?.name === 'AmbiguousSearchMatchError' &&
+      err.matchCount === 2 &&
+      err.matchLines[0] === 1 &&
+      err.matchLines[1] === 2,
+    'Tier 2 detects multi-line overlapping matches across CRLF/LF',
+  );
+  assert.throws(
+    () => applySearchReplace('a\r\na\r\na\r\na', 'a\na', 'b\nb', FILE),
+    (err) =>
+      err?.name === 'AmbiguousSearchMatchError' &&
+      err.matchCount === 3 &&
+      err.matchLines.join(',') === '1,2,3',
+    'Tier 2 preserves exact overlap matchCount >= 3',
+  );
+
+  // Tier 3 pre-trimmed fallback preserves exact matchCount === 3
+  const tripleTrimmed = [
+    'function one() {',
+    '  const x = 1;',
+    '}',
+    'function two() {',
+    '    const x = 1;',
+    '}',
+    'function three() {',
+    '\tconst x = 1;',
+    '}',
+  ].join('\n');
+  assert.throws(
+    () => applySearchReplace(tripleTrimmed, 'const x = 1;', 'const x = 2;', FILE),
+    (err) =>
+      err?.name === 'AmbiguousSearchMatchError' &&
+      err.matchCount === 3 &&
+      err.matchLines.join(',') === '2,5,8',
+    'Tier 3 pre-trimmed scan preserves exact matchCount === 3',
+  );
+}
+
+// 15. Problem B & G: Unified-diff EOF newline handling & drifted/trimmed hunk matching
+{
+  const unifiedDiffBuild = await esbuild.build({
+    entryPoints: [path.join(ROOT, 'packages/edge-worker/src/modules/unifiedDiff.ts')],
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'node',
+  });
+  const { applyUnifiedDiff } = await import(
+    `data:text/javascript;base64,${Buffer.from(unifiedDiffBuild.outputFiles[0].text).toString('base64')}`
+  );
+
+  // 15a. 0-context deletion of an unterminated final line restores trailing newline on preceding line
+  const deleteUnterminatedDiff = ['@@ -2,1 +2,0 @@', '-line2', '\\ No newline at end of file'].join('\n');
+  assert.equal(
+    applyUnifiedDiff('line1\nline2', deleteUnterminatedDiff, FILE),
+    'line1\n',
+    'deleting unterminated final line preserves newline on preceding line (LF)',
+  );
+  assert.equal(
+    applyUnifiedDiff('line1\r\nline2', deleteUnterminatedDiff, FILE),
+    'line1\r\n',
+    'deleting unterminated final line preserves CRLF on preceding line',
+  );
+
+  // 15b. Deleting the only unterminated line yields empty string
+  const deleteOnlyLineDiff = ['@@ -1,1 +0,0 @@', '-only', '\\ No newline at end of file'].join('\n');
+  assert.equal(applyUnifiedDiff('only', deleteOnlyLineDiff, FILE), '', 'deleting only unterminated line yields ""');
+
+  // 15c. Adding lines to an empty file respects trailing newline presence/absence
+  const addToEmptyWithNl = ['@@ -0,0 +1,2 @@', '+hello', '+world'].join('\n');
+  assert.equal(
+    applyUnifiedDiff('', addToEmptyWithNl, FILE),
+    'hello\nworld\n',
+    'adding lines to empty file without no-newline marker emits trailing newline',
+  );
+  const addToEmptyNoNl = ['@@ -0,0 +1,1 @@', '+hello', '\\ No newline at end of file'].join('\n');
+  assert.equal(
+    applyUnifiedDiff('', addToEmptyNoNl, FILE),
+    'hello',
+    'adding unterminated line to empty file omits trailing newline',
+  );
+
+  // 15d. Drifted hunk beyond +-50 window resolves uniquely and rejects >1 exact matches with exact counts
+  const bigLines = Array.from({ length: 140 }, (_, i) => `export const line_${i + 1} = ${i + 1};`);
+  const driftedUniqueDiff = ['@@ -1,1 +1,1 @@', '-export const line_120 = 120;', '+export const line_120 = 999;'].join(
+    '\n',
+  );
+  const driftedApplied = applyUnifiedDiff(bigLines.join('\n') + '\n', driftedUniqueDiff, FILE);
+  assert.ok(driftedApplied.includes('export const line_120 = 999;'), 'hunk drifted beyond +-50 window applies uniquely');
+
+  const bigDupLines = [...bigLines];
+  bigDupLines[5] = 'const repeatedOutsideWindow = true;';
+  bigDupLines[120] = 'const repeatedOutsideWindow = true;';
+  bigDupLines[135] = 'const repeatedOutsideWindow = true;';
+  const driftedAmbigDiff = [
+    '@@ -65,1 +65,1 @@',
+    '-const repeatedOutsideWindow = true;',
+    '+const repeatedOutsideWindow = false;',
+  ].join('\n');
+  assert.throws(
+    () => applyUnifiedDiff(bigDupLines.join('\n') + '\n', driftedAmbigDiff, FILE),
+    (err) =>
+      err?.name === 'AmbiguousSearchMatchError' &&
+      err.matchCount === 3 &&
+      err.matchLines.join(',') === '6,121,136',
+    'full exact fallback outside +-50 window preserves exact matchCount === 3',
+  );
+
+  // 15e. Multi-hunk trimmed fallback keeps lazily cached trimmed lines in sync across splices
+  const indentedSource = ['function a() {', '    const first = 1;', '    const second = 2;', '}', ''].join('\n');
+  const multiTrimmedDiff = [
+    '@@ -1,1 +1,2 @@',
+    '-const first = 1;',
+    '+    const first = 10;',
+    '+    const inserted = 15;',
+    '@@ -2,1 +3,1 @@',
+    '-const second = 2;',
+    '+    const second = 20;',
+  ].join('\n');
+  const multiTrimmedRes = applyUnifiedDiff(indentedSource, multiTrimmedDiff, FILE);
+  assert.equal(
+    multiTrimmedRes,
+    ['function a() {', '    const first = 10;', '    const inserted = 15;', '    const second = 20;', '}', ''].join(
+      '\n',
+    ),
+    'multi-hunk pre-trimmed fallback stays in sync after splicing',
+  );
+}
+
 console.log(
-  'PASS: insert-style patches are idempotent, ambiguous matches fail across all tiers, and V1/V2 unified diffs apply safely',
+  'PASS: insert-style patches are idempotent, ambiguous & overlapping matches fail across all tiers, and V1/V2 unified diffs handle EOF newlines & drift safely',
 );

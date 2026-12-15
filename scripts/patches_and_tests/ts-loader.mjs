@@ -94,15 +94,76 @@ export async function loadTsModule(rootDir, entryRelativePath, options = {}) {
   return import(url);
 }
 
-/**
- * Ensures a gitignored build artifact exists on disk before a test reads or executes it.
- * Runs the corresponding package build script once when missing (e.g. fresh CI checkout).
- */
-export function ensureBuiltBundle(rootDir, targetRelPath, buildScriptRelPath) {
-  const targetPath = path.isAbsolute(targetRelPath) ? targetRelPath : path.join(rootDir, targetRelPath);
-  if (fs.existsSync(targetPath)) return targetPath;
+const SKIP_MTIME_DIRS = new Set(['node_modules', 'dist', '.git']);
 
-  const buildScript = path.isAbsolute(buildScriptRelPath) ? buildScriptRelPath : path.join(rootDir, buildScriptRelPath);
+function getNewestSourceMtimeMs(paths) {
+  let newest = 0;
+  const visit = (entryPath) => {
+    let stat;
+    try {
+      stat = fs.statSync(entryPath);
+    } catch {
+      return;
+    }
+    if (stat.isFile()) {
+      if (stat.mtimeMs > newest) newest = stat.mtimeMs;
+      return;
+    }
+    if (!stat.isDirectory()) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(entryPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory() && SKIP_MTIME_DIRS.has(entry.name)) continue;
+      visit(path.join(entryPath, entry.name));
+    }
+  };
+  for (const p of paths) {
+    visit(p);
+  }
+  return newest;
+}
+
+function resolveDefaultSourceDirs(rootDir, buildScriptPath) {
+  const scriptDir = path.dirname(buildScriptPath);
+  const packageDir = path.basename(scriptDir) === 'scripts' ? path.dirname(scriptDir) : scriptDir;
+  const dirs = [
+    path.join(packageDir, 'src'),
+    path.join(packageDir, 'scripts'),
+    path.join(rootDir, 'shared'),
+  ];
+  if (path.dirname(buildScriptPath) !== path.join(packageDir, 'scripts')) {
+    dirs.push(buildScriptPath);
+  }
+  return dirs;
+}
+
+/**
+ * Ensures a gitignored build artifact exists and is up to date on disk before a test
+ * reads or executes it. Rebuilds via the corresponding package build script when the
+ * target artifact is missing or older than any source file in the owning package's
+ * `src/`, `scripts/`, or root `shared/` (or `options.sourceDirs` when provided).
+ */
+export function ensureBuiltBundle(rootDir, targetRelPath, buildScriptRelPath, options = {}) {
+  const targetPath = path.isAbsolute(targetRelPath) ? targetRelPath : path.join(rootDir, targetRelPath);
+  const buildScript = path.isAbsolute(buildScriptRelPath)
+    ? buildScriptRelPath
+    : path.join(rootDir, buildScriptRelPath);
+
+  if (fs.existsSync(targetPath)) {
+    const sourceDirs = Array.isArray(options?.sourceDirs)
+      ? options.sourceDirs.map((dir) => (path.isAbsolute(dir) ? dir : path.join(rootDir, dir)))
+      : resolveDefaultSourceDirs(rootDir, buildScript);
+    const targetMtimeMs = fs.statSync(targetPath).mtimeMs;
+    const newestSourceMtimeMs = getNewestSourceMtimeMs(sourceDirs);
+    if (newestSourceMtimeMs <= targetMtimeMs) {
+      return targetPath;
+    }
+  }
+
   const result = spawnSync(process.execPath, [buildScript], {
     cwd: rootDir,
     encoding: 'utf8',

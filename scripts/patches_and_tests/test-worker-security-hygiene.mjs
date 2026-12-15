@@ -403,7 +403,15 @@ async function bundleModule(entryRelativePath) {
     );
   }
   const indexSrc = fs.readFileSync(path.join(srcRoot, 'index.ts'), 'utf8');
-  assert.equal(/path\s*===\s*['"]\/graphql['"]/.test(indexSrc), false, 'index.ts must not expose POST /graphql route');
+  assert.equal(
+    /\bexecuteGraphQL\b/.test(indexSrc),
+    false,
+    'index.ts must never import or invoke generic executeGraphQL proxy',
+  );
+  assert.ok(
+    /handleLegacyBranchHeadGraphqlRequest/.test(indexSrc),
+    'index.ts must delegate bounded POST /graphql compat shim strictly to handleLegacyBranchHeadGraphqlRequest',
+  );
 
   // 5b. CORS allowlist, denylist, custom ALLOWED_ORIGINS, and no-origin behavior
   const allowedOrigins = [
@@ -521,7 +529,94 @@ async function bundleModule(entryRelativePath) {
   };
 
   try {
-    const graphqlRes = await worker.fetch(
+    // 5c. POST /graphql rejects arbitrary queries, mutations, extra fields, malformed payloads with 404 + 0 upstream calls
+    const rejectedGraphqlPayloads = [
+      JSON.stringify({ query: 'query { viewer { login } }' }),
+      JSON.stringify({
+        query: 'mutation DeleteRef($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }',
+        variables: { id: 'REF_1' },
+      }),
+      JSON.stringify({
+        query:
+          'query BranchHead($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { ref(qualifiedName: $branch) { target { oid } } } viewer { login } }',
+        variables: { owner: 'acme', repo: 'demo-app', branch: 'refs/heads/main' },
+      }),
+      JSON.stringify({
+        query:
+          'query BranchHead($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { ref(qualifiedName: $branch) { target { oid } } } }',
+        variables: { owner: '../evil', repo: 'demo-app', branch: 'main' },
+      }),
+      JSON.stringify({
+        query:
+          'query BranchHead($owner: String!, $repo: String!, $branch: String!) { repository(owner: $owner, name: $repo) { ref(qualifiedName: $branch) { target { oid } } } }',
+        variables: { owner: 'acme', repo: 'demo-app', branch: 'main', extra: '1' },
+      }),
+      '{not-json',
+    ];
+    for (const rawPayload of rejectedGraphqlPayloads) {
+      const graphqlRes = await worker.fetch(
+        new Request('https://worker.example/graphql', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${baseEnv.WORKER_SECRET}`,
+            'Content-Type': 'application/json',
+            Origin: 'https://gemini.google.com',
+          },
+          body: rawPayload,
+        }),
+        baseEnv,
+      );
+      assert.equal(graphqlRes.status, 404, `POST /graphql returns 404 for non-BranchHead payload: ${rawPayload}`);
+      assert.equal(graphqlRes.headers.get('Access-Control-Allow-Origin'), 'https://gemini.google.com');
+    }
+    assert.equal(fetchCalls, 0, 'rejected POST /graphql payloads trigger zero upstream GitHub calls');
+
+    // Unauthenticated legacy BranchHead query on POST /graphql returns 401 with zero upstream calls
+    const legacyBranchHeadQuery = `
+      query BranchHead($owner: String!, $repo: String!, $branch: String!) {
+        repository(owner: $owner, name: $repo) {
+          ref(qualifiedName: $branch) {
+            target { oid }
+          }
+        }
+      }
+    `;
+    const unauthGraphqlRes = await worker.fetch(
+      new Request('https://worker.example/graphql', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://gemini.google.com' },
+        body: JSON.stringify({
+          query: legacyBranchHeadQuery,
+          variables: { owner: 'acme', repo: 'demo-app', branch: 'refs/heads/main' },
+        }),
+      }),
+      baseEnv,
+    );
+    assert.equal(unauthGraphqlRes.status, 401, 'POST /graphql shim still requires WORKER_SECRET auth');
+    assert.equal(fetchCalls, 0);
+
+    // 5c-2. Valid authenticated legacy BranchHead query delegates to handleBranchHeadRequest
+    mockFetchHandler = async (input, init) => {
+      assert.equal(String(input), 'https://api.github.com/graphql');
+      const parsed = JSON.parse(String(init?.body || '{}'));
+      assert.match(parsed.query, /query GetBranchHead/);
+      assert.equal(parsed.variables.owner, 'acme');
+      assert.equal(parsed.variables.repo, 'demo-app');
+      assert.equal(parsed.variables.branch, 'refs/heads/main');
+      return new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              id: 'R_123',
+              ref: { name: 'main', target: { oid: SAMPLE_OID.toUpperCase() } },
+              defaultBranchRef: { name: 'main', target: { oid: SAMPLE_OID } },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+    const shimOkRes = await worker.fetch(
       new Request('https://worker.example/graphql', {
         method: 'POST',
         headers: {
@@ -529,13 +624,55 @@ async function bundleModule(entryRelativePath) {
           'Content-Type': 'application/json',
           Origin: 'https://gemini.google.com',
         },
-        body: JSON.stringify({ query: 'query { viewer { login } }' }),
+        body: JSON.stringify({
+          query: legacyBranchHeadQuery,
+          variables: { owner: 'acme', repo: 'demo-app', branch: 'refs/heads/main' },
+        }),
       }),
       baseEnv,
     );
-    assert.equal(graphqlRes.status, 404, 'POST /graphql returns 404');
-    assert.equal(fetchCalls, 0, 'POST /graphql triggers zero upstream GitHub calls');
-    assert.equal(graphqlRes.headers.get('Access-Control-Allow-Origin'), 'https://gemini.google.com');
+    assert.equal(shimOkRes.status, 200, 'bounded BranchHead shim succeeds for exact legacy query');
+    assert.equal(fetchCalls, 1, 'bounded BranchHead shim delegates cleanly with 1 upstream call');
+    assert.deepEqual(await shimOkRes.json(), {
+      data: { repository: { ref: { target: { oid: SAMPLE_OID } } } },
+    });
+
+    // Missing branch through bounded shim returns GraphQL ref: null
+    mockFetchHandler = async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              id: 'R_123',
+              ref: null,
+              defaultBranchRef: { name: 'main', target: { oid: SAMPLE_OID } },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    const shimMissingRes = await worker.fetch(
+      new Request('https://worker.example/graphql', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${baseEnv.WORKER_SECRET}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          query: legacyBranchHeadQuery,
+          variables: { owner: 'acme', repo: 'demo-app', branch: 'missing-branch' },
+        }),
+      }),
+      baseEnv,
+    );
+    assert.equal(shimMissingRes.status, 200);
+    assert.deepEqual(await shimMissingRes.json(), {
+      data: { repository: { ref: null } },
+    });
+    fetchCalls = 0;
+    mockFetchHandler = async () => {
+      throw new Error('Unexpected upstream fetch');
+    };
 
     // 5d. POST /api/branch-head authentication check
     const unauthRes = await worker.fetch(
@@ -691,7 +828,42 @@ async function bundleModule(entryRelativePath) {
     globalThis.fetch = origFetch;
   }
 
-  console.log('PASS: Worker removes POST /graphql, serves validated POST /api/branch-head, and enforces strict CORS');
+  console.log(
+    'PASS: Worker restricts POST /graphql to strict BranchHead shim (404 for all else), serves validated POST /api/branch-head, and enforces strict CORS',
+  );
+}
+
+// --- 6. Precompiled bridgeGlob parity & zero dynamic RegExp --------------------
+{
+  const fs = await import('node:fs');
+  const bridgeGlobSrc = fs.readFileSync(path.join(ROOT, 'packages/edge-worker/src/utils/bridgeGlob.ts'), 'utf8');
+  assert.equal(/\bnew\s+RegExp\b/.test(bridgeGlobSrc), false, 'bridgeGlob.ts must never construct dynamic RegExp');
+
+  const { compileBridgePathPatterns, matchesCompiledBridgePathPatterns, matchesBridgePathPattern } = await bundleModule(
+    'packages/edge-worker/src/utils/repoConfig.ts',
+  );
+  const patterns = ['# comment', '   ', '/package.json', 'dist/', 'scripts/dev-server*', '**/*.snap'];
+  const compiled = compileBridgePathPatterns(patterns);
+  assert.equal(compiled.length, 4, 'ignores comment and blank patterns during precompilation');
+
+  const samplePaths = [
+    'package.json',
+    'packages/edge-worker/package.json',
+    'dist/worker.mjs',
+    'packages/edge-worker/dist/worker.mjs',
+    'scripts/dev-server-ui.mjs',
+    'src/__snapshots__/app.snap',
+    'src/index.ts',
+  ];
+  for (const p of samplePaths) {
+    const expected = patterns.some((pat) => matchesBridgePathPattern(p, pat));
+    assert.equal(
+      matchesCompiledBridgePathPatterns(p, compiled),
+      expected,
+      `compiled glob matcher matches uncompiled parity for "${p}"`,
+    );
+  }
+  console.log('PASS: precompiled bridgeGlob matcher has exact parity and zero dynamic RegExp');
 }
 
 console.log('Worker security & correctness hygiene contract: PASS');

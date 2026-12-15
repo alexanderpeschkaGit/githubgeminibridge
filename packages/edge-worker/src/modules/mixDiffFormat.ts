@@ -1,7 +1,7 @@
 import { PLATFORM_MIX_LIMITS } from '../../../../shared/platformLimits';
 import { hasRepoPathIgnoreCase, normalizeRepoPath } from '../../../../shared/repoPaths';
 import { matchesIgnorePattern, partitionIncludeExcludePaths } from '../utils/tarUtils';
-import { matchesBridgePathPattern } from '../utils/repoConfig';
+import { compileBridgePathPatterns, matchesCompiledBridgePathPatterns } from '../utils/repoConfig';
 import { escapeCdata } from './mixerTarScan';
 
 export interface ChangedFileDiff {
@@ -218,6 +218,10 @@ export function filterAndSortDiffEntries(
   options: DiffFormatOptions,
 ): ChangedFileDiff[] {
   const { positiveIncludes, negativeExcludes } = partitionIncludeExcludePaths(options.includePaths);
+  const compiledBridgeGlobs =
+    options.bridgeIgnoreGlobs && options.bridgeIgnoreGlobs.length > 0
+      ? compileBridgePathPatterns(options.bridgeIgnoreGlobs)
+      : [];
   const scoped: ChangedFileDiff[] = [];
 
   for (const rawEntry of files) {
@@ -247,11 +251,7 @@ export function filterAndSortDiffEntries(
       ) {
         continue;
       }
-      if (
-        options.bridgeIgnoreGlobs &&
-        options.bridgeIgnoreGlobs.length > 0 &&
-        options.bridgeIgnoreGlobs.some((pat) => matchesBridgePathPattern(path, pat))
-      ) {
+      if (compiledBridgeGlobs.length > 0 && matchesCompiledBridgePathPatterns(path, compiledBridgeGlobs)) {
         continue;
       }
     }

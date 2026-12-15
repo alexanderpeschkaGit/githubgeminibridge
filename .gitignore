@@ -89,4 +89,7 @@ plans/EXECUTION_LOG.md
 plans/TEST_LOG.md
 plans/STATE.md
 *.user.js
+# Temporary 1-release @updateURL migration bridge: allow root gemini-bridge.user.js
+# so legacy raw.githubusercontent.com installs auto-update to GitHub Releases; remove next release.
+!/gemini-bridge.user.js
 *.user.js.map

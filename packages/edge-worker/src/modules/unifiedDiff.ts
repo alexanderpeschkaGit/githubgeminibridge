@@ -1,8 +1,7 @@
 import { AmbiguousSearchMatchError } from './searchReplace';
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:\s.*)?$/;
-const FILE_HEADER_RE =
-  /^(?:diff --git |index |old mode |new mode |new file mode |deleted file mode |similarity index |rename from |rename to |--- |\+\+\+ )/;
+const FILE_HEADER_RE = /^(?:diff --git |index |old mode |new mode |new file mode |deleted file mode |similarity index |rename from |rename to |--- |\+\+\+ )/;
 const BOUNDED_OFFSET_WINDOW = 50;
 
 export interface UnifiedDiffHunk {
@@ -188,28 +187,25 @@ export function extractUnifiedDiffAddedLines(diffText: string): string {
   }
 }
 
-function matchesAt(fileLines: string[], startIdx: number, expected: string[], trimmed: boolean): boolean {
-  if (startIdx < 0 || startIdx + expected.length > fileLines.length) return false;
+function matchesAt(lines: readonly string[], startIdx: number, expected: readonly string[]): boolean {
+  if (startIdx < 0 || startIdx + expected.length > lines.length) return false;
   for (let j = 0; j < expected.length; j++) {
-    const actual = trimmed ? fileLines[startIdx + j].trim() : fileLines[startIdx + j];
-    const target = trimmed ? expected[j].trim() : expected[j];
-    if (actual !== target) return false;
+    if (lines[startIdx + j] !== expected[j]) return false;
   }
   return true;
 }
 
 function findAllMatches(
-  fileLines: string[],
-  expected: string[],
+  lines: readonly string[],
+  expected: readonly string[],
   minIdx: number,
   maxIdx: number,
-  trimmed: boolean,
+  hits: number[] = [],
 ): number[] {
   const start = Math.max(0, minIdx);
-  const end = Math.min(fileLines.length - expected.length, maxIdx);
-  const hits: number[] = [];
+  const end = Math.min(lines.length - expected.length, maxIdx);
   for (let idx = start; idx <= end; idx++) {
-    if (matchesAt(fileLines, idx, expected, trimmed)) {
+    if (matchesAt(lines, idx, expected)) {
       hits.push(idx);
     }
   }
@@ -217,8 +213,9 @@ function findAllMatches(
 }
 
 function resolveHunkIndex(
-  fileLines: string[],
-  expectedOld: string[],
+  fileLines: readonly string[],
+  getTrimmedFileLines: () => readonly string[],
+  expectedOld: readonly string[],
   targetIdx: number,
   hunk: UnifiedDiffHunk,
   hunkNumber: number,
@@ -229,18 +226,14 @@ function resolveHunkIndex(
   }
 
   // 1. Stated oldStart (shifted by prior hunks) exact match
-  if (matchesAt(fileLines, targetIdx, expectedOld, false)) {
+  if (matchesAt(fileLines, targetIdx, expectedOld)) {
     return targetIdx;
   }
 
   // 2. Bounded offset window exact search (reject > 1 candidate)
-  const windowExact = findAllMatches(
-    fileLines,
-    expectedOld,
-    targetIdx - BOUNDED_OFFSET_WINDOW,
-    targetIdx + BOUNDED_OFFSET_WINDOW,
-    false,
-  );
+  const winStart = targetIdx - BOUNDED_OFFSET_WINDOW;
+  const winEnd = targetIdx + BOUNDED_OFFSET_WINDOW;
+  const windowExact = findAllMatches(fileLines, expectedOld, winStart, winEnd);
   if (windowExact.length === 1) return windowExact[0];
   if (windowExact.length > 1) {
     const matchLines = windowExact.map((idx) => idx + 1);
@@ -251,8 +244,14 @@ function resolveHunkIndex(
     );
   }
 
-  // 3. Full-file exact fallback (shifted beyond window by earlier edits; reject > 1 candidate)
-  const fullExact = findAllMatches(fileLines, expectedOld, 0, fileLines.length, false);
+  // 3. Full-file exact fallback skipping already-checked [winStart, winEnd] window
+  const fullExact: number[] = [];
+  if (winStart > 0) {
+    findAllMatches(fileLines, expectedOld, 0, winStart - 1, fullExact);
+  }
+  if (winEnd + 1 <= fileLines.length - expectedOld.length) {
+    findAllMatches(fileLines, expectedOld, winEnd + 1, fileLines.length, fullExact);
+  }
   if (fullExact.length === 1) return fullExact[0];
   if (fullExact.length > 1) {
     const matchLines = fullExact.map((idx) => idx + 1);
@@ -263,8 +262,9 @@ function resolveHunkIndex(
     );
   }
 
-  // 4. Relaxed trimmed-line fallback (reject > 1 candidate)
-  const fullTrimmed = findAllMatches(fileLines, expectedOld, 0, fileLines.length, true);
+  // 4. Relaxed pre-trimmed line fallback (scan entire file to preserve exact ambiguity counts)
+  const trimmedExpected = expectedOld.map((line) => line.trim());
+  const fullTrimmed = findAllMatches(getTrimmedFileLines(), trimmedExpected, 0, fileLines.length);
   if (fullTrimmed.length === 1) return fullTrimmed[0];
   if (fullTrimmed.length > 1) {
     const matchLines = fullTrimmed.map((idx) => idx + 1);
@@ -295,6 +295,13 @@ export function applyUnifiedDiff(original: string, diffText: string, filePath: s
 
   const fileLines =
     normOriginal.length === 0 ? [] : (trailingNewline ? normOriginal.slice(0, -1) : normOriginal).split('\n');
+  const trimmedCache: { lines: string[] | null } = { lines: null };
+  const getTrimmedFileLines = (): readonly string[] => {
+    if (trimmedCache.lines === null) {
+      trimmedCache.lines = fileLines.map((line) => line.trim());
+    }
+    return trimmedCache.lines;
+  };
 
   let lineOffset = 0;
 
@@ -318,15 +325,27 @@ export function applyUnifiedDiff(original: string, diffText: string, filePath: s
 
     const baseIdx = expectedOld.length === 0 ? hunk.oldStart : Math.max(0, hunk.oldStart - 1);
     const targetIdx = baseIdx + lineOffset;
-    const resolvedIdx = resolveHunkIndex(fileLines, expectedOld, targetIdx, hunk, hIdx + 1, filePath);
+    const resolvedIdx = resolveHunkIndex(
+      fileLines,
+      getTrimmedFileLines,
+      expectedOld,
+      targetIdx,
+      hunk,
+      hIdx + 1,
+      filePath,
+    );
 
+    const wasEmptyFile = fileLines.length === 0;
     const touchesEndOfFile = resolvedIdx + expectedOld.length === fileLines.length;
     fileLines.splice(resolvedIdx, expectedOld.length, ...replacementNew);
+    if (trimmedCache.lines !== null) {
+      trimmedCache.lines.splice(resolvedIdx, expectedOld.length, ...replacementNew.map((line) => line.trim()));
+    }
 
     if (touchesEndOfFile) {
       if (hunk.noNewlineAfterNew) {
         trailingNewline = false;
-      } else if (hunk.noNewlineAfterOld && replacementNew.length > 0) {
+      } else if (hunk.noNewlineAfterOld || (wasEmptyFile && replacementNew.length > 0)) {
         trailingNewline = true;
       }
     }
