@@ -4,8 +4,10 @@ import { buildWorkerPatchRequest, patchSnapshotRequiredMessage } from '../servic
 import { applyPatchResponseOids } from '../services/patchOidStore';
 import { removeHarvestedPatch } from '../services/patchQueue';
 import { resolvePatchPaths } from '../services/patchPaths';
+import { buildCanonicalV2Payload } from '../services/v2PatchDiff';
 import { formatLiveHeadMoveHint, handleConflictOrError, handlePreflightFailure } from './hudPatchStatus';
 import { capturePreApplyBranchOid, recordCommittedApplyInHistory } from './hudHistoryAction';
+import { createClearedCheckDiffState } from './hudDiffView';
 import { ensureSourceHeadOid, recordSuccessfulPatchConfig } from './hudHolisticPatch';
 
 export { runHolisticQueuePatch, type HolisticQueuePatchDeps } from './hudHolisticPatch';
@@ -88,6 +90,12 @@ export async function applyHudPatch(
           lastErrors: [],
           lastFileContexts: [],
           lastRepairMeta: undefined,
+          lastCheckDiffs: [],
+          lastCheckedPayload: null,
+          lastCheckScopeLabel: undefined,
+          lastCheckFocusedPatchId: undefined,
+          expandedDiffKey: null,
+          checkDiffExpanded: false,
           repairPromptInserted: false,
           nextBatchPromptInserted: false,
         });
@@ -106,6 +114,11 @@ export async function applyHudPatch(
           patchTargetFiles,
           effectivePayload.commitMessage || patch.commitMessage,
           effectivePayload.patches,
+          {
+            checkedPayload: buildCanonicalV2Payload({ ...patch, payload: effectivePayload }),
+            scopeLabel: 'focused',
+            focusedPatchId: patch.id,
+          },
         );
       }
 
@@ -121,6 +134,11 @@ export async function applyHudPatch(
           lastErrors: [],
           lastFileContexts: [],
           lastRepairMeta: undefined,
+          lastCheckDiffs: res.diffSummary || [],
+          lastCheckedPayload: buildCanonicalV2Payload({ ...patch, payload: effectivePayload }),
+          lastCheckScopeLabel: 'focused',
+          lastCheckFocusedPatchId: patch.id,
+          checkDiffExpanded: true,
           retryCount: 0,
           repairPromptInserted: false,
           nextBatchPromptInserted: false,
@@ -138,6 +156,8 @@ export async function applyHudPatch(
           lastErrors: [],
           lastFileContexts: [],
           lastRepairMeta: undefined,
+          ...createClearedCheckDiffState(),
+          expandedDiffKey: null,
           repairPromptInserted: false,
           nextBatchPromptInserted: false,
         });

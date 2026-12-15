@@ -109,7 +109,10 @@ export function formatWebhookPatchResultComment(
 
 export type WebhookBranchResolution = { ok: true; branch: string } | { ok: false; errorMessage: string };
 
-function isForkPullRequest(head: { repo?: { full_name?: unknown } | null } | undefined, repoFullName: string): boolean {
+function isForkPullRequest(
+  head: { repo?: { full_name?: unknown } | null } | undefined,
+  repoFullName: string,
+): boolean {
   if (!head) return false;
   if (head.repo === null) return true;
   const headRepoName = head.repo?.full_name;

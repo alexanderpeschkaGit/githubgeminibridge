@@ -1,4 +1,5 @@
-import { PLATFORM_MIX_LIMITS, type MixPart } from '../types';
+import { PLATFORM_MIX_LIMITS, type ClientPlatform, type MixPart } from '../types';
+import { estimateMixTokens } from '../../../../shared/platformLimits';
 import {
   buildPartXml,
   CONTINUATION_MIX_INSTRUCTIONS,
@@ -23,6 +24,7 @@ export interface BuildContinuationPartsParams<T extends PackableMixFile = Packab
   hardLimit: number;
   maxContinuationParts?: number;
   escalateChars?: number;
+  clientPlatform?: ClientPlatform;
 }
 
 export interface BuildContinuationPartsResult {
@@ -189,12 +191,13 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
     return { continuationParts: [], coveredFilesCount: 0, coveredPaths: [] };
   }
 
+  const effectiveHardLimit = Math.min(hardLimit, maxPackBudget);
   const candidateEscalate = escalateChars ?? PLATFORM_MIX_LIMITS.gemini.escalateChars;
   const budgetLadder = canEscalateBudget
     ? [
         effectiveMaxChars,
-        ...(candidateEscalate > effectiveMaxChars && candidateEscalate < hardLimit ? [candidateEscalate] : []),
-        hardLimit,
+        ...(candidateEscalate > effectiveMaxChars && candidateEscalate < effectiveHardLimit ? [candidateEscalate] : []),
+        effectiveHardLimit,
       ]
     : [effectiveMaxChars];
 
@@ -237,7 +240,7 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
       instructionsText: partInstructions,
       treeText: '',
       fileEntries: bucket,
-      hardLimit,
+      hardLimit: effectiveHardLimit,
     });
 
     const partXml = fitted.xml;
@@ -263,7 +266,7 @@ export function buildContinuationParts<T extends PackableMixFile = PackableMixFi
       xmlContent: partXml,
       stats: {
         fileCount: fitted.entries.length,
-        estimatedTokens: Math.ceil(partXml.length / 4),
+        estimatedTokens: estimateMixTokens(partXml.length, params.clientPlatform),
         charCount: partXml.length,
       },
     });

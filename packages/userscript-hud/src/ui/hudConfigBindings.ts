@@ -1,4 +1,5 @@
-import type { HudConfig, HudState } from '../types';
+import { clampPlatformTotalChars, type HudConfig, type HudState } from '../types';
+import { formatAiStudioTotalBudgetLabel } from '../services/aiStudioContextGuard';
 import { normalizeIncludeFileList } from '../../../../shared/repoPaths';
 import { getActivePlatformLimits } from '../services/platform';
 import {
@@ -250,6 +251,31 @@ export function bindHudConfigInputs(deps: HudConfigBindingDeps): void {
       dom.maxChunkCharsInput.value = String(config.maxChunkChars || limits.defaultChars);
     }
   };
+
+  if (dom.maxTotalCharsInput) {
+    dom.maxTotalCharsInput.onchange = () => {
+      const limits = getActivePlatformLimits();
+      if (limits.defaultTotalChars === undefined || !dom.maxTotalCharsInput) return;
+      try {
+        const safe =
+          clampPlatformTotalChars(dom.maxTotalCharsInput.value, limits.platform) ?? limits.defaultTotalChars;
+        saveHudConfig({ maxTotalChars: safe });
+        config.maxTotalChars = safe;
+        dom.maxTotalCharsInput.value = String(safe);
+        if (dom.maxTotalCharsLabel) {
+          dom.maxTotalCharsLabel.textContent = formatAiStudioTotalBudgetLabel(safe);
+        }
+        renderState();
+      } catch (e: any) {
+        alert(e.message);
+        const fallback = config.maxTotalChars ?? limits.defaultTotalChars;
+        dom.maxTotalCharsInput.value = String(fallback);
+        if (dom.maxTotalCharsLabel) {
+          dom.maxTotalCharsLabel.textContent = formatAiStudioTotalBudgetLabel(fallback);
+        }
+      }
+    };
+  }
 
   dom.workerUrlInput.onchange = () => {
     try {

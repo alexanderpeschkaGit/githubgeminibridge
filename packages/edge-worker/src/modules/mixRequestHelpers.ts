@@ -151,7 +151,7 @@ export function buildZeroFilesErrorResponse(params: {
   const missingFilesClause =
     missingIncludeFiles.length > 0 ? ` Additional file(s) not included: ${missingIncludeFiles.join(', ')}.` : '';
   return buildMixErrorResponse(
-    `RepoMix produced 0 includable files for ${owner}/${repo}@${resolvedBranch}.${missingIncludesClause}${missingFilesClause} The repository may be empty, or all matching files are filtered out by built-in noise rules, .repomixignore, the 512 KB/file limit, or binary detection. Adjust Include Paths, .repomixignore, or choose another branch.`,
+    `RepoMix produced 0 includable files for ${owner}/${repo}@${resolvedBranch}.${missingIncludesClause}${missingFilesClause} The repository may be empty, or all matching files are filtered out by built-in noise/minified rules, .repomixignore, the 512 KB/file limit, or binary detection. Adjust Include Paths, .repomixignore, or choose another branch.`,
     {
       headOid,
       missingIncludePaths,

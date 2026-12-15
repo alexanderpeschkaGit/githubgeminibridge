@@ -933,11 +933,7 @@ function installStorage(initial = {}) {
   const store = installStorage();
   assert.equal(DEFAULT_HUD_CONFIG.onlyIncludePaths, true, 'DEFAULT_HUD_CONFIG.onlyIncludePaths defaults to true');
   assert.equal(DEFAULT_HUD_CONFIG.onlyIncludeFiles, false, 'DEFAULT_HUD_CONFIG.onlyIncludeFiles defaults to false');
-  assert.equal(
-    DEFAULT_HUD_CONFIG.includeFilesRelated,
-    false,
-    'DEFAULT_HUD_CONFIG.includeFilesRelated defaults to false',
-  );
+  assert.equal(DEFAULT_HUD_CONFIG.includeFilesRelated, false, 'DEFAULT_HUD_CONFIG.includeFilesRelated defaults to false');
 
   const initial = loadHudConfig();
   assert.equal(initial.onlyIncludePaths, true, 'fresh storage loads onlyIncludePaths=true');
@@ -1148,11 +1144,7 @@ function installStorage(initial = {}) {
   dom.onlyIncludeFilesCheck.onchange();
   assert.equal(config.onlyIncludeFiles, true, 'checking Only these files updates config');
   assert.equal(store.get('only_include_files'), 'true', 'checking Only these files persists storage');
-  assert.equal(
-    dom.includeFilesRelatedCheck.disabled,
-    false,
-    '+ Related files enabled when Only these files is checked',
-  );
+  assert.equal(dom.includeFilesRelatedCheck.disabled, false, '+ Related files enabled when Only these files is checked');
   assert.equal(dom.includeFilesRelatedLabel.classList.contains('disabled'), false);
   assert.equal(
     dom.onlyIncludeFilesLabel.classList.contains('warning'),

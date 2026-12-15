@@ -167,7 +167,17 @@ try {
   {
     const workflowPath = path.join(ROOT, '.github/workflows/bridge-checks.yml');
     assert.ok(fs.existsSync(workflowPath), '.github/workflows/bridge-checks.yml must exist');
-    const yamlText = fs.readFileSync(workflowPath, 'utf8');
+    const rawYamlText = fs.readFileSync(workflowPath, 'utf8');
+    assert.equal(
+      rawYamlText.includes('\r'),
+      false,
+      '.github/workflows/bridge-checks.yml must contain zero \\r characters',
+    );
+    assert.ok(
+      rawYamlText.endsWith('\n') && !rawYamlText.endsWith('\n\n'),
+      '.github/workflows/bridge-checks.yml must end with a single \\n',
+    );
+    const yamlText = rawYamlText.replace(/\r\n/g, '\n');
 
     assert.match(yamlText, /workflow_dispatch:/, 'must support workflow_dispatch');
     assert.match(yamlText, /^\s*pull_request:\s*$/m, 'must support pull_request trigger');
@@ -189,7 +199,7 @@ try {
     );
     assert.doesNotMatch(yamlText, /\beval\b/, 'workflow YAML must contain zero eval statements');
     assert.equal(
-      yamlText.replace(/\r\n/g, '\n'),
+      yamlText,
       BRIDGE_CHECKS_WORKFLOW_YAML.replace(/\r\n/g, '\n'),
       'bundled BRIDGE_CHECKS_WORKFLOW_YAML template must be 100% byte-identical to .github/workflows/bridge-checks.yml',
     );
@@ -216,7 +226,7 @@ try {
     const prettierrcPath = path.join(ROOT, '.prettierrc');
     if (fs.existsSync(prettierrcPath)) {
       const prettierrc = JSON.parse(fs.readFileSync(prettierrcPath, 'utf8'));
-      assert.equal(prettierrc.endOfLine, 'auto', '.prettierrc must set endOfLine to "auto" for CRLF checkouts');
+      assert.equal(prettierrc.endOfLine, 'lf', '.prettierrc must set endOfLine to "lf" for Linux LF consistency');
     }
     assert.match(
       yamlText,
@@ -346,7 +356,7 @@ try {
         const nameMatch = header.match(/^      - name: (.+)$/);
         assert.ok(nameMatch, `unexpected workflow step header: ${header}`);
         const stepName = nameMatch[1].trim();
-        const body = (nlIdx === -1 ? '' : chunk.slice(nlIdx + 1)).replace(/\n+$/, '');
+        const body = (nlIdx === -1 ? '' : chunk.slice(nlIdx + 1)).replace(/[\r\n]+$/, '');
         stepMap.set(stepName, body);
       }
       return stepMap;

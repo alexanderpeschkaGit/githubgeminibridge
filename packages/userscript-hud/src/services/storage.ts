@@ -1,11 +1,16 @@
-import { PLATFORM_MIX_LIMITS, type HudConfig } from '../types';
+import { PLATFORM_MIX_LIMITS, clampPlatformTotalChars, type HudConfig } from '../types';
 import {
   DEFAULT_LAST_COMMITS_COUNT,
   MIN_LAST_COMMITS_COUNT,
   MAX_LAST_COMMITS_COUNT,
   clampLastCommitsCount,
 } from '../../../../shared/mixLimits';
-import { detectClientPlatform, getActivePlatformLimits, getMaxChunkCharsStorageKey } from './platform';
+import {
+  detectClientPlatform,
+  getActivePlatformLimits,
+  getMaxChunkCharsStorageKey,
+  getMaxTotalCharsStorageKey,
+} from './platform';
 import { normalizeIncludeFileList } from '../../../../shared/repoPaths';
 
 const PAT_REGEX = /(?:ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{30,}|gho_[a-zA-Z0-9]{20,}|ghs_[a-zA-Z0-9]{20,})/;
@@ -257,6 +262,11 @@ export function loadHudConfig(): HudConfig {
     Number.isFinite(parsedChars) && parsedChars >= 10_000 && parsedChars <= maxAllowedChars
       ? parsedChars
       : limits.defaultChars;
+  const maxTotalKey = getMaxTotalCharsStorageKey(limits.platform);
+  const maxTotalChars =
+    maxTotalKey !== null
+      ? clampPlatformTotalChars(getStoredValue(maxTotalKey, String(limits.defaultTotalChars ?? '')), limits.platform)
+      : undefined;
   const onlyLastCommits = onlyLastCommitsStr === 'true';
   const includeRecentCommits = includeRecentCommitsStr === 'true' && !onlyLastCommits;
   const lastCommitsCount = clampLastCommitsCount(lastCommitsCountStr);
@@ -279,6 +289,7 @@ export function loadHudConfig(): HudConfig {
     includeFilesRelated: includeFilesRelatedStr === 'true',
     persistToGitHub: persistStr === 'true',
     maxChunkChars,
+    ...(maxTotalChars !== undefined ? { maxTotalChars } : {}),
     includeRecentCommits,
     onlyLastCommits,
     lastCommitsCount,
@@ -343,6 +354,19 @@ export function saveHudConfig(cfg: Partial<HudConfig>): HudConfig {
   }
   if (cfg.maxChunkChars !== undefined) {
     setStoredValue(getMaxChunkCharsStorageKey(detectClientPlatform()), String(updated.maxChunkChars));
+  }
+  if (cfg.maxTotalChars !== undefined) {
+    const platform = detectClientPlatform();
+    const maxTotalKey = getMaxTotalCharsStorageKey(platform);
+    if (maxTotalKey !== null) {
+      const safeTotal = clampPlatformTotalChars(cfg.maxTotalChars, platform);
+      if (safeTotal !== undefined) {
+        updated.maxTotalChars = safeTotal;
+        setStoredValue(maxTotalKey, String(safeTotal));
+      }
+    } else {
+      delete updated.maxTotalChars;
+    }
   }
   if (cfg.includeRecentCommits !== undefined || cfg.onlyLastCommits !== undefined) {
     const onlyLastCommits = cfg.onlyLastCommits ?? current.onlyLastCommits;

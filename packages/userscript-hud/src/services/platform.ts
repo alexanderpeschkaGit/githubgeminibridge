@@ -16,3 +16,9 @@ export function getMaxChunkCharsStorageKey(platform?: ClientPlatform): string {
   const active = platform ?? detectClientPlatform();
   return active === 'aistudio' ? 'aistudio_max_chunk_chars' : 'max_chunk_chars';
 }
+
+/** Returns the platform-scoped GM/localStorage key for maxTotalChars, or null when unsupported (Gemini). */
+export function getMaxTotalCharsStorageKey(platform?: ClientPlatform): string | null {
+  const active = platform ?? detectClientPlatform();
+  return active === 'aistudio' ? 'aistudio_max_total_chars' : null;
+}

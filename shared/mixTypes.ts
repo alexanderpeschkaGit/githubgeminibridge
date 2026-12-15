@@ -15,7 +15,19 @@ export interface MixPart {
   };
 }
 
-export type MixOmissionReason = 'file_over_hard_limit' | 'part_limit_exceeded';
+export type MixOmissionReason = 'file_over_hard_limit' | 'part_limit_exceeded' | 'context_budget_exceeded';
+
+export interface MixSizeDriver {
+  path: string;
+  chars: number;
+  fileCount: number;
+  kind: 'folder' | 'file';
+}
+
+export interface MixTopSizeDrivers {
+  folders: MixSizeDriver[];
+  files: MixSizeDriver[];
+}
 
 export interface MixOmittedFile {
   path: string;
@@ -36,6 +48,9 @@ export interface MixTruncation {
   continuationPartsCount?: number;
   continuationFilesCount?: number;
   unrecoverableFilesCount?: number;
+  maxTotalChars?: number;
+  contextBudgetChars?: number;
+  topSizeDrivers?: MixTopSizeDrivers;
 }
 
 export interface MixRequest {
@@ -50,6 +65,7 @@ export interface MixRequest {
   persistToGitHub?: boolean; // Speichert Mix optional nach /_context/repo-mix.xml
   clientPlatform?: ClientPlatform; // Ziel-Client ('gemini' Standard, 'aistudio' für AI Studio Limits)
   maxChunkChars?: number; // Maximale Zeichenanzahl pro Part (Standard: plattformabhängig — Gemini 85_000 / AI Studio 950_000)
+  maxTotalChars?: number; // Optional cumulative character budget across all primary parts (AI Studio only; ignored on Gemini)
   maxChunkBytes?: number; // Maximale Byte-Größe pro Part (optionales Ceiling; Standard: plattformabhängiges hardLimit)
   maxChunkTokens?: number; // Maximale geschätzte Tokens pro Part (optionales Ceiling; Standard: hardLimit / 4)
   splitOutput?: boolean; // Ob Chunking aktiviert werden soll (Standard: true wenn Budget überschritten)
@@ -66,7 +82,7 @@ export interface MixRequest {
 // Tarball-level skips only; chunker omissions are reported via MixOmittedFile in MixTruncation.
 export interface SkippedFile {
   path: string;
-  reason: 'too_large' | 'stream_cap';
+  reason: 'too_large' | 'stream_cap' | 'minified_or_generated';
   bytes?: number;
   chars?: number;
 }
@@ -78,12 +94,15 @@ export interface MixResponse {
   parts?: MixPart[]; // Aufgeteilte Parts für Multi-File Ingestion bei großen Repos
   continuationParts?: MixPart[]; // Vorgepackte Continuation-Parts (Gemini 11..50, AI Studio 51..150) für Folgeturns
   isChunked?: boolean; // Zeigt an, ob der Output in mehrere Parts gesplittet wurde
-  truncation?: MixTruncation; // Set when whole files were omitted to satisfy Gemini limits
+  truncation?: MixTruncation; // Set when whole files were omitted to satisfy platform limits
   stats: {
     fileCount: number;
     totalFileCount?: number;
     estimatedTokens: number;
     charCount?: number;
+    maxTotalChars?: number;
+    contextBudgetChars?: number;
+    topSizeDrivers?: MixTopSizeDrivers;
     recentCommitsCount?: number;
     volatileFilesCount?: number;
     changedFileCount?: number;

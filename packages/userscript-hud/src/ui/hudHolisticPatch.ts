@@ -8,20 +8,19 @@ import {
 } from '../services/patchOidState';
 import { applyPatchResponseOids, setSourceHeadOid } from '../services/patchOidStore';
 import { partitionQueueForHolisticCheck, removeHarvestedPatch } from '../services/patchQueue';
-import { formatWrongRepoWarning } from '../services/preflightDiagnostics';
+import { buildCanonicalV2Payload } from '../services/v2PatchDiff';
 import { recordFromConfig } from '../services/repoHistory';
 import { recordConversationRepo } from '../services/chatRepoContext';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
 import { buildHudReviewScope, markRevisionPending, restoreRevisionPending } from '../services/patchReviewStore';
 import {
-  buildRepairMeta,
   formatDryRunPassedMessage,
   formatLiveHeadMoveHint,
-  formatPreflightScopeHint,
   handleConflictOrError,
   handlePreflightFailure,
 } from './hudPatchStatus';
 import { capturePreApplyBranchOid, recordCommittedApplyInHistory } from './hudHistoryAction';
+import { createClearedCheckDiffState } from './hudDiffView';
 import type { HudApplyPatchDeps } from './hudApplyPatch';
 
 export async function ensureSourceHeadOid(
@@ -117,42 +116,20 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
       workerRes = await requestWorkerPatch(deps.config, patchReq);
 
       // Compatibility fallback for older worker deployments that still reject dry-runs on stale source HEAD.
-      if (
-        deps.dryRun &&
-        workerRes.status === 'GIT_CONFLICT' &&
-        resolveConflictOidReset(workerRes, deps.config) === 'source'
-      ) {
+      if (deps.dryRun && workerRes.status === 'GIT_CONFLICT' && resolveConflictOidReset(workerRes, deps.config) === 'source') {
         const previousOid = deps.state.headOid;
         const liveOid =
           workerRes.newHeadOid && /^[0-9a-f]{40}$/i.test(workerRes.newHeadOid)
             ? workerRes.newHeadOid
             : await requestBranchHead(deps.config, deps.config.repo, deps.config.branch);
-        const retryReq = buildWorkerPatchRequest(
-          deps.config,
-          { ...deps.state, headOid: liveOid },
-          partition.validBatch.payload,
-          effectiveDryRun,
-        );
+        const retryReq = buildWorkerPatchRequest(deps.config, { ...deps.state, headOid: liveOid }, partition.validBatch.payload, effectiveDryRun);
         workerRes = await requestWorkerPatch(deps.config, retryReq);
-        if (
-          workerRes.status !== 'GIT_CONFLICT' &&
-          workerRes.status !== 'ERROR' &&
-          workerRes.status !== 'LOCAL_HEAD_MISMATCH'
-        ) {
-          workerRes = {
-            ...workerRes,
-            headMoved: true,
-            previousHeadOid: previousOid,
-            resolvedSourceHeadOid: workerRes.resolvedSourceHeadOid || liveOid,
-          };
+        if (workerRes.status !== 'GIT_CONFLICT' && workerRes.status !== 'ERROR' && workerRes.status !== 'LOCAL_HEAD_MISMATCH') {
+          workerRes = { ...workerRes, headMoved: true, previousHeadOid: previousOid, resolvedSourceHeadOid: workerRes.resolvedSourceHeadOid || liveOid };
         }
       }
 
-      if (
-        workerRes.status === 'GIT_CONFLICT' ||
-        workerRes.status === 'ERROR' ||
-        workerRes.status === 'LOCAL_HEAD_MISMATCH'
-      ) {
+      if (workerRes.status === 'GIT_CONFLICT' || workerRes.status === 'ERROR' || workerRes.status === 'LOCAL_HEAD_MISMATCH') {
         return handleConflictOrError(workerRes, deps.config, deps.state, deps.updateState);
       }
     }
@@ -162,57 +139,24 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
     if (allErrors.length > 0) {
       const batchCommitMessage = partition.validBatch?.commitMessage || queue[0]?.commitMessage;
       const batchOps = partition.validBatch?.payload.patches;
+      const moveHint = formatLiveHeadMoveHint(workerRes, deps.config, true);
+      const checkedPayload = partition.validBatch
+        ? buildCanonicalV2Payload(partition.validBatch)
+        : buildCanonicalV2Payload(queue);
 
-      if (deps.dryRun) {
-        if (focusedPatch) {
-          focusedPatch.reviewStatus = 'revision-pending';
-          try {
-            const paths = Array.from(new Set(targetFiles.filter(Boolean)));
-            markRevisionPending(focusedPatch.id, buildHudReviewScope(deps.config), paths);
-          } catch {}
-        }
-        const moveHint = formatLiveHeadMoveHint(workerRes, deps.config, true);
-        const scopeHint = formatPreflightScopeHint(workerRes, deps.config, deps.state);
-        const repairMeta = buildRepairMeta(
-          workerRes,
-          deps.config,
-          deps.state,
-          targetFiles,
-          batchCommitMessage,
-          allErrors,
-          batchOps,
-        );
-        const defaultMsg = focusedPatch
-          ? `⚠️ Check failed for this patch (${allErrors.length} error(s))${moveHint}.${scopeHint} No commit was made; review errors below or click "🔧 Send Repair Prompt to Chat".`
-          : `⚠️ Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint}.${scopeHint} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`;
-        deps.updateState({
-          status: 'PREFLIGHT_FAILED',
-          statusMessage: repairMeta?.likelyWrongRepoOrBranch
-            ? formatWrongRepoWarning(deps.config, repairMeta, repairMeta.missingModifyCount || 0)
-            : defaultMsg,
-          retryCount: deps.state.retryCount,
-          lastErrors: allErrors,
-          lastFileContexts: workerRes?.fileContexts || [],
-          lastRepairMeta: repairMeta,
-          repairPromptInserted: false,
-          nextBatchPromptInserted: false,
-        });
-        return false;
+      if (deps.dryRun && focusedPatch) {
+        focusedPatch.reviewStatus = 'revision-pending';
+        try {
+          const paths = Array.from(new Set(targetFiles.filter(Boolean)));
+          markRevisionPending(focusedPatch.id, buildHudReviewScope(deps.config), paths);
+        } catch {}
       }
 
-      const moveHint = formatLiveHeadMoveHint(workerRes, deps.config, true);
       return handlePreflightFailure(
         {
+          ...workerRes,
           status: 'PREFLIGHT_FAILED',
           errors: allErrors,
-          fileContexts: workerRes?.fileContexts,
-          evaluatedBranch: workerRes?.evaluatedBranch,
-          evaluatedHeadOid: workerRes?.evaluatedHeadOid,
-          targetBranch: workerRes?.targetBranch,
-          resolvedSourceHeadOid: workerRes?.resolvedSourceHeadOid,
-          headMoved: workerRes?.headMoved,
-          headMovedBranch: workerRes?.headMovedBranch,
-          previousHeadOid: workerRes?.previousHeadOid,
         },
         deps.config,
         deps.state,
@@ -221,12 +165,31 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         targetFiles,
         batchCommitMessage,
         batchOps,
+        {
+          checkedPayload,
+          scopeLabel: focusedPatch ? 'focused' : 'batch',
+          focusedPatchId: focusedPatch?.id,
+          ...(deps.dryRun
+            ? {
+                customStatusMessage: (scopeHint: string) =>
+                  focusedPatch
+                    ? `⚠️ Check failed for this patch (${allErrors.length} error(s))${moveHint}.${scopeHint} No commit was made; review errors below or click "🔧 Send Repair Prompt to Chat".`
+                    : `⚠️ Holistic check failed (${allErrors.length} error(s) across ${totalSnippets} snippet(s))${moveHint}.${scopeHint} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+              }
+            : {}),
+        },
       );
     }
 
     if (deps.dryRun) {
       if (workerRes?.status === 'VALIDATED' || workerRes?.status === 'NO_CHANGES_NEEDED') {
         applyPatchResponseOids(deps.config, deps.state, workerRes);
+        const isNoChanges = workerRes.status === 'NO_CHANGES_NEEDED';
+        const checkedPayload = isNoChanges
+          ? null
+          : partition.validBatch
+            ? buildCanonicalV2Payload(partition.validBatch)
+            : buildCanonicalV2Payload(queue);
         deps.updateState({
           status: 'IDLE',
           statusMessage: formatDryRunPassedMessage(workerRes, deps.config, {
@@ -237,6 +200,15 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
           lastErrors: [],
           lastFileContexts: [],
           lastRepairMeta: undefined,
+          ...(isNoChanges
+            ? createClearedCheckDiffState()
+            : {
+                lastCheckDiffs: workerRes.diffSummary || [],
+                lastCheckedPayload: checkedPayload,
+                lastCheckScopeLabel: focusedPatch ? 'focused' : 'batch',
+                lastCheckFocusedPatchId: focusedPatch?.id,
+                checkDiffExpanded: true,
+              }),
           retryCount: 0,
           repairPromptInserted: false,
           nextBatchPromptInserted: false,
@@ -286,6 +258,12 @@ export async function runHolisticQueuePatch(deps: HolisticQueuePatchDeps): Promi
         lastErrors: [],
         lastFileContexts: [],
         lastRepairMeta: undefined,
+        lastCheckDiffs: [],
+        lastCheckedPayload: null,
+        lastCheckScopeLabel: undefined,
+        lastCheckFocusedPatchId: undefined,
+        expandedDiffKey: null,
+        checkDiffExpanded: false,
         retryCount: 0,
         repairPromptInserted: false,
         nextBatchPromptInserted: false,

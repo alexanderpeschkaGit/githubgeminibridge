@@ -1,11 +1,14 @@
 export * from '../../../shared/types';
+export { estimateMixTokens, clampPlatformTotalChars } from '../../../shared/platformLimits';
 import type {
   CiPrettierMode,
   GeminiPatchPayload,
   CommitRequest,
   LinterError,
   MixPart,
+  MixTopSizeDrivers,
   PatchFileContext,
+  PatchFileDiffSummary,
   WorkerHistoryMode,
 } from '../../../shared/types';
 
@@ -23,6 +26,7 @@ export interface HudConfig {
   includeFilesRelated?: boolean;
   persistToGitHub: boolean;
   maxChunkChars: number;
+  maxTotalChars?: number;
   includeRecentCommits: boolean;
   onlyLastCommits: boolean;
   lastCommitsCount: number;
@@ -70,6 +74,9 @@ export interface HudState {
   lastMixStats: {
     fileCount: number;
     estimatedTokens: number;
+    charCount?: number;
+    contextBudgetChars?: number;
+    topSizeDrivers?: MixTopSizeDrivers;
     recentCommitsCount?: number;
     volatileFilesCount?: number;
     changedFileCount?: number;
@@ -94,6 +101,15 @@ export interface HudState {
   };
   repairPromptInserted?: boolean;
   nextBatchPromptInserted?: boolean;
+  lastCheckDiffs?: PatchFileDiffSummary[];
+  lastCheckedPayload?: GeminiPatchPayload | null;
+  lastCheckScopeLabel?: 'focused' | 'batch';
+  lastCheckFocusedPatchId?: string;
+  expandedDiffKey?: string | null;
+  itemDiffViewMode?: 'diff' | 'json';
+  batchDiffViewMode?: 'diff' | 'json';
+  checkDiffViewMode?: 'diff' | 'json';
+  checkDiffExpanded?: boolean;
   harvestedPatches: HarvestedPatch[];
   continuationQueue: MixPart[];
 }

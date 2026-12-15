@@ -1,5 +1,6 @@
 import { HUD_CHROME_STYLES, HUD_DEPLOY_MONITOR_STYLES } from './hudChromeStyles';
 import { HUD_CI_CHECKS_STYLES } from './hudCiChecksDom';
+import { HUD_DIFF_VIEW_STYLES } from './hudDiffStyles';
 import { HUD_BRANCH_AND_MERGE_STYLES } from './hudMergeConfirm';
 import { HUD_REPO_MISMATCH_STYLES } from './hudRepoMismatchPopup';
 
@@ -127,7 +128,7 @@ ${HUD_CHROME_STYLES}
   }
   .hud-status-box {
     padding: 10px 12px; border-radius: 8px; font-size: 12px; line-height: 1.4;
-    border: 1px solid transparent; word-break: break-word;
+    border: 1px solid transparent; word-break: break-word; flex-shrink: 0;
   }
   .hud-status-box.info { background: #0c4a6e; color: #7dd3fc; border-color: #0284c7; }
   .hud-status-box.success { background: #064e3b; color: #6ee7b7; border-color: #059669; }
@@ -151,10 +152,7 @@ ${HUD_CHROME_STYLES}
   .hud-patch-queue {
     border: 1px solid #334155; border-radius: 8px; background: #182234; padding: 8px;
     min-height: 76px; max-height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
-  }
-  .hud-patch-item {
-    background: #1e293b; border: 1px solid #334155; border-radius: 6px; padding: 6px 10px;
-    display: flex; align-items: center; justify-content: space-between; font-size: 11px; gap: 8px;
+    flex-shrink: 0;
   }
   .hud-patch-item-title {
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e2e8f0; flex: 1; min-width: 0;
@@ -188,6 +186,7 @@ ${HUD_DEPLOY_MONITOR_STYLES}
 ${HUD_BRANCH_AND_MERGE_STYLES}
 ${HUD_CI_CHECKS_STYLES}
 ${HUD_REPO_MISMATCH_STYLES}
+${HUD_DIFF_VIEW_STYLES}
 `;
 
 export const HUD_SHADOW_STYLES = HUD_STYLES;

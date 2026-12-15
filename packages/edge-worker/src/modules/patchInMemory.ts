@@ -4,6 +4,7 @@ import {
   LLM_PLACEHOLDER_PATTERNS,
   applySearchReplace,
   checkPlaceholderErrors,
+  normalizePatchedLineEndings,
 } from './searchReplace';
 import { applyUnifiedDiff, extractUnifiedDiffAddedLines, UnifiedDiffHunkError } from './unifiedDiff';
 import { runPreflightLinter } from './linter';
@@ -103,13 +104,14 @@ export async function applyPatchesInMemory(
         continue;
       }
 
-      const phErrors = checkPlaceholderErrors(op.fullContent, op.path);
+      const normalizedContent = normalizePatchedLineEndings(op.fullContent, op.path, true);
+      const phErrors = checkPlaceholderErrors(normalizedContent, op.path);
       if (phErrors.length > 0) {
         errors.push(...phErrors);
       }
 
-      workingFiles[op.path] = op.fullContent;
-      resultingFiles.set(op.path, op.fullContent);
+      workingFiles[op.path] = normalizedContent;
+      resultingFiles.set(op.path, normalizedContent);
       continue;
     }
 
@@ -119,13 +121,19 @@ export async function applyPatchesInMemory(
 
       // Full content overwrite without search/replace blocks or unifiedDiff
       if (typeof op.fullContent === 'string' && !hasBlocks && !hasUnifiedDiff) {
-        const phErrors = checkPlaceholderErrors(op.fullContent, op.path);
+        const currentBaseline = Object.prototype.hasOwnProperty.call(workingFiles, op.path) ? workingFiles[op.path] : null;
+        const normalizedContent = normalizePatchedLineEndings(
+          op.fullContent,
+          op.path,
+          op.fullContent !== currentBaseline,
+        );
+        const phErrors = checkPlaceholderErrors(normalizedContent, op.path);
         if (phErrors.length > 0) {
           errors.push(...phErrors);
         }
 
-        workingFiles[op.path] = op.fullContent;
-        resultingFiles.set(op.path, op.fullContent);
+        workingFiles[op.path] = normalizedContent;
+        resultingFiles.set(op.path, normalizedContent);
         continue;
       }
 
@@ -293,6 +301,7 @@ export async function applyPatchesInMemory(
       }
 
       if (!hasError) {
+        currentContent = normalizePatchedLineEndings(currentContent, op.path, false);
         workingFiles[op.path] = currentContent;
         resultingFiles.set(op.path, currentContent);
       }

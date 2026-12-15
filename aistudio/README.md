@@ -18,6 +18,7 @@ If the workspace contains `aistudio/ADAPTER.md`, read it first as the AI Studio 
 - `repomix/SKILL.md` (`#repomix`, `#bundle`, `#repomix-split`) — Linux-native CLI bundle generation and `<= 130k` char audit.
 - `zip-clean/SKILL.md` (`#zip-clean`, `#zip`, `#export-zip`) — Clean sync archive creation excluding secrets, build artifacts, `shared/version.ts`, and preview scaffolding.
 - `patch-export/SKILL.md` (`#patch`, `#hud-patch`, `#update`, `#bump`, `#release`) — Bridge HUD V2 patch batches and single-source version release export.
+- `ship/SKILL.md` (`#ship`, `#publish`) — Guided delivery triage (layer check, start orientation block, HUD checklist, and handoff to HUD V2 batches or `#sync-github`).
 - `github-sync/SKILL.md` — Two-mode GitHub sync workflow:
   - **Modus 1 (`#sync-check`, `#parity-check`):** Read-only parity comparison between GitHub `main` (via Bridge HUD RepoMix upload) and the AI Studio workspace across 5 drift categories.
   - **Modus 2 (`#sync-github`, `#gh-sync`, `#sync-main`):** Large AI Studio → GitHub updates via sequential quality gates, audited Clean-ZIP (delegating to `zip-clean/SKILL.md`), local feature branch, and PR (Squash & Merge).
@@ -27,5 +28,5 @@ If the workspace contains `aistudio/ADAPTER.md`, read it first as the AI Studio 
 
 1. Copy the `aistudio/` folder into the target repository root.
 2. Update the **project-specific lines** in `aistudio/ADAPTER.md` (repo name, truncation guard line range if `agents.md` / `AGENTS.md` > 24 KB, hard stops, router triggers, and sequential verification commands).
-3. Update project-specific details in `skills/exec/SKILL.md` (verification ladder & modularity cap), `skills/review-handoff/SKILL.md` (domain audit invariants), `skills/repomix/SKILL.md` (config/include paths), `skills/zip-clean/SKILL.md` (archive name & exclusions), `skills/patch-export/SKILL.md` (patch/release delegation), and `skills/github-sync/SKILL.md` (parity exclusions & local sync commands).
+3. Update project-specific details in `skills/exec/SKILL.md` (verification ladder & modularity cap), `skills/review-handoff/SKILL.md` (domain audit invariants), `skills/repomix/SKILL.md` (config/include paths), `skills/zip-clean/SKILL.md` (archive name & exclusions), `skills/patch-export/SKILL.md` (patch/release delegation), `skills/ship/SKILL.md` (delivery triage & HUD/ZIP routing), and `skills/github-sync/SKILL.md` (parity exclusions & local sync commands).
 4. Add `aistudio/**` and `.aistudio/**` to your target repo's `.repomixignore` / `.repomixignore.cf` (and `public/assets/aistudio/` to `.gitignore`) so other IDEs and bundles stay zero-bloat.

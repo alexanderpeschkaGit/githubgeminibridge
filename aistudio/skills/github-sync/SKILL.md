@@ -382,6 +382,18 @@ git push -u origin feat/aistudio-sync
 Anschließend auf GitHub:
 1. Pull Request `feat/aistudio-sync` → `main` öffnen.
 2. Auf grüne Checks (`bridge-checks.yml`) warten und per **Squash & Merge** auf `main` mergen (`release-and-deploy.yml` baut & deployt danach offiziell).
+   - **Hinweis bei Cleanup-PRs (`git rm --cached`):** Wenn durch `git rm --cached` zuvor getrackte verbotene Dateien entfernt wurden, blockiert der Bridge-HUD-Squash-&-Merge-Preflight auch Löschungen auf `forbiddenMergePaths`. Merge diesen Cleanup-PR in dem Fall direkt über `gh pr merge <nr> --squash --delete-branch` oder die GitHub Web UI.
+3. **Post-Merge-Verifikation (vor Klick auf HUD Update):**
+   ```bash
+   gh run list --workflow release-and-deploy.yml --branch main --limit 3
+   gh release list --limit 3
+   ```
+   Falls GitHub Actions den Release-Run nach dem Merge nicht automatisch ausgelöst hat, manuell starten und abwarten, bevor im HUD auf **Update** geklickt wird:
+   ```bash
+   gh workflow run release-and-deploy.yml --ref main -f bump=patch
+   gh run watch
+   ```
+   *(Für Feature-Releases `-f bump=minor` statt `patch` verwenden.)*
 
 #### Hygiene- & Sicherheits-Hinweis (immer am Ende ausgeben)
 - Nach dem Download in AI Studio **`githubgeminibridge_sync_clean.zip`** und ggf. **`public/assets/aistudio/`** löschen.

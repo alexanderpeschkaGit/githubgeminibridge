@@ -1,5 +1,6 @@
-import type { MixOmittedFile, MixTruncation } from '../types';
+import type { MixOmissionReason, MixOmittedFile, MixTopSizeDrivers, MixTruncation } from '../types';
 import { hasRepoPathIgnoreCase } from '../../../../shared/repoPaths';
+import { formatTopSizeDriversLine } from './mixSizeDrivers';
 
 export interface OmissionFile {
   path: string;
@@ -78,8 +79,13 @@ export function rankFilesForOmission<T extends OmissionFile>(files: T[], priorit
   );
 }
 
+export interface SelectFilesOptions<T extends OmissionFile> {
+  fitsSubset?: (subset: T[]) => boolean;
+  omissionReason?: MixOmissionReason;
+}
+
 /**
- * Drops lowest-priority whole files until the kept set fits the part limit.
+ * Drops lowest-priority whole files until the kept set fits the part (and optional total-char) limit.
  * Never inspects or mutates file contents. Deterministic for identical input.
  */
 export function selectFilesWithinPartLimit<T extends OmissionFile>(
@@ -87,9 +93,14 @@ export function selectFilesWithinPartLimit<T extends OmissionFile>(
   countParts: (subset: T[]) => number,
   maxParts: number,
   priorityPaths?: ReadonlySet<string>,
+  options?: SelectFilesOptions<T>,
 ): OmissionSelection<T> {
   const requiredParts = countParts(files);
-  if (requiredParts <= maxParts) {
+  const fits = (subset: T[]): boolean =>
+    options?.fitsSubset ? options.fitsSubset(subset) : countParts(subset) <= maxParts;
+  const omissionReason: MixOmissionReason = options?.omissionReason ?? 'part_limit_exceeded';
+
+  if (requiredParts <= maxParts && fits(files)) {
     return { kept: [...files], omitted: [], requiredParts };
   }
 
@@ -99,7 +110,7 @@ export function selectFilesWithinPartLimit<T extends OmissionFile>(
 
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (countParts(ranked.slice(0, mid)) <= maxParts) {
+    if (fits(ranked.slice(0, mid))) {
       low = mid;
     } else {
       high = mid - 1;
@@ -108,7 +119,7 @@ export function selectFilesWithinPartLimit<T extends OmissionFile>(
 
   const kept = ranked.slice(0, low);
   // Safety guard for potential FFD non-monotonic edge cases:
-  while (kept.length > 0 && countParts(kept) > maxParts) {
+  while (kept.length > 0 && !fits(kept)) {
     kept.pop();
   }
 
@@ -116,7 +127,7 @@ export function selectFilesWithinPartLimit<T extends OmissionFile>(
   let smallestFailedChars = Infinity;
 
   for (const cand of ranked.slice(kept.length)) {
-    if (cand.fileXml.length < smallestFailedChars && countParts([...kept, cand]) <= maxParts) {
+    if (cand.fileXml.length < smallestFailedChars && fits([...kept, cand])) {
       kept.push(cand);
     } else {
       if (cand.fileXml.length < smallestFailedChars) {
@@ -124,7 +135,7 @@ export function selectFilesWithinPartLimit<T extends OmissionFile>(
       }
       omitted.push({
         path: cand.path,
-        reason: 'part_limit_exceeded',
+        reason: omissionReason,
         chars: cand.content.length,
       });
     }
@@ -165,6 +176,9 @@ export interface TruncationSummary {
   continuationPartsCount?: number;
   continuationFilesCount?: number;
   platformLabel?: string;
+  contextBudgetChars?: number;
+  contextBudgetTokens?: number;
+  topSizeDrivers?: MixTopSizeDrivers;
 }
 
 /** LLM-visible notice: omission is explicit and patching omitted paths is forbidden. */
@@ -179,18 +193,31 @@ export function buildTruncationNotice(summary: TruncationSummary): string {
   const firstCont = summary.firstContinuationPart ?? 11;
   const lastCont = firstCont + (summary.continuationPartsCount ?? 0) - 1;
   const platformLabel = summary.platformLabel || 'Gemini';
-  const continuationNotice =
-    summary.continuationFilesCount && summary.continuationFilesCount > 0
-      ? `${summary.continuationFilesCount} omitted file(s) are pre-packed into ${summary.continuationPartsCount ?? 0} continuation part(s) (Parts ${firstCont}-${lastCont}) for follow-up prompt attachment.`
+  const hasContextBudget =
+    summary.contextBudgetChars !== undefined &&
+    summary.omittedFiles.some((entry) => entry.reason === 'context_budget_exceeded');
+  const headline = hasContextBudget
+    ? `RepoMix is TRUNCATED to fit ${platformLabel}'s ${summary.contextBudgetChars}-char (~${summary.contextBudgetTokens ?? Math.ceil(summary.contextBudgetChars! / 3.2)} est. tokens) context budget.`
+    : `RepoMix is TRUNCATED to fit ${platformLabel}'s ${summary.availableParts}-file attachment limit.`;
+  const driversLine = hasContextBudget ? formatTopSizeDriversLine(summary.topSizeDrivers) : '';
+  const hasContinuation = Boolean(summary.continuationFilesCount && summary.continuationFilesCount > 0);
+  const continuationNotice = hasContinuation
+    ? `${summary.continuationFilesCount} omitted file(s) are pre-packed into ${summary.continuationPartsCount ?? 0} continuation part(s) (Parts ${firstCont}-${lastCont}) for follow-up prompt attachment.`
+    : '';
+  const sameChatWarning =
+    hasContextBudget && hasContinuation
+      ? `Warning: injecting continuation parts into the same 1M-token ${platformLabel} chat may exceed the model window; use a fresh chat or narrow includePaths.`
       : '';
   return [
     '<truncation_notice>',
-    `RepoMix is TRUNCATED to fit ${platformLabel}'s ${summary.availableParts}-file attachment limit.`,
+    headline,
     `Included: ${summary.includedFiles} of ${summary.totalFiles} files. Omitted: ${summary.omittedFiles.length} file(s) (${reasons}).`,
     `The complete file set would need at least ${summary.requiredParts} parts; available: ${summary.availableParts}.`,
+    driversLine,
     sample ? `Sample omitted paths: ${sample}${suffix}` : '',
     'Do not emit patches for omitted paths. Ask the user to narrow includePaths or update .repomixignore.cf.',
     continuationNotice,
+    sameChatWarning,
     '</truncation_notice>',
   ]
     .filter((line) => line.length > 0)
@@ -206,6 +233,8 @@ export interface BuildMixTruncationParams {
   enableContinuation?: boolean;
   continuationPartsCount?: number;
   continuationFilesCount?: number;
+  contextBudgetChars?: number;
+  topSizeDrivers?: MixTopSizeDrivers;
 }
 
 export function buildMixTruncation(params: BuildMixTruncationParams): MixTruncation | undefined {
@@ -218,13 +247,14 @@ export function buildMixTruncation(params: BuildMixTruncationParams): MixTruncat
     enableContinuation,
     continuationPartsCount = 0,
     continuationFilesCount = 0,
+    contextBudgetChars,
+    topSizeDrivers,
   } = params;
   if (omitted.length === 0) return undefined;
 
-  const hasPartLimit = omitted.some((entry) => entry.reason === 'part_limit_exceeded');
-  const hasHardLimit = omitted.some((entry) => entry.reason === 'file_over_hard_limit');
+  const distinctReasons = new Set(omitted.map((entry) => entry.reason));
   const truncationReason: MixTruncation['reason'] =
-    hasPartLimit && hasHardLimit ? 'mixed' : hasPartLimit ? 'part_limit_exceeded' : 'file_over_hard_limit';
+    distinctReasons.size > 1 ? 'mixed' : (omitted[0]?.reason ?? 'part_limit_exceeded');
 
   return {
     reason: truncationReason,
@@ -241,5 +271,7 @@ export function buildMixTruncation(params: BuildMixTruncationParams): MixTruncat
           unrecoverableFilesCount: Math.max(0, omitted.length - continuationFilesCount),
         }
       : {}),
+    ...(contextBudgetChars !== undefined ? { contextBudgetChars } : {}),
+    ...(topSizeDrivers ? { topSizeDrivers } : {}),
   };
 }

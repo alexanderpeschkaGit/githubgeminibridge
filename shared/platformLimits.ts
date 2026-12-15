@@ -13,6 +13,11 @@ export interface PlatformMixLimits {
   maxDiffFileChars: number;
   maxDiffHeadroomChars?: number;
   maxDiffFileHeadroomChars?: number;
+  charsPerToken: number;
+  defaultTotalChars?: number;
+  minTotalChars?: number;
+  maxTotalCharsLimit?: number;
+  safeContextWarnChars?: number;
 }
 
 export const PLATFORM_MIX_LIMITS: Record<ClientPlatform, PlatformMixLimits> = {
@@ -28,6 +33,7 @@ export const PLATFORM_MIX_LIMITS: Record<ClientPlatform, PlatformMixLimits> = {
     maxDiffChars: 24_000,
     maxDiffFileChars: 6_000,
     maxDiffHeadroomChars: 48_000,
+    charsPerToken: 4,
   },
   aistudio: {
     platform: 'aistudio',
@@ -42,6 +48,11 @@ export const PLATFORM_MIX_LIMITS: Record<ClientPlatform, PlatformMixLimits> = {
     maxDiffFileChars: 20_000,
     maxDiffHeadroomChars: 320_000,
     maxDiffFileHeadroomChars: 40_000,
+    charsPerToken: 3.2,
+    defaultTotalChars: 2_400_000,
+    minTotalChars: 200_000,
+    maxTotalCharsLimit: 6_400_000,
+    safeContextWarnChars: 2_800_000,
   },
 };
 
@@ -49,3 +60,33 @@ export const PLATFORM_MIX_LIMITS: Record<ClientPlatform, PlatformMixLimits> = {
 export function getPlatformMixLimits(platform?: ClientPlatform): PlatformMixLimits {
   return platform === 'aistudio' ? PLATFORM_MIX_LIMITS.aistudio : PLATFORM_MIX_LIMITS.gemini;
 }
+
+/** Estimates token count from character count using the active platform's chars-per-token ratio. */
+export function estimateMixTokens(chars: number, platform?: ClientPlatform): number {
+  const safeChars = Number.isFinite(chars) ? Math.max(0, chars) : 0;
+  return Math.ceil(safeChars / getPlatformMixLimits(platform).charsPerToken);
+}
+
+/**
+ * Clamps a cumulative total-character budget for platforms that enforce a total context cap (AI Studio).
+ * Always returns `undefined` for platforms without a total cap (Gemini Web).
+ */
+export function clampPlatformTotalChars(value: unknown, platform?: ClientPlatform): number | undefined {
+  const limits = getPlatformMixLimits(platform);
+  if (limits.defaultTotalChars === undefined) {
+    return undefined;
+  }
+  const min = limits.minTotalChars ?? 200_000;
+  const max = limits.maxTotalCharsLimit ?? limits.defaultTotalChars;
+  const parsed =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim().length > 0
+        ? Number(value.trim())
+        : Number.NaN;
+  if (!Number.isFinite(parsed)) {
+    return limits.defaultTotalChars;
+  }
+  return Math.min(max, Math.max(min, Math.floor(parsed)));
+}
+

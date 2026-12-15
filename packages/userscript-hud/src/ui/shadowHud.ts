@@ -33,6 +33,7 @@ import { bindMixAction } from './hudMixAction';
 import { bindHudQueueActions } from './hudQueueActions';
 import { bindHudTriggerDrag, positionPanelRelativeToTrigger } from './hudTriggerDrag';
 import { bindHudPanelDrag, savePanelPosition, syncPanelPosition } from './hudPanelDrag';
+import { createClearedCheckDiffState } from './hudDiffView';
 import { initHudRepoMismatchGuard, type HudRepoMismatchGuardHandle } from './hudRepoMismatchPopup';
 
 export { HUD_STYLES, HUD_SHADOW_STYLES, createHudElement, buildHudDomTree, type HudDomElements };
@@ -68,6 +69,15 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
     retryCount: 0,
     lastErrors: [],
     lastFileContexts: [],
+    lastCheckDiffs: [],
+    lastCheckedPayload: null,
+    lastCheckScopeLabel: undefined,
+    lastCheckFocusedPatchId: undefined,
+    expandedDiffKey: null,
+    itemDiffViewMode: 'diff',
+    batchDiffViewMode: 'json',
+    checkDiffViewMode: 'diff',
+    checkDiffExpanded: false,
     harvestedPatches: [],
     continuationQueue: [],
   };
@@ -178,6 +188,12 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
       lastErrors: [],
       lastFileContexts: [],
       lastRepairMeta: undefined,
+      lastCheckDiffs: [],
+      lastCheckedPayload: null,
+      lastCheckScopeLabel: undefined,
+      lastCheckFocusedPatchId: undefined,
+      expandedDiffKey: null,
+      checkDiffExpanded: false,
       repairPromptInserted: false,
       nextBatchPromptInserted: false,
       continuationQueue: [],
@@ -291,6 +307,7 @@ export function mountShadowHud(onApplyPatchCustom?: (patch: HarvestedPatch) => P
   const resetTargetOidAndCiState = (st: Parameters<typeof clearTargetOidState>[0]) => {
     dismissMergeConfirm();
     clearTargetOidState(st);
+    Object.assign(state, createClearedCheckDiffState());
     ciChecks?.stopPolling();
   };
 
