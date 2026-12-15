@@ -6,7 +6,7 @@ Create a clean repository sync archive from AI Studio that excludes all secrets,
 Always exclude:
 - **Git / Dependencies / Build outputs:** `.git/`, `node_modules/`, `packages/*/node_modules/`, `dist/`, `packages/*/dist/`, `build/`, `out/`, `*.tsbuildinfo`, `bun.lock`
 - **Secrets & Runtime State:** `.env`, `.env.*` (keep `.env.example`), `.dev.vars`, `.dev.vars.*`, `.wrangler/`, `.worker/`, `.tmp/`, `.playwright-cli/`, `*.pem`, `*.key`, `*.log`
-- **AI Studio Preview Scaffolding & Artifacts:** `server.mjs`, `scripts/dev-server-ui.mjs`, `scripts/dev-server.test.mjs`, `scripts/hud-preview-entry.mjs`, root `package.json`, `public/assets/aistudio/`, `.aistudio/`, `output.md`
+- **AI Studio Preview Scaffolding & Artifacts:** `server.mjs`, `**/server.mjs`, `scripts/dev-server*`, `scripts/hud-preview-entry.mjs`, root `package.json`, `public/assets/aistudio/`, `.aistudio/`, `output.md`
 - **Version SSOT Protection (for GitHub Sync):** Exclude `shared/version.ts` whenever `main` is ahead (e.g. `3.5.6` vs `3.5.5`) so `release-and-deploy.yml` auto-bumps cleanly instead of downgrading or skipping the bump.
 - **Bundles & Archives:** `repomix-output/`, `repomix_*/`, `*bundle*.txt`, `repo-mix*.txt`, `*.user.js`, `*.user.js.map`, `*.zip`
 
@@ -26,14 +26,13 @@ EXCLUDE_DIRS = {
 }
 EXCLUDE_REL_PREFIXES = (
     "public/assets/aistudio/",
+    "scripts/dev-server",
     "repomix_",
 )
 EXCLUDE_EXACT = {
     "package.json",
     "shared/version.ts",
     "server.mjs",
-    "scripts/dev-server-ui.mjs",
-    "scripts/dev-server.test.mjs",
     "scripts/hud-preview-entry.mjs",
     "bun.lock",
     "output.md",
@@ -46,6 +45,7 @@ EXCLUDE_GLOBS = (
     "*bundle*.txt", "repo-mix*.txt", "repmixBridge.txt", "session-changes.diff",
     "*.user.js", "*.user.js.map", "*.zip", "*.pem", "*.key", "*.log",
     "*.tsbuildinfo", "*.tmp", "*.bak", "*.old",
+    "*/server.mjs",
 )
 
 def excluded(rel, name):

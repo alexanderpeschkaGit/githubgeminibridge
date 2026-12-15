@@ -1032,10 +1032,7 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
           ...TEST_ENV,
           GEMINI_API_KEY: 'gem-secret-key',
         });
-        assert(
-          openPrRes.status === 'SUCCESS',
-          `issue_comment on open same-repo PR succeeds (${openPrRes.message || ''})`,
-        );
+        assert(openPrRes.status === 'SUCCESS', `issue_comment on open same-repo PR succeeds (${openPrRes.message || ''})`);
         assert(
           prLookupUrls.length === 1 && prLookupUrls[0] === 'https://api.github.com/repos/sikanda/test-repo/pulls/77',
           'PR lookup calls strictly constructed https://api.github.com/repos/{owner}/{repo}/pulls/{number}',
@@ -1066,15 +1063,15 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
           GEMINI_API_KEY: 'gem-secret-key',
         });
         assert(forkPrRes.status === 'ERROR', 'Fork PR issue_comment returns ERROR');
-        assert(/fork pr/i.test(forkPrRes.message || ''), 'Fork PR issue_comment clearly reports fork PR restriction');
+        assert(
+          /fork pr/i.test(forkPrRes.message || ''),
+          'Fork PR issue_comment clearly reports fork PR restriction',
+        );
         assert(
           tarballUrls.length === 0 && prGeminiCalls === 0 && graphqlBodies.length === 0,
           'Fork PR makes 0 tarball, Gemini, or GraphQL commit calls',
         );
-        assert(
-          prComments.length === 1 && /fork pr/i.test(prComments[0]),
-          'Fork PR posts refusal comment back to GitHub',
-        );
+        assert(prComments.length === 1 && /fork pr/i.test(prComments[0]), 'Fork PR posts refusal comment back to GitHub');
 
         // 21c. Closed PR refuses cleanly without committing
         installPrFetchMock(
@@ -1092,15 +1089,15 @@ for (const association of ['NONE', 'FIRST_TIMER', 'CONTRIBUTOR']) {
           GEMINI_API_KEY: 'gem-secret-key',
         });
         assert(closedPrRes.status === 'ERROR', 'Closed PR issue_comment returns ERROR');
-        assert(/not open/i.test(closedPrRes.message || ''), 'Closed PR issue_comment reports PR is not open');
+        assert(
+          /not open/i.test(closedPrRes.message || ''),
+          'Closed PR issue_comment reports PR is not open',
+        );
         assert(
           tarballUrls.length === 0 && prGeminiCalls === 0 && graphqlBodies.length === 0,
           'Closed PR makes 0 tarball, Gemini, or GraphQL commit calls',
         );
-        assert(
-          prComments.length === 1 && /not open/i.test(prComments[0]),
-          'Closed PR posts refusal comment back to GitHub',
-        );
+        assert(prComments.length === 1 && /not open/i.test(prComments[0]), 'Closed PR posts refusal comment back to GitHub');
 
         // 21d. PR lookup 404/500 fails cleanly without falling back to main
         for (const errStatus of [404, 500]) {

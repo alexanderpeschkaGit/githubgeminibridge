@@ -79,6 +79,15 @@ export interface PatchFileContext {
   source?: 'live' | 'post_patch';
 }
 
+export interface PatchFileDiffSummary {
+  path: string;
+  action: 'create' | 'modify' | 'delete';
+  additions: number;
+  deletions: number;
+  unifiedDiff: string;
+  truncated?: boolean;
+}
+
 export interface WorkerPatchResponse {
   status:
     | 'COMMITTED'
@@ -108,6 +117,7 @@ export interface WorkerPatchResponse {
   resolvedSourceHeadOid?: string;
   targetBranchPendingCreate?: boolean;
   fileContexts?: PatchFileContext[];
+  diffSummary?: PatchFileDiffSummary[];
 }
 
 // ==========================================

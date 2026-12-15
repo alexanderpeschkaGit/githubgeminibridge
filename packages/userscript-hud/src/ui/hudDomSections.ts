@@ -1,4 +1,5 @@
-import type { HudConfig, HudState } from '../types';
+import { clampPlatformTotalChars, type HudConfig, type HudState } from '../types';
+import { formatAiStudioTotalBudgetLabel } from '../services/aiStudioContextGuard';
 import { getActivePlatformLimits } from '../services/platform';
 import { formatFullRepoName } from '../services/storage';
 import { findDocumentStyleNonce, resolveHudMountParent } from '../dom/spaMountGuard';
@@ -307,6 +308,27 @@ export function buildHudRepoFormSection(
   scopeGrid.appendChild(maxChunkRow);
   body.appendChild(scopeGrid);
 
+  let maxTotalCharsLabel: HTMLSpanElement | undefined;
+  let maxTotalCharsInput: HTMLInputElement | undefined;
+  if (limits.defaultTotalChars !== undefined) {
+    const effectiveTotal =
+      clampPlatformTotalChars(config.maxTotalChars ?? limits.defaultTotalChars, limits.platform) ??
+      limits.defaultTotalChars;
+    const maxTotalRow = createHudElement('div', 'hud-form-row');
+    maxTotalCharsLabel = createHudElement('span', 'hud-label', formatAiStudioTotalBudgetLabel(effectiveTotal));
+    maxTotalCharsLabel.title =
+      'Cumulative AI Studio context budget across all primary RepoMix parts (~3.2 chars/token; recommended <= 2,800,000 chars / ~875k tok for 1M-window chats)';
+    maxTotalCharsInput = createHudElement('input', 'hud-input');
+    maxTotalCharsInput.type = 'number';
+    maxTotalCharsInput.min = String(limits.minTotalChars ?? 200_000);
+    maxTotalCharsInput.max = String(limits.maxTotalCharsLimit ?? 6_400_000);
+    maxTotalCharsInput.step = '100000';
+    maxTotalCharsInput.value = String(effectiveTotal);
+    maxTotalRow.appendChild(maxTotalCharsLabel);
+    maxTotalRow.appendChild(maxTotalCharsInput);
+    body.appendChild(maxTotalRow);
+  }
+
   const includeFilesRow = createHudElement('div', 'hud-form-row');
   const includeFilesHeader = createHudElement('div', 'hud-label-row');
   const includeFilesLabel = createHudElement('span', 'hud-label', 'Additional Files (comma-separated, exact paths)');
@@ -413,6 +435,7 @@ export function buildHudRepoFormSection(
     includeFilesRelatedCheck,
     includeFilesRelatedLabel,
     maxChunkCharsInput,
+    ...(maxTotalCharsInput ? { maxTotalCharsInput, maxTotalCharsLabel } : {}),
     workerUrlInput,
     secretInput,
     oidBadge,

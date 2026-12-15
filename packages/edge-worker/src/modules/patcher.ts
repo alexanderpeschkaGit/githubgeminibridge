@@ -12,6 +12,7 @@ import { normalizeBranch } from './branchResolver';
 import { executeGitPatchPipeline, type GitPipelineOutcome } from './gitOrchestrator';
 import { runPreflightLinter } from './linter';
 import { buildFailedFileContexts } from './patchDiagnostics';
+import { buildDryRunDiffSummary } from './patchDiffSummary';
 import {
   type PreflightLinterHook as PreflightLinterHookType,
   applyPatchesInMemory as applyPatchesInMemoryImpl,
@@ -34,6 +35,7 @@ export {
 } from './unifiedDiff';
 export { ClientValidationError, UpstreamRequestError } from '../utils/githubError';
 export { resolveFileContent, handleCommitRequest, type LegacyCommitHttpResult } from './commitLegacy';
+export { buildDryRunDiffSummary, buildUnifiedDiffFromContents } from './patchDiffSummary';
 
 /**
  * Stage 4 Linter Hook type: enables modules/linter.ts to inject AST/syntax checks
@@ -224,6 +226,9 @@ export async function handlePatchRequest(
             )
           : patchResult.errors;
         const fileContexts = buildFailedFileContexts(errors, ctx.existingFiles, patchResult.resultingFiles);
+        const diffSummary = req.dryRun
+          ? buildDryRunDiffSummary(patches, ctx.existingFiles, patchResult.resultingFiles, patchResult.deletions)
+          : undefined;
         return {
           kind: 'EARLY_RETURN',
           response: {
@@ -234,6 +239,7 @@ export async function handlePatchRequest(
             ...(ctx.isDistinctTarget ? { targetBranch: ctx.commitBranch } : {}),
             ...dryRunMeta,
             fileContexts,
+            ...(diffSummary && diffSummary.length > 0 ? { diffSummary } : {}),
           },
         };
       }
@@ -249,6 +255,7 @@ export async function handlePatchRequest(
               ? {
                   evaluatedBranch: ctx.commitBranch,
                   evaluatedHeadOid: ctx.commitExpectedHeadOid,
+                  diffSummary: [],
                 }
               : {}),
             ...dryRunMeta,
@@ -256,6 +263,12 @@ export async function handlePatchRequest(
         };
       }
       if (req.dryRun) {
+        const diffSummary = buildDryRunDiffSummary(
+          patches,
+          ctx.existingFiles,
+          patchResult.resultingFiles,
+          patchResult.deletions,
+        );
         return {
           kind: 'EARLY_RETURN',
           response: {
@@ -266,6 +279,7 @@ export async function handlePatchRequest(
             evaluatedBranch: ctx.commitBranch,
             evaluatedHeadOid: ctx.commitExpectedHeadOid,
             ...dryRunMeta,
+            diffSummary,
           },
         };
       }

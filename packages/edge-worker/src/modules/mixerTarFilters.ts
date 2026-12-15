@@ -25,7 +25,7 @@ export interface TarScanResult {
   files: { path: string; content: string }[];
   skippedFiles?: Array<{
     path: string;
-    reason: 'too_large' | 'stream_cap';
+    reason: 'too_large' | 'stream_cap' | 'minified_or_generated';
     bytes?: number;
     chars?: number;
   }>;
@@ -78,8 +78,44 @@ export function escapeCdata(content: string): string {
   return content.replace(/\]\]>/g, ']]]]><![CDATA[>');
 }
 
-const MINIFIED_ASSET_PATTERN = /\.min\.(?:js|mjs|cjs|css|json)$/i;
+const MINIFIED_ASSET_PATTERN =
+  /(?:\.(?:min|bundle|chunk)\.(?:js|mjs|cjs|css)|\.min\.json|\.generated\.(?:ts|tsx|js|mjs|json)|\.g\.dart|\.pb\.(?:go|ts)|_pb2\.py|\.d\.ts\.map)$/i;
+const MINIFIED_BLOB_EXT_PATTERN = /\.(?:js|mjs|cjs|css|json)$/i;
+const MINIFIED_BLOB_MIN_CHARS = 65_536;
+const MINIFIED_BLOB_AVG_LINE_CHARS = 500;
+const MINIFIED_BLOB_LONG_LINE_CHARS = 10_000;
+const MINIFIED_BLOB_MAX_LINES_FOR_LONG_LINE = 20;
+
 export const MAX_TOTAL_TAR_BYTES = 24 * 1024 * 1024; // 24 MB cumulative stream cap
+
+/**
+ * Detects oversized single-line or minified JS/CSS/JSON blobs after decoding
+ * so un-suffixed vendor bundles or compact JSON dumps do not exhaust context budgets.
+ */
+export function isLikelyMinifiedGeneratedBlob(relPath: string, content: string): boolean {
+  if (content.length <= MINIFIED_BLOB_MIN_CHARS) return false;
+  if (!MINIFIED_BLOB_EXT_PATTERN.test(relPath)) return false;
+
+  let newlineCount = 0;
+  let longestLine = 0;
+  let lineStart = 0;
+  for (let i = 0; i < content.length; i++) {
+    if (content.charCodeAt(i) === 10) {
+      newlineCount++;
+      const lineLen = i - lineStart;
+      if (lineLen > longestLine) longestLine = lineLen;
+      lineStart = i + 1;
+    }
+  }
+  const tailLen = content.length - lineStart;
+  if (tailLen > longestLine) longestLine = tailLen;
+
+  const lineCount = Math.max(1, newlineCount + 1);
+  if (content.length / lineCount > MINIFIED_BLOB_AVG_LINE_CHARS) {
+    return true;
+  }
+  return longestLine > MINIFIED_BLOB_LONG_LINE_CHARS && lineCount < MINIFIED_BLOB_MAX_LINES_FOR_LONG_LINE;
+}
 
 /**
  * Checks whether a normalized repo-relative path matches built-in noise/ignored directories,

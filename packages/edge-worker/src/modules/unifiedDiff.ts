@@ -1,4 +1,4 @@
-import { AmbiguousSearchMatchError } from './searchReplace';
+import { AmbiguousSearchMatchError, isCrlfFilePath } from './searchReplace';
 
 const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:\s.*)?$/;
 const FILE_HEADER_RE = /^(?:diff --git |index |old mode |new mode |new file mode |deleted file mode |similarity index |rename from |rename to |--- |\+\+\+ )/;
@@ -283,14 +283,14 @@ function resolveHunkIndex(
 }
 
 /**
- * Applies a unified diff (`@@ -a,b +c,d @@` hunks) to `original`, preserving
- * CRLF vs LF line endings, validating context/deletion lines, and rejecting
- * ambiguous hunk matches with `AmbiguousSearchMatchError`.
+ * Applies a unified diff (`@@ -a,b +c,d @@` hunks) to `original`, enforcing
+ * Linux LF (`\n`) for all files except `*.bat`/`*.cmd` (which emit CRLF `\r\n`),
+ * validating context/deletion lines, and rejecting ambiguous hunk matches.
  */
 export function applyUnifiedDiff(original: string, diffText: string, filePath: string = ''): string {
   const hunks = parseUnifiedDiffHunks(diffText);
-  const usesCrlf = original.includes('\r\n');
-  const normOriginal = original.replace(/\r\n/g, '\n');
+  const usesCrlf = isCrlfFilePath(filePath);
+  const normOriginal = original.replace(/\r\n?/g, '\n');
   let trailingNewline = normOriginal.endsWith('\n');
 
   const fileLines =

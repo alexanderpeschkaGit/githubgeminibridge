@@ -1,14 +1,26 @@
 import { injectPromptText, injectRepoMixFile, injectRepoMixParts } from '../dom/injector';
 import { buildBatchFormulaPrompt } from '../services/batchFormula';
+import {
+  getAiStudioSessionMixUsage,
+  inspectAiStudioChatHistory,
+  recordAiStudioMixInjection,
+  selectContinuationBatch,
+} from '../services/aiStudioContextGuard';
 import { getActivePlatformLimits } from '../services/platform';
 
-import type { HudConfig, HudState, HudStatus } from '../types';
+import { estimateMixTokens, type HudConfig, type HudState, type HudStatus } from '../types';
 import { findPromptInputElement } from '../dom/injector';
 import { requestRepoMix } from '../services/workerClient';
 import { clearTargetOidState, setSourceHeadOid } from '../services/patchOidStore';
 import { recordFromConfig } from '../services/repoHistory';
 import { recordConversationRepo } from '../services/chatRepoContext';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
+import {
+  buildAiStudioContextNotices,
+  buildContinuationAiStudioNotice,
+  formatAiStudioContextCapNotice,
+  isAiStudioContextBudgetTruncation,
+} from './hudMixStatus';
 import type { HudDomElements } from './hudStylesAndDom';
 import {
   bindMergeAction,
@@ -127,27 +139,46 @@ export function bindMixAction({
         const limits = getActivePlatformLimits();
         const truncation = res.truncation;
         const nextContinuation = res.continuationParts ? [...res.continuationParts] : [];
-        const firstContPart = nextContinuation[0]?.partIndex ?? limits.maxParts + 1;
-        const lastContPart =
-          nextContinuation[Math.min(limits.maxParts, nextContinuation.length) - 1]?.partIndex ??
-          firstContPart + Math.min(limits.maxParts, nextContinuation.length) - 1;
+        const nextBatch = selectContinuationBatch(nextContinuation, limits, config.maxTotalChars);
+        const firstContPart = nextBatch[0]?.partIndex ?? limits.maxParts + 1;
+        const lastContPart = nextBatch[nextBatch.length - 1]?.partIndex ?? firstContPart;
         const continuationNoticeHint =
-          nextContinuation.length > 0 ? ` — click "⏭️ Parts ${firstContPart}–${lastContPart}" in Prompt 2` : '';
+          nextBatch.length > 0 ? ` — click "⏭️ Parts ${firstContPart}–${lastContPart}" in Prompt 2` : '';
+        const omittedPreview =
+          truncation && truncation.omittedFiles.length > 0 && truncation.omittedFiles.length <= 3
+            ? ': ' +
+              truncation.omittedFiles
+                .slice(0, 3)
+                .map((entry) => entry.path.split('/').pop())
+                .join(', ')
+            : '';
         const truncationNotice = truncation
-          ? ` | ⚠️ Truncated: ${truncation.includedFiles}/${truncation.totalFiles} files (${truncation.omittedFiles.length} omitted${
-              truncation.omittedFiles.length <= 3
-                ? ': ' +
-                  truncation.omittedFiles
-                    .slice(0, 3)
-                    .map((entry) => entry.path.split('/').pop())
-                    .join(', ')
-                : ''
-            })${continuationNoticeHint} — add to .repomixignore.cf or narrow includePaths`
+          ? isAiStudioContextBudgetTruncation(truncation, limits)
+            ? formatAiStudioContextCapNotice(truncation, res, limits, omittedPreview, continuationNoticeHint)
+            : ` | ⚠️ Truncated: ${truncation.includedFiles}/${truncation.totalFiles} files (${truncation.omittedFiles.length} omitted${omittedPreview})${continuationNoticeHint} — add to .repomixignore.cf or narrow includePaths`
           : '';
         const slotNotice =
           res.parts && res.parts.length >= Math.max(1, limits.maxParts - 1)
             ? ` | ⚠️ Using ${res.parts.length}/${limits.maxParts} ${limits.label} attachment slots; existing prompt attachments may trigger the ${limits.maxParts}-file warning`
             : '';
+
+        const history = inspectAiStudioChatHistory();
+        const priorSessionUsage = getAiStudioSessionMixUsage();
+        const injectedChars =
+          res.stats.charCount ??
+          (res.parts && res.parts.length > 0
+            ? res.parts.reduce((sum, part) => sum + (part.stats?.charCount ?? part.xmlContent.length), 0)
+            : res.xmlContent.length);
+        const injectedTokens = res.stats.estimatedTokens ?? estimateMixTokens(injectedChars, limits.platform);
+        const aiStudioNotices = buildAiStudioContextNotices({
+          res,
+          limits,
+          config,
+          injectedChars,
+          injectedTokens,
+          history,
+          priorSessionUsage,
+        });
 
         if (res.parts && res.parts.length > 1) {
           const partBreakdown = res.parts
@@ -159,20 +190,26 @@ export function bindMixAction({
               xmlContent: p.xmlContent,
             })),
           );
+          if (injected && limits.defaultTotalChars !== undefined) {
+            recordAiStudioMixInjection(injectedChars);
+          }
           updateState({
             status: 'IDLE',
             headOid: state.headOid,
             continuationQueue: nextContinuation,
-            statusMessage: `✅ Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`,
+            statusMessage: `✅ Loaded ${res.parts.length} parts (${res.stats.fileCount} files${metaCommits}, ~${res.stats.estimatedTokens} tokens) [${partBreakdown}]. Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${aiStudioNotices}${missingIncludesNotice}${missingIncludeFilesNotice}`,
           });
         } else {
           injected = await injectRepoMixFile(res.xmlContent);
+          if (injected && limits.defaultTotalChars !== undefined) {
+            recordAiStudioMixInjection(injectedChars);
+          }
           const charLen = res.stats.charCount ?? res.xmlContent.length;
           updateState({
             status: 'IDLE',
             headOid: state.headOid,
             continuationQueue: nextContinuation,
-            statusMessage: `✅ Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${missingIncludesNotice}${missingIncludeFilesNotice}`,
+            statusMessage: `✅ Loaded ${res.stats.fileCount} files${metaCommits} (${charLen.toLocaleString()} chars, ~${res.stats.estimatedTokens} tokens). Head: ${res.headOid.slice(0, 7)}${injected ? ' (Injected into chat prompt)' : ' (⚠️ Chat prompt input not found — focus input and retry)'}${skippedNotice}${truncationNotice}${slotNotice}${aiStudioNotices}${missingIncludesNotice}${missingIncludeFilesNotice}`,
           });
         }
       } else if (res.status === 'OK') {
@@ -215,7 +252,7 @@ export function bindMixAction({
 
     const queueSnapshot = state.continuationQueue;
     const limits = getActivePlatformLimits();
-    const batch = queueSnapshot.slice(0, limits.maxParts);
+    const batch = selectContinuationBatch(queueSnapshot, limits, config.maxTotalChars);
     if (batch.length === 0) return;
 
     const first = batch[0].partIndex;
@@ -256,12 +293,17 @@ export function bindMixAction({
       if (injected) {
         const remainingQueue = queueSnapshot.slice(batch.length);
         state.continuationQueue = remainingQueue;
+        if (limits.defaultTotalChars !== undefined) {
+          const batchChars = batch.reduce((sum, part) => sum + (part.stats?.charCount ?? part.xmlContent.length), 0);
+          recordAiStudioMixInjection(batchChars);
+        }
         const remainingNotice =
           remainingQueue.length > 0 ? ` (${remainingQueue.length} continuation part(s) remaining)` : '';
+        const continuationWarn = buildContinuationAiStudioNotice(batch, limits);
         updateState({
           status: 'IDLE',
           continuationQueue: remainingQueue,
-          statusMessage: `✅ Injected continuation Parts ${first}–${last} into chat prompt${remainingNotice}.`,
+          statusMessage: `✅ Injected continuation Parts ${first}–${last} into chat prompt${remainingNotice}.${continuationWarn}`,
         });
       } else {
         updateState({

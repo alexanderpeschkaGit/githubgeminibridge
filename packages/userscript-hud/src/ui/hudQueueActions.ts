@@ -1,6 +1,6 @@
 import type { HarvestedPatch, HudConfig, HudState } from '../types';
 import type { HudDomElements } from './hudStylesAndDom';
-import { enqueueHarvestedPatch, findDuplicatePatchId, runPatchQueue } from '../services/patchQueue';
+import { activeQueue, enqueueHarvestedPatch, findDuplicatePatchId, runPatchQueue } from '../services/patchQueue';
 import {
   buildHudReviewScope,
   buildReviewScopeKey,
@@ -10,6 +10,7 @@ import {
   restoreRevisionPending,
 } from '../services/patchReviewStore';
 import { applyHudPatch, runHolisticQueuePatch } from './hudApplyPatch';
+import { createClearedCheckDiffState } from './hudDiffView';
 import { executeHudHistoryStep } from './hudHistoryAction';
 
 export interface HudQueueActionsDeps {
@@ -75,9 +76,26 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
 
   dom.clearQueueBtn.onclick = () => {
     state.harvestedPatches = [];
+    state.expandedDiffKey = null;
+    state.lastCheckDiffs = [];
+    state.lastCheckedPayload = null;
+    state.lastCheckScopeLabel = undefined;
+    state.lastCheckFocusedPatchId = undefined;
+    state.checkDiffExpanded = false;
     supersededPatchIds.clear();
     renderState();
   };
+
+  if (dom.exportQueueBtn) {
+    dom.exportQueueBtn.onclick = () => {
+      if (activeQueue(state.harvestedPatches).length === 0) return;
+      const nextKey = state.expandedDiffKey === 'queue-batch' ? null : 'queue-batch';
+      updateState({
+        expandedDiffKey: nextKey,
+        ...(nextKey && !state.batchDiffViewMode ? { batchDiffViewMode: 'json' } : {}),
+      });
+    };
+  }
 
   dom.checkAllBtn.onclick = async () => {
     if (state.harvestedPatches.length === 0 || state.status === 'PATCHING' || state.status === 'MIXING') return;
@@ -161,6 +179,7 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
       const nextParked = enqueueHarvestedPatch(state.harvestedPatches, parkedPatch);
       if (nextParked === state.harvestedPatches) return;
       state.harvestedPatches = nextParked;
+      Object.assign(state, createClearedCheckDiffState());
       renderState();
       return;
     }
@@ -187,6 +206,7 @@ export function bindHudQueueActions(deps: HudQueueActionsDeps): HudQueueActionsC
     const next = enqueueHarvestedPatch(state.harvestedPatches, patch);
     if (next === state.harvestedPatches) return;
     state.harvestedPatches = next;
+    Object.assign(state, createClearedCheckDiffState());
     renderState();
   };
 

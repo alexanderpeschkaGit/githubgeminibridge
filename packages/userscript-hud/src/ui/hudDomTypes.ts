@@ -50,6 +50,8 @@ export interface HudDomElements {
   includeFilesRelatedCheck?: HTMLInputElement;
   includeFilesRelatedLabel?: HTMLLabelElement;
   maxChunkCharsInput: HTMLInputElement;
+  maxTotalCharsInput?: HTMLInputElement;
+  maxTotalCharsLabel?: HTMLSpanElement;
   oidBadge: HTMLDivElement;
   mixBtn: HTMLButtonElement;
   batchFormulaBtn: HTMLButtonElement;
@@ -67,6 +69,7 @@ export interface HudDomElements {
   disableRepomixIgnoreCfLabel: HTMLLabelElement;
   retryIndicator: HTMLSpanElement;
   queueHistoryMeta: HTMLSpanElement;
+  exportQueueBtn?: HTMLButtonElement;
   checkAllBtn: HTMLButtonElement;
   applyAllBtn: HTMLButtonElement;
   undoApplyBtn: HTMLButtonElement;

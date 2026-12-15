@@ -1,4 +1,7 @@
 import type { LinterError, PatchItem } from '../types';
+import { isCrlfFilePath } from '../../../../shared/lineDiff';
+
+export { isCrlfFilePath };
 
 /**
  * Hard Guardrail: Patterns indicating AI placeholder text that would truncate code.
@@ -123,9 +126,32 @@ function findAllSubstringLines(haystack: string, needle: string): number[] {
 }
 
 /**
+ * Normalizes line endings for patched/created file output:
+ * - For `*.bat` / `*.cmd`, emits CRLF (`\r\n`).
+ * - For all other paths, enforces Linux LF (`\n`).
+ * Collapses trailing blank newlines to a single newline when present, and optionally
+ * guarantees a single trailing newline when `ensureTrailingNewline` is true and non-empty.
+ */
+export function normalizePatchedLineEndings(
+  content: string,
+  filePath: string = '',
+  ensureTrailingNewline: boolean = false,
+): string {
+  if (!content) return '';
+  let normalized = content.replace(/\r\n?/g, '\n');
+  if (ensureTrailingNewline) {
+    normalized = normalized.replace(/\n*$/, '\n');
+  } else if (normalized.endsWith('\n')) {
+    normalized = normalized.replace(/\n+$/, '\n');
+  }
+  return isCrlfFilePath(filePath) ? normalized.replace(/\n/g, '\r\n') : normalized;
+}
+
+/**
  * Applies a single search & replace transformation to a file content string.
  * Handles exact matches, CRLF vs LF differences, and trimmed line matches,
  * while rejecting ambiguous blocks that match more than once in any tier.
+ * Output line endings always follow `filePath` (LF by default, CRLF only for `*.bat`/`*.cmd`).
  */
 export function applySearchReplace(original: string, search: string, replace: string, filePath: string = ''): string {
   if (!search) {
@@ -138,7 +164,7 @@ export function applySearchReplace(original: string, search: string, replace: st
     throw new AmbiguousSearchMatchError(filePath, exactLines);
   }
   if (exactLines.length === 1) {
-    return original.replace(search, () => replace);
+    return normalizePatchedLineEndings(original.replace(search, () => replace), filePath);
   }
 
   // 2. Normalized newline match (CRLF -> LF)
@@ -152,10 +178,7 @@ export function applySearchReplace(original: string, search: string, replace: st
   }
   if (normLines.length === 1) {
     const updated = normOriginal.replace(normSearch, () => normReplace);
-    if (original.includes('\r\n')) {
-      return updated.replace(/\n/g, '\r\n');
-    }
-    return updated;
+    return normalizePatchedLineEndings(updated, filePath);
   }
 
   // 3. Relaxed line-by-line trimmed match (scan entire file to detect ambiguity)
@@ -192,10 +215,7 @@ export function applySearchReplace(original: string, search: string, replace: st
       ...normReplace.split('\n'),
       ...origLines.slice(matchStart + searchLines.length),
     ].join('\n');
-    if (original.includes('\r\n')) {
-      return updated.replace(/\n/g, '\r\n');
-    }
-    return updated;
+    return normalizePatchedLineEndings(updated, filePath);
   }
 
   const snippet = search.length > 200 ? `${search.slice(0, 200)}...` : search;

@@ -323,9 +323,7 @@ export function createGitHubHttpError(
     httpStatus: status >= 400 ? status : classified.httpStatus,
     actualHeadOid: classified.actualHeadOid,
     retryable: rateLimit.isRateLimited || status === 429 || status >= 500 || classified.retryable,
-    ...(rateLimit.isRateLimited && rateLimit.retryAfterMs !== undefined
-      ? { retryAfterMs: rateLimit.retryAfterMs }
-      : {}),
+    ...(rateLimit.isRateLimited && rateLimit.retryAfterMs !== undefined ? { retryAfterMs: rateLimit.retryAfterMs } : {}),
     ...(rateLimit.isRateLimited && rateLimit.rateLimitResetAt ? { rateLimitResetAt: rateLimit.rateLimitResetAt } : {}),
   });
 }

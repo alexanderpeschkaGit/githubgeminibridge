@@ -1,19 +1,16 @@
-import type { HarvestedPatch, HudConfig, HudState, LinterError } from '../types';
+import { estimateMixTokens, type HarvestedPatch, type HudConfig, type HudState, type LinterError } from '../types';
 import { injectPromptText } from '../dom/injector';
 import { buildNextBatchPrompt, NEXT_BATCH_PROMPT_PREFIX } from '../services/batchFormula';
+import { selectContinuationBatch } from '../services/aiStudioContextGuard';
 import { getActivePlatformLimits } from '../services/platform';
 import { analyzeWrongRepoOrBranchFailure, formatWrongRepoWarning } from '../services/preflightDiagnostics';
 import { formatFullRepoName } from '../services/storage';
 import { injectManualRepairPrompt } from '../services/selfHealing';
 import { createHudElement, type HudDomElements } from './hudStylesAndDom';
 import { syncRepoOwnerVisibility } from './hudDomTypes';
-import {
-  buildHudReviewScope,
-  buildReviewScopeKey,
-  markRevisionPending,
-  restoreRevisionPending,
-} from '../services/patchReviewStore';
 import { activeQueue } from '../services/patchQueue';
+import { renderCheckResultsDiffFromState } from './hudDiffView';
+import { renderPatchQueue } from './hudQueueRender';
 import {
   buildAdoptTargetTooltip,
   buildMergeButtonTooltip,
@@ -219,8 +216,23 @@ export function renderHudState({
     dom.statusBox.appendChild(healBtn);
   }
 
-  const activeCount = activeQueue(state.harvestedPatches).length;
+  const activeItems = activeQueue(state.harvestedPatches);
+  const activeCount = activeItems.length;
   const patchCount = state.harvestedPatches.length;
+
+  const targetBranchLabel = (dom.targetBranchInput?.value || config.targetBranch || '').trim() || config.branch;
+  renderCheckResultsDiffFromState(dom.statusBox, {
+    state,
+    activeCount,
+    fullRepo,
+    branch: targetBranchLabel,
+    isBusy,
+    updateState,
+    onApplyPatch,
+    onCheckPatch,
+    onCheckAll: () => dom.checkAllBtn.click(),
+    onApplyAll: () => dom.applyAllBtn.click(),
+  });
 
   // Add queue hint
   if (dom.checkAllBtn && dom.applyAllBtn) {
@@ -240,16 +252,20 @@ export function renderHudState({
 
   if (state.continuationQueue && state.continuationQueue.length > 0) {
     const limits = getActivePlatformLimits();
-    const nextBatch = state.continuationQueue.slice(0, limits.maxParts);
+    const nextBatch = selectContinuationBatch(state.continuationQueue, limits, config.maxTotalChars);
     const first = nextBatch[0]?.partIndex ?? limits.maxParts + 1;
     const last = nextBatch[nextBatch.length - 1]?.partIndex ?? first;
     const fileCount = nextBatch.reduce((sum, p) => sum + (p.stats?.fileCount ?? 0), 0);
     const totalRemaining = state.continuationQueue.length;
+    const batchTokSuffix =
+      limits.defaultTotalChars !== undefined
+        ? `, ~${Math.max(1, Math.round(estimateMixTokens(nextBatch.reduce((sum, p) => sum + (p.stats?.charCount ?? p.xmlContent.length), 0), 'aistudio') / 1_000))}k tok`
+        : '';
 
     dom.continueMixBtn.style.display = 'inline-flex';
     dom.continueMixBtn.disabled = isBusy;
     dom.continueMixBtn.textContent = `⏭️ Parts ${first}–${last}`;
-    dom.continueMixBtn.title = `Inject Parts ${first}–${last} (${fileCount} files, ${totalRemaining} part(s) remaining in queue)`;
+    dom.continueMixBtn.title = `Inject Parts ${first}–${last} (${fileCount} files${batchTokSuffix}, ${totalRemaining} part(s) remaining in queue)`;
   } else {
     dom.continueMixBtn.style.display = 'none';
   }
@@ -292,6 +308,12 @@ export function renderHudState({
     }
   }
 
+  if (dom.exportQueueBtn) {
+    dom.exportQueueBtn.disabled = activeCount === 0 || isBusy;
+    const batchOpen = state.expandedDiffKey === 'queue-batch' && activeCount > 0;
+    dom.exportQueueBtn.classList?.toggle('active', batchOpen);
+    dom.exportQueueBtn.setAttribute('aria-expanded', batchOpen ? 'true' : 'false');
+  }
   dom.checkAllBtn.disabled = activeCount === 0 || isBusy;
   dom.checkAllBtn.textContent = activeCount > 0 ? `🔍 Check All (${activeCount})` : '🔍 Check All';
   dom.checkAllBtn.title = 'Check = this patch only (dry-run). Check All = complete queue including dependencies.';
@@ -300,92 +322,16 @@ export function renderHudState({
   syncHistoryButtons(dom, config, state);
   dom.clearQueueBtn.disabled = patchCount === 0 || isBusy;
 
-  // Render Patch Queue
-  dom.patchQueueEl.textContent = '';
-  if (state.harvestedPatches.length === 0) {
-    dom.patchQueueEl.appendChild(dom.emptyQueueMsg);
-  } else {
-    state.harvestedPatches.forEach((patch) => {
-      const item = createHudElement('div', 'hud-patch-item');
-      if (patch.reviewStatus === 'revision-pending') {
-        item.classList.add('hud-patch-item-pending');
-      }
-      const meta = createHudElement('div', 'hud-patch-item-meta');
-      const paths = (patch.payload.patches || []).map((p) => p.path);
-      const pathLabel = paths.length > 0 ? paths.join(', ') : patch.commitMessage;
-      const itemTitle = createHudElement(
-        'div',
-        'hud-patch-item-title',
-        `${patch.mode === 'v2_json' ? '⚡' : '📝'} ${pathLabel}`,
-      );
-      itemTitle.title = pathLabel;
-      const itemSub = createHudElement('div', 'hud-patch-item-sub', patch.commitMessage);
-      itemSub.title = patch.commitMessage;
-      meta.appendChild(itemTitle);
-      meta.appendChild(itemSub);
-
-      if (patch.reviewStatus === 'revision-pending') {
-        const pendingNote = createHudElement(
-          'div',
-          'hud-patch-item-pending-note',
-          '⏸️ Revision pending — ignored after reload until restored or replaced',
-        );
-        pendingNote.style.cssText = 'color: #fbbf24; font-size: 10px; margin-top: 2px;';
-        meta.appendChild(pendingNote);
-      }
-
-      const actions = createHudElement('div', 'hud-patch-item-actions');
-      actions.style.cssText = 'display: flex; gap: 4px; flex-wrap: wrap;';
-
-      if (patch.reviewStatus === 'revision-pending') {
-        const restoreBtn = createHudElement('button', 'hud-btn hud-btn-secondary', 'Restore');
-        restoreBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
-        restoreBtn.disabled = isBusy;
-        restoreBtn.onclick = () => {
-          try {
-            const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
-            restoreRevisionPending(patch.id, scopeKey);
-          } catch {}
-          patch.reviewStatus = 'active';
-          updateState({});
-        };
-        actions.appendChild(restoreBtn);
-      } else {
-        const checkBtn = createHudElement('button', 'hud-btn hud-btn-secondary', 'Check');
-        checkBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
-        checkBtn.title = 'Check this patch only (dry-run)';
-        checkBtn.disabled = isBusy;
-        checkBtn.onclick = () => {
-          onCheckPatch?.(patch);
-        };
-
-        const applyBtn = createHudElement('button', 'hud-btn hud-btn-primary', 'Apply');
-        applyBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
-        applyBtn.disabled = isBusy;
-        applyBtn.onclick = () => {
-          onApplyPatch(patch);
-        };
-
-        const reviseBtn = createHudElement('button', 'hud-btn hud-btn-secondary', 'Revise');
-        reviseBtn.style.cssText = 'padding: 3px 6px; font-size: 10px;';
-        reviseBtn.disabled = isBusy;
-        reviseBtn.onclick = () => {
-          try {
-            const scopeKey = buildReviewScopeKey(buildHudReviewScope(config));
-            markRevisionPending(patch.id, scopeKey, paths.filter(Boolean));
-          } catch {}
-          patch.reviewStatus = 'revision-pending';
-          updateState({});
-        };
-
-        actions.appendChild(checkBtn);
-        actions.appendChild(applyBtn);
-        actions.appendChild(reviseBtn);
-      }
-
-      item.appendChild(meta);
-      item.appendChild(actions);
-      dom.patchQueueEl.appendChild(item);
-    });
-  }
+  renderPatchQueue({
+    dom,
+    state,
+    config,
+    activeItems,
+    fullRepo,
+    targetBranchLabel,
+    isBusy,
+    updateState,
+    onApplyPatch,
+    onCheckPatch,
+  });
 }

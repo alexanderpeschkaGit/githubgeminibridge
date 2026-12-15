@@ -254,8 +254,11 @@ assert.equal(count(threeOpsContent, SOCIAL_LINE), 1, 'social line is inserted ex
 assert.ok(threeOpsContent.includes('set({ second: true });'), 'second operation is present');
 assert.ok(threeOpsContent.includes('const prepared = true;'), 'third operation is present');
 
-// 11. CRLF repository content remains idempotent when Gemini emits LF blocks.
+// 11. Normal (.ts) files normalize CRLF->LF cleanly and idempotently, while *.bat/*.cmd preserve CRLF.
 const toCrlf = (s) => s.replace(/\r?\n/g, '\r\n');
+const BAT_FILE = 'scripts/deploy.bat';
+const CMD_FILE = 'scripts/setup.cmd';
+
 const crlfReplacePatched = toCrlf(replaceFirst.additions[0].content);
 assert.equal(
   isAlreadyAppliedReplacement(crlfReplacePatched, REPLACE_STYLE.replace),
@@ -263,8 +266,21 @@ assert.equal(
   'isAlreadyAppliedReplacement matches LF replace against CRLF content',
 );
 const crlfReplaceReplay = await apply(crlfReplacePatched, [REPLACE_STYLE]);
-assert.equal(crlfReplaceReplay.errors.length, 0, 'CRLF replace-style replay stays error-free');
-assert.equal(crlfReplaceReplay.hasEffectiveChanges, false, 'CRLF replace-style replay is a no-op');
+assert.equal(crlfReplaceReplay.errors.length, 0, 'CRLF .ts replace-style replay stays error-free');
+assert.equal(
+  crlfReplaceReplay.hasEffectiveChanges,
+  true,
+  'CRLF .ts replace-style replay normalizes existing CRLF file to LF',
+);
+assert.equal(
+  crlfReplaceReplay.additions[0].content,
+  replaceFirst.additions[0].content,
+  'normalized .ts output matches LF replace output',
+);
+assert.equal(crlfReplaceReplay.additions[0].content.includes('\r'), false, 'normalized .ts output has zero CR');
+const crlfReplaceSecondReplay = await apply(crlfReplaceReplay.additions[0].content, [REPLACE_STYLE]);
+assert.equal(crlfReplaceSecondReplay.errors.length, 0);
+assert.equal(crlfReplaceSecondReplay.hasEffectiveChanges, false, 'LF-normalized .ts replay is a no-op');
 
 const crlfPatched = toCrlf(patched);
 assert.equal(
@@ -273,9 +289,60 @@ assert.equal(
   'isInsertStyleBlockApplied matches LF insert block against CRLF content',
 );
 const crlfInsertReplay = await apply(crlfPatched, [INSERT_STYLE]);
-assert.equal(crlfInsertReplay.errors.length, 0, 'CRLF insert-style replay stays error-free');
-assert.equal(crlfInsertReplay.hasEffectiveChanges, false, 'CRLF insert-style replay is a no-op');
-assert.equal(count(crlfPatched, SOCIAL_LINE), 1, 'CRLF insert-style replay does not duplicate lines');
+assert.equal(crlfInsertReplay.errors.length, 0, 'CRLF .ts insert-style replay stays error-free');
+assert.equal(
+  crlfInsertReplay.hasEffectiveChanges,
+  true,
+  'CRLF .ts insert-style replay normalizes existing CRLF file to LF',
+);
+assert.equal(crlfInsertReplay.additions[0].content, patched, 'normalized .ts insert output matches LF patched');
+assert.equal(
+  count(crlfInsertReplay.additions[0].content, SOCIAL_LINE),
+  1,
+  'CRLF insert-style replay does not duplicate lines',
+);
+const crlfInsertSecondReplay = await apply(crlfInsertReplay.additions[0].content, [INSERT_STYLE]);
+assert.equal(crlfInsertSecondReplay.errors.length, 0);
+assert.equal(crlfInsertSecondReplay.hasEffectiveChanges, false, 'LF-normalized .ts insert replay is a no-op');
+
+const batReplaceFirst = await applyPatchesInMemory(
+  [{ path: BAT_FILE, action: 'modify', blocks: [REPLACE_STYLE] }],
+  { [BAT_FILE]: toCrlf(BASE) },
+  undefined,
+  noLint,
+);
+assert.equal(batReplaceFirst.errors.length, 0);
+assert.equal(batReplaceFirst.additions[0].content, crlfReplacePatched, '.bat patch preserves CRLF');
+assert.equal(
+  batReplaceFirst.additions[0].content.replace(/\r\n/g, '').includes('\n'),
+  false,
+  '.bat output has zero stray LF',
+);
+const batReplaceReplay = await applyPatchesInMemory(
+  [{ path: BAT_FILE, action: 'modify', blocks: [REPLACE_STYLE] }],
+  { [BAT_FILE]: crlfReplacePatched },
+  undefined,
+  noLint,
+);
+assert.equal(batReplaceReplay.errors.length, 0);
+assert.equal(batReplaceReplay.hasEffectiveChanges, false, '.bat CRLF replay stays immediately idempotent');
+
+const batInsertFirst = await applyPatchesInMemory(
+  [{ path: BAT_FILE, action: 'modify', blocks: [INSERT_STYLE] }],
+  { [BAT_FILE]: toCrlf(BASE) },
+  undefined,
+  noLint,
+);
+assert.equal(batInsertFirst.errors.length, 0);
+assert.equal(batInsertFirst.additions[0].content, crlfPatched, '.bat insert patch preserves CRLF');
+const batInsertReplay = await applyPatchesInMemory(
+  [{ path: BAT_FILE, action: 'modify', blocks: [INSERT_STYLE] }],
+  { [BAT_FILE]: crlfPatched },
+  undefined,
+  noLint,
+);
+assert.equal(batInsertReplay.errors.length, 0);
+assert.equal(batInsertReplay.hasEffectiveChanges, false, '.bat CRLF insert replay stays immediately idempotent');
 
 // 12. Ambiguous SEARCH/REPLACE blocks matching > 1 time are rejected across all 3 tiers
 //     with AmbiguousSearchMatchError carrying 1-based line numbers and bypassing idempotency.
@@ -410,17 +477,32 @@ assert.equal(count(crlfPatched, SOCIAL_LINE), 1, 'CRLF insert-style replay does 
   assert.equal(shiftedRes.errors.length, 0, 'shifted unique hunk resolves cleanly');
   assert.ok(shiftedRes.additions[0].content.includes('export const D = 40;'));
 
-  // 13c. CRLF preservation when applying LF unifiedDiff to CRLF file
+  // 13c. LF enforcement for normal files (.ts) vs CRLF preservation for *.bat/*.cmd in unifiedDiff
   const crlfSource = sourceFile.replace(/\n/g, '\r\n');
-  const crlfDiffRes = await applyPatchesInMemory(
+  const crlfTsDiffRes = await applyPatchesInMemory(
     [{ path: FILE, action: 'modify', unifiedDiff: multiHunkDiff }],
     { [FILE]: crlfSource },
     undefined,
     noLint,
   );
-  assert.equal(crlfDiffRes.errors.length, 0, 'CRLF unifiedDiff applies cleanly');
-  assert.ok(crlfDiffRes.additions[0].content.includes('\r\n'), 'preserves CRLF line endings');
-  assert.ok(!crlfDiffRes.additions[0].content.replace(/\r\n/g, '').includes('\n'), 'zero stray LF lines');
+  assert.equal(crlfTsDiffRes.errors.length, 0, 'CRLF .ts unifiedDiff applies cleanly');
+  assert.equal(crlfTsDiffRes.additions[0].content.includes('\r'), false, 'normalizes .ts CRLF input to pure LF');
+  assert.equal(crlfTsDiffRes.additions[0].content, v2MultiRes.additions[0].content, 'matches pure LF output');
+
+  for (const winScriptPath of [BAT_FILE, CMD_FILE]) {
+    const crlfWinDiffRes = await applyPatchesInMemory(
+      [{ path: winScriptPath, action: 'modify', unifiedDiff: multiHunkDiff }],
+      { [winScriptPath]: crlfSource },
+      undefined,
+      noLint,
+    );
+    assert.equal(crlfWinDiffRes.errors.length, 0, `${winScriptPath} CRLF unifiedDiff applies cleanly`);
+    assert.ok(crlfWinDiffRes.additions[0].content.includes('\r\n'), `${winScriptPath} preserves CRLF line endings`);
+    assert.ok(
+      !crlfWinDiffRes.additions[0].content.replace(/\r\n/g, '').includes('\n'),
+      `${winScriptPath} has zero stray LF lines`,
+    );
+  }
 
   // 13d. Ambiguous shifted hunk is rejected with AmbiguousSearchMatchError -> SEARCH_REPLACE error
   const dupHunkTarget = ['const header = 0;', 'const dup = 1;', 'const mid = 2;', 'const dup = 1;', ''].join('\n');
@@ -578,8 +660,13 @@ assert.equal(count(crlfPatched, SOCIAL_LINE), 1, 'CRLF insert-style replay does 
   );
   assert.equal(
     applyUnifiedDiff('line1\r\nline2', deleteUnterminatedDiff, FILE),
+    'line1\n',
+    'deleting unterminated final line normalizes .ts output to LF',
+  );
+  assert.equal(
+    applyUnifiedDiff('line1\r\nline2', deleteUnterminatedDiff, BAT_FILE),
     'line1\r\n',
-    'deleting unterminated final line preserves CRLF on preceding line',
+    'deleting unterminated final line preserves CRLF on .bat preceding line',
   );
 
   // 15b. Deleting the only unterminated line yields empty string
@@ -645,8 +732,75 @@ assert.equal(count(crlfPatched, SOCIAL_LINE), 1, 'CRLF insert-style replay does 
     ),
     'multi-hunk pre-trimmed fallback stays in sync after splicing',
   );
+  // 16. Create / fullContent modify / V1 resolveFileContent enforce LF with single trailing newline (except *.bat/*.cmd)
+  {
+    const createdNormal = await applyPatchesInMemory(
+      [
+        {
+          path: '.github/workflows/bridge-checks.yml',
+          action: 'create',
+          fullContent: 'name: CI\r\non: push\r\n\r\n',
+        },
+        {
+          path: 'src/unterminated.ts',
+          action: 'create',
+          fullContent: 'export const x = 1;',
+        },
+        {
+          path: 'src/empty.ts',
+          action: 'create',
+          fullContent: '',
+        },
+        {
+          path: 'scripts/BUILD.BAT',
+          action: 'create',
+          fullContent: '@echo off\necho hi',
+        },
+        {
+          path: 'scripts/HELPER.CMD',
+          action: 'modify',
+          fullContent: '@echo off\r\necho updated\n\n',
+        },
+      ],
+      { 'scripts/HELPER.CMD': '@echo off\r\necho old\r\n' },
+      undefined,
+      noLint,
+    );
+    assert.equal(createdNormal.errors.length, 0);
+    assert.equal(createdNormal.resultingFiles['.github/workflows/bridge-checks.yml'], 'name: CI\non: push\n');
+    assert.equal(createdNormal.resultingFiles['src/unterminated.ts'], 'export const x = 1;\n');
+    assert.equal(createdNormal.resultingFiles['src/empty.ts'], '');
+    assert.equal(createdNormal.resultingFiles['scripts/BUILD.BAT'], '@echo off\r\necho hi\r\n');
+    assert.equal(createdNormal.resultingFiles['scripts/HELPER.CMD'], '@echo off\r\necho updated\r\n');
+
+    // Tier 1/2/3 applySearchReplace enforce LF for .ts and CRLF for .bat
+    assert.equal(applySearchReplace('a\r\nb\r\n', 'a', 'a2', FILE), 'a2\nb\n');
+    assert.equal(applySearchReplace('a\r\nb\r\n', 'a\nb', 'a2\nb2', FILE), 'a2\nb2\n');
+    assert.equal(applySearchReplace('  a\r\n  b\r\n', 'a\nb', '  a2\n  b2', FILE), '  a2\n  b2\n');
+    assert.equal(applySearchReplace('@echo off\r\necho a\r\n', 'echo a', 'echo a\necho b', BAT_FILE), '@echo off\r\necho a\r\necho b\r\n');
+
+    // V1 resolveFileContent enforces LF for .ts and CRLF for .cmd
+    assert.equal(
+      await resolveFileContent({ path: 'src/v1.ts', content: 'export const v = 1;\r\n\r\n' }, async () => ''),
+      'export const v = 1;\n',
+    );
+    assert.equal(
+      await resolveFileContent(
+        { path: 'src/v1.ts', search: 'const v = 1;', replace: 'const v = 2;' },
+        async () => 'export const v = 1;\r\n',
+      ),
+      'export const v = 2;\n',
+    );
+    assert.equal(
+      await resolveFileContent(
+        { path: CMD_FILE, search: 'echo old', replace: 'echo new\necho done' },
+        async () => '@echo off\r\necho old\r\n',
+      ),
+      '@echo off\r\necho new\r\necho done\r\n',
+    );
+  }
 }
 
 console.log(
-  'PASS: insert-style patches are idempotent, ambiguous & overlapping matches fail across all tiers, and V1/V2 unified diffs handle EOF newlines & drift safely',
+  'PASS: insert-style patches are idempotent, normal files enforce Linux LF while *.bat/*.cmd preserve CRLF, ambiguous & overlapping matches fail across all tiers, and V1/V2 unified diffs handle EOF newlines & drift safely',
 );

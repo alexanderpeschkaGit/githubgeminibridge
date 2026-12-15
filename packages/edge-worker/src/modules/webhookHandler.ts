@@ -12,12 +12,7 @@ import {
   sanitizePublicErrorMessage,
 } from './webhookFormat';
 
-export {
-  isSafeGithubCommentsUrl,
-  resolveSafeGithubCommentsUrl,
-  resolveWebhookTargetBranch,
-  sanitizePublicErrorMessage,
-};
+export { isSafeGithubCommentsUrl, resolveSafeGithubCommentsUrl, resolveWebhookTargetBranch, sanitizePublicErrorMessage };
 
 /**
  * Computes an HMAC-SHA256 signature in GitHub format ("sha256=<hex>").

@@ -222,6 +222,18 @@ const LOCAL_SUITES = [
     finding:
       'Safe zero-eval bridge-checks.yml workflow template, Edge Worker POST /api/ci-checks dispatch/status/log-redaction, HUD CI Checks bar with prettier --write HEAD OID sync, 1-click workflow queueing, and #solve CI failure repair prompt injection',
   },
+  {
+    id: 'hud-diff-export',
+    script: 'test-hud-diff-export.mjs',
+    finding:
+      'Edge Worker dry-run diffSummary generation, queued item & Check Results interactive diff inspector, and canonical V2 JSON export controls',
+  },
+  {
+    id: 'v2-patch-diff',
+    script: 'test-v2-patch-diff.mjs',
+    finding:
+      'Shared Myers O(ND) line-diff engine (600-line multi-hunk accuracy, safety cap, EOL-only meta notice, CRLF path helper) and canonical V2 diff/export unit tests',
+  },
 ];
 
 const SMOKE_SUITE = {

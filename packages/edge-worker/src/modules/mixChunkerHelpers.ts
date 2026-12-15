@@ -1,5 +1,12 @@
-import type { MixOmittedFile, MixPart, MixTruncation, PlatformMixLimits } from '../types';
-import { PLATFORM_MIX_LIMITS } from '../../../../shared/platformLimits';
+import type {
+  ClientPlatform,
+  MixOmittedFile,
+  MixPart,
+  MixTopSizeDrivers,
+  MixTruncation,
+  PlatformMixLimits,
+} from '../types';
+import { estimateMixTokens, PLATFORM_MIX_LIMITS } from '../../../../shared/platformLimits';
 import { buildMixTruncation, buildOmittedManifest, rankFilesForOmission } from './mixSelection';
 import {
   buildPartXml,
@@ -8,6 +15,7 @@ import {
   formatFileXml,
 } from './mixSerializer';
 import { buildContinuationParts } from './mixContinuation';
+import { computeTopSizeDrivers } from './mixSizeDrivers';
 
 const HARD_GEMINI_CHAR_LIMIT = PLATFORM_MIX_LIMITS.gemini.hardLimit;
 
@@ -85,18 +93,60 @@ export function filterFilesWithinPartBudget(params: {
   return { validFiles, omitted };
 }
 
+export function createPackTotalCharsMeasurer(params: {
+  owner: string;
+  repo: string;
+  branch: string;
+  headOid: string;
+  maxParts: number;
+}) {
+  const contBaseCache = new Map<number, number>();
+  const getContBaseLen = (partNum: number): number => {
+    const cached = contBaseCache.get(partNum);
+    if (cached !== undefined) return cached;
+    const len = buildPartXml({
+      owner: params.owner,
+      repo: params.repo,
+      branch: params.branch,
+      headOid: params.headOid,
+      partNum,
+      totalParts: params.maxParts,
+      instructionsText: CONTINUATION_MIX_INSTRUCTIONS(partNum, params.maxParts),
+      treeText: '',
+      fileXmlList: [],
+    }).length;
+    contBaseCache.set(partNum, len);
+    return len;
+  };
+
+  return (buckets: SerializedMixFile[][], part1BaseEmptyLen: number, part1ReserveChars = 0): number => {
+    let total = 0;
+    for (let i = 0; i < buckets.length; i++) {
+      const bucket = buckets[i];
+      const baseLen = i === 0 ? part1BaseEmptyLen + part1ReserveChars : getContBaseLen(i + 1);
+      let filesLen = 0;
+      for (const f of bucket) {
+        filesLen += f.fileXml.length + 1;
+      }
+      total += baseLen + filesLen;
+    }
+    return total;
+  };
+}
+
 export function packBucketsWithBudgetLadder(params: {
   effectiveMaxChars: number;
   escalateChars: number;
   hardLimit: number;
   maxParts: number;
   canEscalateBudget: boolean;
+  fitsPack?: (buckets: SerializedMixFile[][]) => boolean;
   partition: (budget: number) => {
     buckets: SerializedMixFile[][];
     allWithinBudget: boolean;
   };
 }): { chunkBuckets: SerializedMixFile[][]; budgetUsed: number } {
-  const { effectiveMaxChars, escalateChars, hardLimit, canEscalateBudget, partition } = params;
+  const { effectiveMaxChars, escalateChars, hardLimit, canEscalateBudget, fitsPack, partition } = params;
   const budgetLadder = canEscalateBudget
     ? [effectiveMaxChars, Math.min(escalateChars, hardLimit), hardLimit].filter(
         (step, idx, arr) => step >= effectiveMaxChars && arr.indexOf(step) === idx,
@@ -109,7 +159,9 @@ export function packBucketsWithBudgetLadder(params: {
     const packed = partition(budget);
     chunkBuckets = packed.buckets;
     triedBudgets.push(budget);
-    if (packed.allWithinBudget && chunkBuckets.length <= params.maxParts) break;
+    if (packed.allWithinBudget && chunkBuckets.length <= params.maxParts && (!fitsPack || fitsPack(chunkBuckets))) {
+      break;
+    }
   }
   if (chunkBuckets.length > params.maxParts) {
     throw new Error(
@@ -135,6 +187,7 @@ export function buildContinuationOutcome(params: {
   hardLimit: number;
   maxContinuationParts: number;
   escalateChars: number;
+  clientPlatform?: ClientPlatform;
 }) {
   const contRes = buildContinuationParts(params);
   return {
@@ -150,6 +203,7 @@ export function resolvePart1OmittedManifest(params: {
   manifestMaxChars: number;
   part1ReserveChars: number;
   maxPackBudget: number;
+  remainingTotalChars?: number;
   measureBasePart1Length: () => number;
 }): string {
   const { unrecoverableOmitted, manifestMaxChars, part1ReserveChars, maxPackBudget, measureBasePart1Length } = params;
@@ -158,6 +212,10 @@ export function resolvePart1OmittedManifest(params: {
   if (part1ReserveChars < manifestMaxChars + 1_200) {
     const baseLen = measureBasePart1Length();
     manifestBudget = Math.max(0, Math.min(manifestMaxChars, maxPackBudget - baseLen - 1));
+  }
+  if (params.remainingTotalChars !== undefined) {
+    manifestBudget = Math.max(0, Math.min(manifestBudget, params.remainingTotalChars));
+    return manifestBudget >= 120 ? buildOmittedManifest(unrecoverableOmitted, manifestBudget) : '';
   }
   return manifestBudget >= 120 || part1ReserveChars >= manifestMaxChars + 1_200
     ? buildOmittedManifest(unrecoverableOmitted, manifestBudget)
@@ -208,6 +266,7 @@ export function tryBuildSinglePartResult(params: {
   limits: PlatformMixLimits;
   effectiveMaxChars: number;
   maxPackBudget: number;
+  effectiveMaxTotalChars?: number;
   splitOutput?: boolean;
   part1Instructions: string;
   cappedRecentCommitsText: string;
@@ -215,6 +274,7 @@ export function tryBuildSinglePartResult(params: {
   prePackDiffDropped: boolean;
   fullTreeXml: string;
   validFiles: SerializedMixFile[];
+  allFiles?: ReadonlyArray<{ path: string; content: string }>;
   totalFileCount: number;
   fitPart: (input: FitPartInput) => FitPartOutput;
 }) {
@@ -241,8 +301,13 @@ export function tryBuildSinglePartResult(params: {
       ? single.xml.length > HARD_GEMINI_CHAR_LIMIT
       : single.xml.length > params.limits.hardLimit) ||
     single.xml.length > params.maxPackBudget ||
+    (params.effectiveMaxTotalChars !== undefined && single.xml.length > params.effectiveMaxTotalChars) ||
     (params.splitOutput !== false && params.validFiles.length > 1 && singleRawXml.length > params.effectiveMaxChars);
   if (shouldSplit) return null;
+  const shouldAttachDrivers =
+    params.effectiveMaxTotalChars !== undefined &&
+    single.xml.length >= Math.floor(params.effectiveMaxTotalChars * 0.75) &&
+    Boolean(params.allFiles && params.allFiles.length > 0);
   return {
     xmlContent: single.xml,
     isChunked: false,
@@ -250,8 +315,10 @@ export function tryBuildSinglePartResult(params: {
     stats: {
       fileCount: single.entries.length,
       totalFileCount: params.totalFileCount,
-      estimatedTokens: Math.ceil(single.xml.length / 4),
+      estimatedTokens: estimateMixTokens(single.xml.length, params.limits.platform),
       charCount: single.xml.length,
+      ...(params.effectiveMaxTotalChars !== undefined ? { contextBudgetChars: params.effectiveMaxTotalChars } : {}),
+      ...(shouldAttachDrivers && params.allFiles ? { topSizeDrivers: computeTopSizeDrivers(params.allFiles) } : {}),
     },
   };
 }
@@ -263,6 +330,8 @@ export function assembleChunkedMixResult(params: {
   requiredParts: number;
   limits: PlatformMixLimits;
   maxPackBudget: number;
+  effectiveMaxTotalChars?: number;
+  topSizeDrivers?: MixTopSizeDrivers;
   part1Instructions: string;
   part1Extras: { notice: string; manifest: string };
   cappedRecentCommitsText: string;
@@ -281,7 +350,14 @@ export function assembleChunkedMixResult(params: {
   isChunked: boolean;
   diffDropped?: boolean;
   truncation?: MixTruncation;
-  stats: { fileCount: number; totalFileCount: number; estimatedTokens: number; charCount: number };
+  stats: {
+    fileCount: number;
+    totalFileCount: number;
+    estimatedTokens: number;
+    charCount: number;
+    contextBudgetChars?: number;
+    topSizeDrivers?: MixTopSizeDrivers;
+  };
 } {
   const { chunkBuckets, limits, maxPackBudget } = params;
   const totalParts = chunkBuckets.length;
@@ -330,10 +406,16 @@ export function assembleChunkedMixResult(params: {
       xmlContent: partXml,
       stats: {
         fileCount: fitted.entries.length,
-        estimatedTokens: Math.ceil(partXml.length / 4),
+        estimatedTokens: estimateMixTokens(partXml.length, limits.platform),
         charCount: partXml.length,
       },
     });
+  }
+
+  if (params.effectiveMaxTotalChars !== undefined && totalChars > params.effectiveMaxTotalChars) {
+    throw new Error(
+      `RepoMix serialized to ${totalChars} total characters, exceeding the ${params.effectiveMaxTotalChars}-character context budget.`,
+    );
   }
 
   if (parts.length > limits.maxParts || emittedFileCount + params.omitted.length !== params.totalFileCount) {
@@ -341,6 +423,13 @@ export function assembleChunkedMixResult(params: {
       `RepoMix output could not preserve the file accounting within ${limits.maxParts} conforming parts.`,
     );
   }
+
+  const shouldAttachDrivers = Boolean(
+    params.topSizeDrivers &&
+      (params.omitted.length > 0 ||
+        (params.effectiveMaxTotalChars !== undefined &&
+          totalChars >= Math.floor(params.effectiveMaxTotalChars * 0.75))),
+  );
 
   const truncation = buildMixTruncation({
     omitted: params.omitted,
@@ -351,6 +440,8 @@ export function assembleChunkedMixResult(params: {
     enableContinuation: params.enableContinuation,
     continuationPartsCount: params.continuationPartsCount,
     continuationFilesCount: params.continuationFilesCount,
+    contextBudgetChars: params.effectiveMaxTotalChars,
+    topSizeDrivers: shouldAttachDrivers ? params.topSizeDrivers : undefined,
   });
 
   return {
@@ -363,8 +454,10 @@ export function assembleChunkedMixResult(params: {
     stats: {
       fileCount: emittedFileCount,
       totalFileCount: params.totalFileCount,
-      estimatedTokens: Math.ceil(totalChars / 4),
+      estimatedTokens: estimateMixTokens(totalChars, limits.platform),
       charCount: totalChars,
+      ...(params.effectiveMaxTotalChars !== undefined ? { contextBudgetChars: params.effectiveMaxTotalChars } : {}),
+      ...(shouldAttachDrivers && params.topSizeDrivers ? { topSizeDrivers: params.topSizeDrivers } : {}),
     },
   };
 }

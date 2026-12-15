@@ -125,11 +125,22 @@ export function buildHudMixTogglesAndQueueSection(body: HTMLElement, config: Hud
   // Patch Queue Header Row (title + quiet history counter above single-line action toolbar)
   const queueHeaderRow = createHudElement('div', 'hud-queue-header-wrap');
   const queueTitleRow = createHudElement('div', 'hud-queue-title-row');
+  const queueTitleLeft = createHudElement('div', 'hud-queue-title-left');
   const queueLabel = createHudElement('span', 'hud-label', 'Harvested Patches');
   const queueHistoryMeta = createHudElement('span', 'hud-queue-history-meta', '');
   queueHistoryMeta.style.display = 'none';
-  queueTitleRow.appendChild(queueLabel);
-  queueTitleRow.appendChild(queueHistoryMeta);
+  queueTitleLeft.appendChild(queueLabel);
+  queueTitleLeft.appendChild(queueHistoryMeta);
+
+  const exportQueueBtn = createHudElement('button', 'hud-btn hud-btn-secondary hud-export-queue-btn', '📦 Export V2');
+  exportQueueBtn.type = 'button';
+  exportQueueBtn.disabled = true;
+  exportQueueBtn.title = 'Inspect or export consolidated active queue as canonical V2 Patch JSON';
+  exportQueueBtn.setAttribute('aria-label', 'Export consolidated V2 Patch JSON');
+  exportQueueBtn.setAttribute('aria-expanded', 'false');
+
+  queueTitleRow.appendChild(queueTitleLeft);
+  queueTitleRow.appendChild(exportQueueBtn);
 
   const queueActions = createHudElement('div', 'hud-queue-actions-row');
 
@@ -214,6 +225,7 @@ export function buildHudMixTogglesAndQueueSection(body: HTMLElement, config: Hud
     disableRepomixIgnoreCfLabel,
     retryIndicator,
     queueHistoryMeta,
+    exportQueueBtn,
     checkAllBtn,
     applyAllBtn,
     undoApplyBtn,

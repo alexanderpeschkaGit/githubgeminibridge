@@ -411,9 +411,7 @@ try {
     assert.equal(headerRes.actionsAccess, 'unavailable');
     assert.equal(headerRes.run, null);
     assert.ok(
-      typeof headerRes.retryAfterMs === 'number' &&
-        headerRes.retryAfterMs >= 5_000 &&
-        headerRes.retryAfterMs <= 300_000,
+      typeof headerRes.retryAfterMs === 'number' && headerRes.retryAfterMs >= 5_000 && headerRes.retryAfterMs <= 300_000,
       `expected structured retryAfterMs from x-ratelimit-reset, got ${headerRes.retryAfterMs}`,
     );
     assert.equal(headerRes.rateLimitResetAt, new Date(futureResetSec * 1000).toISOString());
@@ -542,11 +540,7 @@ try {
     assert.equal(privRes.status, 'OK');
     assert.equal(privRes.actionsAccess, 'unavailable');
     assert.equal(privRes.publishedScriptVersion, '3.2.1');
-    assert.equal(
-      privRes.publishedScriptCommitSha,
-      undefined,
-      'branch-name target_commitish must not be treated as a 40-char SHA',
-    );
+    assert.equal(privRes.publishedScriptCommitSha, undefined, 'branch-name target_commitish must not be treated as a 40-char SHA');
 
     // 9c. Release without gemini-bridge.user.js asset does not report publishedScriptVersion
     globalThis.fetch = async (url) => {
@@ -618,11 +612,7 @@ try {
       };
     };
 
-    const firstRes = await handleReleaseStatusRequest(
-      { repo: 'acme/bridge', headSha: SHA_TARGET },
-      'gh-pat',
-      WORKER_VER,
-    );
+    const firstRes = await handleReleaseStatusRequest({ repo: 'acme/bridge', headSha: SHA_TARGET }, 'gh-pat', WORKER_VER);
     assert.equal(firstRes.status, 'OK');
     assert.equal(firstRes.etag, 'W/"rel-601"');
     assert.equal(firstRes.notModified, undefined);

@@ -16,7 +16,7 @@ import type {
   WorkerBranchHeadResponse,
   CommitRequest,
 } from '../types';
-import { getPlatformMixLimits } from '../types';
+import { clampPlatformTotalChars, getPlatformMixLimits } from '../types';
 import { detectClientPlatform } from './platform';
 import { formatFullRepoName } from './storage';
 
@@ -180,6 +180,17 @@ export async function requestRepoMix(cfg: HudConfig, req?: Partial<MixRequest>):
   const effectiveIncludeFiles = req?.includeFiles ?? cfg.includeFiles;
   const onlyFiles = req?.onlyIncludeFiles ?? cfg.onlyIncludeFiles ?? false;
   const onlyLast = req?.onlyLastCommits ?? cfg.onlyLastCommits;
+  let maxTotalChars: number | undefined;
+  if (limits.defaultTotalChars !== undefined) {
+    if (req?.maxTotalChars !== undefined) {
+      maxTotalChars = clampPlatformTotalChars(req.maxTotalChars, clientPlatform);
+    } else if (cfg.maxTotalChars !== undefined) {
+      const clamped = clampPlatformTotalChars(cfg.maxTotalChars, clientPlatform);
+      if (clamped !== undefined && clamped !== limits.defaultTotalChars) {
+        maxTotalChars = clamped;
+      }
+    }
+  }
   const payload: MixRequest = {
     repo: formatFullRepoName(req?.repo || cfg.repo, cfg.owner),
     branch: req?.branch || cfg.branch,
@@ -195,6 +206,7 @@ export async function requestRepoMix(cfg: HudConfig, req?: Partial<MixRequest>):
     persistToGitHub: req?.persistToGitHub ?? cfg.persistToGitHub,
     clientPlatform,
     maxChunkChars: req?.maxChunkChars ?? (cfg.maxChunkChars !== limits.defaultChars ? cfg.maxChunkChars : undefined),
+    ...(maxTotalChars !== undefined ? { maxTotalChars } : {}),
     maxChunkBytes: req?.maxChunkBytes,
     maxChunkTokens: req?.maxChunkTokens,
     splitOutput: req?.splitOutput,

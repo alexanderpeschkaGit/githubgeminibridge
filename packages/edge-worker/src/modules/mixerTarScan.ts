@@ -13,6 +13,7 @@ import {
   TarScanError,
   MAX_TOTAL_TAR_BYTES,
   isFilesOnlyScopeActive,
+  isLikelyMinifiedGeneratedBlob,
   matchesSelectionFilters,
   shouldSkipTarEntry,
   extractHeadOidFromPaxHeader,
@@ -88,7 +89,7 @@ export async function scanTarGzipStream(
   const textDecoder = new TextDecoder();
   const skippedFiles: Array<{
     path: string;
-    reason: 'too_large' | 'stream_cap';
+    reason: 'too_large' | 'stream_cap' | 'minified_or_generated';
     bytes?: number;
     chars?: number;
   }> = [];
@@ -255,6 +256,18 @@ export async function scanTarGzipStream(
 
       // Skip binary files if null bytes are present
       if (content.includes('\0')) {
+        continue;
+      }
+
+      // Skip un-suffixed minified/generated JS/CSS/JSON blobs unless explicitly force-included
+      if (!isConfigFile && !isExplicitlyIncluded(relPath) && isLikelyMinifiedGeneratedBlob(relPath, content)) {
+        fileTreeEntries.push(`${relPath} [SKIPPED: minified/generated]`);
+        skippedFiles.push({
+          path: relPath,
+          reason: 'minified_or_generated',
+          bytes: size,
+          chars: content.length,
+        });
         continue;
       }
 

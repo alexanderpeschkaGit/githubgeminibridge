@@ -6,6 +6,7 @@ import { recordConversationRepo } from '../services/chatRepoContext';
 import { buildHistoryScopeKey, clearHistoryScope } from '../services/applyHistoryStore';
 import { refreshRepoHistorySelectNow } from './hudConfigBindings';
 import type { HudDomElements } from './hudStylesAndDom';
+import { createClearedCheckDiffState } from './hudDiffView';
 import { normalizeBranchForMergeUi } from './hudMergeConfirm';
 
 export const FULL_OID_REGEX = /^[0-9a-f]{40}$/i;
@@ -140,6 +141,7 @@ export function applyMergeWorkerResponse({
       lastErrors: [],
       lastFileContexts: [],
       lastRepairMeta: undefined,
+      ...createClearedCheckDiffState(),
       statusMessage: mergeStatusMessage,
     });
     onMergeSucceeded?.({
@@ -249,6 +251,7 @@ export function executeTargetBranchClear({
   updateState({
     status: 'IDLE',
     lastErrors: [],
+    ...createClearedCheckDiffState(),
     targetHeadOid: '',
     targetHeadBranch: '',
     statusMessage: `🧹 Target Branch cleared — commits now target "${activeBase}".`,
@@ -325,6 +328,7 @@ export function executeTargetBranchAdopt({
     lastErrors: [],
     lastFileContexts: [],
     lastRepairMeta: undefined,
+    ...createClearedCheckDiffState(),
     repairPromptInserted: false,
     nextBatchPromptInserted: false,
     continuationQueue: [],

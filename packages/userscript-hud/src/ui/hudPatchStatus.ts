@@ -1,4 +1,4 @@
-import type { FilePatchOperation, HudConfig, HudState, LinterError, WorkerPatchResponse } from '../types';
+import type { FilePatchOperation, GeminiPatchPayload, HudConfig, HudState, LinterError, WorkerPatchResponse } from '../types';
 import { resolveConflictOidReset } from '../services/patchOidState';
 import { clearPatchOidState, clearTargetOidState } from '../services/patchOidStore';
 import { analyzeWrongRepoOrBranchFailure, formatWrongRepoWarning } from '../services/preflightDiagnostics';
@@ -37,6 +37,11 @@ export function handleConflictOrError(
     status: res.status === 'GIT_CONFLICT' ? 'GIT_CONFLICT' : 'ERROR',
     statusMessage: `❌ ${res.status}${codeBadge}: ${res.errorMessage || fallbackMsg}${mismatchHint}${scopeHint}${recoveryHint}`,
     lastErrors: res.errors || [],
+    lastCheckDiffs: [],
+    lastCheckedPayload: null,
+    lastCheckScopeLabel: undefined,
+    lastCheckFocusedPatchId: undefined,
+    checkDiffExpanded: false,
     repairPromptInserted: false,
     nextBatchPromptInserted: false,
   });
@@ -90,6 +95,13 @@ export function formatPreflightScopeHint(
   return ` [${fullRepo}@${branch}${oidSuffix}]`;
 }
 
+export interface PreflightFailureDiffContext {
+  checkedPayload?: GeminiPatchPayload | null;
+  scopeLabel?: 'focused' | 'batch';
+  focusedPatchId?: string;
+  customStatusMessage?: (scopeHint: string) => string;
+}
+
 export function handlePreflightFailure(
   res: WorkerPatchResponse,
   config: HudConfig,
@@ -99,18 +111,29 @@ export function handlePreflightFailure(
   targetFiles?: string[],
   commitMessage?: string,
   operations?: Pick<FilePatchOperation, 'path' | 'action'>[],
+  diffContext?: PreflightFailureDiffContext,
 ): false {
+  const partialDiffs = Array.isArray(res.diffSummary) ? res.diffSummary : [];
+  const hasPartialDiffs = partialDiffs.length > 0;
   const scopeHint = formatPreflightScopeHint(res, config, state);
   const meta = buildRepairMeta(res, config, state, targetFiles, commitMessage, res.errors, operations);
+  const defaultMsg = diffContext?.customStatusMessage
+    ? diffContext.customStatusMessage(scopeHint)
+    : `⚠️ ${prefixLabel}${scopeHint} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`;
   updateState({
     status: 'PREFLIGHT_FAILED',
     statusMessage: meta?.likelyWrongRepoOrBranch
       ? formatWrongRepoWarning(config, meta, meta.missingModifyCount || 0)
-      : `⚠️ ${prefixLabel}${scopeHint} Review errors below and click "🔧 Send Repair Prompt to Chat" to insert the repair prompt (you confirm before sending).`,
+      : defaultMsg,
     retryCount: state.retryCount,
     lastErrors: res.errors || [],
     lastFileContexts: res.fileContexts || [],
     lastRepairMeta: meta,
+    lastCheckDiffs: partialDiffs,
+    lastCheckedPayload: hasPartialDiffs ? (diffContext?.checkedPayload ?? null) : null,
+    lastCheckScopeLabel: hasPartialDiffs ? diffContext?.scopeLabel : undefined,
+    lastCheckFocusedPatchId: hasPartialDiffs ? diffContext?.focusedPatchId : undefined,
+    checkDiffExpanded: false,
     repairPromptInserted: false,
     nextBatchPromptInserted: false,
   });

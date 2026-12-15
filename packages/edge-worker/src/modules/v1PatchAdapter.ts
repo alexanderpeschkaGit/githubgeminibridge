@@ -2,7 +2,12 @@ import type { FileChangeInput } from '../types';
 import { normalizeRepoPath } from '../../../../shared/repoPaths';
 import { utf8ToBase64 } from '../utils/encoding';
 import { ClientValidationError, UpstreamRequestError } from '../utils/githubError';
-import { validateNoPlaceholders, parseSearchReplaceBlocks, applySearchReplace } from './searchReplace';
+import {
+  validateNoPlaceholders,
+  parseSearchReplaceBlocks,
+  applySearchReplace,
+  normalizePatchedLineEndings,
+} from './searchReplace';
 import { isUnifiedDiff, applyUnifiedDiff, extractUnifiedDiffAddedLines } from './unifiedDiff';
 
 export function fileChangeNeedsExistingContent(fileInput: FileChangeInput): boolean {
@@ -48,8 +53,9 @@ export async function resolveFileContent(
 
   if (patchesToApply.length === 0 && !hasUnifiedDiff) {
     if (typeof fileInput.content === 'string') {
-      validateNoPlaceholders(fileInput.content, fileInput.path);
-      return fileInput.content;
+      const normalizedContent = normalizePatchedLineEndings(fileInput.content, fileInput.path, true);
+      validateNoPlaceholders(normalizedContent, fileInput.path);
+      return normalizedContent;
     }
     throw new Error(
       `File change for "${fileInput.path}" must provide either "content", search/replace patches, or a unified diff.`,
@@ -73,6 +79,7 @@ export async function resolveFileContent(
     resolved = applyUnifiedDiff(resolved, diffToCheck, fileInput.path);
   }
 
+  resolved = normalizePatchedLineEndings(resolved, fileInput.path, false);
   validateNoPlaceholders(resolved, fileInput.path);
   return resolved;
 }
